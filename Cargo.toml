@@ -9,7 +9,7 @@ publish = false
 # We keep upstream's crate names, so Rust code still imports `opentui`. Swapping
 # forks changes the source, not our imports. The fork includes the native Linux
 # library, so builds need no extra toolchain or download.
-opentui = { git = "https://github.com/clarkarch/opentui-fork", tag = "v0.8.4-fork.5" }
+opentui = { git = "https://github.com/clarkarch/opentui-fork", tag = "v0.9.0-fork.1" }
 
 [lints.rust]
 warnings = "deny"
