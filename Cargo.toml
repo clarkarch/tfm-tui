@@ -1,16 +1,18 @@
 [package]
 name = "tfm"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [dependencies]
-# The fork's crates keep upstream's names, so the import specifier is `opentui`
-# and only the source changes when the fork is swapped for upstream. The native
-# library comes with the repository: the fork commits it for Linux, so a build
-# needs no native toolchain and no download.
+# We keep upstream's crate names, so Rust code still imports `opentui`. Swapping
+# forks changes the source, not our imports. The fork includes the native Linux
+# library, so builds need no extra toolchain or download.
 opentui = { git = "https://github.com/clarkarch/opentui-fork", tag = "v0.8.4-fork.5" }
+# Serde maps the raw TOML shape. TfM's schema still owns defaults and validation.
+serde = { version = "1.0.229", features = ["derive"] }
+toml = { version = "1.2.1", default-features = false, features = ["parse", "serde", "std"] }
 
 [lints.rust]
 warnings = "deny"
@@ -26,7 +28,7 @@ all = "deny"
 pedantic = "deny"
 cargo = "deny"
 
-# Correctness-focused restrictions. Legitimate exceptions must be narrow and explain why.
+# Keep correctness restrictions strict. If we need an exception, make it narrow and explain why.
 allow_attributes_without_reason = "deny"
 arc_with_non_send_sync = { level = "deny", priority = -1 }
 as_conversions = "deny"
