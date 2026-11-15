@@ -31,16 +31,6 @@ fn main() -> ExitCode {
         }
     };
 
-    let config_request = tfm::config::ConfigRequest::from_environment(current_directory.clone())
-        .with_command_line_path(options.config_override.clone());
-    let config = match tfm::config::load(&config_request) {
-        Ok(config) => config,
-        Err(error) => {
-            eprintln!("tfm: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-
     let target = match tfm::launch::resolve_launch(options.path.as_deref(), &current_directory) {
         Ok(target) => target,
         Err(error) => {
@@ -56,7 +46,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tfm::build(&app, &target, &config);
+    tfm::build(&app, &target);
 
     match app.run() {
         Ok(()) => ExitCode::SUCCESS,

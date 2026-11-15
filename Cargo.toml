@@ -10,9 +10,6 @@ publish = false
 # forks changes the source, not our imports. The fork includes the native Linux
 # library, so builds need no extra toolchain or download.
 opentui = { git = "https://github.com/clarkarch/opentui-fork", tag = "v0.8.4-fork.5" }
-# Serde maps the raw TOML shape. TfM's schema still owns defaults and validation.
-serde = { version = "1.0.229", features = ["derive"] }
-toml = { version = "1.2.1", default-features = false, features = ["parse", "serde", "std"] }
 
 [lints.rust]
 warnings = "deny"
