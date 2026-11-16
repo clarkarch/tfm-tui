@@ -1,6 +1,6 @@
-# tfm: the Rust port
+# tfm: the Rust rewrite
 
-`tfm` is a GUI like terminal file manager written in Rust using the OpenTUI fork. This branch is the Rust port of the original TypeScript implementation.
+`tfm` is a GUI like terminal file manager written in Rust using the OpenTUI fork. This branch is the Rust rewrite of the original TypeScript implementation.
 
 ## Rules
 
