@@ -39,11 +39,13 @@
 mod layout;
 mod runtime;
 mod state;
+mod theme_adapter;
 mod view;
 
 pub use runtime::ShellHandle;
 
 use crate::launch::Target;
+use crate::theme::ThemeSettings;
 use opentui::prelude::App;
 
 /// Build the persistent app shell for a launch target.
@@ -52,5 +54,14 @@ use opentui::prelude::App;
 /// shell is mounted.
 #[must_use]
 pub fn build(app: &App, target: &Target) -> ShellHandle {
-    runtime::install(app, target)
+    build_with_settings(app, target, &ThemeSettings::default())
+}
+
+/// Build the persistent app shell with validated theme settings.
+///
+/// The returned handle can apply another theme or show a startup notice after
+/// the shell is mounted.
+#[must_use]
+pub fn build_with_settings(app: &App, target: &Target, settings: &ThemeSettings) -> ShellHandle {
+    runtime::install(app, target, settings)
 }

@@ -39,7 +39,8 @@ fn main() -> ExitCode {
         }
     };
 
-    let app = match App::new(AppOptions::default()) {
+    let app_options = AppOptions { palette_size: 16, ..AppOptions::default() };
+    let app = match App::new(app_options) {
         Ok(app) => app,
         Err(error) => {
             eprintln!("tfm: cannot start the terminal interface: {error}");

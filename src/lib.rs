@@ -7,3 +7,4 @@ pub mod cli;
 pub mod fs;
 pub mod launch;
 pub mod shell;
+pub mod theme;

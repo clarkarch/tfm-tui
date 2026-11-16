@@ -3,7 +3,9 @@
 use super::layout::ShellLayout;
 use super::runtime::RuntimeEvent;
 use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
+use super::theme_adapter::to_open_color;
 use crate::launch::Target;
+use crate::theme::ResolvedTheme;
 use opentui::prelude::{App, AppProxy, Container, Text, Theme, View, Widget};
 
 /// The mounted widgets that make up the app shell.
@@ -30,12 +32,13 @@ pub(crate) struct ShellView {
     status: View,
     status_text: Text,
     theme: Theme,
+    resolved: ResolvedTheme,
     focus: FocusTarget,
 }
 
 impl ShellView {
     /// Build the shell widget tree and attach it to the app root.
-    pub(crate) fn new(app: &App, target: &Target, proxy: &AppProxy) -> Self {
+    pub(crate) fn new(app: &App, target: &Target, proxy: &AppProxy, resolved: &ResolvedTheme) -> Self {
         let theme = app.theme();
         let root = app.root();
         root.clear();
@@ -140,13 +143,15 @@ impl ShellView {
             status,
             status_text,
             theme,
+            resolved: *resolved,
             focus: FocusTarget::Workspace(WorkspaceRegion::Files),
         }
     }
 
     /// Apply the current `OpenTUI` theme to every mounted shell widget.
-    pub(crate) fn apply_theme(&mut self, theme: Theme) {
+    pub(crate) fn apply_theme(&mut self, theme: Theme, resolved: &ResolvedTheme) {
         self.theme = theme;
+        self.resolved = *resolved;
         self.root.bg(theme.background);
         self.notice.bg(theme.background);
         self.toolbar.bg(theme.background);
@@ -160,7 +165,7 @@ impl ShellView {
         self.brand.fg(theme.accent);
         self.path.fg(theme.foreground);
         self.notice_text.fg(theme.warning);
-        self.sidebar_empty.fg(theme.muted);
+        self.sidebar_empty.fg(to_open_color(self.resolved.text_sidebar_muted));
         self.files_empty.fg(theme.muted);
         self.preview_empty.fg(theme.muted);
         self.terminal_empty.fg(theme.muted);
@@ -209,7 +214,7 @@ impl ShellView {
         self.sidebar_title.fg(if self.focus == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
             self.theme.focus
         } else {
-            self.theme.muted
+            to_open_color(self.resolved.text_sidebar_muted)
         });
         self.files_title.fg(if self.focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
             self.theme.focus

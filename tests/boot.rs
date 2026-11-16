@@ -1,9 +1,10 @@
 //! Check that the app shell boots, lays out, and responds.
 
-use opentui::prelude::Theme;
+use opentui::prelude::Color as OpenColor;
 use opentui::testing::TestApp;
 use std::path::PathBuf;
 use tfm::launch::Target;
+use tfm::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
 fn target() -> Target {
     Target { directory: PathBuf::from("/tmp/tfm-launch"), selected: None, explicit: true }
@@ -76,19 +77,40 @@ fn ctrl_q_quits_but_a_bare_q_does_not() {
 }
 
 #[test]
-fn applying_a_theme_recolors_existing_widgets() {
+fn changing_the_theme_recolors_existing_widgets() {
     let app = TestApp::new(80, 20);
     let shell = tfm::shell::build(&app, &target());
 
     let initial = app.render();
     let initial_brand = initial.cell(1, 0).expect("the brand starts in the second column");
     assert_eq!(initial_brand.symbol, "t");
-    assert_eq!(initial_brand.fg, Theme::dark().accent);
+    assert_eq!(initial_brand.fg, OpenColor::rgb(0x7a, 0xa2, 0xf7));
 
-    shell.set_theme(Theme::light()).expect("the theme event is accepted");
+    let settings = ThemeSettings::new(
+        ThemeName::parse("github").expect("the built-in theme should parse"),
+        ThemeMode::Dark,
+        ThemeOverrides::default(),
+    );
+    shell.set_theme(&settings).expect("the theme event is accepted");
     let updated = app.render();
     let updated_brand = updated.cell(1, 0).expect("the brand remains in the second column");
-    assert_eq!(updated_brand.fg, Theme::light().accent);
+    assert_eq!(updated_brand.fg, OpenColor::rgb(0x58, 0xa6, 0xff));
+}
+
+#[test]
+fn changing_the_mode_recolors_existing_widgets() {
+    let app = TestApp::new(80, 20);
+    let shell = tfm::shell::build(&app, &target());
+
+    let settings = ThemeSettings::new(
+        ThemeName::parse("tokyonight").expect("the built-in theme should parse"),
+        ThemeMode::Light,
+        ThemeOverrides::default(),
+    );
+    shell.set_theme(&settings).expect("the theme event is accepted");
+    let updated = app.render();
+    let updated_brand = updated.cell(1, 0).expect("the brand remains in the second column");
+    assert_eq!(updated_brand.fg, OpenColor::rgb(0x2e, 0x7d, 0xe9));
 }
 
 #[test]
