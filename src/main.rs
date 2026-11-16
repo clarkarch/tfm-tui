@@ -23,6 +23,17 @@ fn main() -> ExitCode {
         }
     };
 
+    let loaded = match tfm::config::load_startup(options.config_override.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!("tfm: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for warning in &loaded.warnings {
+        eprintln!("tfm: {warning}");
+    }
+
     let current_directory = match env::current_dir() {
         Ok(directory) => directory,
         Err(error) => {
@@ -47,7 +58,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let _shell = tfm::shell::build(&app, &target);
+    let startup_warnings: Vec<_> = loaded.warnings.iter().map(ToString::to_string).collect();
+    let _shell = tfm::shell::build_with_settings_and_warnings(&app, &target, &loaded.config.theme, startup_warnings);
 
     match app.run() {
         Ok(()) => ExitCode::SUCCESS,

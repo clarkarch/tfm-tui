@@ -1,0 +1,481 @@
+//! Read TOML config and apply each supported setting independently.
+
+use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path};
+use super::schema::{ConfigKey, SettingValue, key, validate};
+use super::warning::ConfigWarning;
+use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::str::Utf8Error;
+use toml::Value;
+
+/// One immutable config snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Config {
+    /// The validated theme settings.
+    pub theme: ThemeSettings,
+}
+
+/// The loaded config, its source, and any non-fatal warnings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedConfig {
+    /// The validated config snapshot.
+    pub config: Config,
+    /// The selected file and its source.
+    pub location: ConfigLocation,
+    /// The complete warning list in deterministic path order.
+    pub warnings: Vec<ConfigWarning>,
+}
+
+/// Explain why tfm could not load a config file.
+#[derive(Debug)]
+pub enum ConfigError {
+    /// The config path could not be resolved.
+    Resolve(super::path::ConfigPathError),
+    /// A config file selected by the user does not exist.
+    Missing {
+        /// The missing path.
+        path: PathBuf,
+        /// The source that selected the path.
+        origin: ConfigOrigin,
+    },
+    /// The config path exists but is not a regular file.
+    NotRegularFile {
+        /// The selected path.
+        path: PathBuf,
+    },
+    /// The config file could not be read.
+    Read {
+        /// The selected path.
+        path: PathBuf,
+        /// The filesystem error.
+        source: io::Error,
+    },
+    /// The config file is not valid UTF-8.
+    Utf8 {
+        /// The selected path.
+        path: PathBuf,
+        /// The UTF-8 error.
+        source: Utf8Error,
+    },
+    /// The config file is not valid TOML.
+    Parse {
+        /// The selected path.
+        path: PathBuf,
+        /// The TOML parser error.
+        source: toml::de::Error,
+    },
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Resolve(error) => write!(formatter, "cannot resolve config location: {error}"),
+            Self::Missing { path, .. } => {
+                write!(formatter, "cannot load config {}: file does not exist", quoted_path(path))
+            }
+            Self::NotRegularFile { path } => {
+                write!(formatter, "cannot load config {}: path is not a regular file", quoted_path(path))
+            }
+            Self::Read { path, source } => {
+                write!(formatter, "cannot read config {}: {source}", quoted_path(path))
+            }
+            Self::Utf8 { path, source } => {
+                write!(formatter, "cannot read config {}: file is not valid UTF-8: {source}", quoted_path(path))
+            }
+            Self::Parse { path, source } => {
+                write!(formatter, "cannot parse config {}: {source}", quoted_path(path))
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Resolve(error) => Some(error),
+            Self::Missing { .. } | Self::NotRegularFile { .. } => None,
+            Self::Read { source, .. } => Some(source),
+            Self::Utf8 { source, .. } => Some(source),
+            Self::Parse { source, .. } => Some(source),
+        }
+    }
+}
+
+/// Load the config selected by the current process environment.
+///
+/// # Errors
+///
+/// Return [`ConfigError`] when the path cannot be resolved, the selected file
+/// cannot be read, or its contents are not valid UTF-8 TOML.
+pub fn load_startup(command_line: Option<&Path>) -> Result<LoadedConfig, ConfigError> {
+    load_with_environment(command_line, &ConfigEnvironment::from_process())
+}
+
+/// Load config with an injected environment snapshot.
+///
+/// A missing default file uses defaults. A missing command-line or environment
+/// file is an error.
+///
+/// # Errors
+///
+/// Return [`ConfigError`] when the path cannot be resolved, the selected file
+/// cannot be read, or its contents are not valid UTF-8 TOML.
+pub fn load_with_environment(
+    command_line: Option<&Path>,
+    environment: &ConfigEnvironment,
+) -> Result<LoadedConfig, ConfigError> {
+    let location = resolve_config_path(command_line, environment).map_err(ConfigError::Resolve)?;
+    let metadata = match fs::metadata(&location.path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && location.origin == ConfigOrigin::Default => {
+            return Ok(LoadedConfig { config: Config::default(), location, warnings: Vec::new() });
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(ConfigError::Missing { path: location.path, origin: location.origin });
+        }
+        Err(source) => return Err(ConfigError::Read { path: location.path, source }),
+    };
+
+    if !metadata.is_file() {
+        return Err(ConfigError::NotRegularFile { path: location.path });
+    }
+
+    let bytes = fs::read(&location.path).map_err(|source| ConfigError::Read { path: location.path.clone(), source })?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|source| ConfigError::Utf8 { path: location.path.clone(), source })?;
+    let table =
+        text.parse::<toml::Table>().map_err(|source| ConfigError::Parse { path: location.path.clone(), source })?;
+    let (config, mut warnings) = apply_document(&table);
+    warnings.sort_by(|first, second| first.setting_path().cmp(second.setting_path()));
+    Ok(LoadedConfig { config, location, warnings })
+}
+
+fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
+    let mut name = ThemeName::default();
+    let mut mode = ThemeMode::default();
+    let mut overrides = ThemeOverrides::default();
+    let mut warnings = Vec::new();
+
+    let mut sections: Vec<_> = table.iter().collect();
+    sections.sort_by(|first, second| first.0.cmp(second.0));
+    for (section, value) in sections {
+        if section == "theme" {
+            apply_theme(value, &mut name, &mut mode, &mut overrides, &mut warnings);
+        } else if value.is_table() {
+            warnings.push(ConfigWarning::UnsupportedSection { section: section.clone() });
+        } else {
+            warnings.push(ConfigWarning::UnknownSetting { setting: section.clone() });
+        }
+    }
+
+    (Config { theme: ThemeSettings::new(name, mode, overrides) }, warnings)
+}
+
+fn apply_theme(
+    value: &Value,
+    name: &mut ThemeName,
+    mode: &mut ThemeMode,
+    overrides: &mut ThemeOverrides,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    let Some(table) = value.as_table() else {
+        warnings.push(ConfigWarning::InvalidValue {
+            setting: "theme".to_owned(),
+            value: display_value(value),
+            expected: "a table".to_owned(),
+            fallback: "the default theme settings".to_owned(),
+        });
+        return;
+    };
+
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_by(|first, second| first.0.cmp(second.0));
+    for (toml_key, value) in entries {
+        let Some(config_key) = key("theme", toml_key) else {
+            warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
+            continue;
+        };
+
+        match validate(config_key, value) {
+            Ok(SettingValue::ThemeName(parsed)) => *name = parsed,
+            Ok(SettingValue::ThemeMode(parsed)) => *mode = parsed,
+            Ok(SettingValue::Color(color)) => {
+                let ConfigKey::ThemeOverride(override_key) = config_key else {
+                    warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
+                    continue;
+                };
+                if overrides.set(override_key, color).is_err() {
+                    warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
+                }
+            }
+            Err(error) => warnings.push(ConfigWarning::InvalidValue {
+                setting: format!("theme.{toml_key}"),
+                value: display_value(value),
+                expected: error.expected.to_owned(),
+                fallback: error.fallback.to_owned(),
+            }),
+        }
+    }
+}
+
+fn display_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("'{}'", escape_display_text(text)),
+        other => other.to_string(),
+    }
+}
+
+fn escape_display_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '\'' => escaped.push_str("\\'"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other if other.is_control() => {
+                for escaped_character in other.escape_default() {
+                    escaped.push(escaped_character);
+                }
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Config, ConfigError, ConfigOrigin, load_with_environment};
+    use crate::config::path::ConfigEnvironment;
+    use crate::config::warning::ConfigWarning;
+    use crate::theme::{ThemeMode, ThemeName};
+    use std::fs;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    struct TestPath {
+        path: PathBuf,
+        directory: bool,
+    }
+
+    impl TestPath {
+        fn new(label: &str) -> Self {
+            let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("tfm-config-{label}-{}-{sequence}", std::process::id()));
+            Self { path, directory: false }
+        }
+
+        fn directory(mut self) -> Self {
+            self.directory = true;
+            self
+        }
+
+        fn write(&self, contents: &str) -> io::Result<()> {
+            fs::write(&self.path, contents)
+        }
+
+        fn write_bytes(&self, contents: &[u8]) -> io::Result<()> {
+            fs::write(&self.path, contents)
+        }
+    }
+
+    impl Drop for TestPath {
+        fn drop(&mut self) {
+            if self.directory {
+                let _ = fs::remove_dir(&self.path);
+            } else {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
+    }
+
+    fn environment_for(path: &Path) -> ConfigEnvironment {
+        ConfigEnvironment { xdg_config_home: None, home: None, tfm_config: Some(path.to_owned()) }
+    }
+
+    fn load_text(path: &TestPath, contents: &str) -> Result<super::LoadedConfig, ConfigError> {
+        path.write(contents).expect("the config file should be written");
+        load_with_environment(None, &environment_for(&path.path))
+    }
+
+    #[test]
+    fn a_missing_default_file_uses_defaults() {
+        let base = TestPath::new("missing-default");
+        let environment = ConfigEnvironment { xdg_config_home: Some(base.path.clone()), home: None, tfm_config: None };
+        let loaded = load_with_environment(None, &environment).expect("the missing default should be allowed");
+        assert_eq!(loaded.config, Config::default());
+        assert_eq!(loaded.location.origin, ConfigOrigin::Default);
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn a_missing_command_line_file_is_an_error() {
+        let path = TestPath::new("missing-command-line");
+        let error = load_with_environment(Some(&path.path), &ConfigEnvironment::default())
+            .expect_err("the missing command-line file should fail");
+        assert!(matches!(error, ConfigError::Missing { origin: ConfigOrigin::CommandLine, .. }));
+    }
+
+    #[test]
+    fn a_missing_environment_file_is_an_error() {
+        let path = TestPath::new("missing-environment");
+        let error = load_with_environment(None, &environment_for(&path.path))
+            .expect_err("the missing environment file should fail");
+        assert!(matches!(error, ConfigError::Missing { .. }));
+        assert!(error.to_string().contains(&path.path.to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn a_directory_in_place_of_a_config_file_is_an_error() {
+        let path = TestPath::new("directory").directory();
+        fs::create_dir(&path.path).expect("the config directory should be created");
+        let error = load_with_environment(None, &environment_for(&path.path)).expect_err("the directory should fail");
+        assert!(matches!(error, ConfigError::NotRegularFile { .. }));
+    }
+
+    #[test]
+    fn valid_theme_values_load_independently() {
+        let path = TestPath::new("valid");
+        let loaded = load_text(&path, "[theme]\nname = \"github\"\nmode = \"light\"\nbg = \"#102030\"\n")
+            .expect("the valid config should load");
+        assert_eq!(loaded.config.theme.name().as_str(), "github");
+        assert_eq!(loaded.config.theme.mode(), ThemeMode::Light);
+        assert_eq!(loaded.config.theme.overrides().get("bg"), Some(crate::theme::Color::from_rgb(0x10, 0x20, 0x30)));
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn missing_theme_values_use_the_documented_defaults() {
+        let path = TestPath::new("missing-theme-values");
+        let loaded = load_text(&path, "[theme]\naccent = \"#abcdef\"\n").expect("the partial theme should load");
+        assert_eq!(loaded.config.theme.name().as_str(), "tokyonight");
+        assert_eq!(loaded.config.theme.mode(), ThemeMode::Dark);
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn system_theme_values_are_valid() {
+        let path = TestPath::new("system-theme");
+        let loaded =
+            load_text(&path, "[theme]\nname = \"system\"\nmode = \"system\"\n").expect("the system theme should load");
+        assert!(loaded.config.theme.name().is_system());
+        assert_eq!(loaded.config.theme.mode(), ThemeMode::System);
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn invalid_values_fall_back_without_discarding_valid_values() {
+        let path = TestPath::new("fallbacks");
+        let loaded = load_text(
+            &path,
+            "[theme]\nname = \"not-a-theme\"\nmode = \"blue\"\nbg = \"not-a-color\"\naccent = \"#abcdef\"\n",
+        )
+        .expect("the config should load with warnings");
+        assert_eq!(loaded.config.theme.name().as_str(), "tokyonight");
+        assert_eq!(loaded.config.theme.mode(), ThemeMode::Dark);
+        assert_eq!(loaded.config.theme.overrides().get("bg"), None);
+        assert_eq!(
+            loaded.config.theme.overrides().get("accent"),
+            Some(crate::theme::Color::from_rgb(0xab, 0xcd, 0xef))
+        );
+        assert_eq!(loaded.warnings.len(), 3);
+        let messages: Vec<_> = loaded.warnings.iter().map(ToString::to_string).collect();
+        assert!(messages.iter().any(|message| {
+            message.contains("invalid value for 'theme.name': 'not-a-theme'") && message.contains("using 'tokyonight'")
+        }));
+        assert!(messages.iter().any(|message| {
+            message.contains("invalid value for 'theme.mode': 'blue'") && message.contains("using 'dark'")
+        }));
+        assert!(messages.iter().any(|message| {
+            message.contains("invalid value for 'theme.bg': 'not-a-color'")
+                && message.contains("using the selected preset value")
+        }));
+    }
+
+    #[test]
+    fn every_flat_override_loads_from_the_theme_section() {
+        let path = TestPath::new("all-overrides");
+        let mut contents = String::from("[theme]\n");
+        for key in crate::theme::ThemeOverrides::keys() {
+            contents.push_str(key);
+            contents.push_str(" = \"#010203\"\n");
+        }
+        let loaded = load_text(&path, &contents).expect("every override should load");
+        for key in crate::theme::ThemeOverrides::keys() {
+            assert_eq!(
+                loaded.config.theme.overrides().get(key),
+                Some(crate::theme::Color::from_rgb(0x01, 0x02, 0x03)),
+                "{key} should load"
+            );
+        }
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn unknown_theme_keys_and_unsupported_sections_have_exact_paths() {
+        let path = TestPath::new("unknown");
+        let loaded = load_text(&path, "[theme]\nnotAKey = true\n[browser]\nanything = true\n")
+            .expect("the config should load with warnings");
+        assert_eq!(
+            loaded.warnings,
+            vec![
+                ConfigWarning::UnsupportedSection { section: "browser".to_owned() },
+                ConfigWarning::UnknownSetting { setting: "theme.notAKey".to_owned() },
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_string_values_are_printed_on_one_safe_line() {
+        let path = TestPath::new("escaped-warning");
+        let loaded =
+            load_text(&path, "[theme]\nname = \"bad\\nname\"\n").expect("the config should load with a warning");
+        let message = loaded.warnings.first().map(ToString::to_string).unwrap_or_default();
+        assert!(!message.contains('\n'), "the warning stays on one line: {message:?}");
+        assert!(message.contains("'bad\\nname'"), "the control character is escaped: {message:?}");
+    }
+
+    #[test]
+    fn warning_order_is_deterministic() {
+        let path = TestPath::new("warning-order");
+        let loaded = load_text(&path, "[theme]\nmode = \"blue\"\nname = \"not-a-theme\"\nzzz = true\naaa = true\n")
+            .expect("the config should load with warnings");
+        let paths: Vec<_> = loaded.warnings.iter().map(ConfigWarning::setting_path).collect();
+        assert_eq!(paths, ["theme.aaa", "theme.mode", "theme.name", "theme.zzz"]);
+    }
+
+    #[test]
+    fn invalid_toml_and_duplicate_keys_fail_the_load() {
+        let path = TestPath::new("invalid-toml");
+        let error = load_text(&path, "[theme\nname = \"github\"\n").expect_err("invalid TOML should fail");
+        assert!(matches!(error, ConfigError::Parse { .. }));
+        assert!(error.to_string().contains(&path.path.to_string_lossy().into_owned()));
+
+        let duplicate = TestPath::new("duplicate");
+        let error = load_text(&duplicate, "[theme]\nname = \"github\"\nname = \"dracula\"\n")
+            .expect_err("duplicate keys should fail");
+        assert!(matches!(error, ConfigError::Parse { .. }));
+    }
+
+    #[test]
+    fn invalid_utf8_fails_the_load() {
+        let path = TestPath::new("invalid-utf8");
+        path.write_bytes(&[0xff, 0xfe]).expect("the config file should be written");
+        let error = load_with_environment(None, &environment_for(&path.path)).expect_err("invalid UTF-8 should fail");
+        assert!(matches!(error, ConfigError::Utf8 { .. }));
+    }
+
+    #[test]
+    fn a_valid_built_in_name_keeps_its_slug() {
+        let name = ThemeName::parse("github").expect("the built-in theme should parse");
+        assert_eq!(name.as_str(), "github");
+    }
+}

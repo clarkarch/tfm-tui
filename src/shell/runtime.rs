@@ -22,9 +22,16 @@ pub(super) enum RuntimeEvent {
 #[derive(Clone, Debug)]
 pub struct ShellHandle {
     proxy: AppProxy,
+    startup_warnings: Vec<String>,
 }
 
 impl ShellHandle {
+    /// The complete warning list captured at startup.
+    #[must_use]
+    pub fn startup_warnings(&self) -> &[String] {
+        &self.startup_warnings
+    }
+
     /// Apply validated theme settings to the mounted shell.
     ///
     /// The change is queued on the app's event loop, so existing widgets are
@@ -65,7 +72,13 @@ struct ShellRuntime {
 }
 
 impl ShellRuntime {
-    fn new(app: &App, target: &Target, proxy: &AppProxy, settings: &ThemeSettings) -> Self {
+    fn new(
+        app: &App,
+        target: &Target,
+        proxy: &AppProxy,
+        settings: &ThemeSettings,
+        startup_notice: Option<&str>,
+    ) -> Self {
         let state = ShellState::new(super::layout::ShellViewport { width: app.size().0, height: app.size().1 });
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
@@ -81,7 +94,14 @@ impl ShellRuntime {
         view.set_terminal_visible(state.terminal_open());
         view.set_notice(state.notice());
         view.set_focus(state.focus_target());
-        Self { state, view, theme }
+        let mut runtime = Self { state, view, theme };
+        if let Some(message) = startup_notice {
+            let notice = ShellNotice { message: message.to_owned() };
+            for effect in runtime.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
+                runtime.apply_effect(effect);
+            }
+        }
+        runtime
     }
 
     fn handle(&mut self, cx: &mut Cx<'_>, event: &RuntimeEvent) {
@@ -125,9 +145,15 @@ impl ShellRuntime {
 }
 
 /// Install the app shell and return a handle for later runtime changes.
-pub(super) fn install(app: &App, target: &Target, settings: &ThemeSettings) -> ShellHandle {
+pub(super) fn install(
+    app: &App,
+    target: &Target,
+    settings: &ThemeSettings,
+    startup_warnings: Vec<String>,
+) -> ShellHandle {
     let proxy = app.proxy();
-    let mut runtime = ShellRuntime::new(app, target, &proxy, settings);
+    let startup_notice = startup_warnings.first().map(String::as_str);
+    let mut runtime = ShellRuntime::new(app, target, &proxy, settings, startup_notice);
 
     let key_proxy = proxy.clone();
     app.on_key_capture(move |cx, key| {
@@ -177,5 +203,5 @@ pub(super) fn install(app: &App, target: &Target, settings: &ThemeSettings) -> S
 
     app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
 
-    ShellHandle { proxy }
+    ShellHandle { proxy, startup_warnings }
 }

@@ -10,6 +10,7 @@ publish = false
 # forks changes the source, not our imports. The fork includes the native Linux
 # library, so builds need no extra toolchain or download.
 opentui = { git = "https://github.com/clarkarch/opentui-fork", tag = "v0.9.0-fork.1" }
+toml = "1.2.1"
 
 [lints.rust]
 warnings = "deny"

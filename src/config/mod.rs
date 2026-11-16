@@ -1,0 +1,35 @@
+//! tfm's typed startup configuration.
+//!
+//! The config module resolves one source path, reads TOML, and applies each
+//! supported setting independently. It does not import `OpenTUI` or own any
+//! mutable application state.
+//!
+//! ## Sources
+//!
+//! - `--config FILE` or `-c FILE` has the highest priority.
+//! - `TFM_CONFIG` comes next.
+//! - `$XDG_CONFIG_HOME/tfm/config.toml` is the XDG default.
+//! - `$HOME/.config/tfm/config.toml` is the home-directory fallback.
+//!
+//! ## Validation and fallback
+//!
+//! - A missing default file uses defaults.
+//! - A missing file selected by the user is fatal.
+//! - A TOML syntax or UTF-8 error is fatal.
+//! - An invalid individual value falls back without discarding other valid
+//!   settings.
+//! - Unknown settings and unsupported sections produce non-fatal warnings.
+//! - Warnings are sorted by their exact setting path.
+//!
+//! The theme section supports the theme name, theme mode, and all 32 existing
+//! flat color overrides. Other sections remain deferred and are reported once
+//! per section.
+
+mod loader;
+mod path;
+pub mod schema;
+mod warning;
+
+pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
+pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
+pub use warning::ConfigWarning;

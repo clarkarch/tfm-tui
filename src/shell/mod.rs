@@ -63,5 +63,19 @@ pub fn build(app: &App, target: &Target) -> ShellHandle {
 /// the shell is mounted.
 #[must_use]
 pub fn build_with_settings(app: &App, target: &Target, settings: &ThemeSettings) -> ShellHandle {
-    runtime::install(app, target, settings)
+    build_with_settings_and_warnings(app, target, settings, Vec::new())
+}
+
+/// Build the persistent app shell with theme settings and startup warnings.
+///
+/// The first warning appears in the shell notice region. The complete list
+/// remains available through [`ShellHandle::startup_warnings`].
+#[must_use]
+pub fn build_with_settings_and_warnings(
+    app: &App,
+    target: &Target,
+    settings: &ThemeSettings,
+    startup_warnings: Vec<String>,
+) -> ShellHandle {
+    runtime::install(app, target, settings, startup_warnings)
 }

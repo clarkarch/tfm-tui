@@ -4,6 +4,7 @@
 //! the dependency source tells us which fork we have.
 
 pub mod cli;
+pub mod config;
 pub mod fs;
 pub mod launch;
 pub mod shell;

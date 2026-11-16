@@ -2,11 +2,17 @@
 
 use std::io;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+static NEXT_CONFIG_HOME: AtomicU64 = AtomicU64::new(0);
+
 fn command(arguments: &[&str]) -> Command {
+    let sequence = NEXT_CONFIG_HOME.fetch_add(1, Ordering::Relaxed);
+    let config_home = std::env::temp_dir().join(format!("tfm-cli-config-home-{}-{sequence}", std::process::id()));
     let mut command = Command::new(env!("CARGO_BIN_EXE_tfm"));
     command.args(arguments);
+    command.env_remove("TFM_CONFIG").env("XDG_CONFIG_HOME", config_home);
     command
 }
 
