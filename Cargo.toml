@@ -26,6 +26,9 @@ all = "deny"
 pedantic = "deny"
 cargo = "deny"
 
+# Keep local Clippy output focused on source changes. CI explicitly denies this check.
+multiple_crate_versions = { level = "allow", priority = 1 }
+
 # Keep correctness restrictions strict. If we need an exception, make it narrow and explain why.
 allow_attributes_without_reason = "deny"
 arc_with_non_send_sync = { level = "deny", priority = -1 }
