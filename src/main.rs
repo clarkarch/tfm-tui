@@ -46,7 +46,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tfm::build(&app, &target);
+    let _shell = tfm::shell::build(&app, &target);
 
     match app.run() {
         Ok(()) => ExitCode::SUCCESS,

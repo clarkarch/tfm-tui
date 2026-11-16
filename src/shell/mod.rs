@@ -1,0 +1,56 @@
+//! The persistent app shell.
+//!
+//! The shell owns tfm's root widget tree and the state that belongs to that
+//! tree. It does not own directory entries, Places, preview data, or a child
+//! terminal process. Later subsystems replace the empty regions without
+//! replacing the shell itself.
+//!
+//! ## States
+//!
+//! - `Workspace` gives focus to the sidebar, file area, or preview. The
+//!   terminal drawer may be open while the workspace keeps focus.
+//! - `Terminal` gives focus to the open terminal drawer and remembers the
+//!   workspace region to restore when it closes.
+//!
+//! ## Events
+//!
+//! - `FocusNext` and `FocusPrevious` move through visible workspace regions.
+//! - `FocusRegion` moves focus to one workspace region.
+//! - `FocusTerminal` moves focus to the open terminal drawer.
+//! - `ToggleTerminal` opens and focuses the terminal drawer, or closes it.
+//! - `ViewportResized` applies the responsive layout.
+//! - `NoticeChanged` shows or clears a startup warning.
+//!
+//! ## Invariants
+//!
+//! - A fresh shell focuses the file area.
+//! - Exactly one workspace region or the terminal has focus.
+//! - Focus never points to a hidden region after a completed resize transition.
+//! - Closing the terminal restores the workspace region that had focus before it opened.
+//! - A workspace region can take focus while the terminal stays open without losing that restore target.
+//! - The shell never owns filesystem entries, preview data, or terminal process state.
+//! - Domain state does not use `Rc`, `Cell`, or `RefCell`.
+//! - Mounted widgets are recolored when the active `OpenTUI` theme changes.
+//!
+//! The default appearance is solid. Regions use filled surfaces without panel
+//! borders or outlines, and the focused region is identified by its title
+//! color.
+
+mod layout;
+mod runtime;
+mod state;
+mod view;
+
+pub use runtime::ShellHandle;
+
+use crate::launch::Target;
+use opentui::prelude::App;
+
+/// Build the persistent app shell for a launch target.
+///
+/// The returned handle can apply a theme or show a startup notice after the
+/// shell is mounted.
+#[must_use]
+pub fn build(app: &App, target: &Target) -> ShellHandle {
+    runtime::install(app, target)
+}
