@@ -19,8 +19,8 @@ const SIDEBAR_WIDTH: u16 = 24;
 const PREVIEW_WIDTH: u16 = 32;
 /// The largest terminal drawer height in cells.
 const MAX_TERMINAL_HEIGHT: u16 = 12;
-/// The toolbar, status bar, and optional notice rows reserved outside the workspace.
-const FIXED_CHROME_ROWS: u16 = 3;
+/// The optional notice row reserved outside the workspace.
+const GLOBAL_CHROME_ROWS: u16 = 1;
 
 /// Whether a region is visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +45,7 @@ impl ShellLayout {
     /// Derive the shell layout for a terminal size.
     #[must_use]
     pub(crate) fn calculate(viewport: ShellViewport) -> Self {
-        let available_height = viewport.height.saturating_sub(FIXED_CHROME_ROWS);
+        let available_height = viewport.height.saturating_sub(GLOBAL_CHROME_ROWS);
         let terminal_height = if available_height < 3 {
             0
         } else {
@@ -133,9 +133,9 @@ mod tests {
     #[test]
     fn the_terminal_drawer_never_takes_more_than_forty_percent() {
         let layout = ShellLayout::calculate(ShellViewport { width: 80, height: 24 });
-        let available_height = 21;
+        let available_height = 23;
 
-        assert_eq!(layout.terminal_height(), 8);
+        assert_eq!(layout.terminal_height(), 9);
         assert!(layout.terminal_height() * 5 <= available_height * 2);
     }
 
@@ -149,12 +149,14 @@ mod tests {
     #[test]
     fn the_terminal_drawer_stays_within_forty_percent_at_very_small_heights() {
         let layout = ShellLayout::calculate(ShellViewport { width: 80, height: 5 });
+        let available_height = 4;
 
-        assert_eq!(layout.terminal_height(), 0);
+        assert_eq!(layout.terminal_height(), 1);
+        assert!(layout.terminal_height() * 5 <= available_height * 2);
     }
 
     #[test]
-    fn the_terminal_drawer_reserves_the_optional_notice_row() {
+    fn the_terminal_drawer_uses_the_space_after_the_notice_row() {
         let layout = ShellLayout::calculate(ShellViewport { width: 80, height: 8 });
 
         assert_eq!(layout.terminal_height(), 2);

@@ -31,6 +31,8 @@
 //! - The shell never owns filesystem entries, preview data, or terminal process state.
 //! - Domain state does not use `Rc`, `Cell`, or `RefCell`.
 //! - Mounted widgets are recolored when the active `OpenTUI` theme changes.
+//! - The `tfm` wordmark sits at the top of the sidebar.
+//! - The directory and selection bars belong to the file browser region.
 //!
 //! The default appearance is solid. Regions use filled surfaces without panel
 //! borders or outlines, and the focused region is identified by its title

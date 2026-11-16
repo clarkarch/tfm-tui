@@ -54,7 +54,7 @@ enum ShellMode {
     },
 }
 
-/// A non-blocking message shown above the toolbar.
+/// A non-blocking message shown above the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShellNotice {
     /// The message shown to the user.

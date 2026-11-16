@@ -26,6 +26,23 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
 }
 
 #[test]
+fn the_brand_and_browser_bars_live_in_their_regions() {
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &target());
+
+    let frame = app.render();
+    let top = frame.row(0);
+    let bottom = frame.row(23);
+    let brand_column = top.find("tfm").expect("the brand is in the top row");
+    let path_column = top.find("/tmp/tfm-launch").expect("the directory bar is in the top row");
+    let status_column = bottom.find("0 selected").expect("the status bar is in the bottom row");
+
+    assert!(brand_column < 24, "the brand belongs to the sidebar: {top:?}");
+    assert!((24..88).contains(&path_column), "the directory bar belongs to the file area: {top:?}");
+    assert!((24..88).contains(&status_column), "the status bar belongs to the file area: {bottom:?}");
+}
+
+#[test]
 fn a_narrow_shell_hides_the_sidebar_and_preview() {
     let app = TestApp::new(50, 20);
     let _shell = tfm::shell::build(&app, &target());

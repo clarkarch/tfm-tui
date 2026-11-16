@@ -8,29 +8,42 @@ use crate::launch::Target;
 use crate::theme::ResolvedTheme;
 use opentui::prelude::{App, AppProxy, Container, Text, Theme, View, Widget};
 
+/// The widgets mounted in the places sidebar.
+struct SidebarWidgets {
+    root: View,
+    header: View,
+    body: View,
+    brand: Text,
+    title: Text,
+    empty: Text,
+}
+
+/// The widgets mounted in the file browser.
+struct FileWidgets {
+    root: View,
+    directory_bar: View,
+    body: View,
+    path: Text,
+    title: Text,
+    empty: Text,
+    status: View,
+    status_text: Text,
+}
+
 /// The mounted widgets that make up the app shell.
 pub(crate) struct ShellView {
     root: View,
     notice: View,
     notice_text: Text,
-    toolbar: View,
-    brand: Text,
-    path: Text,
     workspace: View,
-    sidebar: View,
-    sidebar_title: Text,
-    sidebar_empty: Text,
-    files: View,
-    files_title: Text,
-    files_empty: Text,
+    sidebar: SidebarWidgets,
+    files: FileWidgets,
     preview: View,
     preview_title: Text,
     preview_empty: Text,
     terminal: View,
     terminal_title: Text,
     terminal_empty: Text,
-    status: View,
-    status_text: Text,
     theme: Theme,
     resolved: ResolvedTheme,
     focus: FocusTarget,
@@ -48,37 +61,8 @@ impl ShellView {
         let notice =
             View::new(app).row().height(1).bg(theme.background).padding_x(1).visible(false).child(&notice_text);
 
-        let brand = Text::new(app, "tfm").fg(theme.accent).bold().selectable(false);
-        let path = Text::new(app, target.directory.to_string_lossy().into_owned())
-            .fg(theme.foreground)
-            .truncate(true)
-            .selectable(false);
-        let toolbar =
-            View::new(app).row().height(1).gap(1).bg(theme.background).padding_x(1).child(&brand).child(&path);
-
-        let sidebar_title = Text::new(app, "Places").fg(theme.muted).selectable(false);
-        let sidebar_empty = Text::new(app, "Places are not loaded yet.").fg(theme.muted).selectable(false);
-        let sidebar = View::new(app)
-            .column()
-            .width(24)
-            .bg(theme.surface)
-            .padding_x(1)
-            .gap(1)
-            .focusable(true)
-            .child(&sidebar_title)
-            .child(&sidebar_empty);
-
-        let files_title = Text::new(app, "Files").fg(theme.muted).selectable(false);
-        let files_empty = Text::new(app, "File browsing is not available yet.").fg(theme.muted).selectable(false);
-        let files = View::new(app)
-            .column()
-            .grow(1.0)
-            .bg(theme.background)
-            .padding_x(1)
-            .gap(1)
-            .focusable(true)
-            .child(&files_title)
-            .child(&files_empty);
+        let sidebar = build_sidebar(app, &theme);
+        let files = build_files(app, target, &theme);
 
         let preview_title = Text::new(app, "Preview").fg(theme.muted).selectable(false);
         let preview_empty = Text::new(app, "No preview.").fg(theme.muted).selectable(false);
@@ -93,7 +77,7 @@ impl ShellView {
             .child(&preview_empty);
 
         let workspace =
-            View::new(app).row().grow(1.0).bg(theme.background).child(&sidebar).child(&files).child(&preview);
+            View::new(app).row().grow(1.0).bg(theme.background).child(&sidebar.root).child(&files.root).child(&preview);
 
         let terminal_title = Text::new(app, "Terminal").fg(theme.muted).selectable(false);
         let terminal_empty =
@@ -109,39 +93,25 @@ impl ShellView {
             .child(&terminal_title)
             .child(&terminal_empty);
 
-        let status_text = Text::new(app, "0 selected").fg(theme.muted).selectable(false);
-        let status = View::new(app).row().height(1).bg(theme.background).padding_x(1).child(&status_text);
-
         root.add(&notice);
-        root.add(&toolbar);
         root.add(&workspace);
         root.add(&terminal);
-        root.add(&status);
 
-        attach_click_handlers(&sidebar, &files, &preview, &terminal, proxy);
+        attach_click_handlers(&sidebar.root, &files.root, &preview, &terminal, proxy);
 
         Self {
             root,
             notice,
             notice_text,
-            toolbar,
-            brand,
-            path,
             workspace,
             sidebar,
-            sidebar_title,
-            sidebar_empty,
             files,
-            files_title,
-            files_empty,
             preview,
             preview_title,
             preview_empty,
             terminal,
             terminal_title,
             terminal_empty,
-            status,
-            status_text,
             theme,
             resolved: *resolved,
             focus: FocusTarget::Workspace(WorkspaceRegion::Files),
@@ -154,28 +124,31 @@ impl ShellView {
         self.resolved = *resolved;
         self.root.bg(theme.background);
         self.notice.bg(theme.background);
-        self.toolbar.bg(theme.background);
         self.workspace.bg(theme.background);
-        self.files.bg(theme.background);
-        self.sidebar.bg(theme.surface);
+        self.files.root.bg(theme.background);
+        self.files.directory_bar.bg(theme.background);
+        self.files.body.bg(theme.background);
+        self.sidebar.root.bg(theme.surface);
+        self.sidebar.header.bg(theme.surface);
+        self.sidebar.body.bg(theme.surface);
         self.preview.bg(theme.surface);
         self.terminal.bg(theme.surface);
-        self.status.bg(theme.background);
+        self.files.status.bg(theme.background);
 
-        self.brand.fg(theme.accent);
-        self.path.fg(theme.foreground);
+        self.sidebar.brand.fg(theme.accent);
+        self.files.path.fg(theme.foreground);
         self.notice_text.fg(theme.warning);
-        self.sidebar_empty.fg(to_open_color(self.resolved.text_sidebar_muted));
-        self.files_empty.fg(theme.muted);
+        self.sidebar.empty.fg(to_open_color(self.resolved.text_sidebar_muted));
+        self.files.empty.fg(theme.muted);
         self.preview_empty.fg(theme.muted);
         self.terminal_empty.fg(theme.muted);
-        self.status_text.fg(theme.muted);
+        self.files.status_text.fg(theme.muted);
         self.apply_focus_color();
     }
 
     /// Apply responsive region sizes and visibility.
     pub(crate) fn apply_layout(&self, layout: ShellLayout) {
-        self.sidebar.visible(layout.shows_sidebar()).width(layout.sidebar_width());
+        self.sidebar.root.visible(layout.shows_sidebar()).width(layout.sidebar_width());
         self.preview.visible(layout.shows_preview()).width(layout.preview_width());
         self.terminal.height(layout.terminal_height());
     }
@@ -203,20 +176,20 @@ impl ShellView {
         self.focus = target;
         self.apply_focus_color();
         match target {
-            FocusTarget::Workspace(WorkspaceRegion::Sidebar) => self.sidebar.focus(),
-            FocusTarget::Workspace(WorkspaceRegion::Files) => self.files.focus(),
+            FocusTarget::Workspace(WorkspaceRegion::Sidebar) => self.sidebar.root.focus(),
+            FocusTarget::Workspace(WorkspaceRegion::Files) => self.files.root.focus(),
             FocusTarget::Workspace(WorkspaceRegion::Preview) => self.preview.focus(),
             FocusTarget::Terminal => self.terminal.focus(),
         }
     }
 
     fn apply_focus_color(&self) {
-        self.sidebar_title.fg(if self.focus == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
+        self.sidebar.title.fg(if self.focus == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
             self.theme.focus
         } else {
             to_open_color(self.resolved.text_sidebar_muted)
         });
-        self.files_title.fg(if self.focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
+        self.files.title.fg(if self.focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
             self.theme.focus
         } else {
             self.theme.muted
@@ -228,6 +201,40 @@ impl ShellView {
         });
         self.terminal_title.fg(if self.focus == FocusTarget::Terminal { self.theme.focus } else { self.theme.muted });
     }
+}
+
+fn build_sidebar(app: &App, theme: &Theme) -> SidebarWidgets {
+    let brand = Text::new(app, "tfm").fg(theme.accent).bold().selectable(false);
+    let header = View::new(app).row().height(1).bg(theme.surface).padding_x(1).child(&brand);
+    let title = Text::new(app, "Places").fg(theme.muted).selectable(false);
+    let empty = Text::new(app, "Places are not loaded yet.").fg(theme.muted).selectable(false);
+    let body = View::new(app).column().grow(1.0).bg(theme.surface).padding_x(1).gap(1).child(&title).child(&empty);
+    let root = View::new(app).column().width(24).bg(theme.surface).focusable(true).child(&header).child(&body);
+
+    SidebarWidgets { root, header, body, brand, title, empty }
+}
+
+fn build_files(app: &App, target: &Target, theme: &Theme) -> FileWidgets {
+    let path = Text::new(app, target.directory.to_string_lossy().into_owned())
+        .fg(theme.foreground)
+        .truncate(true)
+        .selectable(false);
+    let directory_bar = View::new(app).row().height(1).bg(theme.background).padding_x(1).child(&path);
+    let title = Text::new(app, "Files").fg(theme.muted).selectable(false);
+    let empty = Text::new(app, "File browsing is not available yet.").fg(theme.muted).selectable(false);
+    let body = View::new(app).column().grow(1.0).bg(theme.background).padding_x(1).gap(1).child(&title).child(&empty);
+    let status_text = Text::new(app, "0 selected").fg(theme.muted).selectable(false);
+    let status = View::new(app).row().height(1).bg(theme.background).padding_x(1).child(&status_text);
+    let root = View::new(app)
+        .column()
+        .grow(1.0)
+        .bg(theme.background)
+        .focusable(true)
+        .child(&directory_bar)
+        .child(&body)
+        .child(&status);
+
+    FileWidgets { root, directory_bar, body, path, title, empty, status, status_text }
 }
 
 fn attach_click_handlers(sidebar: &View, files: &View, preview: &View, terminal: &View, proxy: &AppProxy) {
