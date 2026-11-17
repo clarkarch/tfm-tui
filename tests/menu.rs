@@ -69,6 +69,15 @@ fn find_text(frame: &Capture, needle: &str) -> Result<(u16, u16), io::Error> {
     Err(io::Error::other(format!("{needle:?} should be visible:\n{}", frame.text())))
 }
 
+fn find_text_on_row(frame: &Capture, needle: &str, row: u16) -> Result<u16, io::Error> {
+    let y = u32::from(row);
+    let byte = frame
+        .row(y)
+        .find(needle)
+        .ok_or_else(|| io::Error::other(format!("{needle:?} should be visible on row {row}:\n{}", frame.text())))?;
+    cell_column_for_byte(frame, y, byte)
+}
+
 fn cell_column_for_byte(frame: &Capture, row: u32, byte: usize) -> Result<u16, io::Error> {
     let mut consumed = 0;
     for column in 0..frame.width {
@@ -110,6 +119,36 @@ fn assert_text_inside(frame: &Capture, needle: &str, left: u16, top: u16, right:
     assert!(
         column >= left && column <= right && row >= top && row <= bottom,
         "{needle:?} at ({column}, {row}) should stay inside ({left}, {top}) to ({right}, {bottom}):\n{}",
+        frame.text()
+    );
+    Ok(())
+}
+
+fn assert_centered_switch(frame: &Capture, label: &str, value: &str) -> TestResult {
+    let (_, row) = find_text(frame, label)?;
+    let previous = find_text_on_row(frame, "‹", row)?;
+    let value_column = find_text_on_row(frame, value, row)?;
+    let next = find_text_on_row(frame, "›", row)?;
+    let value_length = value.chars().count();
+    let value_start = usize::from(value_column);
+    let previous_column = usize::from(previous);
+    let next_column = usize::from(next);
+
+    assert!(
+        value_start > previous_column + 1,
+        "{value:?} should have space after the previous chevron:\n{}",
+        frame.text()
+    );
+    assert!(
+        next_column > value_start + value_length,
+        "{value:?} should have space before the next chevron:\n{}",
+        frame.text()
+    );
+    let value_middle = value_start + value_length.saturating_sub(1) / 2;
+    let switch_middle = previous_column.midpoint(next_column);
+    assert!(
+        value_middle.abs_diff(switch_middle) <= 1,
+        "{value:?} should stay centered between the chevrons:\n{}",
         frame.text()
     );
     Ok(())
@@ -167,9 +206,12 @@ fn the_menu_uses_plain_titles_a_blank_row_and_a_close_button() -> TestResult {
     assert!(settings.contains("Settings"), "Settings should have a plain title:\n{settings}");
     assert!(!settings.contains("Menu · settings"), "Settings should not add a menu prefix:\n{settings}");
     assert!(!settings.contains('~'), "Settings should not have a divider below its title:\n{settings}");
-    assert!(settings.contains("‹ Tokyo Night ›"), "Settings should show theme chevrons:\n{settings}");
-    assert!(settings.contains("‹ Dark ›"), "Settings should show mode chevrons:\n{settings}");
-    assert!(settings.contains("‹ Solid ›"), "Settings should show style chevrons:\n{settings}");
+    assert!(settings.contains("‹"), "Settings should show the previous-value chevron:\n{settings}");
+    assert!(settings.contains("›"), "Settings should show the next-value chevron:\n{settings}");
+    let settings_frame = app.render();
+    assert_centered_switch(&settings_frame, "Theme", "Tokyo Night")?;
+    assert_centered_switch(&settings_frame, "Theme mode", "Dark")?;
+    assert_centered_switch(&settings_frame, "UI style", "Solid")?;
     assert!(settings.contains("Choose a built-in theme."), "Settings should show the description footer:\n{settings}");
     assert!(!settings.contains("Applies now."), "Settings should not show decorative notices:\n{settings}");
     Ok(())
@@ -186,9 +228,9 @@ fn settings_options_use_contiguous_one_cell_rows() -> TestResult {
     app.press("enter");
 
     let frame = app.render();
-    let (_, theme_row) = find_text(&frame, "‹ Tokyo Night ›")?;
-    let (_, mode_row) = find_text(&frame, "‹ Dark ›")?;
-    let (_, style_row) = find_text(&frame, "‹ Solid ›")?;
+    let (_, theme_row) = find_text(&frame, "Tokyo Night")?;
+    let (_, mode_row) = find_text(&frame, "Dark")?;
+    let (_, style_row) = find_text(&frame, "Solid")?;
     assert_eq!(
         (mode_row, style_row),
         (theme_row + 1, theme_row + 2),
@@ -336,7 +378,7 @@ fn changing_the_ui_style_updates_the_open_panel_and_saves_it() -> TestResult {
 
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("‹ Outline ›"), "the live UI style should change:\n{text}");
+    assert!(text.contains("Outline"), "the live UI style should change:\n{text}");
     assert_eq!(cell_at(&frame, 20, 3)?.symbol, "╭", "the open Settings panel should become outlined");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("ui-style = \"outline\""), "the UI style should be saved:\n{saved}");
@@ -358,7 +400,7 @@ fn the_ui_style_can_switch_back_to_solid_live() -> TestResult {
     app.press("left");
 
     let frame = app.render();
-    assert!(frame.text().contains("‹ Solid ›"), "the live UI style should return to Solid:\n{}", frame.text());
+    assert!(frame.text().contains("Solid"), "the live UI style should return to Solid:\n{}", frame.text());
     assert_ne!(cell_at(&frame, 20, 3)?.symbol, "╭", "the open Settings panel should lose its border");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("ui-style = \"solid\""), "the UI style should be saved:\n{saved}");
@@ -529,7 +571,33 @@ fn hovering_a_settings_row_selects_it() -> TestResult {
 }
 
 #[test]
-fn clicking_a_value_advances_it() -> TestResult {
+fn clicking_the_chevrons_does_not_change_the_value() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("chevron-click")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let frame = app.render();
+    let (previous_column, row) = find_text(&frame, "‹")?;
+    let (next_column, _) = find_text(&frame, "›")?;
+
+    app.click(previous_column, row);
+    let after_previous = app.render().text();
+    assert!(
+        after_previous.contains("Tokyo Night"),
+        "the previous chevron should not change the value:\n{after_previous}"
+    );
+
+    app.click(next_column, row);
+    let after_next = app.render().text();
+    assert!(after_next.contains("Tokyo Night"), "the next chevron should not change the value:\n{after_next}");
+    Ok(())
+}
+
+#[test]
+fn clicking_the_centered_value_advances_it_once() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("value-click")?;
     let _shell = build(&app, &config);
@@ -749,7 +817,7 @@ fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestRe
     let text = frame.text();
     assert!(text.contains("config not saved"), "the panel should show the failure:\n{text}");
     assert_eq!(last_text_foreground(&frame, "config not saved")?, OpenColor::rgb(0xf8, 0x51, 0x49));
-    assert!(text.contains("‹ Outline ›"), "the live UI style should remain changed:\n{text}");
+    assert!(text.contains("Outline"), "the live UI style should remain changed:\n{text}");
     assert_eq!(cell_at(&frame, 20, 3)?.symbol, "╭", "the live panel should remain outlined");
     fs::remove_dir(directory)?;
     Ok(())

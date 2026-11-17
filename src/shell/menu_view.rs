@@ -15,6 +15,10 @@ use std::rc::Rc;
 
 /// The fixed opacity for the shared floating-panel scrim.
 const SCRIM_ALPHA: u8 = 89;
+/// The width of each Settings value chevron.
+const SETTINGS_CHEVRON_WIDTH: usize = 2;
+/// The width of the centered Settings value between the chevrons.
+const SETTINGS_VALUE_WIDTH: usize = 16;
 
 /// Framework-owned input state for the floating menu.
 ///
@@ -55,7 +59,10 @@ struct SettingsRowWidgets {
     root: View,
     label: Text,
     value_root: View,
+    value_area: View,
     value: Text,
+    previous_chevron: Text,
+    next_chevron: Text,
 }
 
 #[derive(Debug)]
@@ -306,7 +313,9 @@ impl MenuView {
         }
         for row in &self.settings_rows {
             row.label.fg(theme.foreground);
-            row.value.fg(theme.accent);
+            row.value.fg(theme.muted);
+            row.previous_chevron.fg(theme.muted);
+            row.next_chevron.fg(theme.muted);
         }
         self.apply_surface_style();
     }
@@ -337,6 +346,7 @@ impl MenuView {
         for row in &self.settings_rows {
             row.root.bg(surface);
             row.value_root.bg(surface);
+            row.value_area.bg(surface);
         }
     }
 
@@ -381,12 +391,15 @@ impl MenuView {
             widgets.root.visible(row.is_some());
             if let Some(row) = row {
                 widgets.label.set_text(row.label);
-                widgets.value.set_text(format!("‹ {} ›", row.value));
+                widgets.value.set_text(centered_value(&row.value, SETTINGS_VALUE_WIDTH));
                 let is_selected = selected == Some(row.id);
                 widgets.root.bg(if is_selected { self.theme.selection_bg } else { self.resting_surface() });
                 widgets.label.fg(if is_selected { self.theme.selection_fg } else { self.theme.foreground });
                 widgets.value_root.bg(if is_selected { self.theme.selection_bg } else { self.resting_surface() });
+                widgets.value_area.bg(if is_selected { self.theme.selection_bg } else { self.resting_surface() });
                 widgets.value.fg(if is_selected { self.theme.selection_fg } else { self.theme.muted });
+                widgets.previous_chevron.fg(if is_selected { self.theme.selection_fg } else { self.theme.muted });
+                widgets.next_chevron.fg(if is_selected { self.theme.selection_fg } else { self.theme.muted });
             }
         }
     }
@@ -491,9 +504,34 @@ fn build_root_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, item: RootMenu
 
 fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: SettingsRowId) -> SettingsRowWidgets {
     let label = Text::new(app, "").fg(theme.foreground).selectable(false);
-    let value = Text::new(app, "").fg(theme.accent).selectable(false);
-    let value_root =
-        View::new(app).row().height(1).grow(1.0).justify(Justify::End).bg(theme.surface).padding_x(1).child(&value);
+    let previous_chevron = Text::new(app, "‹").fg(theme.muted).selectable(false);
+    let next_chevron = Text::new(app, "›").fg(theme.muted).selectable(false);
+    let value = Text::new(app, "").fg(theme.muted).selectable(false).truncate(true);
+
+    let previous_root =
+        View::new(app).row().width(SETTINGS_CHEVRON_WIDTH).height(1).justify(Justify::Center).child(&previous_chevron);
+    previous_root.on_click(|cx, _| cx.stop_propagation());
+    let next_root =
+        View::new(app).row().width(SETTINGS_CHEVRON_WIDTH).height(1).justify(Justify::Center).child(&next_chevron);
+    next_root.on_click(|cx, _| cx.stop_propagation());
+
+    let value_area = View::new(app)
+        .row()
+        .width(SETTINGS_VALUE_WIDTH)
+        .height(1)
+        .justify(Justify::Center)
+        .child(&value)
+        .mouse_pointer(MousePointer::POINTER);
+    let value_root = View::new(app)
+        .row()
+        .height(1)
+        .grow(1.0)
+        .justify(Justify::End)
+        .bg(theme.surface)
+        .padding_edge(Edge::Right, 1)
+        .child(&previous_root)
+        .child(&value_area)
+        .child(&next_root);
     let root = View::new(app).row().height(1).bg(theme.surface).padding_x(1).child(&label).child(&value_root);
 
     let row_proxy = proxy.clone();
@@ -508,14 +546,25 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
         }
     });
     let value_proxy = proxy.clone();
-    value_root.on_click(move |cx, _| {
+    value_area.on_click(move |cx, _| {
         cx.stop_propagation();
         let _ = value_proxy.send(RuntimeEvent::State(super::state::ShellEvent::AdjustSetting {
             row: id,
             direction: crate::config::settings::SettingDirection::Next,
         }));
     });
-    SettingsRowWidgets { id, root, label, value_root, value }
+    SettingsRowWidgets { id, root, label, value_root, value_area, value, previous_chevron, next_chevron }
+}
+
+fn centered_value(value: &str, width: usize) -> String {
+    let length = value.chars().count();
+    if length >= width {
+        return value.chars().take(width).collect();
+    }
+    let padding = width - length;
+    let left = padding / 2;
+    let right = padding - left;
+    format!("{}{value}{}", " ".repeat(left), " ".repeat(right))
 }
 
 fn selected_settings_row(state: &MenuState) -> Option<SettingsRowId> {
