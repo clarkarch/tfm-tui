@@ -144,15 +144,22 @@ fn escape_opens_the_root_menu_above_a_dimmed_workspace() -> TestResult {
 }
 
 #[test]
-fn the_menu_uses_plain_titles_without_a_divider() -> TestResult {
+fn the_menu_uses_plain_titles_a_blank_row_and_a_close_button() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("menu-structure")?;
     let _shell = build(&app, &config);
 
     app.press("escape");
-    let root = app.render().text();
+    let root_frame = app.render();
+    let root = root_frame.text();
     assert!(root.contains("Menu"), "the root menu should have a title:\n{root}");
     assert!(!root.contains('~'), "the root menu should not have a divider below its title:\n{root}");
+    let (_, title_row) = find_text(&root_frame, "Menu")?;
+    let (_, first_row) = find_text(&root_frame, "Settings")?;
+    let (close_column, close_row) = find_text(&root_frame, "X")?;
+    assert_eq!(first_row, title_row + 2, "one blank row should separate the title and options:\n{root}");
+    assert_eq!(close_row, title_row, "the close button should share the title row:\n{root}");
+    assert_eq!(close_column, 75, "the close button should stay near the panel's right edge:\n{root}");
 
     app.press("down");
     app.press("enter");
@@ -223,8 +230,8 @@ fn the_root_uses_portrait_geometry_and_settings_uses_landscape_geometry() -> Tes
     let root = app.render();
     assert_eq!(cell_at(&root, 42, 7)?.symbol, "╭", "the portrait root should start at 42,7");
     assert_eq!(cell_at(&root, 77, 7)?.symbol, "╮", "the portrait root should be 36 cells wide");
-    assert_eq!(cell_at(&root, 42, 15)?.symbol, "╰", "the portrait root should be 9 cells tall");
-    assert_eq!(cell_at(&root, 77, 15)?.symbol, "╯", "the portrait root should end at 77,15");
+    assert_eq!(cell_at(&root, 42, 16)?.symbol, "╰", "the portrait root should be 10 cells tall");
+    assert_eq!(cell_at(&root, 77, 16)?.symbol, "╯", "the portrait root should end at 77,16");
 
     app.press("down");
     app.press("enter");
@@ -238,7 +245,7 @@ fn the_root_uses_portrait_geometry_and_settings_uses_landscape_geometry() -> Tes
 
 #[test]
 fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult {
-    for (style, root_top, root_bottom) in [(UiStyle::Solid, 9, 14), (UiStyle::Outline, 7, 15)] {
+    for (style, root_top, root_bottom) in [(UiStyle::Solid, 9, 14), (UiStyle::Outline, 9, 14)] {
         let app = TestApp::new(120, 24);
         let config = TempConfig::new("panel-content")?;
         let _shell = build_with_style(&app, &config, style);
@@ -410,6 +417,43 @@ fn the_theme_mode_can_be_adjusted_and_saved() -> TestResult {
     assert!(text.contains("Light"), "the live mode should change:\n{text}");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("mode = \"light\""), "the mode should be saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn hovering_the_close_button_highlights_it() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("close-button-hover")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    let before = app.render();
+    let (column, row) = find_text(&before, "X")?;
+    let before_foreground = text_foreground(&before, "X")?;
+    let before_background = text_background(&before, "X")?;
+
+    app.hover(column, row);
+
+    let after = app.render();
+    assert_ne!(text_foreground(&after, "X")?, before_foreground, "hovering should brighten the close button");
+    assert_ne!(text_background(&after, "X")?, before_background, "hovering should fill the close button");
+    Ok(())
+}
+
+#[test]
+fn clicking_the_close_button_closes_the_menu() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("close-button")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    let frame = app.render();
+    let (column, row) = find_text(&frame, "X")?;
+    app.click(column, row);
+
+    let text = app.render().text();
+    assert!(!text.contains("Menu"), "the close button should dismiss the menu:\n{text}");
+    assert!(text.contains("Files"), "the workspace should return:\n{text}");
     Ok(())
 }
 

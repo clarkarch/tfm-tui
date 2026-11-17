@@ -7,7 +7,8 @@ use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingsModel, SettingsRow, SettingsRowId};
 use opentui::prelude::{
-    App, AppProxy, BorderStyle, Color, Container, Edge, Input, Justify, Sides, Text, Theme as OpenTheme, View, Widget,
+    App, AppProxy, BorderStyle, Color, Container, Edge, Input, Justify, MousePointer, Sides, Text, Theme as OpenTheme,
+    View, Widget,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -58,6 +59,12 @@ struct SettingsRowWidgets {
 }
 
 #[derive(Debug)]
+struct CloseButtonWidgets {
+    root: View,
+    text: Text,
+}
+
+#[derive(Debug)]
 struct HelpWidgets {
     root: View,
     title: Text,
@@ -78,7 +85,9 @@ struct AboutWidgets {
 pub(crate) struct MenuView {
     scrim: View,
     panel: View,
+    panel_header_row: View,
     panel_header: Text,
+    close_button: CloseButtonWidgets,
     root_content: View,
     root_rows: [RootRowWidgets; 4],
     settings_content: View,
@@ -155,6 +164,14 @@ impl MenuView {
         let about = build_about_content(app, theme);
 
         let panel_header = Text::new(app, "Menu").fg(theme.accent).bold().selectable(false);
+        let close_button = build_close_button(app, proxy, theme);
+        let panel_header_row = View::new(app)
+            .row()
+            .height(1)
+            .padding_edge(Edge::Right, 1)
+            .child(&panel_header)
+            .child(&View::new(app).grow(1.0))
+            .child(&close_button.root);
         let panel = View::new(app)
             .absolute()
             .position(Edge::Left, 0)
@@ -168,7 +185,8 @@ impl MenuView {
             .padding_y(1)
             .focusable(true)
             .visible(false)
-            .child(&panel_header)
+            .child(&panel_header_row)
+            .child(&View::new(app).height(1))
             .child(&root_content)
             .child(&settings_content)
             .child(&help.root)
@@ -182,7 +200,9 @@ impl MenuView {
         let mut view = Self {
             scrim,
             panel,
+            panel_header_row,
             panel_header,
+            close_button,
             root_content,
             root_rows,
             settings_content,
@@ -263,6 +283,7 @@ impl MenuView {
     pub(crate) fn apply_theme(&mut self, theme: OpenTheme) {
         self.theme = theme;
         self.panel_header.fg(theme.accent);
+        self.close_button.text.fg(theme.muted);
         self.help.title.fg(theme.accent);
         for control in &self.help.controls {
             control.fg(theme.foreground);
@@ -304,6 +325,7 @@ impl MenuView {
             UiStyle::Outline => Sides::ALL,
         };
         self.panel.bg(surface).border_sides(border_sides).border_color(self.theme.border);
+        self.close_button.root.bg(surface);
         self.root_content.bg(surface);
         self.settings_content.bg(surface);
         self.help.root.bg(surface);
@@ -326,6 +348,7 @@ impl MenuView {
         self.scrim.width(viewport.width).height(viewport.height);
         self.settings_content.width(layout.content_width);
         self.footer.width(layout.content_width);
+        self.panel_header_row.width(layout.content_width);
         self.panel
             .width(layout.width)
             .height(layout.height)
@@ -418,6 +441,35 @@ impl MenuView {
             }
         }
     }
+}
+
+fn build_close_button(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> CloseButtonWidgets {
+    let text = Text::new(app, "X").fg(theme.muted).selectable(false);
+    let root = View::new(app)
+        .row()
+        .width(3)
+        .height(1)
+        .justify(Justify::Center)
+        .bg(Color::TRANSPARENT)
+        .child(&text)
+        .mouse_pointer(MousePointer::POINTER);
+
+    let click_proxy = proxy.clone();
+    root.on_click(move |cx, _| {
+        cx.stop_propagation();
+        let _ = click_proxy.send(RuntimeEvent::State(super::state::ShellEvent::CloseMenu));
+    });
+
+    let hover_app = app.clone();
+    let hover_root = root.clone();
+    let hover_text = text.clone();
+    root.on_hover(move |_, hovered| {
+        let theme = hover_app.theme();
+        hover_root.bg(if hovered { theme.highlight_bg } else { Color::TRANSPARENT });
+        hover_text.fg(if hovered { theme.foreground } else { theme.muted });
+    });
+
+    CloseButtonWidgets { root, text }
 }
 
 fn build_root_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, item: RootMenuItem) -> RootRowWidgets {
