@@ -28,7 +28,9 @@
 mod loader;
 mod path;
 pub mod schema;
+pub(crate) mod settings;
 mod warning;
+pub(crate) mod writer;
 
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};

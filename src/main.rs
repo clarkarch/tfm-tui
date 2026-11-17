@@ -58,8 +58,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let startup_warnings: Vec<_> = loaded.warnings.iter().map(ToString::to_string).collect();
-    let _shell = tfm::shell::build_with_settings_and_warnings(&app, &target, &loaded.config.theme, startup_warnings);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &target, &loaded);
 
     match app.run() {
         Ok(()) => ExitCode::SUCCESS,

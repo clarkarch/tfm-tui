@@ -3,16 +3,151 @@
 //! The shell has one state owner and one transition owner. [`ShellState::transition`]
 //! is the only operation that changes the state after construction.
 //!
-//! Keep these invariants:
+//! ## States
+//!
+//! - `Workspace` gives focus to the sidebar, file area, or preview and may
+//!   keep the terminal drawer open behind it.
+//! - `Terminal` gives focus to the open terminal drawer.
+//! - `Menu` gives focus to one floating root, Settings, Help, or About view.
+//!   It owns the exact focus target to restore when it closes.
+//!
+//! ## Events
+//!
+//! - Workspace events move focus, toggle the terminal, resize the shell, and
+//!   change the notice.
+//! - Menu events open and close the floating layer, move root and Settings
+//!   cursors, change the search query, and select categories and rows.
+//! - Settings events adjust a validated theme value and record whether its
+//!   atomic save succeeded.
+//!
+//! ## Invariants
 //!
 //! - A fresh shell focuses the file area.
-//! - Exactly one workspace region or the terminal has focus.
+//! - Exactly one workspace region, the terminal, or the menu has focus.
+//! - The menu records one valid restore target and restores it when closed.
+//! - Escape cannot open the menu from the focused terminal.
+//! - Root and Settings cursors always name an existing visible item.
+//! - A Settings adjustment produces validated theme settings before it leaves
+//!   the state machine.
+//! - A failed save stays visible without reverting the live theme change.
 //! - Focus never points to a hidden region after a completed resize transition.
 //! - Closing the terminal restores the workspace region that had focus before it opened.
 //! - A workspace region can take focus while the terminal stays open without losing that restore target.
 //! - The shell never owns filesystem entries, preview data, or terminal process state.
 
 use super::layout::{ShellLayout, ShellViewport};
+use crate::config::schema::SettingsCategory;
+use crate::config::settings::{SettingDirection, SettingsModel, SettingsRowId};
+use crate::config::writer::ConfigChange;
+use crate::theme::ThemeSettings;
+
+/// A root item in the floating Escape menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootMenuItem {
+    /// Open the Settings panel.
+    Settings,
+    /// Open the compact Help view.
+    Help,
+    /// Open the compact About view.
+    About,
+    /// Quit tfm.
+    Quit,
+}
+
+impl RootMenuItem {
+    /// Every root item in presentation order.
+    pub(crate) const ALL: [Self; 4] = [Self::Settings, Self::Help, Self::About, Self::Quit];
+
+    /// The visible label.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Settings => "Settings",
+            Self::Help => "Help",
+            Self::About => "About",
+            Self::Quit => "Quit",
+        }
+    }
+}
+
+/// The direction of a menu cursor movement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuDirection {
+    /// Move toward the first item.
+    Previous,
+    /// Move toward the last item.
+    Next,
+}
+
+/// Why the floating menu opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuOpenSource {
+    /// The user pressed Escape in the workspace.
+    Escape,
+    /// The user asked for Help directly.
+    Help,
+}
+
+/// The focus target to restore after the floating menu closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreFocus {
+    /// Restore a workspace region and the terminal drawer state behind it.
+    Workspace {
+        /// The workspace region to restore.
+        region: WorkspaceRegion,
+        /// The terminal drawer state to restore.
+        terminal: TerminalDrawer,
+    },
+    /// Restore the terminal and its workspace return target.
+    Terminal {
+        /// The workspace region to restore after the terminal closes.
+        return_to: WorkspaceRegion,
+    },
+}
+
+/// The focused part of the Settings panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsPane {
+    /// The search field owns focus.
+    Search {
+        /// The selected visible row.
+        selected: SettingsRowId,
+    },
+    /// The category column owns focus.
+    Category {
+        /// The selected category.
+        category: SettingsCategory,
+        /// The selected visible row.
+        selected: SettingsRowId,
+    },
+    /// The row column owns focus.
+    Row {
+        /// The selected visible row.
+        selected: SettingsRowId,
+    },
+    /// The search has no matching rows.
+    NoResults,
+}
+
+/// The content currently shown in the floating menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MenuView {
+    /// The compact root menu.
+    Root {
+        /// The selected root item, when one exists.
+        selected: Option<RootMenuItem>,
+    },
+    /// The Settings panel.
+    Settings {
+        /// The focused Settings pane.
+        pane: SettingsPane,
+        /// The current search text.
+        query: String,
+    },
+    /// The compact Help view.
+    Help,
+    /// The compact About view.
+    About,
+}
 
 /// A region in the workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +173,7 @@ pub(crate) enum TerminalDrawer {
 }
 
 /// The mutually exclusive focus and terminal states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ShellMode {
     /// A workspace region has focus. The terminal drawer may still be visible.
     Workspace {
@@ -52,6 +187,24 @@ enum ShellMode {
         /// The workspace region to restore when the terminal closes.
         return_to: WorkspaceRegion,
     },
+    /// The floating menu owns focus.
+    Menu {
+        /// The focus target to restore when the menu closes.
+        return_to: RestoreFocus,
+        /// The visible menu content.
+        view: MenuView,
+        /// The current Settings values.
+        settings: SettingsModel,
+    },
+}
+
+/// The source of a non-blocking shell notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShellNoticeKind {
+    /// A warning captured during startup.
+    Startup,
+    /// A Settings save failure.
+    SaveError,
 }
 
 /// A non-blocking message shown above the workspace.
@@ -59,6 +212,8 @@ enum ShellMode {
 pub(crate) struct ShellNotice {
     /// The message shown to the user.
     pub(crate) message: String,
+    /// The notice source.
+    pub(crate) kind: ShellNoticeKind,
 }
 
 /// The current focus target.
@@ -68,6 +223,8 @@ pub(crate) enum FocusTarget {
     Workspace(WorkspaceRegion),
     /// The terminal drawer has focus.
     Terminal,
+    /// The floating menu has focus.
+    Menu,
 }
 
 /// An event that may change the shell state.
@@ -90,8 +247,52 @@ pub(crate) enum ShellEvent {
         /// The new terminal height in cells.
         height: u16,
     },
-    /// Show or clear the startup notice.
+    /// Show or clear the shell notice.
     NoticeChanged(Option<ShellNotice>),
+    /// Open the floating menu with current theme values.
+    OpenMenu {
+        /// Why the menu opened.
+        source: MenuOpenSource,
+        /// The current validated theme settings.
+        settings: ThemeSettings,
+    },
+    /// Close the floating menu and restore its prior focus.
+    CloseMenu,
+    /// Move the root menu cursor.
+    MoveRoot(MenuDirection),
+    /// Move the Settings row cursor.
+    MoveSettingsRow(SettingDirection),
+    /// Select and activate a root menu item.
+    ActivateRoot(RootMenuItem),
+    /// Highlight a root menu item under the pointer.
+    HoverRoot(RootMenuItem),
+    /// Change the Settings search text.
+    ChangeSearch(String),
+    /// Focus the Settings search field.
+    FocusSearch,
+    /// Focus the Settings category column.
+    FocusCategory,
+    /// Focus the Settings row column.
+    FocusRow,
+    /// Select a Settings category.
+    SelectCategory(SettingsCategory),
+    /// Select a visible Settings row.
+    SelectRow(SettingsRowId),
+    /// Highlight a visible Settings row under the pointer.
+    HoverRow(SettingsRowId),
+    /// Adjust one visible Settings value.
+    AdjustSetting {
+        /// The row to adjust.
+        row: SettingsRowId,
+        /// The adjustment direction.
+        direction: SettingDirection,
+    },
+    /// Record a successful Settings save.
+    SaveSucceeded,
+    /// Record a failed Settings save.
+    SaveFailed(String),
+    /// Synchronize the Settings model with a live theme change.
+    ThemeSettingsChanged(ThemeSettings),
 }
 
 /// An effect that the `OpenTUI` runtime applies after a transition.
@@ -103,8 +304,19 @@ pub(crate) enum ShellEffect {
     Layout,
     /// The terminal drawer became visible or hidden.
     TerminalVisibility(bool),
-    /// The startup notice changed.
+    /// The shell notice changed.
     Notice(Option<ShellNotice>),
+    /// The floating menu content or selection changed.
+    MenuChanged,
+    /// Apply and save one validated Settings change.
+    SettingChanged {
+        /// The next validated theme settings.
+        settings: ThemeSettings,
+        /// The exact config change to persist.
+        change: ConfigChange,
+    },
+    /// Quit the application.
+    Quit,
 }
 
 /// The complete mutable shell state.
@@ -143,6 +355,23 @@ impl ShellState {
                     vec![ShellEffect::Notice(notice)]
                 }
             }
+            ShellEvent::OpenMenu { source, settings } => self.open_menu(source, settings),
+            ShellEvent::CloseMenu => self.close_menu(),
+            ShellEvent::MoveRoot(direction) => self.move_root(direction),
+            ShellEvent::MoveSettingsRow(direction) => self.move_settings_row(direction),
+            ShellEvent::ActivateRoot(item) => self.activate_root(item),
+            ShellEvent::HoverRoot(item) => self.hover_root(item),
+            ShellEvent::ChangeSearch(query) => self.change_search(query),
+            ShellEvent::FocusSearch => self.focus_search(),
+            ShellEvent::FocusCategory => self.focus_category(),
+            ShellEvent::FocusRow => self.focus_row(),
+            ShellEvent::SelectCategory(category) => self.select_category(category),
+            ShellEvent::SelectRow(row) => self.select_row(row),
+            ShellEvent::HoverRow(row) => self.hover_row(row),
+            ShellEvent::AdjustSetting { row, direction } => self.adjust_setting(row, direction),
+            ShellEvent::SaveSucceeded => self.save_succeeded(),
+            ShellEvent::SaveFailed(message) => self.save_failed(message),
+            ShellEvent::ThemeSettingsChanged(settings) => self.theme_settings_changed(settings),
         }
     }
 
@@ -152,6 +381,7 @@ impl ShellState {
         match self.mode {
             ShellMode::Workspace { focus, .. } => FocusTarget::Workspace(focus),
             ShellMode::Terminal { .. } => FocusTarget::Terminal,
+            ShellMode::Menu { .. } => FocusTarget::Menu,
         }
     }
 
@@ -161,10 +391,14 @@ impl ShellState {
         match self.mode {
             ShellMode::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
             ShellMode::Terminal { .. } => true,
+            ShellMode::Menu { return_to, .. } => match return_to {
+                RestoreFocus::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
+                RestoreFocus::Terminal { .. } => true,
+            },
         }
     }
 
-    /// The current startup notice.
+    /// The current shell notice.
     #[must_use]
     pub(crate) const fn notice(&self) -> Option<&ShellNotice> {
         self.notice.as_ref()
@@ -174,6 +408,33 @@ impl ShellState {
     #[must_use]
     pub(crate) const fn viewport(&self) -> ShellViewport {
         self.viewport
+    }
+
+    /// The current floating menu view.
+    #[must_use]
+    pub(crate) fn menu_view(&self) -> Option<&MenuView> {
+        match &self.mode {
+            ShellMode::Menu { view, .. } => Some(view),
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => None,
+        }
+    }
+
+    /// The current Settings model while the menu is open.
+    #[must_use]
+    pub(crate) fn menu_settings(&self) -> Option<&SettingsModel> {
+        match &self.mode {
+            ShellMode::Menu { settings, .. } => Some(settings),
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => None,
+        }
+    }
+
+    /// The latest Settings save failure.
+    #[must_use]
+    pub(crate) fn save_error(&self) -> Option<&str> {
+        self.notice
+            .as_ref()
+            .filter(|notice| notice.kind == ShellNoticeKind::SaveError)
+            .map(|notice| notice.message.as_str())
     }
 
     fn focus_next(&mut self) -> Vec<ShellEffect> {
@@ -225,6 +486,7 @@ impl ShellState {
         let terminal = match self.mode {
             ShellMode::Workspace { terminal, .. } => terminal,
             ShellMode::Terminal { return_to } => TerminalDrawer::Open { return_to },
+            ShellMode::Menu { .. } => return Vec::new(),
         };
         if self.focus_target() == FocusTarget::Workspace(region) {
             return Vec::new();
@@ -240,7 +502,9 @@ impl ShellState {
                 self.mode = ShellMode::Terminal { return_to };
                 vec![ShellEffect::Focus(FocusTarget::Terminal)]
             }
-            ShellMode::Workspace { terminal: TerminalDrawer::Closed, .. } | ShellMode::Terminal { .. } => Vec::new(),
+            ShellMode::Workspace { terminal: TerminalDrawer::Closed, .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Menu { .. } => Vec::new(),
         }
     }
 
@@ -262,7 +526,303 @@ impl ShellState {
                 self.mode = ShellMode::Workspace { focus: return_to, terminal: TerminalDrawer::Closed };
                 vec![ShellEffect::TerminalVisibility(false), ShellEffect::Focus(FocusTarget::Workspace(return_to))]
             }
+            ShellMode::Menu { .. } => Vec::new(),
         }
+    }
+
+    fn open_menu(&mut self, source: MenuOpenSource, settings: ThemeSettings) -> Vec<ShellEffect> {
+        match &self.mode {
+            ShellMode::Menu { .. } => Vec::new(),
+            ShellMode::Workspace { focus, terminal } => {
+                let return_to = RestoreFocus::Workspace { region: *focus, terminal: *terminal };
+                let view = match source {
+                    MenuOpenSource::Escape => MenuView::Root { selected: None },
+                    MenuOpenSource::Help => MenuView::Help,
+                };
+                self.mode = ShellMode::Menu { return_to, view, settings: SettingsModel::new(settings) };
+                vec![ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
+            }
+            ShellMode::Terminal { return_to } => {
+                if source == MenuOpenSource::Escape {
+                    return Vec::new();
+                }
+                self.mode = ShellMode::Menu {
+                    return_to: RestoreFocus::Terminal { return_to: *return_to },
+                    view: MenuView::Help,
+                    settings: SettingsModel::new(settings),
+                };
+                vec![ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
+            }
+        }
+    }
+
+    fn close_menu(&mut self) -> Vec<ShellEffect> {
+        let return_to = match &self.mode {
+            ShellMode::Menu { return_to, .. } => *return_to,
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => return Vec::new(),
+        };
+        let focus = match return_to {
+            RestoreFocus::Workspace { region, terminal } => {
+                self.mode = ShellMode::Workspace { focus: region, terminal };
+                FocusTarget::Workspace(region)
+            }
+            RestoreFocus::Terminal { return_to } => {
+                self.mode = ShellMode::Terminal { return_to };
+                FocusTarget::Terminal
+            }
+        };
+        vec![ShellEffect::MenuChanged, ShellEffect::Focus(focus)]
+    }
+
+    fn move_root(&mut self, direction: MenuDirection) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let MenuView::Root { selected } = view else {
+            return Vec::new();
+        };
+        let current = selected.and_then(|item| RootMenuItem::ALL.iter().position(|candidate| *candidate == item));
+        let next = match (current, direction) {
+            (None, MenuDirection::Previous) => RootMenuItem::ALL.len().saturating_sub(1),
+            (None, MenuDirection::Next) => 0,
+            (Some(index), MenuDirection::Previous) => index.checked_sub(1).unwrap_or(RootMenuItem::ALL.len() - 1),
+            (Some(index), MenuDirection::Next) => (index + 1) % RootMenuItem::ALL.len(),
+        };
+        let Some(item) = RootMenuItem::ALL.get(next).copied() else {
+            return Vec::new();
+        };
+        *selected = Some(item);
+        vec![ShellEffect::MenuChanged]
+    }
+
+    fn move_settings_row(&mut self, direction: SettingDirection) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let Some(query) = settings_query(view).map(str::to_owned) else {
+            return Vec::new();
+        };
+        let rows = settings.rows(&query);
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let current = selected_settings_row(view)
+            .and_then(|selected| rows.iter().position(|row| row.id == selected))
+            .unwrap_or(0);
+        let next = match direction {
+            SettingDirection::Previous => current.checked_sub(1).unwrap_or(rows.len() - 1),
+            SettingDirection::Next => (current + 1) % rows.len(),
+        };
+        let Some(row) = rows.get(next) else {
+            return Vec::new();
+        };
+        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row.id }, query };
+        vec![ShellEffect::MenuChanged]
+    }
+
+    fn activate_root(&mut self, item: RootMenuItem) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        match item {
+            RootMenuItem::Settings => {
+                let selected = settings.rows("").first().map_or(SettingsRowId::ThemeName, |row| row.id);
+                *view = MenuView::Settings { pane: SettingsPane::Search { selected }, query: String::new() };
+                vec![ShellEffect::MenuChanged]
+            }
+            RootMenuItem::Help => {
+                *view = MenuView::Help;
+                vec![ShellEffect::MenuChanged]
+            }
+            RootMenuItem::About => {
+                *view = MenuView::About;
+                vec![ShellEffect::MenuChanged]
+            }
+            RootMenuItem::Quit => {
+                let mut effects = self.close_menu();
+                effects.push(ShellEffect::Quit);
+                effects
+            }
+        }
+    }
+
+    fn hover_root(&mut self, item: RootMenuItem) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let MenuView::Root { selected } = view else {
+            return Vec::new();
+        };
+        if *selected == Some(item) {
+            return Vec::new();
+        }
+        *selected = Some(item);
+        vec![ShellEffect::MenuChanged]
+    }
+
+    fn change_search(&mut self, query: String) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let rows = settings.rows(&query);
+        let pane = match rows.first() {
+            Some(row) => {
+                let selected = selected_settings_row(view)
+                    .filter(|selected| rows.iter().any(|row| row.id == *selected))
+                    .unwrap_or(row.id);
+                SettingsPane::Search { selected }
+            }
+            None => SettingsPane::NoResults,
+        };
+        *view = MenuView::Settings { pane, query };
+        vec![ShellEffect::MenuChanged]
+    }
+
+    fn focus_search(&mut self) -> Vec<ShellEffect> {
+        self.focus_settings_pane(SettingsPaneFocus::Search)
+    }
+
+    fn focus_category(&mut self) -> Vec<ShellEffect> {
+        self.focus_settings_pane(SettingsPaneFocus::Category)
+    }
+
+    fn focus_row(&mut self) -> Vec<ShellEffect> {
+        self.focus_settings_pane(SettingsPaneFocus::Row)
+    }
+
+    fn focus_settings_pane(&mut self, focus: SettingsPaneFocus) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let Some(query) = settings_query(view).map(str::to_owned) else {
+            return Vec::new();
+        };
+        let rows = settings.rows(&query);
+        let Some(first) = rows.first() else {
+            return Vec::new();
+        };
+        let selected = selected_settings_row(view)
+            .filter(|selected| rows.iter().any(|row| row.id == *selected))
+            .unwrap_or(first.id);
+        let pane = match focus {
+            SettingsPaneFocus::Search => SettingsPane::Search { selected },
+            SettingsPaneFocus::Category => {
+                let category = SettingsModel::categories().first().copied().unwrap_or(SettingsCategory::Appearance);
+                SettingsPane::Category { category, selected }
+            }
+            SettingsPaneFocus::Row => SettingsPane::Row { selected },
+        };
+        *view = MenuView::Settings { pane, query: query.clone() };
+        vec![ShellEffect::MenuChanged]
+    }
+
+    fn select_category(&mut self, category: SettingsCategory) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        if !SettingsModel::categories().contains(&category) {
+            return Vec::new();
+        }
+        let Some(query) = settings_query(view).map(str::to_owned) else {
+            return Vec::new();
+        };
+        let rows = settings.rows(&query);
+        let Some(first) = rows.first() else {
+            return Vec::new();
+        };
+        let selected = selected_settings_row(view)
+            .filter(|selected| rows.iter().any(|row| row.id == *selected))
+            .unwrap_or(first.id);
+        *view = MenuView::Settings { pane: SettingsPane::Category { category, selected }, query: query.clone() };
+        vec![ShellEffect::MenuChanged]
+    }
+
+    fn select_row(&mut self, row: SettingsRowId) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let Some(query) = settings_query(view).map(str::to_owned) else {
+            return Vec::new();
+        };
+        if !settings.rows(&query).iter().any(|candidate| candidate.id == row) {
+            return Vec::new();
+        }
+        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query };
+        vec![ShellEffect::MenuChanged]
+    }
+
+    fn hover_row(&mut self, row: SettingsRowId) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let MenuView::Settings { query, .. } = view else {
+            return Vec::new();
+        };
+        if !settings.rows(query).iter().any(|candidate| candidate.id == row) {
+            return Vec::new();
+        }
+        set_selected_settings_row(view, row);
+        vec![ShellEffect::MenuChanged]
+    }
+
+    fn adjust_setting(&mut self, row: SettingsRowId, direction: SettingDirection) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let Some(query) = settings_query(view).map(str::to_owned) else {
+            return Vec::new();
+        };
+        if !settings.rows(&query).iter().any(|candidate| candidate.id == row) {
+            return Vec::new();
+        }
+        let Some((next_settings, change)) = settings.adjust(row, direction) else {
+            return Vec::new();
+        };
+        settings.replace(next_settings.clone());
+        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query };
+        vec![ShellEffect::SettingChanged { settings: next_settings, change }]
+    }
+
+    fn save_succeeded(&mut self) -> Vec<ShellEffect> {
+        let mut effects = Vec::new();
+        if self.notice.as_ref().is_some_and(|notice| notice.kind == ShellNoticeKind::SaveError) {
+            self.notice = None;
+            effects.push(ShellEffect::Notice(None));
+        }
+        if self.menu_view().is_some() {
+            effects.push(ShellEffect::MenuChanged);
+        }
+        effects
+    }
+
+    fn save_failed(&mut self, message: String) -> Vec<ShellEffect> {
+        let notice = ShellNotice { message, kind: ShellNoticeKind::SaveError };
+        self.notice = Some(notice.clone());
+        let mut effects = vec![ShellEffect::Notice(Some(notice))];
+        if self.menu_view().is_some() {
+            effects.push(ShellEffect::MenuChanged);
+        }
+        effects
+    }
+
+    fn theme_settings_changed(&mut self, settings: ThemeSettings) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, settings: model, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        model.replace(settings);
+        let Some(query) = settings_query(view).map(str::to_owned) else {
+            return vec![ShellEffect::MenuChanged];
+        };
+        let rows = model.rows(&query);
+        if let Some(first) = rows.first() {
+            let selected = selected_settings_row(view)
+                .filter(|selected| rows.iter().any(|row| row.id == *selected))
+                .unwrap_or(first.id);
+            set_selected_settings_row(view, selected);
+        } else {
+            *view = MenuView::Settings { pane: SettingsPane::NoResults, query };
+        }
+        vec![ShellEffect::MenuChanged]
     }
 
     fn resize(&mut self, width: u16, height: u16) -> Vec<ShellEffect> {
@@ -274,14 +834,14 @@ impl ShellState {
 
         let layout = ShellLayout::calculate(viewport);
         let mut effects = vec![ShellEffect::Layout];
-        match self.mode {
+        match &mut self.mode {
             ShellMode::Workspace { focus, terminal } => {
-                let next_focus = if region_is_visible(focus, layout) { focus } else { WorkspaceRegion::Files };
-                if next_focus != focus {
+                let next_focus = if region_is_visible(*focus, layout) { *focus } else { WorkspaceRegion::Files };
+                if next_focus != *focus {
                     effects.push(ShellEffect::Focus(FocusTarget::Workspace(next_focus)));
                 }
 
-                let next_terminal = match terminal {
+                let next_terminal = match *terminal {
                     TerminalDrawer::Closed => TerminalDrawer::Closed,
                     TerminalDrawer::Open { return_to } if !region_is_visible(return_to, layout) => {
                         TerminalDrawer::Open { return_to: WorkspaceRegion::Files }
@@ -291,13 +851,68 @@ impl ShellState {
                 self.mode = ShellMode::Workspace { focus: next_focus, terminal: next_terminal };
             }
             ShellMode::Terminal { return_to } => {
-                if !region_is_visible(return_to, layout) {
-                    self.mode = ShellMode::Terminal { return_to: WorkspaceRegion::Files };
+                if !region_is_visible(*return_to, layout) {
+                    *return_to = WorkspaceRegion::Files;
+                }
+            }
+            ShellMode::Menu { return_to, .. } => {
+                if let RestoreFocus::Workspace { region, terminal } = return_to {
+                    if !region_is_visible(*region, layout) {
+                        *region = WorkspaceRegion::Files;
+                    }
+                    if let TerminalDrawer::Open { return_to: target } = terminal
+                        && !region_is_visible(*target, layout)
+                    {
+                        *target = WorkspaceRegion::Files;
+                    }
+                }
+                if let RestoreFocus::Terminal { return_to: target } = return_to
+                    && !region_is_visible(*target, layout)
+                {
+                    *target = WorkspaceRegion::Files;
                 }
             }
         }
         effects
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsPaneFocus {
+    Search,
+    Category,
+    Row,
+}
+
+fn selected_settings_row(view: &MenuView) -> Option<SettingsRowId> {
+    let MenuView::Settings { pane, .. } = view else {
+        return None;
+    };
+    match pane {
+        SettingsPane::Search { selected }
+        | SettingsPane::Category { selected, .. }
+        | SettingsPane::Row { selected } => Some(*selected),
+        SettingsPane::NoResults => None,
+    }
+}
+
+fn settings_query(view: &MenuView) -> Option<&str> {
+    match view {
+        MenuView::Settings { query, .. } => Some(query),
+        _ => None,
+    }
+}
+
+fn set_selected_settings_row(view: &mut MenuView, selected: SettingsRowId) {
+    let MenuView::Settings { pane, .. } = view else {
+        return;
+    };
+    *pane = match pane {
+        SettingsPane::Search { .. } => SettingsPane::Search { selected },
+        SettingsPane::Category { category, .. } => SettingsPane::Category { category: *category, selected },
+        SettingsPane::Row { .. } => SettingsPane::Row { selected },
+        SettingsPane::NoResults => SettingsPane::NoResults,
+    };
 }
 
 fn region_is_visible(region: WorkspaceRegion, layout: ShellLayout) -> bool {
@@ -310,11 +925,25 @@ fn region_is_visible(region: WorkspaceRegion, layout: ShellLayout) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FocusTarget, ShellEffect, ShellEvent, ShellNotice, ShellState, TerminalDrawer, WorkspaceRegion};
+    use super::{
+        FocusTarget, MenuDirection, MenuOpenSource, MenuView, RestoreFocus, RootMenuItem, SettingsPane, ShellEffect,
+        ShellEvent, ShellMode, ShellNotice, ShellNoticeKind, ShellState, TerminalDrawer, WorkspaceRegion,
+    };
+    use crate::config::settings::{SettingDirection, SettingsRowId};
     use crate::shell::layout::ShellViewport;
+    use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
     fn state(width: u16, height: u16) -> ShellState {
         ShellState::new(ShellViewport { width, height })
+    }
+
+    fn open_menu(state: &mut ShellState) {
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+    }
+
+    fn open_settings(state: &mut ShellState) {
+        open_menu(state);
+        state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
     }
 
     #[test]
@@ -456,7 +1085,7 @@ mod tests {
     #[test]
     fn an_unchanged_notice_produces_no_effect() {
         let mut state = state(120, 24);
-        let notice = ShellNotice { message: "config warning".to_owned() };
+        let notice = ShellNotice { message: "config warning".to_owned(), kind: ShellNoticeKind::Startup };
         state.transition(ShellEvent::NoticeChanged(Some(notice.clone())));
 
         let effects = state.transition(ShellEvent::NoticeChanged(Some(notice)));
@@ -476,7 +1105,7 @@ mod tests {
     #[test]
     fn a_notice_change_produces_one_effect() {
         let mut state = state(120, 24);
-        let notice = ShellNotice { message: "config warning".to_owned() };
+        let notice = ShellNotice { message: "config warning".to_owned(), kind: ShellNoticeKind::Startup };
 
         let effects = state.transition(ShellEvent::NoticeChanged(Some(notice.clone())));
 
@@ -489,7 +1118,7 @@ mod tests {
         let state = state(120, 24);
 
         match state.mode {
-            super::ShellMode::Workspace { terminal: TerminalDrawer::Closed, .. } => {}
+            ShellMode::Workspace { terminal: TerminalDrawer::Closed, .. } => {}
             other => panic!("expected a closed workspace terminal, got {other:?}"),
         }
     }
@@ -502,10 +1131,269 @@ mod tests {
         state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
 
         match state.mode {
-            super::ShellMode::Workspace { terminal: TerminalDrawer::Open { return_to }, .. } => {
+            ShellMode::Workspace { terminal: TerminalDrawer::Open { return_to }, .. } => {
                 assert_eq!(return_to, WorkspaceRegion::Sidebar);
             }
             other => panic!("expected an open workspace terminal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn escape_opens_the_root_menu_and_records_the_restore_target() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+
+        let effects = state
+            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+
+        assert_eq!(state.focus_target(), FocusTarget::Menu);
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: None })));
+        assert!(effects.contains(&ShellEffect::MenuChanged));
+        assert!(effects.contains(&ShellEffect::Focus(FocusTarget::Menu)));
+    }
+
+    #[test]
+    fn closing_the_menu_restores_the_prior_workspace_focus() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        open_menu(&mut state);
+
+        state.transition(ShellEvent::CloseMenu);
+
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+        assert!(state.menu_view().is_none());
+    }
+
+    #[test]
+    fn help_can_restore_the_terminal_focus() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::ToggleTerminal);
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Help, settings: ThemeSettings::default() });
+        assert_eq!(state.focus_target(), FocusTarget::Menu);
+
+        state.transition(ShellEvent::CloseMenu);
+
+        assert_eq!(state.focus_target(), FocusTarget::Terminal);
+        assert!(state.terminal_open());
+    }
+
+    #[test]
+    fn escape_cannot_open_the_menu_from_the_terminal() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::ToggleTerminal);
+
+        let effects = state
+            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+
+        assert_eq!(effects, Vec::new());
+        assert_eq!(state.focus_target(), FocusTarget::Terminal);
+        assert!(state.menu_view().is_none());
+    }
+
+    #[test]
+    fn root_navigation_wraps_and_never_names_an_unknown_item() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+
+        state.transition(ShellEvent::MoveRoot(MenuDirection::Next));
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Settings) })));
+        state.transition(ShellEvent::MoveRoot(MenuDirection::Next));
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Help) })));
+        state.transition(ShellEvent::MoveRoot(MenuDirection::Previous));
+        state.transition(ShellEvent::MoveRoot(MenuDirection::Previous));
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Quit) })));
+        state.transition(ShellEvent::MoveRoot(MenuDirection::Next));
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Settings) })));
+    }
+
+    #[test]
+    fn activating_settings_replaces_the_root_view() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+
+        state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+
+        assert!(matches!(state.menu_view(), Some(MenuView::Settings { .. })));
+    }
+
+    #[test]
+    fn activating_quit_closes_the_menu_and_requests_a_quit() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+
+        let effects = state.transition(ShellEvent::ActivateRoot(RootMenuItem::Quit));
+
+        assert!(effects.contains(&ShellEffect::Quit));
+        assert!(state.menu_view().is_none());
+    }
+
+    #[test]
+    fn settings_navigation_moves_only_among_visible_rows() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::ThemeMode }, .. })
+        ));
+        state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::ThemeName }, .. })
+        ));
+    }
+
+    #[test]
+    fn search_keeps_a_matching_selection_or_moves_to_the_first_match() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::ChangeSearch("mode".to_owned()));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Search { selected: SettingsRowId::ThemeMode }, .. })
+        ));
+        state.transition(ShellEvent::ChangeSearch("theme".to_owned()));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Search { selected: SettingsRowId::ThemeMode }, .. })
+        ));
+    }
+
+    #[test]
+    fn a_search_without_matches_enters_no_results() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::ChangeSearch("not a setting".to_owned()));
+
+        assert!(matches!(state.menu_view(), Some(MenuView::Settings { pane: SettingsPane::NoResults, .. })));
+    }
+
+    #[test]
+    fn a_hidden_row_cannot_be_adjusted() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::ChangeSearch("not a setting".to_owned()));
+
+        let effects = state
+            .transition(ShellEvent::AdjustSetting { row: SettingsRowId::ThemeName, direction: SettingDirection::Next });
+
+        assert_eq!(effects, Vec::new());
+    }
+
+    #[test]
+    fn theme_adjustment_produces_valid_settings_and_an_exact_change() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        let effects = state
+            .transition(ShellEvent::AdjustSetting { row: SettingsRowId::ThemeName, direction: SettingDirection::Next });
+
+        let Some(ShellEffect::SettingChanged { settings, change }) =
+            effects.into_iter().find(|effect| matches!(effect, ShellEffect::SettingChanged { .. }))
+        else {
+            panic!("the theme adjustment should produce one setting effect");
+        };
+        assert_eq!(settings.name().as_str(), "opencode");
+        assert_eq!(settings.mode(), ThemeMode::Dark);
+        assert!(matches!(change, crate::config::writer::ConfigChange::ThemeName(name) if name.as_str() == "opencode"));
+    }
+
+    #[test]
+    fn theme_mode_adjustment_uses_the_documented_choice_order() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        let effects = state
+            .transition(ShellEvent::AdjustSetting { row: SettingsRowId::ThemeMode, direction: SettingDirection::Next });
+
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            ShellEffect::SettingChanged { settings, .. } if settings.mode() == ThemeMode::Light
+        )));
+    }
+
+    #[test]
+    fn a_resize_keeps_the_menu_and_selected_row_valid() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
+
+        let effects = state.transition(ShellEvent::ViewportResized { width: 40, height: 10 });
+
+        assert!(effects.contains(&ShellEffect::Layout));
+        assert_eq!(state.focus_target(), FocusTarget::Menu);
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::ThemeMode }, .. })
+        ));
+    }
+
+    #[test]
+    fn a_resize_moves_a_hidden_menu_restore_target_to_the_files() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        open_menu(&mut state);
+
+        state.transition(ShellEvent::ViewportResized { width: 40, height: 10 });
+        state.transition(ShellEvent::CloseMenu);
+
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn a_live_theme_change_updates_the_settings_value_without_losing_search_focus() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        let settings = ThemeSettings::new(
+            ThemeName::parse("github").expect("the built-in theme should parse"),
+            ThemeMode::Light,
+            ThemeOverrides::default(),
+        );
+
+        state.transition(ShellEvent::ThemeSettingsChanged(settings));
+
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Search { selected: SettingsRowId::ThemeName }, .. })
+        ));
+        let rows = state.menu_settings().map(|settings| settings.rows("")).unwrap_or_default();
+        let row = rows.first().expect("the theme row should exist");
+        assert_eq!(row.value, "GitHub");
+    }
+
+    #[test]
+    fn a_save_failure_is_visible_and_the_next_success_clears_it() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::SaveFailed("config not saved: denied".to_owned()));
+        assert_eq!(state.save_error(), Some("config not saved: denied"));
+        assert_eq!(state.notice().map(|notice| notice.kind), Some(ShellNoticeKind::SaveError));
+
+        state.transition(ShellEvent::SaveSucceeded);
+        assert_eq!(state.save_error(), None);
+        assert_eq!(state.notice(), None);
+    }
+
+    #[test]
+    fn opening_the_menu_does_not_change_the_workspace_or_terminal_process_state() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::ToggleTerminal);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
+
+        open_menu(&mut state);
+
+        assert!(state.terminal_open());
+        assert_eq!(state.focus_target(), FocusTarget::Menu);
+        let ShellMode::Menu { return_to, .. } = &state.mode else {
+            panic!("the menu should own focus");
+        };
+        let RestoreFocus::Workspace { terminal, .. } = return_to else {
+            panic!("the menu should restore workspace focus");
+        };
+        assert!(matches!(terminal, TerminalDrawer::Open { .. }));
     }
 }

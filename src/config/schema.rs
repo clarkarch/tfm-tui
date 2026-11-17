@@ -14,6 +14,23 @@ pub enum ConfigKey {
     ThemeOverride(&'static str),
 }
 
+/// A category shown in the Settings panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsCategory {
+    /// Palette and appearance choices.
+    Appearance,
+}
+
+impl SettingsCategory {
+    /// The category label shown in the Settings panel.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+        }
+    }
+}
+
 /// The kind of value a setting accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingKind {
@@ -25,7 +42,7 @@ pub enum SettingKind {
     Color,
 }
 
-/// How a future Settings GUI should present a setting.
+/// How the Settings GUI should present a setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPresentation {
     /// A purpose-built theme or mode choice.
@@ -45,11 +62,17 @@ pub struct SettingSpec {
     pub toml_key: &'static str,
     /// The accepted value kind.
     pub kind: SettingKind,
+    /// The human-readable row label.
+    pub label: &'static str,
+    /// The category that owns the row.
+    pub category: SettingsCategory,
     /// The default shown to users.
     pub default_text: &'static str,
     /// Short help text.
     pub help: &'static str,
-    /// The future GUI presentation.
+    /// The user-visible tradeoff, when the setting has one.
+    pub tradeoff: Option<&'static str>,
+    /// The GUI presentation.
     pub presentation: SettingsPresentation,
 }
 
@@ -58,8 +81,11 @@ const THEME_NAME_SPEC: SettingSpec = SettingSpec {
     section: "theme",
     toml_key: "name",
     kind: SettingKind::ThemeName,
+    label: "Theme",
+    category: SettingsCategory::Appearance,
     default_text: "tokyonight",
     help: "Selects a built-in theme or the terminal-derived system theme.",
+    tradeoff: Some("The palette changes in the running app immediately."),
     presentation: SettingsPresentation::Choice,
 };
 
@@ -68,14 +94,22 @@ const THEME_MODE_SPEC: SettingSpec = SettingSpec {
     section: "theme",
     toml_key: "mode",
     kind: SettingKind::ThemeMode,
+    label: "Theme mode",
+    category: SettingsCategory::Appearance,
     default_text: "dark",
     help: "Selects dark, light, or system appearance.",
+    tradeoff: Some("System follows the terminal's detected brightness."),
     presentation: SettingsPresentation::Choice,
 };
 
 /// Visit every supported setting in schema order.
 pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
     [THEME_NAME_SPEC, THEME_MODE_SPEC].into_iter().chain(ThemeOverrides::keys().map(override_spec))
+}
+
+/// Visit every setting that the Settings panel can show.
+pub fn visible_specs() -> impl Iterator<Item = SettingSpec> + Clone {
+    specs().filter(|spec| spec.presentation == SettingsPresentation::Choice)
 }
 
 /// Find the schema key for a section and TOML key.
@@ -153,15 +187,18 @@ fn override_spec(key: &'static str) -> SettingSpec {
         section: "theme",
         toml_key: key,
         kind: SettingKind::Color,
+        label: key,
+        category: SettingsCategory::Appearance,
         default_text: "the selected preset value",
         help: "Overrides one color in the resolved theme.",
+        tradeoff: None,
         presentation: SettingsPresentation::HiddenRaw,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigKey, SettingKind, SettingsPresentation, key, specs, validate};
+    use super::{ConfigKey, SettingKind, SettingsCategory, SettingsPresentation, key, specs, validate, visible_specs};
     use crate::theme::{ThemeMode, ThemeName};
     use toml::Value;
 
@@ -175,6 +212,17 @@ mod tests {
         assert_eq!(rows[1].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[2].presentation, SettingsPresentation::HiddenRaw);
         assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 32);
+    }
+
+    #[test]
+    fn visible_settings_have_stable_gui_metadata() {
+        let rows: Vec<_> = visible_specs().collect();
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "Theme");
+        assert_eq!(rows[1].label, "Theme mode");
+        assert!(rows.iter().all(|row| row.category == SettingsCategory::Appearance));
+        assert!(rows.iter().all(|row| row.tradeoff.is_some()));
     }
 
     #[test]

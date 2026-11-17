@@ -7,6 +7,8 @@ use super::theme_adapter::to_open_color;
 use crate::launch::Target;
 use crate::theme::ResolvedTheme;
 use opentui::prelude::{App, AppProxy, Container, Text, Theme, View, Widget};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The widgets mounted in the places sidebar.
 struct SidebarWidgets {
@@ -30,6 +32,27 @@ struct FileWidgets {
     status_text: Text,
 }
 
+/// Framework-owned focus state for global input routing.
+#[derive(Debug, Clone)]
+pub(crate) struct ShellFocusAdapter {
+    target: Rc<Cell<FocusTarget>>,
+}
+
+impl ShellFocusAdapter {
+    fn new() -> Self {
+        Self { target: Rc::new(Cell::new(FocusTarget::Workspace(WorkspaceRegion::Files))) }
+    }
+
+    /// The current focus target.
+    pub(crate) fn target(&self) -> FocusTarget {
+        self.target.get()
+    }
+
+    fn set(&self, target: FocusTarget) {
+        self.target.set(target);
+    }
+}
+
 /// The mounted widgets that make up the app shell.
 pub(crate) struct ShellView {
     root: View,
@@ -47,6 +70,7 @@ pub(crate) struct ShellView {
     theme: Theme,
     resolved: ResolvedTheme,
     focus: FocusTarget,
+    focus_adapter: ShellFocusAdapter,
 }
 
 impl ShellView {
@@ -115,6 +139,7 @@ impl ShellView {
             theme,
             resolved: *resolved,
             focus: FocusTarget::Workspace(WorkspaceRegion::Files),
+            focus_adapter: ShellFocusAdapter::new(),
         }
     }
 
@@ -158,7 +183,7 @@ impl ShellView {
         self.terminal.visible(visible);
     }
 
-    /// Show or clear the startup notice.
+    /// Show or clear the shell notice.
     pub(crate) fn set_notice(&self, notice: Option<&ShellNotice>) {
         match notice {
             Some(notice) => {
@@ -174,13 +199,20 @@ impl ShellView {
     /// Move native focus and update the visible focus cue.
     pub(crate) fn set_focus(&mut self, target: FocusTarget) {
         self.focus = target;
+        self.focus_adapter.set(target);
         self.apply_focus_color();
         match target {
             FocusTarget::Workspace(WorkspaceRegion::Sidebar) => self.sidebar.root.focus(),
             FocusTarget::Workspace(WorkspaceRegion::Files) => self.files.root.focus(),
             FocusTarget::Workspace(WorkspaceRegion::Preview) => self.preview.focus(),
             FocusTarget::Terminal => self.terminal.focus(),
+            FocusTarget::Menu => {}
         }
+    }
+
+    /// The adapter used by global input routing.
+    pub(crate) fn focus_adapter(&self) -> ShellFocusAdapter {
+        self.focus_adapter.clone()
     }
 
     fn apply_focus_color(&self) {

@@ -11,6 +11,8 @@
 //!   terminal drawer may be open while the workspace keeps focus.
 //! - `Terminal` gives focus to the open terminal drawer and remembers the
 //!   workspace region to restore when it closes.
+//! - `Menu` gives focus to the floating Escape menu or Settings panel and
+//!   remembers the exact target to restore when it closes.
 //!
 //! ## Events
 //!
@@ -19,12 +21,16 @@
 //! - `FocusTerminal` moves focus to the open terminal drawer.
 //! - `ToggleTerminal` opens and focuses the terminal drawer, or closes it.
 //! - `ViewportResized` applies the responsive layout.
-//! - `NoticeChanged` shows or clears a startup warning.
+//! - `NoticeChanged` shows or clears a shell notice.
+//! - Menu events open and close the floating layer, move its cursors, change
+//!   the Settings search, and adjust Settings values.
 //!
 //! ## Invariants
 //!
 //! - A fresh shell focuses the file area.
-//! - Exactly one workspace region or the terminal has focus.
+//! - Exactly one workspace region, the terminal, or the menu has focus.
+//! - The floating scrim exists exactly while the menu is open.
+//! - Closing the menu restores the workspace region or terminal that had focus.
 //! - Focus never points to a hidden region after a completed resize transition.
 //! - Closing the terminal restores the workspace region that had focus before it opened.
 //! - A workspace region can take focus while the terminal stays open without losing that restore target.
@@ -39,6 +45,7 @@
 //! color.
 
 mod layout;
+mod menu_view;
 mod runtime;
 mod state;
 mod theme_adapter;
@@ -46,6 +53,7 @@ mod view;
 
 pub use runtime::ShellHandle;
 
+use crate::config::{ConfigLocation, LoadedConfig};
 use crate::launch::Target;
 use crate::theme::ThemeSettings;
 use opentui::prelude::App;
@@ -79,5 +87,31 @@ pub fn build_with_settings_and_warnings(
     settings: &ThemeSettings,
     startup_warnings: Vec<String>,
 ) -> ShellHandle {
-    runtime::install(app, target, settings, startup_warnings)
+    runtime::install(app, target, settings, startup_warnings, None)
+}
+
+/// Build the persistent app shell from a complete loaded config.
+///
+/// The selected config location is retained for atomic Settings autosave.
+/// The complete startup warning list remains available through
+/// [`ShellHandle::startup_warnings`].
+#[must_use]
+pub fn build_with_loaded_config(app: &App, target: &Target, loaded: &LoadedConfig) -> ShellHandle {
+    let startup_warnings = loaded.warnings.iter().map(ToString::to_string).collect();
+    runtime::install(app, target, &loaded.config.theme, startup_warnings, Some(loaded.location.clone()))
+}
+
+/// Build the persistent app shell with a selected config location.
+///
+/// This lower-level builder is useful when the caller already owns the
+/// startup warnings and location separately.
+#[must_use]
+pub fn build_with_settings_and_warnings_and_location(
+    app: &App,
+    target: &Target,
+    settings: &ThemeSettings,
+    startup_warnings: Vec<String>,
+    config_location: ConfigLocation,
+) -> ShellHandle {
+    runtime::install(app, target, settings, startup_warnings, Some(config_location))
 }

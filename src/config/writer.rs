@@ -1,0 +1,501 @@
+//! Atomic persistence for supported TOML settings.
+
+use super::path::{ConfigLocation, quoted_path};
+use super::schema::{ConfigKey, SettingSpec, specs};
+use crate::theme::{ThemeMode, ThemeName};
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::str::Utf8Error;
+use std::sync::atomic::{AtomicU64, Ordering};
+use toml::{Table, Value};
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// One validated config change that the writer can persist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConfigChange {
+    /// Change the selected theme name.
+    ThemeName(ThemeName),
+    /// Change the requested theme mode.
+    ThemeMode(ThemeMode),
+}
+
+impl ConfigChange {
+    fn key(&self) -> ConfigKey {
+        match self {
+            Self::ThemeName(_) => ConfigKey::ThemeName,
+            Self::ThemeMode(_) => ConfigKey::ThemeMode,
+        }
+    }
+
+    fn value(&self) -> String {
+        match self {
+            Self::ThemeName(name) => name.as_str().to_owned(),
+            Self::ThemeMode(mode) => mode.as_str().to_owned(),
+        }
+    }
+}
+
+/// The owner of atomic config writes for one selected location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConfigWriter {
+    location: ConfigLocation,
+}
+
+impl ConfigWriter {
+    /// Create a writer for the startup-selected config location.
+    #[must_use]
+    pub(crate) const fn new(location: ConfigLocation) -> Self {
+        Self { location }
+    }
+
+    /// Save one validated setting atomically.
+    ///
+    /// Existing TOML values outside the changed key survive. If the file
+    /// became invalid after startup, it is left untouched.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ConfigSaveError`] when the file cannot be read, parsed,
+    /// rendered, written, or atomically replaced.
+    pub(crate) fn save(&self, change: &ConfigChange) -> Result<(), ConfigSaveError> {
+        let path = &self.location.path;
+        let mut table = Self::read_table(path)?;
+        patch_table(path, &mut table, change)?;
+        let rendered = render_table(&table)?;
+
+        if let Some(parent) = parent_directory(path) {
+            fs::create_dir_all(parent)
+                .map_err(|source| ConfigSaveError::CreateDirectory { path: parent.to_owned(), source })?;
+        }
+
+        let (temporary, mut file) = Self::create_temporary(path)?;
+        if let Err(source) = file.write_all(rendered.as_bytes()) {
+            return Err(ConfigSaveError::WriteTemporary { path: temporary.path().to_owned(), source });
+        }
+        if let Err(source) = file.sync_all() {
+            return Err(ConfigSaveError::SyncTemporary { path: temporary.path().to_owned(), source });
+        }
+        drop(file);
+
+        fs::rename(temporary.path(), path)
+            .map_err(|source| ConfigSaveError::ReplaceTarget { path: path.to_owned(), source })?;
+        temporary.persist();
+
+        #[cfg(unix)]
+        if let Some(parent) = parent_directory(path) {
+            File::open(parent)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|source| ConfigSaveError::SyncDirectory { path: parent.to_owned(), source })?;
+        }
+
+        Ok(())
+    }
+
+    fn read_table(path: &Path) -> Result<Table, ConfigSaveError> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Table::new()),
+            Err(source) => return Err(ConfigSaveError::ReadExisting { path: path.to_owned(), source }),
+        };
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|source| ConfigSaveError::Utf8Existing { path: path.to_owned(), source })?;
+        text.parse::<Table>().map_err(|source| ConfigSaveError::ParseExisting { path: path.to_owned(), source })
+    }
+
+    fn create_temporary(target: &Path) -> Result<(TemporaryPath, File), ConfigSaveError> {
+        let parent = parent_directory(target).unwrap_or_else(|| Path::new("."));
+        let file_name = target.file_name().unwrap_or_else(|| std::ffi::OsStr::new("config.toml"));
+        for _ in 0..128 {
+            let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let mut candidate = parent.to_owned();
+            candidate.push(format!("{}.tfm-tmp-{}-{sequence}", file_name.to_string_lossy(), std::process::id()));
+            match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                Ok(file) => return Ok((TemporaryPath::new(candidate), file)),
+                Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(source) => {
+                    return Err(ConfigSaveError::CreateTemporary { path: candidate, source });
+                }
+            }
+        }
+        Err(ConfigSaveError::CreateTemporary {
+            path: parent.to_owned(),
+            source: io::Error::new(io::ErrorKind::AlreadyExists, "could not create a unique temporary config file"),
+        })
+    }
+}
+
+/// Explain why tfm could not save a setting.
+#[derive(Debug)]
+pub(crate) enum ConfigSaveError {
+    /// The existing config file could not be read.
+    ReadExisting {
+        /// The config path.
+        path: PathBuf,
+        /// The filesystem error.
+        source: io::Error,
+    },
+    /// The existing config file is not valid UTF-8.
+    Utf8Existing {
+        /// The config path.
+        path: PathBuf,
+        /// The UTF-8 error.
+        source: Utf8Error,
+    },
+    /// The existing config file is not valid TOML.
+    ParseExisting {
+        /// The config path.
+        path: PathBuf,
+        /// The TOML parser error.
+        source: toml::de::Error,
+    },
+    /// The theme section cannot hold supported settings.
+    InvalidThemeSection {
+        /// The config path.
+        path: PathBuf,
+    },
+    /// The config parent directory could not be created.
+    CreateDirectory {
+        /// The parent directory.
+        path: PathBuf,
+        /// The filesystem error.
+        source: io::Error,
+    },
+    /// A temporary config file could not be created.
+    CreateTemporary {
+        /// The intended temporary path.
+        path: PathBuf,
+        /// The filesystem error.
+        source: io::Error,
+    },
+    /// The temporary config file could not be written.
+    WriteTemporary {
+        /// The temporary path.
+        path: PathBuf,
+        /// The filesystem error.
+        source: io::Error,
+    },
+    /// The temporary config file could not be synced.
+    SyncTemporary {
+        /// The temporary path.
+        path: PathBuf,
+        /// The filesystem error.
+        source: io::Error,
+    },
+    /// The temporary file could not replace the config file.
+    ReplaceTarget {
+        /// The config path.
+        path: PathBuf,
+        /// The filesystem error.
+        source: io::Error,
+    },
+    /// The config parent directory could not be synced.
+    SyncDirectory {
+        /// The parent directory.
+        path: PathBuf,
+        /// The filesystem error.
+        source: io::Error,
+    },
+    /// The config table could not be rendered as TOML.
+    Serialize {
+        /// The TOML serializer error.
+        source: toml::ser::Error,
+    },
+}
+
+impl fmt::Display for ConfigSaveError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReadExisting { path, source } => {
+                write!(formatter, "cannot read config {}: {source}", quoted_path(path))
+            }
+            Self::Utf8Existing { path, source } => {
+                write!(formatter, "cannot read config {}: file is not valid UTF-8: {source}", quoted_path(path))
+            }
+            Self::ParseExisting { path, source } => {
+                write!(formatter, "cannot parse config {}: {source}", quoted_path(path))
+            }
+            Self::InvalidThemeSection { path } => {
+                write!(formatter, "cannot save config {}: '[theme]' must be a table", quoted_path(path))
+            }
+            Self::CreateDirectory { path, source } => {
+                write!(formatter, "cannot create config directory {}: {source}", quoted_path(path))
+            }
+            Self::CreateTemporary { path, source } => {
+                write!(formatter, "cannot create temporary config {}: {source}", quoted_path(path))
+            }
+            Self::WriteTemporary { path, source } => {
+                write!(formatter, "cannot write temporary config {}: {source}", quoted_path(path))
+            }
+            Self::SyncTemporary { path, source } => {
+                write!(formatter, "cannot sync temporary config {}: {source}", quoted_path(path))
+            }
+            Self::ReplaceTarget { path, source } => {
+                write!(formatter, "cannot replace config {}: {source}", quoted_path(path))
+            }
+            Self::SyncDirectory { path, source } => {
+                write!(formatter, "cannot sync config directory {}: {source}", quoted_path(path))
+            }
+            Self::Serialize { source } => write!(formatter, "cannot render config as TOML: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigSaveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ReadExisting { source, .. }
+            | Self::CreateDirectory { source, .. }
+            | Self::CreateTemporary { source, .. }
+            | Self::WriteTemporary { source, .. }
+            | Self::SyncTemporary { source, .. }
+            | Self::ReplaceTarget { source, .. }
+            | Self::SyncDirectory { source, .. } => Some(source),
+            Self::Utf8Existing { source, .. } => Some(source),
+            Self::ParseExisting { source, .. } => Some(source),
+            Self::Serialize { source } => Some(source),
+            Self::InvalidThemeSection { .. } => None,
+        }
+    }
+}
+
+struct TemporaryPath {
+    path: Option<PathBuf>,
+}
+
+impl TemporaryPath {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn path(&self) -> &Path {
+        self.path.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    fn persist(mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TemporaryPath {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn parent_directory(path: &Path) -> Option<&Path> {
+    path.parent().filter(|parent| !parent.as_os_str().is_empty())
+}
+
+fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<(), ConfigSaveError> {
+    let theme = table.entry("theme").or_insert_with(|| Value::Table(Table::new()));
+    let Some(theme) = theme.as_table_mut() else {
+        return Err(ConfigSaveError::InvalidThemeSection { path: path.to_owned() });
+    };
+    let spec = spec_for(change.key()).ok_or_else(|| ConfigSaveError::InvalidThemeSection { path: path.to_owned() })?;
+    theme.insert(spec.toml_key.to_owned(), Value::String(change.value()));
+    Ok(())
+}
+
+fn spec_for(key: ConfigKey) -> Option<SettingSpec> {
+    specs().find(|spec| spec.key == key)
+}
+
+fn render_table(table: &Table) -> Result<String, ConfigSaveError> {
+    let rendered = toml::to_string_pretty(table).map_err(|source| ConfigSaveError::Serialize { source })?;
+    Ok(add_theme_comments(&rendered))
+}
+
+fn add_theme_comments(rendered: &str) -> String {
+    let mut output = String::with_capacity(rendered.len() + 512);
+    let mut in_theme = false;
+    let mut commented = Vec::new();
+
+    for line in rendered.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_theme = trimmed == "[theme]";
+            if in_theme {
+                output.push_str("# Theme appearance settings.\n");
+            }
+        }
+
+        if in_theme && let Some((key, _)) = trimmed.split_once('=') {
+            let key = key.trim();
+            if let Some(spec) = specs().find(|spec| spec.section == "theme" && spec.toml_key == key)
+                && !commented.contains(&spec.toml_key)
+            {
+                output.push_str("# ");
+                output.push_str(spec.help);
+                output.push('\n');
+                if let Some(tradeoff) = spec.tradeoff {
+                    output.push_str("# ");
+                    output.push_str(tradeoff);
+                    output.push('\n');
+                }
+                commented.push(spec.toml_key);
+            }
+        }
+
+        output.push_str(line);
+        output.push('\n');
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConfigChange, ConfigWriter};
+    use crate::config::path::{ConfigLocation, ConfigOrigin};
+    use crate::theme::{ThemeMode, ThemeName};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDirectory {
+        path: PathBuf,
+    }
+
+    impl TestDirectory {
+        fn new(label: &str) -> Self {
+            let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("tfm-writer-{label}-{}-{sequence}", std::process::id()));
+            fs::create_dir_all(&path).expect("the test directory should be created");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn writer(path: PathBuf) -> ConfigWriter {
+        ConfigWriter::new(ConfigLocation { path, origin: ConfigOrigin::Default })
+    }
+
+    #[test]
+    fn a_missing_config_is_created_with_its_parent_directories() {
+        let directory = TestDirectory::new("missing");
+        let path = directory.path().join("nested").join("config.toml");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("the config should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        assert!(contents.contains("[theme]"));
+        assert!(contents.contains("mode = \"light\""));
+    }
+
+    #[test]
+    fn a_save_changes_only_the_selected_key_and_preserves_other_values() {
+        let directory = TestDirectory::new("preserve");
+        let path = directory.path().join("config.toml");
+        fs::write(
+            &path,
+            "[theme]\nname = \"github\"\nmode = \"dark\"\nbg = \"#010203\"\nnotAKey = true\n[browser]\nanything = 42\n",
+        )
+        .expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer
+            .save(&ConfigChange::ThemeName(ThemeName::parse("dracula").expect("the theme should parse")))
+            .expect("the config should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        assert!(contents.contains("name = \"dracula\""));
+        assert!(contents.contains("mode = \"dark\""));
+        assert!(contents.contains("bg = \"#010203\""));
+        assert!(contents.contains("notAKey = true"));
+        assert!(contents.contains("[browser]"));
+        assert!(contents.contains("anything = 42"));
+    }
+
+    #[test]
+    fn generated_comments_describe_supported_settings() {
+        let directory = TestDirectory::new("comments");
+        let path = directory.path().join("config.toml");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::System)).expect("the config should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        assert!(contents.contains("# Selects dark, light, or system appearance."));
+        assert!(contents.contains("# System follows the terminal's detected brightness."));
+    }
+
+    #[test]
+    fn invalid_existing_toml_is_not_overwritten() {
+        let directory = TestDirectory::new("invalid");
+        let path = directory.path().join("config.toml");
+        let original = "[theme\nname = \"github\"\n";
+        fs::write(&path, original).expect("the config should be written");
+        let writer = writer(path.clone());
+
+        let error = writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect_err("invalid TOML should fail");
+
+        assert!(matches!(error, super::ConfigSaveError::ParseExisting { .. }));
+        assert_eq!(fs::read_to_string(path).expect("the config should exist"), original);
+    }
+
+    #[test]
+    fn a_successful_save_leaves_no_temporary_file() {
+        let directory = TestDirectory::new("temporary");
+        let path = directory.path().join("config.toml");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("the config should save");
+
+        let entries: Vec<_> = fs::read_dir(directory.path())
+            .expect("the directory should be readable")
+            .map(|entry| entry.expect("the entry should be readable").file_name())
+            .collect();
+        assert_eq!(entries, [path.file_name().expect("the config should have a file name")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_temporary_write_leaves_the_original_target_intact() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = TestDirectory::new("failed-write");
+        let path = directory.path().join("config.toml");
+        let original = "[theme]\nname = \"github\"\n";
+        fs::write(&path, original).expect("the config should be written");
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500))
+            .expect("the directory permissions should change");
+        let writer = writer(path.clone());
+
+        let error =
+            writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect_err("the temporary write should fail");
+
+        assert!(matches!(error, super::ConfigSaveError::CreateTemporary { .. }));
+        assert_eq!(fs::read_to_string(path).expect("the config should exist"), original);
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+            .expect("the directory permissions should be restored");
+    }
+
+    #[test]
+    fn the_saved_file_parses_back_to_the_expected_setting() {
+        let directory = TestDirectory::new("round-trip");
+        let path = directory.path().join("config.toml");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("the config should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["theme"]["mode"].as_str(), Some("light"));
+    }
+}

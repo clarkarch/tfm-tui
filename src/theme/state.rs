@@ -30,7 +30,9 @@ impl ThemeRequest {
         &self.overrides
     }
 
-    fn settings(&self) -> ThemeSettings {
+    /// The current request as validated settings.
+    #[must_use]
+    pub fn settings(&self) -> ThemeSettings {
         ThemeSettings::new(self.name.clone(), self.mode, self.overrides.clone())
     }
 }

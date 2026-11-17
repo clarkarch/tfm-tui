@@ -1,13 +1,32 @@
 //! The `OpenTUI` runtime that owns and updates the app shell.
 
-use super::layout::ShellLayout;
-use super::state::{ShellEffect, ShellEvent, ShellNotice, ShellState};
+use super::layout::{ShellLayout, ShellViewport};
+use super::menu_view::{MenuPanelKind, MenuView};
+use super::state::{
+    FocusTarget, MenuDirection, MenuOpenSource, MenuView as MenuState, SettingsPane, ShellEffect, ShellEvent,
+    ShellNotice, ShellNoticeKind, ShellState,
+};
 use super::theme_adapter;
 use super::view::ShellView;
+use crate::config::ConfigLocation;
+use crate::config::settings::{SettingDirection, SettingsRowId};
+use crate::config::writer::ConfigWriter;
 use crate::launch::Target;
 use crate::theme::{ResolvedMode, ThemeController, ThemeEffect, ThemeEvent, ThemeSettings};
 use opentui::app::ProxyError;
-use opentui::prelude::{App, AppProxy, Cx, ThemeMode as OpenThemeMode};
+use opentui::prelude::{App, AppProxy, Cx, MouseButton, MouseEventKind, ThemeMode as OpenThemeMode};
+
+/// A menu key handled by the floating menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MenuKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Tab,
+    BackTab,
+}
 
 /// A message sent to the shell runtime.
 #[derive(Debug, Clone)]
@@ -16,6 +35,10 @@ pub(super) enum RuntimeEvent {
     State(ShellEvent),
     /// A theme state event.
     Theme(ThemeEvent),
+    /// Open the floating menu with the current theme settings.
+    OpenMenu(MenuOpenSource),
+    /// Route one key through the floating menu.
+    MenuKey(MenuKey),
 }
 
 /// A handle for changing the running shell from outside its event loop.
@@ -50,7 +73,7 @@ impl ShellHandle {
     ///
     /// Return an error when the app has ended or its event queue is full.
     pub fn set_notice(&self, message: impl Into<String>) -> Result<(), ProxyError> {
-        let notice = ShellNotice { message: message.into() };
+        let notice = ShellNotice { message: message.into(), kind: ShellNoticeKind::Startup };
         self.proxy.send(RuntimeEvent::State(ShellEvent::NoticeChanged(Some(notice))))
     }
 
@@ -68,7 +91,9 @@ impl ShellHandle {
 struct ShellRuntime {
     state: ShellState,
     view: ShellView,
+    menu: MenuView,
     theme: ThemeController,
+    writer: Option<ConfigWriter>,
 }
 
 impl ShellRuntime {
@@ -78,8 +103,9 @@ impl ShellRuntime {
         proxy: &AppProxy,
         settings: &ThemeSettings,
         startup_notice: Option<&str>,
+        config_location: Option<ConfigLocation>,
     ) -> Self {
-        let state = ShellState::new(super::layout::ShellViewport { width: app.size().0, height: app.size().1 });
+        let state = ShellState::new(ShellViewport { width: app.size().0, height: app.size().1 });
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
         let theme = ThemeController::new(settings, terminal);
@@ -94,9 +120,15 @@ impl ShellRuntime {
         view.set_terminal_visible(state.terminal_open());
         view.set_notice(state.notice());
         view.set_focus(state.focus_target());
-        let mut runtime = Self { state, view, theme };
+
+        let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport());
+        menu.apply_theme(open_theme);
+        menu.set_visible(false);
+
+        let writer = config_location.map(ConfigWriter::new);
+        let mut runtime = Self { state, view, menu, theme, writer };
         if let Some(message) = startup_notice {
-            let notice = ShellNotice { message: message.to_owned() };
+            let notice = ShellNotice { message: message.to_owned(), kind: ShellNoticeKind::Startup };
             for effect in runtime.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
                 runtime.apply_effect(effect);
             }
@@ -107,40 +139,157 @@ impl ShellRuntime {
     fn handle(&mut self, cx: &mut Cx<'_>, event: &RuntimeEvent) {
         match event {
             RuntimeEvent::Theme(event) => self.handle_theme(cx, event),
-            RuntimeEvent::State(event) => {
-                for effect in self.state.transition(event.clone()) {
-                    self.apply_effect(effect);
-                }
+            RuntimeEvent::State(event) => self.apply_state_event(cx, event.clone()),
+            RuntimeEvent::OpenMenu(source) => {
+                let settings = self.theme.request().settings();
+                self.apply_state_event(cx, ShellEvent::OpenMenu { source: *source, settings });
+            }
+            RuntimeEvent::MenuKey(key) => self.handle_menu_key(cx, *key),
+        }
+    }
+
+    fn apply_state_event(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {
+        for effect in self.state.transition(event) {
+            match effect {
+                ShellEffect::Quit => cx.quit(),
+                ShellEffect::SettingChanged { settings, change } => self.apply_setting_change(cx, settings, &change),
+                other => self.apply_effect(other),
             }
         }
     }
 
     fn handle_theme(&mut self, cx: &mut Cx<'_>, event: &ThemeEvent) {
         for effect in self.theme.transition_and_resolve(event.clone()) {
-            match effect {
-                ThemeEffect::Publish { resolution } => {
-                    let resolved = resolution.theme();
-                    let open_theme = theme_adapter::to_opentui(resolved);
-                    cx.app().set_theme(open_theme);
-                    self.view.apply_theme(open_theme, resolved);
-                }
-                ThemeEffect::Resolve { .. } | ThemeEffect::Failed { .. } => {}
+            if let ThemeEffect::Publish { resolution } = effect {
+                self.publish_theme(cx, resolution.theme());
             }
+        }
+        let settings = self.theme.request().settings();
+        for effect in self.state.transition(ShellEvent::ThemeSettingsChanged(settings)) {
+            self.apply_effect(effect);
+        }
+    }
+
+    fn apply_setting_change(
+        &mut self,
+        cx: &mut Cx<'_>,
+        settings: ThemeSettings,
+        change: &crate::config::writer::ConfigChange,
+    ) {
+        for effect in self.theme.transition_and_resolve(ThemeEvent::SettingsChanged(settings)) {
+            if let ThemeEffect::Publish { resolution } = effect {
+                self.publish_theme(cx, resolution.theme());
+            }
+        }
+
+        let result = match &self.writer {
+            Some(writer) => writer.save(change).map_err(|error| error.to_string()),
+            None => Err("no config path was selected".to_owned()),
+        };
+        let event = match result {
+            Ok(()) => ShellEvent::SaveSucceeded,
+            Err(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
+        };
+        for effect in self.state.transition(event) {
+            match effect {
+                ShellEffect::Quit => cx.quit(),
+                ShellEffect::SettingChanged { .. } => {}
+                other => self.apply_effect(other),
+            }
+        }
+    }
+
+    fn publish_theme(&mut self, cx: &mut Cx<'_>, resolved: &crate::theme::ResolvedTheme) {
+        let open_theme = theme_adapter::to_opentui(resolved);
+        cx.app().set_theme(open_theme);
+        self.view.apply_theme(open_theme, resolved);
+        self.menu.apply_theme(open_theme);
+    }
+
+    fn handle_menu_key(&mut self, cx: &mut Cx<'_>, key: MenuKey) {
+        let Some(view) = self.state.menu_view() else {
+            return;
+        };
+        let event = match view {
+            MenuState::Root { selected } => match key {
+                MenuKey::Up => Some(ShellEvent::MoveRoot(MenuDirection::Previous)),
+                MenuKey::Down => Some(ShellEvent::MoveRoot(MenuDirection::Next)),
+                MenuKey::Enter => selected.map(ShellEvent::ActivateRoot),
+                MenuKey::Left | MenuKey::Right | MenuKey::Tab | MenuKey::BackTab => None,
+            },
+            MenuState::Settings { pane, .. } => match key {
+                MenuKey::Up => Some(ShellEvent::MoveSettingsRow(SettingDirection::Previous)),
+                MenuKey::Down => Some(ShellEvent::MoveSettingsRow(SettingDirection::Next)),
+                MenuKey::Left => selected_settings_row(view)
+                    .map(|row| ShellEvent::AdjustSetting { row, direction: SettingDirection::Previous }),
+                MenuKey::Right => selected_settings_row(view)
+                    .map(|row| ShellEvent::AdjustSetting { row, direction: SettingDirection::Next }),
+                MenuKey::Enter => match pane {
+                    SettingsPane::Search { .. } => Some(ShellEvent::FocusCategory),
+                    SettingsPane::Category { .. } => Some(ShellEvent::FocusRow),
+                    SettingsPane::Row { .. } | SettingsPane::NoResults => None,
+                },
+                MenuKey::Tab => Some(match pane {
+                    SettingsPane::Search { .. } => ShellEvent::FocusCategory,
+                    SettingsPane::Category { .. } => ShellEvent::FocusRow,
+                    SettingsPane::Row { .. } | SettingsPane::NoResults => ShellEvent::FocusSearch,
+                }),
+                MenuKey::BackTab => Some(match pane {
+                    SettingsPane::Search { .. } => ShellEvent::FocusRow,
+                    SettingsPane::Category { .. } => ShellEvent::FocusSearch,
+                    SettingsPane::Row { .. } | SettingsPane::NoResults => ShellEvent::FocusCategory,
+                }),
+            },
+            MenuState::Help | MenuState::About => None,
+        };
+        if let Some(event) = event {
+            self.apply_state_event(cx, event);
         }
     }
 
     fn apply_effect(&mut self, effect: ShellEffect) {
         match effect {
-            ShellEffect::Focus(target) => self.view.set_focus(target),
+            ShellEffect::Focus(target) => {
+                self.view.set_focus(target);
+                if target == FocusTarget::Menu {
+                    self.menu.sync(self.state.menu_view(), self.state.menu_settings(), self.state.save_error());
+                }
+            }
             ShellEffect::Layout => {
                 let layout = ShellLayout::calculate(self.state.viewport());
                 self.view.apply_layout(layout);
+                self.menu.apply_layout(self.state.viewport(), menu_panel_kind(self.state.menu_view()));
             }
             ShellEffect::TerminalVisibility(visible) => {
                 self.view.set_terminal_visible(visible);
             }
             ShellEffect::Notice(notice) => self.view.set_notice(notice.as_ref()),
+            ShellEffect::MenuChanged => {
+                self.menu.sync(self.state.menu_view(), self.state.menu_settings(), self.state.save_error());
+            }
+            ShellEffect::SettingChanged { .. } | ShellEffect::Quit => {}
         }
+    }
+}
+
+fn selected_settings_row(view: &MenuState) -> Option<SettingsRowId> {
+    let MenuState::Settings { pane, .. } = view else {
+        return None;
+    };
+    match pane {
+        SettingsPane::Search { selected }
+        | SettingsPane::Category { selected, .. }
+        | SettingsPane::Row { selected } => Some(*selected),
+        SettingsPane::NoResults => None,
+    }
+}
+
+fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
+    match view {
+        Some(MenuState::Root { .. }) | None => MenuPanelKind::Root,
+        Some(MenuState::Settings { .. }) => MenuPanelKind::Settings,
+        Some(MenuState::Help) => MenuPanelKind::Help,
+        Some(MenuState::About) => MenuPanelKind::About,
     }
 }
 
@@ -150,16 +299,45 @@ pub(super) fn install(
     target: &Target,
     settings: &ThemeSettings,
     startup_warnings: Vec<String>,
+    config_location: Option<ConfigLocation>,
 ) -> ShellHandle {
     let proxy = app.proxy();
     let startup_notice = startup_warnings.first().map(String::as_str);
-    let mut runtime = ShellRuntime::new(app, target, &proxy, settings, startup_notice);
+    let mut runtime = ShellRuntime::new(app, target, &proxy, settings, startup_notice, config_location);
+    let menu_input = runtime.menu.input_adapter();
+    let focus = runtime.view.focus_adapter();
 
     let key_proxy = proxy.clone();
+    let key_menu_input = menu_input.clone();
     app.on_key_capture(move |cx, key| {
         if key.matches("ctrl+q") {
             cx.prevent_default();
             cx.quit();
+            return;
+        }
+
+        if key_menu_input.is_active() {
+            if key.matches("escape") {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::CloseMenu));
+            } else if let Some(menu_key) = menu_key(key) {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::MenuKey(menu_key));
+            }
+            return;
+        }
+
+        if key.matches("escape") {
+            if focus.target() != FocusTarget::Terminal {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::OpenMenu(MenuOpenSource::Escape));
+            }
+            return;
+        }
+
+        if key.matches("f1") {
+            cx.prevent_default();
+            let _ = key_proxy.send(RuntimeEvent::OpenMenu(MenuOpenSource::Help));
             return;
         }
 
@@ -176,6 +354,13 @@ pub(super) fn install(
         if let Some(event) = event {
             cx.prevent_default();
             let _ = key_proxy.send(RuntimeEvent::State(event));
+        }
+    });
+
+    let mouse_proxy = proxy.clone();
+    app.on_mouse(move |_, event| {
+        if menu_input.is_active() && event.kind == MouseEventKind::Up(MouseButton::Left) {
+            let _ = mouse_proxy.send(RuntimeEvent::State(ShellEvent::CloseMenu));
         }
     });
 
@@ -204,4 +389,24 @@ pub(super) fn install(
     app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
 
     ShellHandle { proxy, startup_warnings }
+}
+
+fn menu_key(key: &opentui::prelude::KeyEvent) -> Option<MenuKey> {
+    if key.matches("up") {
+        Some(MenuKey::Up)
+    } else if key.matches("down") {
+        Some(MenuKey::Down)
+    } else if key.matches("left") {
+        Some(MenuKey::Left)
+    } else if key.matches("right") {
+        Some(MenuKey::Right)
+    } else if key.matches("enter") {
+        Some(MenuKey::Enter)
+    } else if key.matches("shift+tab") {
+        Some(MenuKey::BackTab)
+    } else if key.matches("tab") {
+        Some(MenuKey::Tab)
+    } else {
+        None
+    }
 }
