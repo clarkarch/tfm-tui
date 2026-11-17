@@ -571,28 +571,40 @@ fn hovering_a_settings_row_selects_it() -> TestResult {
 }
 
 #[test]
-fn clicking_the_chevrons_does_not_change_the_value() -> TestResult {
+fn clicking_the_previous_chevron_selects_the_previous_value() -> TestResult {
     let app = TestApp::new(120, 24);
-    let config = TempConfig::new("chevron-click")?;
+    let config = TempConfig::new("previous-chevron-click")?;
     let _shell = build(&app, &config);
 
     app.press("escape");
     app.press("down");
     app.press("enter");
     let frame = app.render();
-    let (previous_column, row) = find_text(&frame, "‹")?;
-    let (next_column, _) = find_text(&frame, "›")?;
+    let (column, row) = find_text(&frame, "‹")?;
+    app.click(column, row);
 
-    app.click(previous_column, row);
-    let after_previous = app.render().text();
-    assert!(
-        after_previous.contains("Tokyo Night"),
-        "the previous chevron should not change the value:\n{after_previous}"
-    );
+    let text = app.render().text();
+    assert!(text.contains("System"), "the previous chevron should select the previous value:\n{text}");
+    assert!(!text.contains("Tokyo Night"), "the previous chevron should replace the current value:\n{text}");
+    Ok(())
+}
 
-    app.click(next_column, row);
-    let after_next = app.render().text();
-    assert!(after_next.contains("Tokyo Night"), "the next chevron should not change the value:\n{after_next}");
+#[test]
+fn clicking_the_next_chevron_selects_the_next_value() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("next-chevron-click")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let frame = app.render();
+    let (column, row) = find_text(&frame, "›")?;
+    app.click(column, row);
+
+    let text = app.render().text();
+    assert!(text.contains("OpenCode"), "the next chevron should select the next value:\n{text}");
+    assert!(!text.contains("Tokyo Night"), "the next chevron should replace the current value:\n{text}");
     Ok(())
 }
 

@@ -5,7 +5,7 @@ use super::runtime::RuntimeEvent;
 use super::state::{MenuView as MenuState, RootMenuItem, SettingsPane};
 use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
-use crate::config::settings::{SettingsModel, SettingsRow, SettingsRowId};
+use crate::config::settings::{SettingDirection, SettingsModel, SettingsRow, SettingsRowId};
 use opentui::prelude::{
     App, AppProxy, BorderStyle, Color, Container, Edge, Input, Justify, MousePointer, Sides, Text, Theme as OpenTheme,
     View, Widget,
@@ -508,12 +508,36 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
     let next_chevron = Text::new(app, "›").fg(theme.muted).selectable(false);
     let value = Text::new(app, "").fg(theme.muted).selectable(false).truncate(true);
 
-    let previous_root =
-        View::new(app).row().width(SETTINGS_CHEVRON_WIDTH).height(1).justify(Justify::Center).child(&previous_chevron);
-    previous_root.on_click(|cx, _| cx.stop_propagation());
-    let next_root =
-        View::new(app).row().width(SETTINGS_CHEVRON_WIDTH).height(1).justify(Justify::Center).child(&next_chevron);
-    next_root.on_click(|cx, _| cx.stop_propagation());
+    let previous_root = View::new(app)
+        .row()
+        .width(SETTINGS_CHEVRON_WIDTH)
+        .height(1)
+        .justify(Justify::Center)
+        .child(&previous_chevron)
+        .mouse_pointer(MousePointer::POINTER);
+    let previous_proxy = proxy.clone();
+    previous_root.on_click(move |cx, _| {
+        cx.stop_propagation();
+        let _ = previous_proxy.send(RuntimeEvent::State(super::state::ShellEvent::AdjustSetting {
+            row: id,
+            direction: SettingDirection::Previous,
+        }));
+    });
+    let next_root = View::new(app)
+        .row()
+        .width(SETTINGS_CHEVRON_WIDTH)
+        .height(1)
+        .justify(Justify::Center)
+        .child(&next_chevron)
+        .mouse_pointer(MousePointer::POINTER);
+    let next_proxy = proxy.clone();
+    next_root.on_click(move |cx, _| {
+        cx.stop_propagation();
+        let _ = next_proxy.send(RuntimeEvent::State(super::state::ShellEvent::AdjustSetting {
+            row: id,
+            direction: SettingDirection::Next,
+        }));
+    });
 
     let value_area = View::new(app)
         .row()
@@ -550,7 +574,7 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
         cx.stop_propagation();
         let _ = value_proxy.send(RuntimeEvent::State(super::state::ShellEvent::AdjustSetting {
             row: id,
-            direction: crate::config::settings::SettingDirection::Next,
+            direction: SettingDirection::Next,
         }));
     });
     SettingsRowWidgets { id, root, label, value_root, value_area, value, previous_chevron, next_chevron }
