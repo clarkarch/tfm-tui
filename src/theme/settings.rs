@@ -2,6 +2,7 @@
 
 use super::assets::BUILT_INS;
 use super::color::Color;
+use super::model::{ResolvedMode, ResolvedTheme};
 use std::fmt;
 
 /// A validated built-in theme name or the special `system` name.
@@ -218,6 +219,62 @@ impl ThemeOverrides {
     /// List every supported flat override key.
     pub fn keys() -> impl Iterator<Item = &'static str> + Clone {
         THEME_OVERRIDE_KEYS.into_iter()
+    }
+
+    /// Materialize every flat color from one resolved palette.
+    ///
+    /// Old tfm configs wrote this complete shape when they saved a theme.
+    /// The loader uses it to tell a materialized preset apart from a real
+    /// custom palette.
+    pub(crate) fn from_resolved_theme(theme: &ResolvedTheme) -> Self {
+        Self {
+            background: Some(theme.surface_base),
+            sidebar_background: Some(theme.surface_raised),
+            sidebar_foreground: Some(theme.text_sidebar),
+            sidebar_muted: Some(theme.text_sidebar_muted),
+            accent: Some(theme.accent),
+            accent_background: Some(theme.surface_selected),
+            hover_background: Some(theme.surface_high),
+            border: Some(theme.border_normal),
+            divider: Some(theme.border_strong),
+            text: Some(theme.text_base),
+            syntax_string: Some(theme.syntax_string),
+            syntax_number: Some(theme.syntax_number),
+            syntax_type: Some(theme.syntax_type),
+            syntax_function: Some(theme.syntax_function),
+            syntax_operator: Some(theme.syntax_operator),
+            syntax_property: Some(theme.syntax_property),
+            ansi: theme.ansi.map(Some),
+        }
+    }
+
+    /// Whether every supported flat color is present.
+    pub(crate) fn is_complete(&self) -> bool {
+        THEME_OVERRIDE_KEYS.iter().all(|key| self.get(key).is_some())
+    }
+
+    /// Find the built-in palette materialized by this complete override set.
+    ///
+    /// A complete custom palette returns `None` and remains a custom theme.
+    pub(crate) fn matching_builtin_palette(&self) -> Option<(&'static str, ResolvedMode)> {
+        if !self.is_complete() {
+            return None;
+        }
+        for preset in BUILT_INS {
+            if self.matches_resolved_theme(&preset.dark) {
+                return Some((preset.slug, ResolvedMode::Dark));
+            }
+            if let Some(light) = preset.light
+                && self.matches_resolved_theme(&light)
+            {
+                return Some((preset.slug, ResolvedMode::Light));
+            }
+        }
+        None
+    }
+
+    fn matches_resolved_theme(&self, theme: &ResolvedTheme) -> bool {
+        self == &Self::from_resolved_theme(theme)
     }
 
     /// Set one flat override by its existing TOML key.

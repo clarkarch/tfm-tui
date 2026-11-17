@@ -48,6 +48,8 @@ mod resolve;
 mod settings;
 mod state;
 
+#[cfg(test)]
+pub(crate) use assets::BUILT_INS;
 pub use color::{Color, ColorParseError};
 pub use model::{ResolvedMode, ResolvedTheme};
 pub use resolve::{TerminalThemeInput, ThemeError, ThemeFallback, ThemeResolution, resolve};

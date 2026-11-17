@@ -1,8 +1,8 @@
 //! Atomic persistence for supported TOML settings.
 
 use super::path::{ConfigLocation, quoted_path};
-use super::schema::{ConfigKey, SettingSpec, specs};
-use crate::theme::{ThemeMode, ThemeName};
+use super::schema::{ConfigKey, SettingSpec, SettingValue, specs, validate};
+use crate::theme::{ThemeMode, ThemeName, ThemeOverrides};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -296,9 +296,33 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
     let Some(theme) = theme.as_table_mut() else {
         return Err(ConfigSaveError::InvalidThemeSection { path: path.to_owned() });
     };
+    if matches!(change.key(), ConfigKey::ThemeName | ConfigKey::ThemeMode) {
+        remove_materialized_theme_palette(theme);
+    }
     let spec = spec_for(change.key()).ok_or_else(|| ConfigSaveError::InvalidThemeSection { path: path.to_owned() })?;
     theme.insert(spec.toml_key.to_owned(), Value::String(change.value()));
     Ok(())
+}
+
+fn remove_materialized_theme_palette(theme: &mut Table) {
+    let mut overrides = ThemeOverrides::default();
+    for key in ThemeOverrides::keys() {
+        let Some(value) = theme.get(key) else {
+            return;
+        };
+        let Ok(SettingValue::Color(color)) = validate(ConfigKey::ThemeOverride(key), value) else {
+            return;
+        };
+        if overrides.set(key, color).is_err() {
+            return;
+        }
+    }
+    if overrides.matching_builtin_palette().is_none() {
+        return;
+    }
+    for key in ThemeOverrides::keys() {
+        theme.remove(key);
+    }
 }
 
 fn spec_for(key: ConfigKey) -> Option<SettingSpec> {
@@ -351,7 +375,7 @@ fn add_theme_comments(rendered: &str) -> String {
 mod tests {
     use super::{ConfigChange, ConfigWriter};
     use crate::config::path::{ConfigLocation, ConfigOrigin};
-    use crate::theme::{ThemeMode, ThemeName};
+    use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -383,6 +407,22 @@ mod tests {
 
     fn writer(path: PathBuf) -> ConfigWriter {
         ConfigWriter::new(ConfigLocation { path, origin: ConfigOrigin::Default })
+    }
+
+    fn append_overrides(contents: &mut String, overrides: &ThemeOverrides) {
+        for key in ThemeOverrides::keys() {
+            let color = overrides.get(key).expect("the test override should be present");
+            contents.push_str(key);
+            contents.push_str(" = \"");
+            contents.push_str(&color.to_hex());
+            contents.push_str("\"\n");
+        }
+    }
+
+    fn tokyonight_overrides() -> ThemeOverrides {
+        let preset =
+            BUILT_INS.iter().find(|preset| preset.slug == "tokyonight").expect("the Tokyo Night preset should exist");
+        ThemeOverrides::from_resolved_theme(&preset.dark)
     }
 
     #[test]
@@ -420,6 +460,51 @@ mod tests {
         assert!(contents.contains("notAKey = true"));
         assert!(contents.contains("[browser]"));
         assert!(contents.contains("anything = 42"));
+    }
+
+    #[test]
+    fn saving_a_theme_removes_a_materialized_builtin_palette() {
+        let directory = TestDirectory::new("materialized-preset");
+        let path = directory.path().join("config.toml");
+        let mut contents = String::from("[theme]\nname = \"tokyonight\"\n");
+        append_overrides(&mut contents, &tokyonight_overrides());
+        fs::write(&path, contents).expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer
+            .save(&ConfigChange::ThemeName(ThemeName::parse("aura").expect("the theme should parse")))
+            .expect("the config should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["theme"]["name"].as_str(), Some("aura"));
+        assert!(
+            ThemeOverrides::keys().all(|key| table["theme"].get(key).is_none()),
+            "the materialized palette should be removed"
+        );
+    }
+
+    #[test]
+    fn saving_a_theme_preserves_a_complete_custom_palette() {
+        let directory = TestDirectory::new("custom-palette");
+        let path = directory.path().join("config.toml");
+        let mut overrides = tokyonight_overrides();
+        overrides.set("bg", Color::from_rgb(0x01, 0x02, 0x03)).expect("the background override should be known");
+        let mut contents = String::from("[theme]\nname = \"tokyonight\"\n");
+        append_overrides(&mut contents, &overrides);
+        fs::write(&path, contents).expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("the config should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["theme"]["mode"].as_str(), Some("light"));
+        assert_eq!(table["theme"]["bg"].as_str(), Some("#010203"), "the custom palette should remain intact");
+        assert!(
+            ThemeOverrides::keys().filter(|key| *key != "bg").all(|key| table["theme"].get(key).is_some()),
+            "the complete custom palette should remain intact"
+        );
     }
 
     #[test]

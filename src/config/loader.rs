@@ -3,7 +3,7 @@
 use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path};
 use super::schema::{ConfigKey, SettingValue, key, validate};
 use super::warning::ConfigWarning;
-use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
+use crate::theme::{ResolvedMode, ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -154,8 +154,8 @@ pub fn load_with_environment(
 }
 
 fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
-    let mut name = ThemeName::default();
-    let mut mode = ThemeMode::default();
+    let mut name = None;
+    let mut mode = None;
     let mut overrides = ThemeOverrides::default();
     let mut warnings = Vec::new();
 
@@ -171,13 +171,13 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
         }
     }
 
-    (Config { theme: ThemeSettings::new(name, mode, overrides) }, warnings)
+    (Config { theme: ThemeSettings::new(name.unwrap_or_default(), mode.unwrap_or_default(), overrides) }, warnings)
 }
 
 fn apply_theme(
     value: &Value,
-    name: &mut ThemeName,
-    mode: &mut ThemeMode,
+    name: &mut Option<ThemeName>,
+    mode: &mut Option<ThemeMode>,
     overrides: &mut ThemeOverrides,
     warnings: &mut Vec<ConfigWarning>,
 ) {
@@ -200,8 +200,8 @@ fn apply_theme(
         };
 
         match validate(config_key, value) {
-            Ok(SettingValue::ThemeName(parsed)) => *name = parsed,
-            Ok(SettingValue::ThemeMode(parsed)) => *mode = parsed,
+            Ok(SettingValue::ThemeName(parsed)) => *name = Some(parsed),
+            Ok(SettingValue::ThemeMode(parsed)) => *mode = Some(parsed),
             Ok(SettingValue::Color(color)) => {
                 let ConfigKey::ThemeOverride(override_key) = config_key else {
                     warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
@@ -211,13 +211,37 @@ fn apply_theme(
                     warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
                 }
             }
-            Err(error) => warnings.push(ConfigWarning::InvalidValue {
-                setting: format!("theme.{toml_key}"),
-                value: display_value(value),
-                expected: error.expected.to_owned(),
-                fallback: error.fallback.to_owned(),
-            }),
+            Err(error) => {
+                warnings.push(ConfigWarning::InvalidValue {
+                    setting: format!("theme.{toml_key}"),
+                    value: display_value(value),
+                    expected: error.expected.to_owned(),
+                    fallback: error.fallback.to_owned(),
+                });
+                match config_key {
+                    ConfigKey::ThemeName => *name = Some(ThemeName::default()),
+                    ConfigKey::ThemeMode => *mode = Some(ThemeMode::default()),
+                    ConfigKey::ThemeOverride(_) => {}
+                }
+            }
         }
+    }
+
+    if let Some((slug, palette_mode)) = overrides.matching_builtin_palette() {
+        let inferred_name = ThemeName::parse(slug).ok();
+        let inferred_mode = match palette_mode {
+            ResolvedMode::Dark => Some(ThemeMode::Dark),
+            ResolvedMode::Light => Some(ThemeMode::Light),
+        };
+        if name.is_none() {
+            *name = inferred_name;
+            if mode.is_none() {
+                *mode = inferred_mode;
+            }
+        } else if mode.is_none() && name.as_ref().is_some_and(|selected| selected.as_str() == slug) {
+            *mode = inferred_mode;
+        }
+        *overrides = ThemeOverrides::default();
     }
 }
 
@@ -253,7 +277,7 @@ mod tests {
     use super::{Config, ConfigError, ConfigOrigin, load_with_environment};
     use crate::config::path::ConfigEnvironment;
     use crate::config::warning::ConfigWarning;
-    use crate::theme::{ThemeMode, ThemeName};
+    use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
     use std::fs;
     use std::io;
     use std::path::{Path, PathBuf};
@@ -306,6 +330,22 @@ mod tests {
         load_with_environment(None, &environment_for(&path.path))
     }
 
+    fn append_overrides(contents: &mut String, overrides: &ThemeOverrides) {
+        for key in ThemeOverrides::keys() {
+            let color = overrides.get(key).expect("the test override should be present");
+            contents.push_str(key);
+            contents.push_str(" = \"");
+            contents.push_str(&color.to_hex());
+            contents.push_str("\"\n");
+        }
+    }
+
+    fn tokyonight_overrides() -> ThemeOverrides {
+        let preset =
+            BUILT_INS.iter().find(|preset| preset.slug == "tokyonight").expect("the Tokyo Night preset should exist");
+        ThemeOverrides::from_resolved_theme(&preset.dark)
+    }
+
     #[test]
     fn a_missing_default_file_uses_defaults() {
         let base = TestPath::new("missing-default");
@@ -348,7 +388,7 @@ mod tests {
             .expect("the valid config should load");
         assert_eq!(loaded.config.theme.name().as_str(), "github");
         assert_eq!(loaded.config.theme.mode(), ThemeMode::Light);
-        assert_eq!(loaded.config.theme.overrides().get("bg"), Some(crate::theme::Color::from_rgb(0x10, 0x20, 0x30)));
+        assert_eq!(loaded.config.theme.overrides().get("bg"), Some(Color::from_rgb(0x10, 0x20, 0x30)));
         assert_eq!(loaded.warnings, Vec::new());
     }
 
@@ -382,10 +422,7 @@ mod tests {
         assert_eq!(loaded.config.theme.name().as_str(), "tokyonight");
         assert_eq!(loaded.config.theme.mode(), ThemeMode::Dark);
         assert_eq!(loaded.config.theme.overrides().get("bg"), None);
-        assert_eq!(
-            loaded.config.theme.overrides().get("accent"),
-            Some(crate::theme::Color::from_rgb(0xab, 0xcd, 0xef))
-        );
+        assert_eq!(loaded.config.theme.overrides().get("accent"), Some(Color::from_rgb(0xab, 0xcd, 0xef)));
         assert_eq!(loaded.warnings.len(), 3);
         let messages: Vec<_> = loaded.warnings.iter().map(ToString::to_string).collect();
         assert!(messages.iter().any(|message| {
@@ -404,18 +441,76 @@ mod tests {
     fn every_flat_override_loads_from_the_theme_section() {
         let path = TestPath::new("all-overrides");
         let mut contents = String::from("[theme]\n");
-        for key in crate::theme::ThemeOverrides::keys() {
+        for key in ThemeOverrides::keys() {
             contents.push_str(key);
             contents.push_str(" = \"#010203\"\n");
         }
         let loaded = load_text(&path, &contents).expect("every override should load");
-        for key in crate::theme::ThemeOverrides::keys() {
+        for key in ThemeOverrides::keys() {
             assert_eq!(
                 loaded.config.theme.overrides().get(key),
-                Some(crate::theme::Color::from_rgb(0x01, 0x02, 0x03)),
+                Some(Color::from_rgb(0x01, 0x02, 0x03)),
                 "{key} should load"
             );
         }
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn a_materialized_builtin_palette_does_not_mask_the_selected_preset() {
+        let path = TestPath::new("materialized-preset");
+        let mut contents = String::from("[theme]\nname = \"aura\"\nmode = \"dark\"\n");
+        append_overrides(&mut contents, &tokyonight_overrides());
+
+        let loaded = load_text(&path, &contents).expect("the legacy config should load");
+
+        assert_eq!(loaded.config.theme.name().as_str(), "aura");
+        assert_eq!(loaded.config.theme.mode(), ThemeMode::Dark);
+        assert!(
+            ThemeOverrides::keys().all(|key| loaded.config.theme.overrides().get(key).is_none()),
+            "the materialized palette should not override the selected preset"
+        );
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn a_partial_builtin_palette_remains_a_custom_override() {
+        let path = TestPath::new("partial-preset");
+        let preset =
+            BUILT_INS.iter().find(|preset| preset.slug == "tokyonight").expect("the Tokyo Night preset should exist");
+        let mut contents = String::from("[theme]\nname = \"aura\"\n");
+        contents.push_str("bg = \"");
+        contents.push_str(&preset.dark.surface_base.to_hex());
+        contents.push_str("\"\n");
+
+        let loaded = load_text(&path, &contents).expect("the partial config should load");
+
+        assert_eq!(loaded.config.theme.name().as_str(), "aura");
+        assert_eq!(loaded.config.theme.overrides().get("bg"), Some(preset.dark.surface_base));
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn a_complete_custom_palette_remains_a_custom_override() {
+        let path = TestPath::new("custom-palette");
+        let mut overrides = tokyonight_overrides();
+        overrides.set("bg", Color::from_rgb(0x01, 0x02, 0x03)).expect("the background override should be known");
+        let mut contents = String::from("[theme]\nname = \"aura\"\n");
+        append_overrides(&mut contents, &overrides);
+
+        let loaded = load_text(&path, &contents).expect("the custom config should load");
+
+        assert_eq!(loaded.config.theme.name().as_str(), "aura");
+        assert_eq!(loaded.config.theme.overrides().get("bg"), Some(Color::from_rgb(0x01, 0x02, 0x03)));
+        assert!(
+            ThemeOverrides::keys().filter(|key| *key != "bg").all(|key| loaded
+                .config
+                .theme
+                .overrides()
+                .get(key)
+                .is_some()),
+            "the complete custom palette should remain intact"
+        );
         assert_eq!(loaded.warnings, Vec::new());
     }
 
