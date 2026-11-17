@@ -28,10 +28,11 @@
 //! - A fresh theme state selects `tokyonight` in `dark` mode.
 //! - Every published theme contains every semantic color and all 16 ANSI
 //!   colors.
-//! - Dark and light resolution selects authored palette data. It never
-//!   mechanically inverts a dark palette.
-//! - A one-mode preset resolves to its available mode and reports that
-//!   fallback.
+//! - Every built-in has a complete dark and light palette. Light palettes use
+//!   reviewed source colors when available and a deterministic synthetic
+//!   palette otherwise.
+//! - The requested mode is resolved before the selected theme. Explicit dark
+//!   and light requests never follow the terminal appearance.
 //! - A stale resolution cannot replace a newer request.
 //! - A failed system probe keeps the last good theme.
 //! - `system` mode uses the detected terminal mode, then infers it from the

@@ -14,7 +14,8 @@ pub struct ThemeName {
 impl ThemeName {
     /// Parse a stable theme slug.
     ///
-    /// The special `system` name derives its palette from the terminal.
+    /// The special `system` name derives its palette from the terminal while
+    /// honoring the requested appearance.
     ///
     /// # Errors
     ///
@@ -77,10 +78,10 @@ impl std::error::Error for UnknownThemeName {}
 /// The requested theme appearance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ThemeMode {
-    /// Always use the theme's dark palette.
+    /// Always use the dark appearance.
     #[default]
     Dark,
-    /// Always use the theme's light palette.
+    /// Always use the light appearance.
     Light,
     /// Follow the terminal's detected appearance.
     System,
@@ -264,9 +265,7 @@ impl ThemeOverrides {
             if self.matches_resolved_theme(&preset.dark) {
                 return Some((preset.slug, ResolvedMode::Dark));
             }
-            if let Some(light) = preset.light
-                && self.matches_resolved_theme(&light)
-            {
+            if self.matches_resolved_theme(&preset.light) {
                 return Some((preset.slug, ResolvedMode::Light));
             }
         }

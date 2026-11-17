@@ -87,11 +87,6 @@ impl TerminalThemeInput {
 /// Why a requested palette was not available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeFallback {
-    /// The theme has no authored light palette, so its dark palette was used.
-    LightPaletteUnavailable {
-        /// The built-in theme slug.
-        slug: &'static str,
-    },
     /// The terminal did not report an appearance, so dark mode was used.
     TerminalModeUnavailable,
 }
@@ -149,9 +144,8 @@ pub(crate) fn default_resolution() -> ThemeResolution {
 
 /// Resolve validated settings into a complete theme.
 ///
-/// Custom overrides apply after the preset and mode are resolved. A theme
-/// with only one authored mode keeps that mode when the other one is
-/// requested.
+/// The requested mode is resolved before the selected theme. Custom overrides
+/// apply after the preset and mode are resolved.
 ///
 /// # Errors
 ///
@@ -159,20 +153,21 @@ pub(crate) fn default_resolution() -> ThemeResolution {
 /// color information or a validated built-in name is missing from the
 /// catalog.
 pub fn resolve(settings: &ThemeSettings, terminal: &TerminalThemeInput) -> Result<ThemeResolution, ThemeError> {
+    let (mode, fallback) = resolve_mode(settings.mode(), terminal);
+
     if settings.name().is_system() {
-        let mut theme = derive_system_theme(terminal)?;
+        let mut theme = derive_system_theme(terminal, mode)?;
         apply_overrides(&mut theme, settings.overrides());
-        return Ok(ThemeResolution { theme, fallback: None });
+        return Ok(ThemeResolution { theme, fallback });
     }
 
     let Some(preset) = BUILT_INS.iter().find(|preset| preset.slug == settings.name().as_str()) else {
         return Err(ThemeError::BuiltinThemeUnavailable);
     };
 
-    let (mode, fallback) = resolve_mode(settings.mode(), preset.slug, preset.light.is_some(), terminal);
     let mut theme = match mode {
         ResolvedMode::Dark => preset.dark,
-        ResolvedMode::Light => preset.light.unwrap_or(preset.dark),
+        ResolvedMode::Light => preset.light,
     };
     if theme.mode != mode {
         theme.mode = mode;
@@ -181,31 +176,14 @@ pub fn resolve(settings: &ThemeSettings, terminal: &TerminalThemeInput) -> Resul
     Ok(ThemeResolution { theme, fallback })
 }
 
-fn resolve_mode(
-    requested: ThemeMode,
-    slug: &'static str,
-    has_light: bool,
-    terminal: &TerminalThemeInput,
-) -> (ResolvedMode, Option<ThemeFallback>) {
+fn resolve_mode(requested: ThemeMode, terminal: &TerminalThemeInput) -> (ResolvedMode, Option<ThemeFallback>) {
     match requested {
         ThemeMode::Dark => (ResolvedMode::Dark, None),
-        ThemeMode::Light => {
-            if has_light {
-                (ResolvedMode::Light, None)
-            } else {
-                (ResolvedMode::Dark, Some(ThemeFallback::LightPaletteUnavailable { slug }))
-            }
-        }
-        ThemeMode::System => {
-            let Some(mode) = terminal.mode() else {
-                return (ResolvedMode::Dark, Some(ThemeFallback::TerminalModeUnavailable));
-            };
-            if mode == ResolvedMode::Light && !has_light {
-                (ResolvedMode::Dark, Some(ThemeFallback::LightPaletteUnavailable { slug }))
-            } else {
-                (mode, None)
-            }
-        }
+        ThemeMode::Light => (ResolvedMode::Light, None),
+        ThemeMode::System => match terminal.mode() {
+            Some(mode) => (mode, None),
+            None => (ResolvedMode::Dark, Some(ThemeFallback::TerminalModeUnavailable)),
+        },
     }
 }
 
@@ -277,31 +255,62 @@ fn apply_overrides(theme: &mut ResolvedTheme, overrides: &ThemeOverrides) {
     theme.surface_danger = theme.surface_base.blend(theme.feedback_error, 16);
 }
 
-fn derive_system_theme(terminal: &TerminalThemeInput) -> Result<ResolvedTheme, ThemeError> {
-    if terminal.background().is_none() && terminal.foreground().is_none() && terminal.ansi().iter().all(Option::is_none)
-    {
-        return Err(ThemeError::SystemPaletteUnavailable);
+fn system_surface(terminal: &TerminalThemeInput, mode: ResolvedMode) -> (Color, Color) {
+    let fallback_background = match mode {
+        ResolvedMode::Dark => Color::from_rgb(0x1a, 0x1b, 0x26),
+        ResolvedMode::Light => Color::from_rgb(0xf4, 0xf4, 0xf5),
+    };
+    let source_background = terminal.background().unwrap_or(fallback_background);
+    match mode {
+        ResolvedMode::Light if source_background.relative_luminance() < 0.5 => {
+            let background = source_background.blend(Color::from_rgb(255, 255, 255), 90);
+            let foreground = terminal.foreground().map_or_else(
+                || background.readable_text_on(background),
+                |foreground| foreground.blend(Color::from_rgb(0, 0, 0), 80),
+            );
+            (background, foreground)
+        }
+        ResolvedMode::Dark if source_background.relative_luminance() >= 0.5 => {
+            let background = source_background.blend(Color::from_rgb(0, 0, 0), 90);
+            let foreground = terminal.foreground().map_or_else(
+                || background.readable_text_on(background),
+                |foreground| foreground.blend(Color::from_rgb(255, 255, 255), 85),
+            );
+            (background, foreground)
+        }
+        ResolvedMode::Dark | ResolvedMode::Light => {
+            let foreground =
+                terminal.foreground().unwrap_or_else(|| source_background.readable_text_on(source_background));
+            (source_background, foreground)
+        }
     }
+}
 
-    let fallback_background = Color::from_rgb(0x1a, 0x1b, 0x26);
-    let background = terminal.background().unwrap_or(fallback_background);
-    let foreground = terminal.foreground().unwrap_or_else(|| background.readable_text_on(background));
-    let mode = terminal.mode().unwrap_or(ResolvedMode::Dark);
-    let muted = background.blend(foreground, 45);
-    let faint = background.blend(foreground, 25);
-
-    let source_ansi = terminal.ansi();
-    let ansi0 = source_ansi.first().copied().flatten().unwrap_or(background);
-    let ansi1 = source_ansi.get(1).copied().flatten().unwrap_or(Color::from_rgb(0xf7, 0x76, 0x8e));
-    let ansi2 = source_ansi.get(2).copied().flatten().unwrap_or(Color::from_rgb(0x9e, 0xce, 0x6a));
-    let ansi3 = source_ansi.get(3).copied().flatten().unwrap_or(Color::from_rgb(0xe0, 0xaf, 0x68));
-    let ansi4 = source_ansi.get(4).copied().flatten().unwrap_or(Color::from_rgb(0x7a, 0xa2, 0xf7));
-    let ansi5 = source_ansi.get(5).copied().flatten().unwrap_or(Color::from_rgb(0xbb, 0x9a, 0xf7));
-    let ansi6 = source_ansi.get(6).copied().flatten().unwrap_or(Color::from_rgb(0x7d, 0xcf, 0xff));
-    let ansi7 = source_ansi.get(7).copied().flatten().unwrap_or(foreground);
-    let ansi8 = source_ansi.get(8).copied().flatten().unwrap_or(muted);
+fn system_ansi(
+    terminal: &TerminalThemeInput,
+    background: Color,
+    foreground: Color,
+    muted: Color,
+    mode: ResolvedMode,
+    adapt: bool,
+) -> [Color; 16] {
+    let adapt_color = |color: Color| match mode {
+        ResolvedMode::Light if adapt => color.blend(Color::from_rgb(0, 0, 0), 20),
+        ResolvedMode::Dark if adapt => color.blend(Color::from_rgb(255, 255, 255), 15),
+        ResolvedMode::Dark | ResolvedMode::Light => color,
+    };
+    let source = terminal.ansi();
+    let ansi0 = adapt_color(source.first().copied().flatten().unwrap_or(background));
+    let ansi1 = adapt_color(source.get(1).copied().flatten().unwrap_or(Color::from_rgb(0xf7, 0x76, 0x8e)));
+    let ansi2 = adapt_color(source.get(2).copied().flatten().unwrap_or(Color::from_rgb(0x9e, 0xce, 0x6a)));
+    let ansi3 = adapt_color(source.get(3).copied().flatten().unwrap_or(Color::from_rgb(0xe0, 0xaf, 0x68)));
+    let ansi4 = adapt_color(source.get(4).copied().flatten().unwrap_or(Color::from_rgb(0x7a, 0xa2, 0xf7)));
+    let ansi5 = adapt_color(source.get(5).copied().flatten().unwrap_or(Color::from_rgb(0xbb, 0x9a, 0xf7)));
+    let ansi6 = adapt_color(source.get(6).copied().flatten().unwrap_or(Color::from_rgb(0x7d, 0xcf, 0xff)));
+    let ansi7 = adapt_color(source.get(7).copied().flatten().unwrap_or(foreground));
+    let ansi8 = adapt_color(source.get(8).copied().flatten().unwrap_or(muted));
     let bright = |base: Color| base.blend(foreground, 30);
-    let ansi = [
+    [
         ansi0,
         ansi1,
         ansi2,
@@ -318,15 +327,28 @@ fn derive_system_theme(terminal: &TerminalThemeInput) -> Result<ResolvedTheme, T
         bright(ansi5),
         bright(ansi6),
         foreground,
-    ];
+    ]
+}
 
-    let accent = ansi4.readable_on(background);
+fn derive_system_theme(terminal: &TerminalThemeInput, mode: ResolvedMode) -> Result<ResolvedTheme, ThemeError> {
+    if terminal.background().is_none() && terminal.foreground().is_none() && terminal.ansi().iter().all(Option::is_none)
+    {
+        return Err(ThemeError::SystemPaletteUnavailable);
+    }
+
+    let (background, foreground) = system_surface(terminal, mode);
+    let muted = background.blend(foreground, 45);
+    let faint = background.blend(foreground, 25);
+    let adapt_ansi = terminal.background().is_some_and(|source| source != background);
+    let ansi = system_ansi(terminal, background, foreground, muted, mode, adapt_ansi);
+
+    let accent = ansi[4].readable_on(background);
     let raised = background.blend(foreground, 6);
     let high = background.blend(foreground, 12);
     let selected = background.blend(accent, 22);
     let border = background.blend(foreground, 22);
     let border_strong = background.blend(foreground, 38);
-    let danger_surface = background.blend(ansi1, 16);
+    let danger_surface = background.blend(ansi[1], 16);
 
     Ok(ResolvedTheme {
         mode,
@@ -334,7 +356,7 @@ fn derive_system_theme(terminal: &TerminalThemeInput) -> Result<ResolvedTheme, T
         text_muted: muted,
         text_faint: faint,
         text_selected: foreground.readable_on(selected),
-        text_danger: ansi1,
+        text_danger: ansi[1],
         text_sidebar: foreground,
         text_sidebar_muted: muted,
         surface_base: background,
@@ -346,19 +368,19 @@ fn derive_system_theme(terminal: &TerminalThemeInput) -> Result<ResolvedTheme, T
         border_strong,
         accent,
         syntax_comment: muted,
-        syntax_keyword: ansi5,
+        syntax_keyword: ansi[5],
         syntax_function: accent,
         syntax_variable: foreground,
-        syntax_property: ansi6,
-        syntax_string: ansi2,
-        syntax_number: ansi3,
-        syntax_type: ansi6,
-        syntax_operator: ansi6,
+        syntax_property: ansi[6],
+        syntax_string: ansi[2],
+        syntax_number: ansi[3],
+        syntax_type: ansi[6],
+        syntax_operator: ansi[6],
         syntax_punctuation: foreground,
-        feedback_error: ansi1,
-        feedback_warning: ansi3,
-        feedback_success: ansi2,
-        feedback_info: ansi4,
+        feedback_error: ansi[1],
+        feedback_warning: ansi[3],
+        feedback_success: ansi[2],
+        feedback_info: ansi[4],
         scrollbar: border_strong,
         ansi,
     })
@@ -403,25 +425,69 @@ mod tests {
             let dark = resolve(&settings(theme.slug, ThemeMode::Dark), &TerminalThemeInput::new())
                 .expect("every built-in should have a dark palette");
             assert_eq!(dark.theme().ansi.len(), 16, "{} dark palette", theme.slug);
+            assert_eq!(dark.mode(), super::super::model::ResolvedMode::Dark);
 
             let light = resolve(&settings(theme.slug, ThemeMode::Light), &TerminalThemeInput::new())
                 .expect("every built-in should resolve a requested light mode");
             assert_eq!(light.theme().ansi.len(), 16, "{} light palette", theme.slug);
-            if theme.slug == "aura" || theme.slug == "ayu" {
-                assert_eq!(light.fallback(), Some(ThemeFallback::LightPaletteUnavailable { slug: theme.slug }));
-            } else {
-                assert_eq!(light.fallback(), None, "{} should have a light palette", theme.slug);
-                assert_eq!(light.mode(), super::super::model::ResolvedMode::Light);
-            }
+            assert_eq!(light.mode(), super::super::model::ResolvedMode::Light);
+            assert_eq!(light.fallback(), None, "{} should have a light palette", theme.slug);
+            assert!(
+                light.theme().surface_base.relative_luminance() >= 0.5,
+                "{} light palette should have a light background",
+                theme.slug
+            );
+            assert_ne!(light.theme().surface_base, dark.theme().surface_base, "{} light palette", theme.slug);
         }
     }
 
     #[test]
-    fn one_mode_themes_fall_back_to_their_available_palette() {
-        let resolution =
-            resolve(&settings("aura", ThemeMode::Light), &TerminalThemeInput::new()).expect("theme should resolve");
-        assert_eq!(resolution.mode(), super::super::model::ResolvedMode::Dark);
-        assert_eq!(resolution.fallback(), Some(ThemeFallback::LightPaletteUnavailable { slug: "aura" }));
+    fn aura_and_ayu_have_light_palettes() {
+        for slug in ["aura", "ayu"] {
+            let resolution =
+                resolve(&settings(slug, ThemeMode::Light), &TerminalThemeInput::new()).expect("theme should resolve");
+            assert_eq!(resolution.mode(), super::super::model::ResolvedMode::Light);
+            assert!(resolution.theme().surface_base.relative_luminance() >= 0.5);
+        }
+    }
+
+    #[test]
+    fn an_explicit_builtin_mode_ignores_the_terminal_mode() {
+        let terminal = TerminalThemeInput::new()
+            .with_background(Color::from_rgb(250, 250, 250))
+            .with_foreground(Color::from_rgb(20, 20, 20))
+            .with_mode(super::super::model::ResolvedMode::Light);
+
+        let dark = resolve(&settings("github", ThemeMode::Dark), &terminal).expect("dark theme should resolve");
+        assert_eq!(dark.mode(), super::super::model::ResolvedMode::Dark);
+
+        let light = resolve(&settings("github", ThemeMode::Light), &terminal).expect("light theme should resolve");
+        assert_eq!(light.mode(), super::super::model::ResolvedMode::Light);
+    }
+
+    #[test]
+    fn an_explicit_system_theme_mode_wins_over_the_terminal_appearance() {
+        let dark_terminal = TerminalThemeInput::new()
+            .with_background(Color::from_rgb(20, 20, 20))
+            .with_foreground(Color::from_rgb(230, 230, 230))
+            .with_mode(super::super::model::ResolvedMode::Dark);
+        let light = resolve(&settings("system", ThemeMode::Light), &dark_terminal)
+            .expect("explicit light system theme should resolve");
+        assert_eq!(light.mode(), super::super::model::ResolvedMode::Light);
+        assert!(light.theme().surface_base.relative_luminance() >= 0.5);
+
+        let light_terminal = TerminalThemeInput::new()
+            .with_background(Color::from_rgb(250, 250, 250))
+            .with_foreground(Color::from_rgb(20, 20, 20))
+            .with_mode(super::super::model::ResolvedMode::Light);
+        let dark = resolve(&settings("system", ThemeMode::Dark), &light_terminal)
+            .expect("explicit dark system theme should resolve");
+        assert_eq!(dark.mode(), super::super::model::ResolvedMode::Dark);
+        assert!(dark.theme().surface_base.relative_luminance() < 0.5);
+
+        let following = resolve(&settings("system", ThemeMode::System), &light_terminal)
+            .expect("system theme should follow the terminal");
+        assert_eq!(following.mode(), super::super::model::ResolvedMode::Light);
     }
 
     #[test]

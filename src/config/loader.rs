@@ -560,9 +560,9 @@ mod tests {
         let path = TestPath::new("materialized-light-preset");
         let preset =
             BUILT_INS.iter().find(|preset| preset.slug == "tokyonight").expect("the Tokyo Night preset should exist");
-        let light = preset.light.expect("Tokyo Night should have a light palette");
+        let light = &preset.light;
         let mut contents = String::from("[theme]\n");
-        append_overrides(&mut contents, &ThemeOverrides::from_resolved_theme(&light));
+        append_overrides(&mut contents, &ThemeOverrides::from_resolved_theme(light));
 
         let loaded = load_text(&path, &contents).expect("the legacy config should load");
 

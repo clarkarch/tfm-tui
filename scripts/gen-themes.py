@@ -3,6 +3,11 @@
 
 The generator reads pinned JSON source assets with Python's standard library.
 It never runs as part of the Rust build, and tfm does not parse JSON at runtime.
+
+Dark palettes keep the original tfm colors. Light palettes use OpenCode's
+authored light colors when they are genuinely light. Themes without a usable
+light source get a deterministic synthetic light palette so every built-in can
+resolve both modes.
 """
 
 from __future__ import annotations
@@ -107,8 +112,6 @@ def resolve_reference(
     if isinstance(value, dict):
         selected = value.get(mode)
         if selected is None:
-            selected = value.get("dark")
-        if selected is None:
             return None
         return resolve_reference(selected, definitions, mode, depth + 1)
     if not isinstance(value, str):
@@ -185,6 +188,87 @@ def legacy_palette(theme: dict[str, str]) -> dict[str, Any]:
         "feedback_info": accent,
         "scrollbar": color(theme["divider"]),
         "ansi": [color(theme[f"ansi{index}"]) for index in range(16)],
+    }
+
+
+def synthetic_light_palette(dark: dict[str, Any]) -> dict[str, Any]:
+    """Build a usable light palette when no reviewed light source exists."""
+    black = (0, 0, 0)
+    white = (255, 255, 255)
+    background = blend(dark["surface_base"], white, 0.92)
+    foreground = blend(dark["text_base"], black, 0.72)
+    if contrast(foreground, background) < 4.5:
+        foreground = black
+
+    muted = blend(background, foreground, 0.52)
+    faint = blend(background, foreground, 0.3)
+    raised = blend(background, foreground, 0.08)
+    high = blend(background, foreground, 0.16)
+    border = blend(background, foreground, 0.22)
+    border_strong = blend(background, foreground, 0.4)
+    accent = readable_on(blend(dark["accent"], black, 0.18), background)
+    selection = blend(background, accent, 0.2)
+    text_selected = readable_on(foreground, selection)
+
+    def darken(value: tuple[int, int, int], amount: float = 0.18) -> tuple[int, int, int]:
+        return blend(value, black, amount)
+
+    error = darken(dark["feedback_error"], 0.22)
+    warning = darken(dark["feedback_warning"], 0.22)
+    success = darken(dark["feedback_success"], 0.22)
+    info = darken(dark["feedback_info"], 0.22)
+    source_ansi = dark["ansi"]
+    ansi = [
+        blend(background, black, 0.34),
+        darken(source_ansi[1], 0.28),
+        darken(source_ansi[2], 0.28),
+        darken(source_ansi[3], 0.28),
+        darken(source_ansi[4], 0.28),
+        darken(source_ansi[5], 0.28),
+        darken(source_ansi[6], 0.28),
+        foreground,
+        muted,
+        darken(source_ansi[9], 0.1),
+        darken(source_ansi[10], 0.1),
+        darken(source_ansi[11], 0.1),
+        darken(source_ansi[12], 0.1),
+        darken(source_ansi[13], 0.1),
+        darken(source_ansi[14], 0.1),
+        foreground,
+    ]
+    return {
+        "mode": "Light",
+        "text_base": foreground,
+        "text_muted": muted,
+        "text_faint": faint,
+        "text_selected": text_selected,
+        "text_danger": error,
+        "text_sidebar": foreground,
+        "text_sidebar_muted": muted,
+        "surface_base": background,
+        "surface_raised": raised,
+        "surface_high": high,
+        "surface_selected": selection,
+        "surface_danger": blend(background, error, 0.16),
+        "border_normal": border,
+        "border_strong": border_strong,
+        "accent": accent,
+        "syntax_comment": muted,
+        "syntax_keyword": darken(dark["syntax_keyword"]),
+        "syntax_function": accent,
+        "syntax_variable": foreground,
+        "syntax_property": darken(dark["syntax_property"]),
+        "syntax_string": darken(dark["syntax_string"]),
+        "syntax_number": darken(dark["syntax_number"]),
+        "syntax_type": darken(dark["syntax_type"]),
+        "syntax_operator": darken(dark["syntax_operator"]),
+        "syntax_punctuation": foreground,
+        "feedback_error": error,
+        "feedback_warning": warning,
+        "feedback_success": success,
+        "feedback_info": info,
+        "scrollbar": border_strong,
+        "ansi": ansi,
     }
 
 
@@ -338,6 +422,8 @@ def main() -> None:
         background = opencode_document.get("theme", {}).get("background", {})
         has_light = isinstance(background, dict) and "light" in background
         light = opencode_palette(opencode_document, "light") if has_light else None
+        if light is None or luminance(light["surface_base"]) < 0.5:
+            light = synthetic_light_palette(dark)
         entries.append((slug, legacy_entry["label"], dark, light))
 
     default_palette = next(palette for slug, _, palette, _ in entries if slug == "tokyonight")
@@ -360,8 +446,8 @@ def main() -> None:
         "    pub(crate) label: &'static str,",
         "    /// The preserved legacy dark palette.",
         "    pub(crate) dark: ResolvedTheme,",
-        "    /// The authored light palette, when the theme has one.",
-        "    pub(crate) light: Option<ResolvedTheme>,",
+        "    /// The light palette.",
+        "    pub(crate) light: ResolvedTheme,",
         "}",
         "",
         "/// Every built-in theme in presentation order.",
@@ -376,10 +462,7 @@ def main() -> None:
                 f"        dark: {rust_palette(dark)},",
             ]
         )
-        if light is None:
-            output.append("        light: None,")
-        else:
-            output.append(f"        light: Some({rust_palette(light)}),")
+        output.append(f"        light: {rust_palette(light)},")
         output.extend(["    },", ""])
     output.extend(["];", ""])
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
