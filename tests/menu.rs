@@ -144,25 +144,50 @@ fn escape_opens_the_root_menu_above_a_dimmed_workspace() -> TestResult {
 }
 
 #[test]
-fn the_menu_uses_the_old_internal_title_and_divider() -> TestResult {
+fn the_menu_uses_plain_titles_without_a_divider() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("menu-structure")?;
     let _shell = build(&app, &config);
 
     app.press("escape");
     let root = app.render().text();
-    assert!(root.contains("Menu"), "the root menu should have an internal title:\n{root}");
-    assert!(root.contains('~'), "the root menu should have an internal divider:\n{root}");
+    assert!(root.contains("Menu"), "the root menu should have a title:\n{root}");
+    assert!(!root.contains('~'), "the root menu should not have a divider below its title:\n{root}");
 
     app.press("down");
     app.press("enter");
     let settings = app.render().text();
-    assert!(settings.contains("Menu · settings"), "Settings should keep the menu hierarchy:\n{settings}");
-    assert!(settings.contains('~'), "Settings should keep the internal divider:\n{settings}");
+    assert!(settings.contains("Settings"), "Settings should have a plain title:\n{settings}");
+    assert!(!settings.contains("Menu · settings"), "Settings should not add a menu prefix:\n{settings}");
+    assert!(!settings.contains('~'), "Settings should not have a divider below its title:\n{settings}");
     assert!(settings.contains("‹ Tokyo Night ›"), "Settings should show theme chevrons:\n{settings}");
     assert!(settings.contains("‹ Dark ›"), "Settings should show mode chevrons:\n{settings}");
     assert!(settings.contains("‹ Solid ›"), "Settings should show style chevrons:\n{settings}");
-    assert!(settings.contains("Selects a built-in theme"), "Settings should show the description footer:\n{settings}");
+    assert!(settings.contains("Choose a built-in theme."), "Settings should show the description footer:\n{settings}");
+    assert!(!settings.contains("Applies now."), "Settings should not show decorative notices:\n{settings}");
+    Ok(())
+}
+
+#[test]
+fn settings_options_use_contiguous_one_cell_rows() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("settings-row-height")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+
+    let frame = app.render();
+    let (_, theme_row) = find_text(&frame, "‹ Tokyo Night ›")?;
+    let (_, mode_row) = find_text(&frame, "‹ Dark ›")?;
+    let (_, style_row) = find_text(&frame, "‹ Solid ›")?;
+    assert_eq!(
+        (mode_row, style_row),
+        (theme_row + 1, theme_row + 2),
+        "Settings options should stay on contiguous one-cell rows:\n{}",
+        frame.text()
+    );
     Ok(())
 }
 
@@ -198,8 +223,8 @@ fn the_root_uses_portrait_geometry_and_settings_uses_landscape_geometry() -> Tes
     let root = app.render();
     assert_eq!(cell_at(&root, 42, 7)?.symbol, "╭", "the portrait root should start at 42,7");
     assert_eq!(cell_at(&root, 77, 7)?.symbol, "╮", "the portrait root should be 36 cells wide");
-    assert_eq!(cell_at(&root, 42, 16)?.symbol, "╰", "the portrait root should be 10 cells tall");
-    assert_eq!(cell_at(&root, 77, 16)?.symbol, "╯", "the portrait root should end at 77,16");
+    assert_eq!(cell_at(&root, 42, 15)?.symbol, "╰", "the portrait root should be 9 cells tall");
+    assert_eq!(cell_at(&root, 77, 15)?.symbol, "╯", "the portrait root should end at 77,15");
 
     app.press("down");
     app.press("enter");
@@ -213,7 +238,7 @@ fn the_root_uses_portrait_geometry_and_settings_uses_landscape_geometry() -> Tes
 
 #[test]
 fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult {
-    for (style, root_top, root_bottom) in [(UiStyle::Solid, 8, 15), (UiStyle::Outline, 7, 16)] {
+    for (style, root_top, root_bottom) in [(UiStyle::Solid, 9, 14), (UiStyle::Outline, 7, 15)] {
         let app = TestApp::new(120, 24);
         let config = TempConfig::new("panel-content")?;
         let _shell = build_with_style(&app, &config, style);
@@ -231,7 +256,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
             assert_text_inside(&settings, label, 20, 3, 99, 20)?;
         }
         assert_eq!(
-            settings.text().matches("Selects a built-in theme.").count(),
+            settings.text().matches("Choose a built-in theme.").count(),
             1,
             "the active-row footer should stay on one line:\n{}",
             settings.text()
@@ -241,8 +266,8 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
         app.press("f1");
         let help = app.render();
         let (help_top, help_bottom) = match style {
-            UiStyle::Solid => (4, 18),
-            UiStyle::Outline => (3, 19),
+            UiStyle::Solid => (5, 18),
+            UiStyle::Outline => (4, 19),
         };
         for label in ["Controls", "Ctrl+Q"] {
             assert_text_inside(&help, label, 34, help_top, 85, help_bottom)?;
@@ -255,8 +280,8 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
         app.click(about_column, about_row);
         let about = app.render();
         let (about_top, about_bottom) = match style {
-            UiStyle::Solid => (6, 16),
-            UiStyle::Outline => (5, 17),
+            UiStyle::Solid => (7, 16),
+            UiStyle::Outline => (6, 17),
         };
         for label in ["Version 2.0.0", "https://github.com/clarkarch/tfm-tui"] {
             assert_text_inside(&about, label, 40, about_top, 79, about_bottom)?;
@@ -277,14 +302,15 @@ fn the_settings_footer_stays_on_one_line_at_the_minimum_width() -> TestResult {
 
     let frame = app.render();
     let (_, icon_row) = find_text(&frame, "ⓘ")?;
-    let (_, help_row) = find_text(&frame, "Selects a built-in")?;
-    let (_, tail_row) = find_text(&frame, "Applies now.")?;
+    let (_, help_row) = find_text(&frame, "Choose a built-in")?;
+    let (_, tail_row) = find_text(&frame, "theme.")?;
     assert_eq!(
-        (icon_row, help_row, tail_row),
-        (icon_row, icon_row, icon_row),
+        (help_row, tail_row),
+        (icon_row, icon_row),
         "the footer should not wrap at the minimum Settings width:\n{}",
         frame.text()
     );
+    assert!(!frame.text().contains("Applies now."), "the footer should not contain decorative notices");
     Ok(())
 }
 
@@ -584,13 +610,12 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     let root = app.render();
     assert_eq!(text_foreground(&root, "Menu")?, OpenColor::rgb(0x58, 0xa6, 0xff));
     assert_eq!(text_foreground(&root, "Settings")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
-    assert_eq!(text_foreground(&root, "~")?, OpenColor::rgb(0x21, 0x26, 0x2d));
     assert_eq!(text_background(&root, "Settings")?, OpenColor::rgb(0x01, 0x04, 0x09));
 
     app.press("down");
     app.press("enter");
     let settings_panel = app.render();
-    assert_eq!(text_foreground(&settings_panel, "Menu · settings")?, OpenColor::rgb(0x58, 0xa6, 0xff));
+    assert_eq!(text_foreground(&settings_panel, "Settings")?, OpenColor::rgb(0x58, 0xa6, 0xff));
     assert_eq!(text_foreground(&settings_panel, "Search")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_foreground(&settings_panel, "Search settings")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_foreground(&settings_panel, "Appearance")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
@@ -599,7 +624,7 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     assert_eq!(text_background(&settings_panel, "Theme")?, OpenColor::rgb(0x16, 0x1b, 0x22));
     assert_eq!(text_foreground(&settings_panel, "Theme mode")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
     assert_eq!(text_foreground(&settings_panel, "Dark")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
-    assert_eq!(text_foreground(&settings_panel, "Selects a built-in theme")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_foreground(&settings_panel, "Choose a built-in theme")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
 
     app.press("escape");
     app.press("f1");
@@ -614,7 +639,7 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     let (about_column, about_row) = find_text(&root_again, "About")?;
     app.click(about_column, about_row);
     let about = app.render();
-    assert_eq!(text_foreground(&about, "Menu · about")?, OpenColor::rgb(0x58, 0xa6, 0xff));
+    assert_eq!(text_foreground(&about, "About")?, OpenColor::rgb(0x58, 0xa6, 0xff));
     assert_eq!(text_foreground(&about, "Version 2.0.0")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
     assert_eq!(text_foreground(&about, "A Rust rewrite of tfm.")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_foreground(&about, "https://github.com/clarkarch/tfm-tui")?, OpenColor::rgb(0x58, 0xa6, 0xff));

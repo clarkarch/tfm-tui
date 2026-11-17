@@ -213,7 +213,7 @@ mod tests {
         let model = model();
 
         assert_eq!(model.rows("theme", UiStyle::Solid).len(), 2);
-        assert_eq!(model.rows("appearance", UiStyle::Solid).len(), 1);
+        assert_eq!(model.rows("terminal", UiStyle::Solid).len(), 1);
         assert_eq!(model.rows("tokyo night", UiStyle::Solid).len(), 1);
         assert_eq!(model.rows("not a setting", UiStyle::Solid).len(), 0);
     }

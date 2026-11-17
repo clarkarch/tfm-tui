@@ -89,8 +89,8 @@ const THEME_NAME_SPEC: SettingSpec = SettingSpec {
     label: "Theme",
     category: SettingsCategory::Appearance,
     default_text: "tokyonight",
-    help: "Selects a built-in theme.",
-    tradeoff: Some("Applies now."),
+    help: "Choose a built-in theme.",
+    tradeoff: None,
     presentation: SettingsPresentation::Choice,
 };
 
@@ -102,8 +102,8 @@ const THEME_MODE_SPEC: SettingSpec = SettingSpec {
     label: "Theme mode",
     category: SettingsCategory::Appearance,
     default_text: "dark",
-    help: "Selects dark, light, or system appearance.",
-    tradeoff: Some("Tracks terminal."),
+    help: "Choose dark or light, or let the terminal decide.",
+    tradeoff: None,
     presentation: SettingsPresentation::Choice,
 };
 
@@ -115,8 +115,8 @@ const UI_STYLE_SPEC: SettingSpec = SettingSpec {
     label: "UI style",
     category: SettingsCategory::Appearance,
     default_text: "solid",
-    help: "Selects solid or outlined surfaces.",
-    tradeoff: Some("Applies now."),
+    help: "Choose solid or outlined surfaces.",
+    tradeoff: None,
     presentation: SettingsPresentation::Choice,
 };
 
@@ -257,7 +257,10 @@ mod tests {
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
         assert!(rows.iter().all(|row| row.category == SettingsCategory::Appearance));
-        assert!(rows.iter().all(|row| row.tradeoff.is_some()));
+        assert_eq!(rows[0].help, "Choose a built-in theme.");
+        assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
+        assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
+        assert!(rows.iter().all(|row| row.tradeoff.is_none()));
     }
 
     #[test]

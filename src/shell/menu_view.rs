@@ -79,7 +79,6 @@ pub(crate) struct MenuView {
     scrim: View,
     panel: View,
     panel_header: Text,
-    panel_divider: Text,
     root_content: View,
     root_rows: [RootRowWidgets; 4],
     settings_content: View,
@@ -135,7 +134,7 @@ impl MenuView {
 
         let settings_rows = [SettingsRowId::ThemeName, SettingsRowId::ThemeMode, SettingsRowId::UiStyle]
             .map(|id| build_settings_row(app, proxy, theme, id));
-        let rows_column = View::new(app).column().grow(1.0).gap(1);
+        let rows_column = View::new(app).column().grow(1.0);
         for row in &settings_rows {
             rows_column.child(&row.root);
         }
@@ -156,7 +155,6 @@ impl MenuView {
         let about = build_about_content(app, theme);
 
         let panel_header = Text::new(app, "Menu").fg(theme.accent).bold().selectable(false);
-        let panel_divider = Text::new(app, "").fg(theme.focus).selectable(false).truncate(true);
         let panel = View::new(app)
             .absolute()
             .position(Edge::Left, 0)
@@ -171,7 +169,6 @@ impl MenuView {
             .focusable(true)
             .visible(false)
             .child(&panel_header)
-            .child(&panel_divider)
             .child(&root_content)
             .child(&settings_content)
             .child(&help.root)
@@ -186,7 +183,6 @@ impl MenuView {
             scrim,
             panel,
             panel_header,
-            panel_divider,
             root_content,
             root_rows,
             settings_content,
@@ -242,7 +238,7 @@ impl MenuView {
                 self.set_search_focus(false);
             }
             MenuState::Settings { pane, query } => {
-                self.set_view(MenuPanelKind::Settings, "Menu · settings");
+                self.set_view(MenuPanelKind::Settings, "Settings");
                 self.set_search_value(query);
                 let rows = settings.map(|model| model.rows(query, ui_style)).unwrap_or_default();
                 let selected = selected_settings_row(state);
@@ -252,11 +248,11 @@ impl MenuView {
                 self.set_footer(rows.iter().find(|row| Some(row.id) == selected));
             }
             MenuState::Help => {
-                self.set_view(MenuPanelKind::Help, "Menu · help");
+                self.set_view(MenuPanelKind::Help, "Help");
                 self.set_search_focus(false);
             }
             MenuState::About => {
-                self.set_view(MenuPanelKind::About, "Menu · about");
+                self.set_view(MenuPanelKind::About, "About");
                 self.set_search_focus(false);
             }
         }
@@ -267,7 +263,6 @@ impl MenuView {
     pub(crate) fn apply_theme(&mut self, theme: OpenTheme) {
         self.theme = theme;
         self.panel_header.fg(theme.accent);
-        self.panel_divider.fg(theme.focus);
         self.help.title.fg(theme.accent);
         for control in &self.help.controls {
             control.fg(theme.foreground);
@@ -329,7 +324,6 @@ impl MenuView {
         self.panel_kind = kind;
         let layout = floating_panel_layout(viewport, kind, self.ui_style);
         self.scrim.width(viewport.width).height(viewport.height);
-        self.panel_divider.set_text(format!("  {}", "~".repeat(usize::from(layout.content_width.saturating_sub(2)))));
         self.settings_content.width(layout.content_width);
         self.footer.width(layout.content_width);
         self.panel
@@ -448,7 +442,7 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
     let value = Text::new(app, "").fg(theme.accent).selectable(false);
     let value_root =
         View::new(app).row().height(1).grow(1.0).justify(Justify::End).bg(theme.surface).padding_x(1).child(&value);
-    let root = View::new(app).row().height(1).grow(1.0).bg(theme.surface).padding_x(1).child(&label).child(&value_root);
+    let root = View::new(app).row().height(1).bg(theme.surface).padding_x(1).child(&label).child(&value_root);
 
     let row_proxy = proxy.clone();
     root.on_click(move |cx, _| {

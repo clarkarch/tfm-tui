@@ -551,7 +551,7 @@ mod tests {
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["ui"]["ui-style"].as_str(), Some("outline"));
         assert_eq!(table["ui"]["notAKey"].as_bool(), Some(true));
-        assert!(contents.contains("# Selects solid or outlined surfaces."));
+        assert!(contents.contains("# Choose solid or outlined surfaces."));
     }
 
     #[test]
@@ -576,8 +576,8 @@ mod tests {
         writer.save(&ConfigChange::ThemeMode(ThemeMode::System)).expect("the config should save");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
-        assert!(contents.contains("# Selects dark, light, or system appearance."));
-        assert!(contents.contains("# Tracks terminal."));
+        assert!(contents.contains("# Choose dark or light, or let the terminal decide."));
+        assert!(!contents.contains("# Applies now."));
     }
 
     #[test]
