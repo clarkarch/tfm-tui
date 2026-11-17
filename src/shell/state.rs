@@ -17,8 +17,8 @@
 //!   change the notice.
 //! - Menu events open and close the floating layer, move root and Settings
 //!   cursors, change the search query, and select categories and rows.
-//! - Settings events adjust a validated theme value and record whether its
-//!   atomic save succeeded.
+//! - Settings events adjust a validated theme or interface-style value and
+//!   record whether its atomic save succeeded.
 //!
 //! ## Invariants
 //!
@@ -27,15 +27,19 @@
 //! - The menu records one valid restore target and restores it when closed.
 //! - Escape cannot open the menu from the focused terminal.
 //! - Root and Settings cursors always name an existing visible item.
-//! - A Settings adjustment produces validated theme settings before it leaves
-//!   the state machine.
-//! - A failed save stays visible without reverting the live theme change.
+//! - A Settings adjustment produces validated theme settings or interface
+//!   style before it leaves the state machine.
+//! - The running interface style has one owner. Settings rows receive it as
+//!   context instead of storing a second copy.
+//! - A failed save stays visible without reverting the live theme or
+//!   interface-style change.
 //! - Focus never points to a hidden region after a completed resize transition.
 //! - Closing the terminal restores the workspace region that had focus before it opened.
 //! - A workspace region can take focus while the terminal stays open without losing that restore target.
 //! - The shell never owns filesystem entries, preview data, or terminal process state.
 
 use super::layout::{ShellLayout, ShellViewport};
+use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsModel, SettingsRowId};
 use crate::config::writer::ConfigChange;
@@ -325,16 +329,18 @@ pub(crate) struct ShellState {
     mode: ShellMode,
     viewport: ShellViewport,
     notice: Option<ShellNotice>,
+    ui_style: UiStyle,
 }
 
 impl ShellState {
-    /// Create the initial shell state for a terminal size.
+    /// Create the initial shell state with one validated interface style.
     #[must_use]
-    pub(crate) fn new(viewport: ShellViewport) -> Self {
+    pub(crate) fn new_with_style(viewport: ShellViewport, ui_style: UiStyle) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
             viewport,
             notice: None,
+            ui_style,
         }
     }
 
@@ -408,6 +414,12 @@ impl ShellState {
     #[must_use]
     pub(crate) const fn viewport(&self) -> ShellViewport {
         self.viewport
+    }
+
+    /// The authoritative running interface style.
+    #[must_use]
+    pub(crate) const fn ui_style(&self) -> UiStyle {
+        self.ui_style
     }
 
     /// The current floating menu view.
@@ -602,7 +614,7 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        let rows = settings.rows(&query);
+        let rows = settings.rows(&query, self.ui_style);
         if rows.is_empty() {
             return Vec::new();
         }
@@ -626,7 +638,7 @@ impl ShellState {
         };
         match item {
             RootMenuItem::Settings => {
-                let selected = settings.rows("").first().map_or(SettingsRowId::ThemeName, |row| row.id);
+                let selected = settings.rows("", self.ui_style).first().map_or(SettingsRowId::ThemeName, |row| row.id);
                 *view = MenuView::Settings { pane: SettingsPane::Search { selected }, query: String::new() };
                 vec![ShellEffect::MenuChanged]
             }
@@ -664,7 +676,7 @@ impl ShellState {
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
-        let rows = settings.rows(&query);
+        let rows = settings.rows(&query, self.ui_style);
         let pane = match rows.first() {
             Some(row) => {
                 let selected = selected_settings_row(view)
@@ -697,7 +709,7 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        let rows = settings.rows(&query);
+        let rows = settings.rows(&query, self.ui_style);
         let Some(first) = rows.first() else {
             return Vec::new();
         };
@@ -726,7 +738,7 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        let rows = settings.rows(&query);
+        let rows = settings.rows(&query, self.ui_style);
         let Some(first) = rows.first() else {
             return Vec::new();
         };
@@ -744,7 +756,7 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        if !settings.rows(&query).iter().any(|candidate| candidate.id == row) {
+        if !settings.rows(&query, self.ui_style).iter().any(|candidate| candidate.id == row) {
             return Vec::new();
         }
         *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query };
@@ -758,7 +770,7 @@ impl ShellState {
         let MenuView::Settings { query, .. } = view else {
             return Vec::new();
         };
-        if !settings.rows(query).iter().any(|candidate| candidate.id == row) {
+        if !settings.rows(query, self.ui_style).iter().any(|candidate| candidate.id == row) {
             return Vec::new();
         }
         set_selected_settings_row(view, row);
@@ -772,15 +784,22 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        if !settings.rows(&query).iter().any(|candidate| candidate.id == row) {
+        if !settings.rows(&query, self.ui_style).iter().any(|candidate| candidate.id == row) {
             return Vec::new();
         }
-        let Some((next_settings, change)) = settings.adjust(row, direction) else {
+        let Some(adjustment) = settings.adjust(row, direction, self.ui_style) else {
             return Vec::new();
         };
-        settings.replace(next_settings.clone());
+        let next_style = match &adjustment.change {
+            ConfigChange::UiStyle(style) => Some(*style),
+            ConfigChange::ThemeName(_) | ConfigChange::ThemeMode(_) => None,
+        };
+        settings.replace_theme_settings(adjustment.settings.clone());
+        if let Some(style) = next_style {
+            self.ui_style = style;
+        }
         *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query };
-        vec![ShellEffect::SettingChanged { settings: next_settings, change }]
+        vec![ShellEffect::SettingChanged { settings: adjustment.settings, change: adjustment.change }]
     }
 
     fn save_succeeded(&mut self) -> Vec<ShellEffect> {
@@ -809,11 +828,11 @@ impl ShellState {
         let ShellMode::Menu { view, settings: model, .. } = &mut self.mode else {
             return Vec::new();
         };
-        model.replace(settings);
+        model.replace_theme_settings(settings);
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return vec![ShellEffect::MenuChanged];
         };
-        let rows = model.rows(&query);
+        let rows = model.rows(&query, self.ui_style);
         if let Some(first) = rows.first() {
             let selected = selected_settings_row(view)
                 .filter(|selected| rows.iter().any(|row| row.id == *selected))
@@ -929,12 +948,13 @@ mod tests {
         FocusTarget, MenuDirection, MenuOpenSource, MenuView, RestoreFocus, RootMenuItem, SettingsPane, ShellEffect,
         ShellEvent, ShellMode, ShellNotice, ShellNoticeKind, ShellState, TerminalDrawer, WorkspaceRegion,
     };
+    use crate::config::UiStyle;
     use crate::config::settings::{SettingDirection, SettingsRowId};
     use crate::shell::layout::ShellViewport;
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
     fn state(width: u16, height: u16) -> ShellState {
-        ShellState::new(ShellViewport { width, height })
+        ShellState::new_with_style(ShellViewport { width, height }, UiStyle::default())
     }
 
     fn open_menu(state: &mut ShellState) {
@@ -1240,6 +1260,11 @@ mod tests {
         state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
         assert!(matches!(
             state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::UiStyle }, .. })
+        ));
+        state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
+        assert!(matches!(
+            state.menu_view(),
             Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::ThemeName }, .. })
         ));
     }
@@ -1291,7 +1316,7 @@ mod tests {
         let effects = state
             .transition(ShellEvent::AdjustSetting { row: SettingsRowId::ThemeName, direction: SettingDirection::Next });
 
-        let Some(ShellEffect::SettingChanged { settings, change }) =
+        let Some(ShellEffect::SettingChanged { settings, change, .. }) =
             effects.into_iter().find(|effect| matches!(effect, ShellEffect::SettingChanged { .. }))
         else {
             panic!("the theme adjustment should produce one setting effect");
@@ -1299,6 +1324,27 @@ mod tests {
         assert_eq!(settings.name().as_str(), "opencode");
         assert_eq!(settings.mode(), ThemeMode::Dark);
         assert!(matches!(change, crate::config::writer::ConfigChange::ThemeName(name) if name.as_str() == "opencode"));
+    }
+
+    #[test]
+    fn a_ui_style_change_is_live_before_the_save_finishes() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        let effects = state
+            .transition(ShellEvent::AdjustSetting { row: SettingsRowId::UiStyle, direction: SettingDirection::Next });
+
+        let Some(ShellEffect::SettingChanged { change, .. }) =
+            effects.into_iter().find(|effect| matches!(effect, ShellEffect::SettingChanged { .. }))
+        else {
+            panic!("the UI style should produce one setting effect");
+        };
+        assert_eq!(change, crate::config::writer::ConfigChange::UiStyle(UiStyle::Outline));
+        assert_eq!(state.ui_style(), UiStyle::Outline);
+
+        state.transition(ShellEvent::SaveFailed("config not saved".to_owned()));
+        let settings = state.menu_settings().expect("the Settings model should remain open");
+        assert_eq!(settings.rows("", state.ui_style()).last().map(|row| row.value.as_str()), Some("Outline"));
     }
 
     #[test]
@@ -1359,7 +1405,7 @@ mod tests {
             state.menu_view(),
             Some(MenuView::Settings { pane: SettingsPane::Search { selected: SettingsRowId::ThemeName }, .. })
         ));
-        let rows = state.menu_settings().map(|settings| settings.rows("")).unwrap_or_default();
+        let rows = state.menu_settings().map(|settings| settings.rows("", state.ui_style())).unwrap_or_default();
         let row = rows.first().expect("the theme row should exist");
         assert_eq!(row.value, "GitHub");
     }

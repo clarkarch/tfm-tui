@@ -1,13 +1,24 @@
 //! Check that the app shell boots, lays out, and responds.
 
 use opentui::prelude::Color as OpenColor;
-use opentui::testing::TestApp;
+use opentui::testing::{Capture, Cell, TestApp};
+use std::error::Error;
 use std::path::PathBuf;
 use tfm::launch::Target;
 use tfm::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
 fn target() -> Target {
     Target { directory: PathBuf::from("/tmp/tfm-launch"), selected: None, explicit: true }
+}
+
+fn text_cell<'a>(frame: &'a Capture, needle: &str) -> Result<&'a Cell, String> {
+    for y in 0..frame.height {
+        if let Some(column) = frame.row(y).find(needle) {
+            let column = u32::try_from(column).map_err(|error| error.to_string())?;
+            return frame.cell(column, y).ok_or_else(|| format!("{needle:?} should have a cell"));
+        }
+    }
+    Err(format!("{needle:?} should be visible:\n{}", frame.text()))
 }
 
 #[test]
@@ -94,14 +105,26 @@ fn ctrl_q_quits_but_a_bare_q_does_not() {
 }
 
 #[test]
-fn changing_the_theme_recolors_existing_widgets() {
-    let app = TestApp::new(80, 20);
+fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> {
+    let app = TestApp::new(120, 24);
     let shell = tfm::shell::build(&app, &target());
 
     let initial = app.render();
     let initial_brand = initial.cell(1, 0).expect("the brand starts in the second column");
     assert_eq!(initial_brand.symbol, "t");
     assert_eq!(initial_brand.fg, OpenColor::rgb(0x7a, 0xa2, 0xf7));
+    assert_eq!(
+        initial.cell(24, 0).expect("the file canvas starts after the sidebar").bg,
+        OpenColor::rgb(0x1a, 0x1b, 0x26)
+    );
+    assert_eq!(
+        initial.cell(0, 0).expect("the sidebar surface starts at the origin").bg,
+        OpenColor::rgb(0x16, 0x16, 0x1e)
+    );
+    assert_eq!(
+        initial.cell(88, 0).expect("the preview surface starts after the file area").bg,
+        OpenColor::rgb(0x16, 0x16, 0x1e)
+    );
 
     let settings = ThemeSettings::new(
         ThemeName::parse("github").expect("the built-in theme should parse"),
@@ -112,11 +135,50 @@ fn changing_the_theme_recolors_existing_widgets() {
     let updated = app.render();
     let updated_brand = updated.cell(1, 0).expect("the brand remains in the second column");
     assert_eq!(updated_brand.fg, OpenColor::rgb(0x58, 0xa6, 0xff));
+    assert_eq!(updated.cell(24, 0).expect("the file canvas remains in place").bg, OpenColor::rgb(0x0d, 0x11, 0x17));
+    assert_eq!(updated.cell(0, 0).expect("the sidebar surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
+    assert_eq!(updated.cell(88, 0).expect("the preview surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
+    let files_column = updated.row(1).find("Files").expect("the Files title should remain visible");
+    let files_title =
+        updated.cell(u32::try_from(files_column).expect("the column fits a u32"), 1).expect("the title has a cell");
+    assert_eq!(files_title.fg, OpenColor::rgb(0x21, 0x26, 0x2d));
+    let preview_column = updated.row(0).find("Preview").expect("the Preview title should remain visible");
+    let preview_title =
+        updated.cell(u32::try_from(preview_column).expect("the column fits a u32"), 0).expect("the title has a cell");
+    assert_eq!(preview_title.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    let places_column = updated.row(1).find("Places").expect("the Places title should remain visible");
+    let places_title =
+        updated.cell(u32::try_from(places_column).expect("the column fits a u32"), 1).expect("the title has a cell");
+    assert_eq!(places_title.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    let path = updated.cell(25, 0).expect("the path text starts after the sidebar");
+    assert_eq!(path.fg, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_cell(&updated, "Places are not loaded")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_cell(&updated, "File browsing is not available yet.")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_cell(&updated, "No preview.")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_cell(&updated, "0 selected")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+
+    shell.set_notice("theme changed").expect("the notice event is accepted");
+    let with_notice = app.render();
+    assert_eq!(text_cell(&with_notice, "theme changed")?.fg, OpenColor::rgb(0xe3, 0xb3, 0x41));
+    assert_eq!(text_cell(&with_notice, "theme changed")?.bg, OpenColor::rgb(0x0d, 0x11, 0x17));
+
+    app.press("f4");
+    let with_terminal = app.render();
+    assert_eq!(text_cell(&with_terminal, "Terminal")?.fg, OpenColor::rgb(0x21, 0x26, 0x2d));
+    assert_eq!(
+        text_cell(&with_terminal, "The embedded terminal is not available yet.")?.fg,
+        OpenColor::rgb(0x8b, 0x94, 0x9e)
+    );
+    assert_eq!(
+        text_cell(&with_terminal, "The embedded terminal is not available yet.")?.bg,
+        OpenColor::rgb(0x01, 0x04, 0x09)
+    );
+    Ok(())
 }
 
 #[test]
 fn changing_the_mode_recolors_existing_widgets() {
-    let app = TestApp::new(80, 20);
+    let app = TestApp::new(120, 24);
     let shell = tfm::shell::build(&app, &target());
 
     let settings = ThemeSettings::new(
@@ -128,6 +190,26 @@ fn changing_the_mode_recolors_existing_widgets() {
     let updated = app.render();
     let updated_brand = updated.cell(1, 0).expect("the brand remains in the second column");
     assert_eq!(updated_brand.fg, OpenColor::rgb(0x2e, 0x7d, 0xe9));
+    assert_eq!(
+        updated.cell(24, 0).expect("the file canvas starts after the sidebar").bg,
+        OpenColor::rgb(0xe1, 0xe2, 0xe7)
+    );
+    assert_eq!(
+        updated.cell(0, 0).expect("the sidebar surface starts at the origin").bg,
+        OpenColor::rgb(0xd5, 0xd6, 0xdb)
+    );
+    assert_eq!(
+        updated.cell(88, 0).expect("the preview surface starts after the file area").bg,
+        OpenColor::rgb(0xd5, 0xd6, 0xdb)
+    );
+    let files_column = updated.row(1).find("Files").expect("the Files title should remain visible");
+    let files_title =
+        updated.cell(u32::try_from(files_column).expect("the column fits a u32"), 1).expect("the title has a cell");
+    assert_eq!(files_title.fg, OpenColor::rgb(0x5a, 0x60, 0x7d));
+    let preview_column = updated.row(0).find("Preview").expect("the Preview title should remain visible");
+    let preview_title =
+        updated.cell(u32::try_from(preview_column).expect("the column fits a u32"), 0).expect("the title has a cell");
+    assert_eq!(preview_title.fg, OpenColor::rgb(0x89, 0x90, 0xa3));
 }
 
 #[test]

@@ -1,12 +1,13 @@
 //! Check the floating Escape menu and Settings panel.
 
+use opentui::prelude::Color as OpenColor;
 use opentui::testing::{Capture, TestApp};
 use std::error::Error;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tfm::config::{ConfigLocation, ConfigOrigin};
+use tfm::config::{Config, ConfigLocation, ConfigOrigin, LoadedConfig, UiSettings, UiStyle};
 use tfm::launch::Target;
 use tfm::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
@@ -48,15 +49,70 @@ fn build(app: &TestApp, config: &TempConfig) -> tfm::shell::ShellHandle {
     )
 }
 
+fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> tfm::shell::ShellHandle {
+    let loaded = LoadedConfig {
+        config: Config { theme: ThemeSettings::default(), ui: UiSettings::new(ui_style) },
+        location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },
+        warnings: Vec::new(),
+    };
+    tfm::shell::build_with_loaded_config(app, &target(), &loaded)
+}
+
 fn find_text(frame: &Capture, needle: &str) -> Result<(u16, u16), io::Error> {
     for y in 0..frame.height {
-        if let Some(column) = frame.row(y).find(needle) {
-            let column = u16::try_from(column).map_err(io::Error::other)?;
-            let row = u16::try_from(y).map_err(io::Error::other)?;
-            return Ok((column, row));
+        let row = frame.row(y);
+        if let Some(byte) = row.find(needle) {
+            let column = cell_column_for_byte(frame, y, byte)?;
+            return Ok((column, u16::try_from(y).map_err(io::Error::other)?));
         }
     }
     Err(io::Error::other(format!("{needle:?} should be visible:\n{}", frame.text())))
+}
+
+fn cell_column_for_byte(frame: &Capture, row: u32, byte: usize) -> Result<u16, io::Error> {
+    let mut consumed = 0;
+    for column in 0..frame.width {
+        if consumed == byte {
+            return u16::try_from(column).map_err(io::Error::other);
+        }
+        let cell =
+            frame.cell(column, row).ok_or_else(|| io::Error::other(format!("cell ({column}, {row}) should exist")))?;
+        consumed += cell.symbol.len();
+    }
+    Err(io::Error::other(format!("byte {byte} should map to a cell")))
+}
+
+fn text_foreground(frame: &Capture, needle: &str) -> Result<OpenColor, io::Error> {
+    let (column, row) = find_text(frame, needle)?;
+    Ok(cell_at(frame, column, row)?.fg)
+}
+
+fn last_text_foreground(frame: &Capture, needle: &str) -> Result<OpenColor, io::Error> {
+    let mut found = None;
+    for y in 0..frame.height {
+        for (byte, _) in frame.row(y).match_indices(needle) {
+            let column = cell_column_for_byte(frame, y, byte)?;
+            found = Some((column, u16::try_from(y).map_err(io::Error::other)?));
+        }
+    }
+    let (column, row) =
+        found.ok_or_else(|| io::Error::other(format!("{needle:?} should be visible:\n{}", frame.text())))?;
+    Ok(cell_at(frame, column, row)?.fg)
+}
+
+fn text_background(frame: &Capture, needle: &str) -> Result<OpenColor, io::Error> {
+    let (column, row) = find_text(frame, needle)?;
+    Ok(cell_at(frame, column, row)?.bg)
+}
+
+fn assert_text_inside(frame: &Capture, needle: &str, left: u16, top: u16, right: u16, bottom: u16) -> TestResult {
+    let (column, row) = find_text(frame, needle)?;
+    assert!(
+        column >= left && column <= right && row >= top && row <= bottom,
+        "{needle:?} at ({column}, {row}) should stay inside ({left}, {top}) to ({right}, {bottom}):\n{}",
+        frame.text()
+    );
+    Ok(())
 }
 
 fn cell_at(frame: &Capture, column: u16, row: u16) -> Result<&opentui::testing::Cell, io::Error> {
@@ -84,6 +140,195 @@ fn escape_opens_the_root_menu_above_a_dimmed_workspace() -> TestResult {
     assert!(!text.contains("ctrl+q"), "the root menu should not print shortcut hints:\n{text}");
     let after_background = cell_at(&frame, 0, 0)?.bg;
     assert_ne!(before_background, after_background, "the scrim should dim the workspace");
+    Ok(())
+}
+
+#[test]
+fn the_menu_uses_the_old_internal_title_and_divider() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("menu-structure")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    let root = app.render().text();
+    assert!(root.contains("Menu"), "the root menu should have an internal title:\n{root}");
+    assert!(root.contains('~'), "the root menu should have an internal divider:\n{root}");
+
+    app.press("down");
+    app.press("enter");
+    let settings = app.render().text();
+    assert!(settings.contains("Menu · settings"), "Settings should keep the menu hierarchy:\n{settings}");
+    assert!(settings.contains('~'), "Settings should keep the internal divider:\n{settings}");
+    assert!(settings.contains("‹ Tokyo Night ›"), "Settings should show theme chevrons:\n{settings}");
+    assert!(settings.contains("‹ Dark ›"), "Settings should show mode chevrons:\n{settings}");
+    assert!(settings.contains("‹ Solid ›"), "Settings should show style chevrons:\n{settings}");
+    assert!(settings.contains("Selects a built-in theme"), "Settings should show the description footer:\n{settings}");
+    Ok(())
+}
+
+#[test]
+fn solid_and_outline_use_distinct_workspace_and_panel_surfaces() -> TestResult {
+    let solid_app = TestApp::new(120, 24);
+    let solid_config = TempConfig::new("solid-style")?;
+    let _solid_shell = build_with_style(&solid_app, &solid_config, UiStyle::Solid);
+    solid_app.press("escape");
+    let solid = solid_app.render();
+
+    assert_ne!(cell_at(&solid, 42, 8)?.symbol, "╭", "the solid menu should not draw a native border");
+    assert_ne!(cell_at(&solid, 0, 0)?.symbol, "╭", "solid workspace chrome should not draw a native border");
+
+    let outline_app = TestApp::new(120, 24);
+    let outline_config = TempConfig::new("outline-style")?;
+    let _outline_shell = build_with_style(&outline_app, &outline_config, UiStyle::Outline);
+    outline_app.press("escape");
+    let outline = outline_app.render();
+
+    assert_eq!(cell_at(&outline, 42, 7)?.symbol, "╭", "the outline menu should draw a rounded border");
+    assert_eq!(cell_at(&outline, 0, 0)?.symbol, "╭", "outline workspace chrome should draw a rounded border");
+    Ok(())
+}
+
+#[test]
+fn the_root_uses_portrait_geometry_and_settings_uses_landscape_geometry() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("floating-geometry")?;
+    let _shell = build_with_style(&app, &config, UiStyle::Outline);
+
+    app.press("escape");
+    let root = app.render();
+    assert_eq!(cell_at(&root, 42, 7)?.symbol, "╭", "the portrait root should start at 42,7");
+    assert_eq!(cell_at(&root, 77, 7)?.symbol, "╮", "the portrait root should be 36 cells wide");
+    assert_eq!(cell_at(&root, 42, 16)?.symbol, "╰", "the portrait root should be 10 cells tall");
+    assert_eq!(cell_at(&root, 77, 16)?.symbol, "╯", "the portrait root should end at 77,16");
+
+    app.press("down");
+    app.press("enter");
+    let settings = app.render();
+    assert_eq!(cell_at(&settings, 20, 3)?.symbol, "╭", "the landscape panel should start at 20,3");
+    assert_eq!(cell_at(&settings, 99, 3)?.symbol, "╮", "the landscape panel should be 80 cells wide");
+    assert_eq!(cell_at(&settings, 20, 20)?.symbol, "╰", "the landscape panel should be 18 cells tall");
+    assert_eq!(cell_at(&settings, 99, 20)?.symbol, "╯", "the landscape panel should end at 99,20");
+    Ok(())
+}
+
+#[test]
+fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult {
+    for (style, root_top, root_bottom) in [(UiStyle::Solid, 8, 15), (UiStyle::Outline, 7, 16)] {
+        let app = TestApp::new(120, 24);
+        let config = TempConfig::new("panel-content")?;
+        let _shell = build_with_style(&app, &config, style);
+
+        app.press("escape");
+        let root = app.render();
+        for label in ["Settings", "Help", "About", "Quit"] {
+            assert_text_inside(&root, label, 42, root_top, 77, root_bottom)?;
+        }
+
+        app.press("down");
+        app.press("enter");
+        let settings = app.render();
+        for label in ["Theme", "Theme mode", "UI style", "Appearance"] {
+            assert_text_inside(&settings, label, 20, 3, 99, 20)?;
+        }
+        assert_eq!(
+            settings.text().matches("Selects a built-in theme.").count(),
+            1,
+            "the active-row footer should stay on one line:\n{}",
+            settings.text()
+        );
+
+        app.press("escape");
+        app.press("f1");
+        let help = app.render();
+        let (help_top, help_bottom) = match style {
+            UiStyle::Solid => (4, 18),
+            UiStyle::Outline => (3, 19),
+        };
+        for label in ["Controls", "Ctrl+Q"] {
+            assert_text_inside(&help, label, 34, help_top, 85, help_bottom)?;
+        }
+
+        app.press("escape");
+        app.press("escape");
+        let root_again = app.render();
+        let (about_column, about_row) = find_text(&root_again, "About")?;
+        app.click(about_column, about_row);
+        let about = app.render();
+        let (about_top, about_bottom) = match style {
+            UiStyle::Solid => (6, 16),
+            UiStyle::Outline => (5, 17),
+        };
+        for label in ["Version 2.0.0", "https://github.com/clarkarch/tfm-tui"] {
+            assert_text_inside(&about, label, 40, about_top, 79, about_bottom)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_settings_footer_stays_on_one_line_at_the_minimum_width() -> TestResult {
+    let app = TestApp::new(68, 24);
+    let config = TempConfig::new("minimum-settings-width")?;
+    let _shell = build_with_style(&app, &config, UiStyle::Outline);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+
+    let frame = app.render();
+    let (_, icon_row) = find_text(&frame, "ⓘ")?;
+    let (_, help_row) = find_text(&frame, "Selects a built-in")?;
+    let (_, tail_row) = find_text(&frame, "Applies now.")?;
+    assert_eq!(
+        (icon_row, help_row, tail_row),
+        (icon_row, icon_row, icon_row),
+        "the footer should not wrap at the minimum Settings width:\n{}",
+        frame.text()
+    );
+    Ok(())
+}
+
+#[test]
+fn changing_the_ui_style_updates_the_open_panel_and_saves_it() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("style-save")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("‹ Outline ›"), "the live UI style should change:\n{text}");
+    assert_eq!(cell_at(&frame, 20, 3)?.symbol, "╭", "the open Settings panel should become outlined");
+    let saved = fs::read_to_string(&config.path)?;
+    assert!(saved.contains("ui-style = \"outline\""), "the UI style should be saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn the_ui_style_can_switch_back_to_solid_live() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("style-round-trip")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+    app.press("left");
+
+    let frame = app.render();
+    assert!(frame.text().contains("‹ Solid ›"), "the live UI style should return to Solid:\n{}", frame.text());
+    assert_ne!(cell_at(&frame, 20, 3)?.symbol, "╭", "the open Settings panel should lose its border");
+    let saved = fs::read_to_string(&config.path)?;
+    assert!(saved.contains("ui-style = \"solid\""), "the UI style should be saved:\n{saved}");
     Ok(())
 }
 
@@ -309,13 +554,70 @@ fn a_live_theme_change_recolors_the_open_settings_panel() -> TestResult {
     let before = app.render();
     let (column, row) = find_text(&before, "Theme mode")?;
     let before_color = cell_at(&before, column, row)?.fg;
+    let before_background = cell_at(&before, column, row)?.bg;
+    let (selected_column, selected_row) = find_text(&before, "Theme")?;
+    let before_selection = cell_at(&before, selected_column, selected_row)?.bg;
 
     let settings = ThemeSettings::new(ThemeName::parse("github")?, ThemeMode::Dark, ThemeOverrides::default());
     shell.set_theme(&settings)?;
     let after = app.render();
     let after_color = cell_at(&after, column, row)?.fg;
+    let after_background = cell_at(&after, column, row)?.bg;
+    let after_selection = cell_at(&after, selected_column, selected_row)?.bg;
 
     assert_ne!(before_color, after_color, "the open panel should follow the live theme");
+    assert_ne!(before_background, after_background, "the open panel surface should follow the live theme");
+    assert_ne!(before_selection, after_selection, "the focused selection should use the live theme");
+    assert_eq!(after_selection, OpenColor::rgb(0x16, 0x1b, 0x22), "the selection should use the new accent background");
+    Ok(())
+}
+
+#[test]
+fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("all-floating-layers")?;
+    let shell = build(&app, &config);
+    let settings = ThemeSettings::new(ThemeName::parse("github")?, ThemeMode::Dark, ThemeOverrides::default());
+    shell.set_theme(&settings)?;
+
+    app.press("escape");
+    let root = app.render();
+    assert_eq!(text_foreground(&root, "Menu")?, OpenColor::rgb(0x58, 0xa6, 0xff));
+    assert_eq!(text_foreground(&root, "Settings")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_foreground(&root, "~")?, OpenColor::rgb(0x21, 0x26, 0x2d));
+    assert_eq!(text_background(&root, "Settings")?, OpenColor::rgb(0x01, 0x04, 0x09));
+
+    app.press("down");
+    app.press("enter");
+    let settings_panel = app.render();
+    assert_eq!(text_foreground(&settings_panel, "Menu · settings")?, OpenColor::rgb(0x58, 0xa6, 0xff));
+    assert_eq!(text_foreground(&settings_panel, "Search")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_foreground(&settings_panel, "Search settings")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_foreground(&settings_panel, "Appearance")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_background(&settings_panel, "Appearance")?, OpenColor::rgb(0x01, 0x04, 0x09));
+    assert_eq!(text_foreground(&settings_panel, "Theme")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_background(&settings_panel, "Theme")?, OpenColor::rgb(0x16, 0x1b, 0x22));
+    assert_eq!(text_foreground(&settings_panel, "Theme mode")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_foreground(&settings_panel, "Dark")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_foreground(&settings_panel, "Selects a built-in theme")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+
+    app.press("escape");
+    app.press("f1");
+    let help = app.render();
+    assert_eq!(text_foreground(&help, "Controls")?, OpenColor::rgb(0x58, 0xa6, 0xff));
+    assert_eq!(text_foreground(&help, "Ctrl+Q")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_background(&help, "Controls")?, OpenColor::rgb(0x01, 0x04, 0x09));
+
+    app.press("escape");
+    app.press("escape");
+    let root_again = app.render();
+    let (about_column, about_row) = find_text(&root_again, "About")?;
+    app.click(about_column, about_row);
+    let about = app.render();
+    assert_eq!(text_foreground(&about, "Menu · about")?, OpenColor::rgb(0x58, 0xa6, 0xff));
+    assert_eq!(text_foreground(&about, "Version 2.0.0")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_foreground(&about, "A Rust rewrite of tfm.")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_foreground(&about, "https://github.com/clarkarch/tfm-tui")?, OpenColor::rgb(0x58, 0xa6, 0xff));
     Ok(())
 }
 
@@ -346,6 +648,40 @@ fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
     app.press("escape");
     let closed = app.render().text();
     assert!(closed.contains("config not saved"), "the notice should remain visible:\n{closed}");
+    fs::remove_dir(directory)?;
+    Ok(())
+}
+
+#[test]
+fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!("tfm-menu-style-failure-{}-{sequence}", std::process::id()));
+    fs::create_dir(&directory)?;
+    let location = ConfigLocation { path: directory.clone(), origin: ConfigOrigin::Default };
+    let shell = tfm::shell::build_with_settings_and_warnings_and_location(
+        &app,
+        &target(),
+        &ThemeSettings::default(),
+        Vec::new(),
+        location,
+    );
+    let settings = ThemeSettings::new(ThemeName::parse("github")?, ThemeMode::Dark, ThemeOverrides::default());
+    shell.set_theme(&settings)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("config not saved"), "the panel should show the failure:\n{text}");
+    assert_eq!(last_text_foreground(&frame, "config not saved")?, OpenColor::rgb(0xf8, 0x51, 0x49));
+    assert!(text.contains("‹ Outline ›"), "the live UI style should remain changed:\n{text}");
+    assert_eq!(cell_at(&frame, 20, 3)?.symbol, "╭", "the live panel should remain outlined");
     fs::remove_dir(directory)?;
     Ok(())
 }

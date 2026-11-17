@@ -2,6 +2,7 @@
 
 use super::path::{ConfigLocation, quoted_path};
 use super::schema::{ConfigKey, SettingSpec, SettingValue, specs, validate};
+use super::ui::UiStyle;
 use crate::theme::{ThemeMode, ThemeName, ThemeOverrides};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -20,6 +21,8 @@ pub(crate) enum ConfigChange {
     ThemeName(ThemeName),
     /// Change the requested theme mode.
     ThemeMode(ThemeMode),
+    /// Change the selected interface style.
+    UiStyle(UiStyle),
 }
 
 impl ConfigChange {
@@ -27,6 +30,7 @@ impl ConfigChange {
         match self {
             Self::ThemeName(_) => ConfigKey::ThemeName,
             Self::ThemeMode(_) => ConfigKey::ThemeMode,
+            Self::UiStyle(_) => ConfigKey::UiStyle,
         }
     }
 
@@ -34,6 +38,7 @@ impl ConfigChange {
         match self {
             Self::ThemeName(name) => name.as_str().to_owned(),
             Self::ThemeMode(mode) => mode.as_str().to_owned(),
+            Self::UiStyle(style) => style.as_str().to_owned(),
         }
     }
 }
@@ -156,6 +161,11 @@ pub(crate) enum ConfigSaveError {
         /// The config path.
         path: PathBuf,
     },
+    /// The UI section cannot hold supported settings.
+    InvalidUiSection {
+        /// The config path.
+        path: PathBuf,
+    },
     /// The config parent directory could not be created.
     CreateDirectory {
         /// The parent directory.
@@ -220,6 +230,9 @@ impl fmt::Display for ConfigSaveError {
             Self::InvalidThemeSection { path } => {
                 write!(formatter, "cannot save config {}: '[theme]' must be a table", quoted_path(path))
             }
+            Self::InvalidUiSection { path } => {
+                write!(formatter, "cannot save config {}: '[ui]' must be a table", quoted_path(path))
+            }
             Self::CreateDirectory { path, source } => {
                 write!(formatter, "cannot create config directory {}: {source}", quoted_path(path))
             }
@@ -256,7 +269,7 @@ impl std::error::Error for ConfigSaveError {
             Self::Utf8Existing { source, .. } => Some(source),
             Self::ParseExisting { source, .. } => Some(source),
             Self::Serialize { source } => Some(source),
-            Self::InvalidThemeSection { .. } => None,
+            Self::InvalidThemeSection { .. } | Self::InvalidUiSection { .. } => None,
         }
     }
 }
@@ -292,15 +305,27 @@ fn parent_directory(path: &Path) -> Option<&Path> {
 }
 
 fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<(), ConfigSaveError> {
-    let theme = table.entry("theme").or_insert_with(|| Value::Table(Table::new()));
-    let Some(theme) = theme.as_table_mut() else {
-        return Err(ConfigSaveError::InvalidThemeSection { path: path.to_owned() });
-    };
-    if matches!(change.key(), ConfigKey::ThemeName | ConfigKey::ThemeMode) {
-        remove_materialized_theme_palette(theme);
-    }
     let spec = spec_for(change.key()).ok_or_else(|| ConfigSaveError::InvalidThemeSection { path: path.to_owned() })?;
-    theme.insert(spec.toml_key.to_owned(), Value::String(change.value()));
+    match spec.section {
+        "theme" => {
+            let theme = table.entry("theme").or_insert_with(|| Value::Table(Table::new()));
+            let Some(theme) = theme.as_table_mut() else {
+                return Err(ConfigSaveError::InvalidThemeSection { path: path.to_owned() });
+            };
+            if matches!(change.key(), ConfigKey::ThemeName | ConfigKey::ThemeMode) {
+                remove_materialized_theme_palette(theme);
+            }
+            theme.insert(spec.toml_key.to_owned(), Value::String(change.value()));
+        }
+        "ui" => {
+            let ui = table.entry("ui").or_insert_with(|| Value::Table(Table::new()));
+            let Some(ui) = ui.as_table_mut() else {
+                return Err(ConfigSaveError::InvalidUiSection { path: path.to_owned() });
+            };
+            ui.insert(spec.toml_key.to_owned(), Value::String(change.value()));
+        }
+        _ => return Err(ConfigSaveError::InvalidThemeSection { path: path.to_owned() }),
+    }
     Ok(())
 }
 
@@ -331,26 +356,31 @@ fn spec_for(key: ConfigKey) -> Option<SettingSpec> {
 
 fn render_table(table: &Table) -> Result<String, ConfigSaveError> {
     let rendered = toml::to_string_pretty(table).map_err(|source| ConfigSaveError::Serialize { source })?;
-    Ok(add_theme_comments(&rendered))
+    Ok(add_setting_comments(&rendered))
 }
 
-fn add_theme_comments(rendered: &str) -> String {
+fn add_setting_comments(rendered: &str) -> String {
     let mut output = String::with_capacity(rendered.len() + 512);
-    let mut in_theme = false;
+    let mut section = "";
     let mut commented = Vec::new();
 
     for line in rendered.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
-            in_theme = trimmed == "[theme]";
-            if in_theme {
+            section = trimmed;
+            if section == "[theme]" {
                 output.push_str("# Theme appearance settings.\n");
+            } else if section == "[ui]" {
+                output.push_str("# Interface appearance settings.\n");
             }
         }
 
-        if in_theme && let Some((key, _)) = trimmed.split_once('=') {
+        if matches!(section, "[theme]" | "[ui]")
+            && let Some((key, _)) = trimmed.split_once('=')
+        {
             let key = key.trim();
-            if let Some(spec) = specs().find(|spec| spec.section == "theme" && spec.toml_key == key)
+            let section_name = section.trim_start_matches('[').trim_end_matches(']');
+            if let Some(spec) = specs().find(|spec| spec.section == section_name && spec.toml_key == key)
                 && !commented.contains(&spec.toml_key)
             {
                 output.push_str("# ");
@@ -375,6 +405,7 @@ fn add_theme_comments(rendered: &str) -> String {
 mod tests {
     use super::{ConfigChange, ConfigWriter};
     use crate::config::path::{ConfigLocation, ConfigOrigin};
+    use crate::config::ui::UiStyle;
     use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -508,6 +539,35 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_style_saves_under_the_ui_section() {
+        let directory = TestDirectory::new("ui-style");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[ui]\nnotAKey = true\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::UiStyle(UiStyle::Outline)).expect("the config should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["ui"]["ui-style"].as_str(), Some("outline"));
+        assert_eq!(table["ui"]["notAKey"].as_bool(), Some(true));
+        assert!(contents.contains("# Selects solid or outlined surfaces."));
+    }
+
+    #[test]
+    fn a_non_table_ui_section_reports_a_typed_save_error() {
+        let directory = TestDirectory::new("invalid-ui-section");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "ui = true\n").expect("the config should be written");
+        let writer = writer(path);
+
+        let error =
+            writer.save(&ConfigChange::UiStyle(UiStyle::Outline)).expect_err("a non-table UI section should fail");
+
+        assert!(matches!(error, super::ConfigSaveError::InvalidUiSection { .. }));
+    }
+
+    #[test]
     fn generated_comments_describe_supported_settings() {
         let directory = TestDirectory::new("comments");
         let path = directory.path().join("config.toml");
@@ -517,7 +577,7 @@ mod tests {
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         assert!(contents.contains("# Selects dark, light, or system appearance."));
-        assert!(contents.contains("# System follows the terminal's detected brightness."));
+        assert!(contents.contains("# Tracks terminal."));
     }
 
     #[test]

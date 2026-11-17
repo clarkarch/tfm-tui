@@ -1,5 +1,6 @@
 //! The single schema for supported config settings.
 
+use super::ui::UiStyle;
 use crate::theme::{Color, ThemeMode, ThemeName, ThemeOverrides};
 use toml::Value;
 
@@ -10,6 +11,8 @@ pub enum ConfigKey {
     ThemeName,
     /// The requested theme mode.
     ThemeMode,
+    /// The selected interface style.
+    UiStyle,
     /// One flat theme color override.
     ThemeOverride(&'static str),
 }
@@ -38,6 +41,8 @@ pub enum SettingKind {
     ThemeName,
     /// A theme mode.
     ThemeMode,
+    /// An interface style.
+    UiStyle,
     /// An opaque color.
     Color,
 }
@@ -45,7 +50,7 @@ pub enum SettingKind {
 /// How the Settings GUI should present a setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPresentation {
-    /// A purpose-built theme or mode choice.
+    /// A purpose-built interface choice.
     Choice,
     /// A raw color override that stays hidden from the GUI.
     HiddenRaw,
@@ -84,8 +89,8 @@ const THEME_NAME_SPEC: SettingSpec = SettingSpec {
     label: "Theme",
     category: SettingsCategory::Appearance,
     default_text: "tokyonight",
-    help: "Selects a built-in theme or the terminal-derived system theme.",
-    tradeoff: Some("The palette changes in the running app immediately."),
+    help: "Selects a built-in theme.",
+    tradeoff: Some("Applies now."),
     presentation: SettingsPresentation::Choice,
 };
 
@@ -98,13 +103,26 @@ const THEME_MODE_SPEC: SettingSpec = SettingSpec {
     category: SettingsCategory::Appearance,
     default_text: "dark",
     help: "Selects dark, light, or system appearance.",
-    tradeoff: Some("System follows the terminal's detected brightness."),
+    tradeoff: Some("Tracks terminal."),
+    presentation: SettingsPresentation::Choice,
+};
+
+const UI_STYLE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::UiStyle,
+    section: "ui",
+    toml_key: "ui-style",
+    kind: SettingKind::UiStyle,
+    label: "UI style",
+    category: SettingsCategory::Appearance,
+    default_text: "solid",
+    help: "Selects solid or outlined surfaces.",
+    tradeoff: Some("Applies now."),
     presentation: SettingsPresentation::Choice,
 };
 
 /// Visit every supported setting in schema order.
 pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
-    [THEME_NAME_SPEC, THEME_MODE_SPEC].into_iter().chain(ThemeOverrides::keys().map(override_spec))
+    [THEME_NAME_SPEC, THEME_MODE_SPEC, UI_STYLE_SPEC].into_iter().chain(ThemeOverrides::keys().map(override_spec))
 }
 
 /// Visit every setting that the Settings panel can show.
@@ -138,6 +156,12 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             };
             ThemeMode::parse(text).map(SettingValue::ThemeMode).map_err(|_| ValidationError::mode())
         }
+        ConfigKey::UiStyle => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::ui_style());
+            };
+            UiStyle::parse(text).map(SettingValue::UiStyle).map_err(|_| ValidationError::ui_style())
+        }
         ConfigKey::ThemeOverride(_) => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::color());
@@ -154,6 +178,8 @@ pub enum SettingValue {
     ThemeName(ThemeName),
     /// A validated theme mode.
     ThemeMode(ThemeMode),
+    /// A validated interface style.
+    UiStyle(UiStyle),
     /// A validated opaque color.
     Color(Color),
 }
@@ -174,6 +200,10 @@ impl ValidationError {
 
     fn mode() -> Self {
         Self { expected: "one of dark, light, system", fallback: "'dark'" }
+    }
+
+    fn ui_style() -> Self {
+        Self { expected: "one of solid, outline", fallback: "'solid'" }
     }
 
     fn color() -> Self {
@@ -199,18 +229,22 @@ fn override_spec(key: &'static str) -> SettingSpec {
 #[cfg(test)]
 mod tests {
     use super::{ConfigKey, SettingKind, SettingsCategory, SettingsPresentation, key, specs, validate, visible_specs};
+    use crate::config::ui::UiStyle;
     use crate::theme::{ThemeMode, ThemeName};
     use toml::Value;
 
     #[test]
-    fn the_schema_contains_the_name_mode_and_every_flat_override() {
+    fn the_schema_contains_the_name_mode_style_and_every_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 34);
+        assert_eq!(rows.len(), 35);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[1].kind, SettingKind::ThemeMode);
         assert_eq!(rows[1].presentation, SettingsPresentation::Choice);
-        assert_eq!(rows[2].presentation, SettingsPresentation::HiddenRaw);
+        assert_eq!(rows[2].key, ConfigKey::UiStyle);
+        assert_eq!(rows[2].kind, SettingKind::UiStyle);
+        assert_eq!(rows[2].presentation, SettingsPresentation::Choice);
+        assert_eq!(rows[3].presentation, SettingsPresentation::HiddenRaw);
         assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 32);
     }
 
@@ -218,9 +252,10 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
+        assert_eq!(rows[2].label, "UI style");
         assert!(rows.iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows.iter().all(|row| row.tradeoff.is_some()));
     }
@@ -242,5 +277,8 @@ mod tests {
 
         let value = Value::String("light".to_owned());
         assert_eq!(validate(ConfigKey::ThemeMode, &value), Ok(super::SettingValue::ThemeMode(ThemeMode::Light)));
+
+        let value = Value::String("outline".to_owned());
+        assert_eq!(validate(ConfigKey::UiStyle, &value), Ok(super::SettingValue::UiStyle(UiStyle::Outline)));
     }
 }

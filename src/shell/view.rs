@@ -4,9 +4,10 @@ use super::layout::ShellLayout;
 use super::runtime::RuntimeEvent;
 use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
 use super::theme_adapter::to_open_color;
+use crate::config::UiStyle;
 use crate::launch::Target;
 use crate::theme::ResolvedTheme;
-use opentui::prelude::{App, AppProxy, Container, Text, Theme, View, Widget};
+use opentui::prelude::{App, AppProxy, BorderStyle, Color, Container, Sides, Text, Theme, View, Widget};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -69,13 +70,20 @@ pub(crate) struct ShellView {
     terminal_empty: Text,
     theme: Theme,
     resolved: ResolvedTheme,
+    ui_style: UiStyle,
     focus: FocusTarget,
     focus_adapter: ShellFocusAdapter,
 }
 
 impl ShellView {
     /// Build the shell widget tree and attach it to the app root.
-    pub(crate) fn new(app: &App, target: &Target, proxy: &AppProxy, resolved: &ResolvedTheme) -> Self {
+    pub(crate) fn new(
+        app: &App,
+        target: &Target,
+        proxy: &AppProxy,
+        resolved: &ResolvedTheme,
+        ui_style: UiStyle,
+    ) -> Self {
         let theme = app.theme();
         let root = app.root();
         root.clear();
@@ -123,7 +131,7 @@ impl ShellView {
 
         attach_click_handlers(&sidebar.root, &files.root, &preview, &terminal, proxy);
 
-        Self {
+        let mut view = Self {
             root,
             notice,
             notice_text,
@@ -138,9 +146,12 @@ impl ShellView {
             terminal_empty,
             theme,
             resolved: *resolved,
+            ui_style,
             focus: FocusTarget::Workspace(WorkspaceRegion::Files),
             focus_adapter: ShellFocusAdapter::new(),
-        }
+        };
+        view.apply_ui_style(ui_style);
+        view
     }
 
     /// Apply the current `OpenTUI` theme to every mounted shell widget.
@@ -150,15 +161,6 @@ impl ShellView {
         self.root.bg(theme.background);
         self.notice.bg(theme.background);
         self.workspace.bg(theme.background);
-        self.files.root.bg(theme.background);
-        self.files.directory_bar.bg(theme.background);
-        self.files.body.bg(theme.background);
-        self.sidebar.root.bg(theme.surface);
-        self.sidebar.header.bg(theme.surface);
-        self.sidebar.body.bg(theme.surface);
-        self.preview.bg(theme.surface);
-        self.terminal.bg(theme.surface);
-        self.files.status.bg(theme.background);
 
         self.sidebar.brand.fg(theme.accent);
         self.files.path.fg(theme.foreground);
@@ -169,6 +171,52 @@ impl ShellView {
         self.terminal_empty.fg(theme.muted);
         self.files.status_text.fg(theme.muted);
         self.apply_focus_color();
+        self.apply_surface_style();
+    }
+
+    /// Apply the live interface style to every workspace surface.
+    pub(crate) fn apply_ui_style(&mut self, ui_style: UiStyle) {
+        self.ui_style = ui_style;
+        self.apply_surface_style();
+    }
+
+    fn apply_surface_style(&self) {
+        let chrome = match self.ui_style {
+            UiStyle::Solid => self.theme.surface,
+            UiStyle::Outline => Color::TRANSPARENT,
+        };
+        let file_surface = match self.ui_style {
+            UiStyle::Solid => self.theme.background,
+            UiStyle::Outline => Color::TRANSPARENT,
+        };
+        let border_sides = match self.ui_style {
+            UiStyle::Solid => Sides::NONE,
+            UiStyle::Outline => Sides::ALL,
+        };
+
+        self.sidebar
+            .root
+            .bg(chrome)
+            .border_color(self.theme.border)
+            .border(BorderStyle::Rounded)
+            .border_sides(border_sides);
+        self.sidebar.header.bg(chrome);
+        self.sidebar.body.bg(chrome);
+        self.files
+            .root
+            .bg(file_surface)
+            .border_color(self.theme.border)
+            .border(BorderStyle::Rounded)
+            .border_sides(border_sides);
+        self.files.directory_bar.bg(file_surface);
+        self.files.body.bg(file_surface);
+        self.files.status.bg(file_surface);
+        self.preview.bg(chrome).border_color(self.theme.border).border(BorderStyle::Rounded).border_sides(border_sides);
+        self.terminal
+            .bg(chrome)
+            .border_color(self.theme.border)
+            .border(BorderStyle::Rounded)
+            .border_sides(border_sides);
     }
 
     /// Apply responsive region sizes and visibility.

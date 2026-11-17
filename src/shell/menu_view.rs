@@ -1,16 +1,18 @@
 //! The `OpenTUI` floating menu and Settings panel.
 
+use super::layout::floating_panel_layout;
 use super::runtime::RuntimeEvent;
 use super::state::{MenuView as MenuState, RootMenuItem, SettingsPane};
+use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingsModel, SettingsRow, SettingsRowId};
 use opentui::prelude::{
-    App, AppProxy, BorderStyle, Color, Container, Edge, Input, Justify, Text, Theme as OpenTheme, View, Widget,
+    App, AppProxy, BorderStyle, Color, Container, Edge, Input, Justify, Sides, Text, Theme as OpenTheme, View, Widget,
 };
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// The fixed scrim opacity for the first floating-menu slice.
+/// The fixed opacity for the shared floating-panel scrim.
 const SCRIM_ALPHA: u8 = 89;
 
 /// Framework-owned input state for the floating menu.
@@ -38,40 +40,7 @@ impl MenuInputAdapter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MenuPanelKind {
-    Root,
-    Settings,
-    Help,
-    About,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct MenuLayout {
-    left: u16,
-    top: u16,
-    width: u16,
-    height: u16,
-}
-
-impl MenuLayout {
-    fn calculate(viewport: super::layout::ShellViewport, kind: MenuPanelKind) -> Self {
-        let (preferred_width, preferred_height) = match kind {
-            MenuPanelKind::Root => (34, 8),
-            MenuPanelKind::Settings => (78, 18),
-            MenuPanelKind::Help => (64, 15),
-            MenuPanelKind::About => (64, 11),
-        };
-        let width = preferred_width.min(viewport.width);
-        let height = preferred_height.min(viewport.height);
-        Self {
-            left: viewport.width.saturating_sub(width) / 2,
-            top: viewport.height.saturating_sub(height) / 2,
-            width,
-            height,
-        }
-    }
-}
+pub(crate) use super::layout::FloatingPanelKind as MenuPanelKind;
 
 #[derive(Debug)]
 struct RootRowWidgets {
@@ -109,6 +78,8 @@ struct AboutWidgets {
 pub(crate) struct MenuView {
     scrim: View,
     panel: View,
+    panel_header: Text,
+    panel_divider: Text,
     root_content: View,
     root_rows: [RootRowWidgets; 4],
     settings_content: View,
@@ -116,12 +87,13 @@ pub(crate) struct MenuView {
     search_label: Text,
     category_root: View,
     category_text: Text,
-    settings_rows: [SettingsRowWidgets; 2],
+    settings_rows: [SettingsRowWidgets; 3],
     footer: Text,
     save_error: Text,
     help: HelpWidgets,
     about: AboutWidgets,
     theme: OpenTheme,
+    ui_style: UiStyle,
     input: MenuInputAdapter,
     viewport: super::layout::ShellViewport,
     panel_kind: MenuPanelKind,
@@ -129,7 +101,13 @@ pub(crate) struct MenuView {
 
 impl MenuView {
     /// Build and mount the floating layer above the workspace.
-    pub(crate) fn new(app: &App, proxy: &AppProxy, theme: &OpenTheme, viewport: super::layout::ShellViewport) -> Self {
+    pub(crate) fn new(
+        app: &App,
+        proxy: &AppProxy,
+        theme: &OpenTheme,
+        viewport: super::layout::ShellViewport,
+        ui_style: UiStyle,
+    ) -> Self {
         let scrim = View::new(app)
             .absolute()
             .position(Edge::Left, 0)
@@ -148,15 +126,15 @@ impl MenuView {
         let search_input = Input::new(app).placeholder("Search settings").grow(1.0);
         attach_search_handlers(&search_input, proxy);
         let search_label = Text::new(app, "Search").fg(theme.muted).selectable(false);
-        let search_row = View::new(app).row().height(1).gap(1).child(&search_label).child(&search_input);
+        let search_row = View::new(app).row().height(1).gap(1).padding_x(1).child(&search_label).child(&search_input);
 
         let category_text = Text::new(app, SettingsCategory::Appearance.label()).fg(theme.foreground).selectable(false);
         let category_root =
-            View::new(app).column().width(18).height(1).bg(theme.surface).padding_x(1).child(&category_text);
+            View::new(app).column().width(20).height(1).bg(theme.surface).padding_x(1).child(&category_text);
         attach_category_handler(&category_root, proxy);
 
-        let settings_rows =
-            [SettingsRowId::ThemeName, SettingsRowId::ThemeMode].map(|id| build_settings_row(app, proxy, theme, id));
+        let settings_rows = [SettingsRowId::ThemeName, SettingsRowId::ThemeMode, SettingsRowId::UiStyle]
+            .map(|id| build_settings_row(app, proxy, theme, id));
         let rows_column = View::new(app).column().grow(1.0).gap(1);
         for row in &settings_rows {
             rows_column.child(&row.root);
@@ -177,6 +155,8 @@ impl MenuView {
         let help = build_help_content(app, theme);
         let about = build_about_content(app, theme);
 
+        let panel_header = Text::new(app, "Menu").fg(theme.accent).bold().selectable(false);
+        let panel_divider = Text::new(app, "").fg(theme.focus).selectable(false).truncate(true);
         let panel = View::new(app)
             .absolute()
             .position(Edge::Left, 0)
@@ -184,12 +164,14 @@ impl MenuView {
             .z_index(101)
             .column()
             .border(BorderStyle::Rounded)
+            .border_sides(Sides::NONE)
             .border_color(theme.border)
             .bg(theme.surface)
-            .padding_x(1)
             .padding_y(1)
             .focusable(true)
             .visible(false)
+            .child(&panel_header)
+            .child(&panel_divider)
             .child(&root_content)
             .child(&settings_content)
             .child(&help.root)
@@ -203,6 +185,8 @@ impl MenuView {
         let mut view = Self {
             scrim,
             panel,
+            panel_header,
+            panel_divider,
             root_content,
             root_rows,
             settings_content,
@@ -216,10 +200,12 @@ impl MenuView {
             help,
             about,
             theme: *theme,
+            ui_style,
             input: MenuInputAdapter::new(),
             viewport,
             panel_kind: MenuPanelKind::Root,
         };
+        view.apply_ui_style(ui_style);
         view.apply_layout(viewport, MenuPanelKind::Root);
         view
     }
@@ -241,6 +227,7 @@ impl MenuView {
         &mut self,
         state: Option<&MenuState>,
         settings: Option<&SettingsModel>,
+        ui_style: UiStyle,
         save_error: Option<&str>,
     ) {
         let Some(state) = state else {
@@ -250,14 +237,14 @@ impl MenuView {
         self.set_visible(true);
         match state {
             MenuState::Root { selected } => {
-                self.set_view(MenuPanelKind::Root, "tfm menu");
+                self.set_view(MenuPanelKind::Root, "Menu");
                 self.set_root_selection(*selected);
                 self.set_search_focus(false);
             }
             MenuState::Settings { pane, query } => {
-                self.set_view(MenuPanelKind::Settings, "Settings");
+                self.set_view(MenuPanelKind::Settings, "Menu · settings");
                 self.set_search_value(query);
-                let rows = settings.map(|model| model.rows(query)).unwrap_or_default();
+                let rows = settings.map(|model| model.rows(query, ui_style)).unwrap_or_default();
                 let selected = selected_settings_row(state);
                 self.set_settings_rows(&rows, selected);
                 self.set_category_focus(matches!(pane, SettingsPane::Category { .. }));
@@ -265,11 +252,11 @@ impl MenuView {
                 self.set_footer(rows.iter().find(|row| Some(row.id) == selected));
             }
             MenuState::Help => {
-                self.set_view(MenuPanelKind::Help, "Help");
+                self.set_view(MenuPanelKind::Help, "Menu · help");
                 self.set_search_focus(false);
             }
             MenuState::About => {
-                self.set_view(MenuPanelKind::About, "About");
+                self.set_view(MenuPanelKind::About, "Menu · about");
                 self.set_search_focus(false);
             }
         }
@@ -279,21 +266,17 @@ impl MenuView {
     /// Apply the current `OpenTUI` theme to every menu widget.
     pub(crate) fn apply_theme(&mut self, theme: OpenTheme) {
         self.theme = theme;
-        self.panel.bg(theme.surface).border_color(theme.border);
-        self.root_content.bg(theme.surface);
-        self.settings_content.bg(theme.surface);
-        self.help.root.bg(theme.surface);
+        self.panel_header.fg(theme.accent);
+        self.panel_divider.fg(theme.focus);
         self.help.title.fg(theme.accent);
         for control in &self.help.controls {
             control.fg(theme.foreground);
         }
-        self.about.root.bg(theme.surface);
         self.about.title.fg(theme.accent);
         self.about.version.fg(theme.foreground);
         self.about.rewrite.fg(theme.muted);
         self.about.link.fg(theme.accent);
         self.search_label.fg(theme.muted);
-        self.category_root.bg(theme.surface);
         self.category_text.fg(theme.foreground);
         self.footer.fg(theme.muted);
         self.save_error.fg(theme.error);
@@ -303,14 +286,40 @@ impl MenuView {
             .placeholder_color(theme.muted)
             .cursor_color(theme.cursor);
         for row in &self.root_rows {
-            row.root.bg(theme.surface);
             row.text.fg(theme.foreground);
         }
         for row in &self.settings_rows {
-            row.root.bg(theme.surface);
             row.label.fg(theme.foreground);
-            row.value_root.bg(theme.surface);
             row.value.fg(theme.accent);
+        }
+        self.apply_surface_style();
+    }
+
+    /// Apply the live interface style to every floating surface.
+    pub(crate) fn apply_ui_style(&mut self, ui_style: UiStyle) {
+        self.ui_style = ui_style;
+        self.apply_surface_style();
+        self.apply_layout(self.viewport, self.panel_kind);
+    }
+
+    fn apply_surface_style(&self) {
+        let surface = self.resting_surface();
+        let border_sides = match self.ui_style {
+            UiStyle::Solid => Sides::NONE,
+            UiStyle::Outline => Sides::ALL,
+        };
+        self.panel.bg(surface).border_sides(border_sides).border_color(self.theme.border);
+        self.root_content.bg(surface);
+        self.settings_content.bg(surface);
+        self.help.root.bg(surface);
+        self.about.root.bg(surface);
+        self.category_root.bg(surface);
+        for row in &self.root_rows {
+            row.root.bg(surface);
+        }
+        for row in &self.settings_rows {
+            row.root.bg(surface);
+            row.value_root.bg(surface);
         }
     }
 
@@ -318,8 +327,11 @@ impl MenuView {
     pub(crate) fn apply_layout(&mut self, viewport: super::layout::ShellViewport, kind: MenuPanelKind) {
         self.viewport = viewport;
         self.panel_kind = kind;
-        let layout = MenuLayout::calculate(viewport, kind);
+        let layout = floating_panel_layout(viewport, kind, self.ui_style);
         self.scrim.width(viewport.width).height(viewport.height);
+        self.panel_divider.set_text(format!("  {}", "~".repeat(usize::from(layout.content_width.saturating_sub(2)))));
+        self.settings_content.width(layout.content_width);
+        self.footer.width(layout.content_width);
         self.panel
             .width(layout.width)
             .height(layout.height)
@@ -332,7 +344,7 @@ impl MenuView {
         self.settings_content.visible(kind == MenuPanelKind::Settings);
         self.help.root.visible(kind == MenuPanelKind::Help);
         self.about.root.visible(kind == MenuPanelKind::About);
-        self.panel.title(title);
+        self.panel_header.set_text(format!("  {title}"));
         if self.panel_kind != kind {
             self.apply_layout(self.viewport, kind);
         }
@@ -341,8 +353,8 @@ impl MenuView {
     fn set_root_selection(&self, selected: Option<RootMenuItem>) {
         for (item, row) in RootMenuItem::ALL.iter().zip(&self.root_rows) {
             let is_selected = selected == Some(*item);
-            row.root.bg(if is_selected { self.theme.highlight_bg } else { self.theme.surface });
-            row.text.fg(if is_selected { self.theme.highlight_fg } else { self.theme.foreground });
+            row.root.bg(if is_selected { self.theme.selection_bg } else { self.resting_surface() });
+            row.text.fg(if is_selected { self.theme.selection_fg } else { self.theme.foreground });
         }
     }
 
@@ -352,19 +364,19 @@ impl MenuView {
             widgets.root.visible(row.is_some());
             if let Some(row) = row {
                 widgets.label.set_text(row.label);
-                widgets.value.set_text(row.value.clone());
+                widgets.value.set_text(format!("‹ {} ›", row.value));
                 let is_selected = selected == Some(row.id);
-                widgets.root.bg(if is_selected { self.theme.highlight_bg } else { self.theme.surface });
-                widgets.label.fg(if is_selected { self.theme.highlight_fg } else { self.theme.foreground });
-                widgets.value_root.bg(if is_selected { self.theme.highlight_bg } else { self.theme.surface });
-                widgets.value.fg(if is_selected { self.theme.highlight_fg } else { self.theme.accent });
+                widgets.root.bg(if is_selected { self.theme.selection_bg } else { self.resting_surface() });
+                widgets.label.fg(if is_selected { self.theme.selection_fg } else { self.theme.foreground });
+                widgets.value_root.bg(if is_selected { self.theme.selection_bg } else { self.resting_surface() });
+                widgets.value.fg(if is_selected { self.theme.selection_fg } else { self.theme.muted });
             }
         }
     }
 
     fn set_category_focus(&self, focused: bool) {
-        self.category_root.bg(if focused { self.theme.highlight_bg } else { self.theme.surface });
-        self.category_text.fg(if focused { self.theme.highlight_fg } else { self.theme.foreground });
+        self.category_root.bg(if focused { self.theme.selection_bg } else { self.resting_surface() });
+        self.category_text.fg(if focused { self.theme.selection_fg } else { self.theme.foreground });
     }
 
     fn set_search_value(&self, value: &str) {
@@ -383,7 +395,8 @@ impl MenuView {
 
     fn set_footer(&self, row: Option<&SettingsRow>) {
         let text = row.map_or_else(String::new, |row| {
-            let mut text = row.help.to_owned();
+            let mut text = String::from(" ⓘ ");
+            text.push_str(row.help);
             if let Some(tradeoff) = row.tradeoff {
                 text.push_str("  ");
                 text.push_str(tradeoff);
@@ -391,6 +404,13 @@ impl MenuView {
             text
         });
         self.footer.set_text(text);
+    }
+
+    fn resting_surface(&self) -> Color {
+        match self.ui_style {
+            UiStyle::Solid => self.theme.surface,
+            UiStyle::Outline => Color::TRANSPARENT,
+        }
     }
 
     fn set_save_error(&self, error: Option<&str>) {
@@ -509,7 +529,7 @@ fn build_help_content(app: &App, theme: &OpenTheme) -> HelpWidgets {
         "Ctrl+Q  Quit tfm",
     ];
     let controls = control_text.map(|control| Text::new(app, control).fg(theme.foreground).selectable(false));
-    let root = View::new(app).column().gap(1).child(&title);
+    let root = View::new(app).column().gap(1).padding_x(2).child(&title);
     for control in &controls {
         root.child(control);
     }
@@ -519,37 +539,16 @@ fn build_help_content(app: &App, theme: &OpenTheme) -> HelpWidgets {
 fn build_about_content(app: &App, theme: &OpenTheme) -> AboutWidgets {
     let title = Text::new(app, "tfm").fg(theme.accent).bold().selectable(false);
     let version = Text::new(app, concat!("Version ", env!("CARGO_PKG_VERSION"))).fg(theme.foreground).selectable(false);
-    let rewrite = Text::new(app, "A Rust rewrite of the tfm terminal file manager.").fg(theme.muted).selectable(false);
-    let link = Text::new(app, "https://github.com/clarkarch/tfm-tui").fg(theme.accent).selectable(false);
-    let root =
-        View::new(app).column().gap(1).bg(theme.surface).child(&title).child(&version).child(&rewrite).child(&link);
+    let rewrite = Text::new(app, "A Rust rewrite of tfm.").fg(theme.muted).selectable(false);
+    let link = Text::new(app, "https://github.com/clarkarch/tfm-tui").fg(theme.accent).truncate(true).selectable(false);
+    let root = View::new(app)
+        .column()
+        .gap(1)
+        .padding_x(1)
+        .bg(theme.surface)
+        .child(&title)
+        .child(&version)
+        .child(&rewrite)
+        .child(&link);
     AboutWidgets { root, title, version, rewrite, link }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{MenuLayout, MenuPanelKind};
-    use crate::shell::layout::ShellViewport;
-
-    #[test]
-    fn every_panel_stays_inside_the_viewport() {
-        for kind in [MenuPanelKind::Root, MenuPanelKind::Settings, MenuPanelKind::Help, MenuPanelKind::About] {
-            let viewport = ShellViewport { width: 31, height: 7 };
-            let layout = MenuLayout::calculate(viewport, kind);
-
-            assert!(layout.left + layout.width <= viewport.width);
-            assert!(layout.top + layout.height <= viewport.height);
-        }
-    }
-
-    #[test]
-    fn a_narrow_viewport_clamps_the_panel() {
-        let viewport = ShellViewport { width: 20, height: 5 };
-        let layout = MenuLayout::calculate(viewport, MenuPanelKind::Settings);
-
-        assert_eq!(layout.width, 20);
-        assert_eq!(layout.height, 5);
-        assert_eq!(layout.left, 0);
-        assert_eq!(layout.top, 0);
-    }
 }

@@ -9,8 +9,9 @@ use super::state::{
 use super::theme_adapter;
 use super::view::ShellView;
 use crate::config::ConfigLocation;
+use crate::config::UiStyle;
 use crate::config::settings::{SettingDirection, SettingsRowId};
-use crate::config::writer::ConfigWriter;
+use crate::config::writer::{ConfigChange, ConfigWriter};
 use crate::launch::Target;
 use crate::theme::{ResolvedMode, ThemeController, ThemeEffect, ThemeEvent, ThemeSettings};
 use opentui::app::ProxyError;
@@ -102,10 +103,11 @@ impl ShellRuntime {
         target: &Target,
         proxy: &AppProxy,
         settings: &ThemeSettings,
+        ui_style: UiStyle,
         startup_notice: Option<&str>,
         config_location: Option<ConfigLocation>,
     ) -> Self {
-        let state = ShellState::new(ShellViewport { width: app.size().0, height: app.size().1 });
+        let state = ShellState::new_with_style(ShellViewport { width: app.size().0, height: app.size().1 }, ui_style);
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
         let theme = ThemeController::new(settings, terminal);
@@ -114,14 +116,14 @@ impl ShellRuntime {
         let open_theme = theme_adapter::to_opentui(&resolved);
         app.set_theme(open_theme);
 
-        let mut view = ShellView::new(app, target, proxy, &resolved);
+        let mut view = ShellView::new(app, target, proxy, &resolved, ui_style);
         view.apply_theme(open_theme, &resolved);
         view.apply_layout(ShellLayout::calculate(state.viewport()));
         view.set_terminal_visible(state.terminal_open());
         view.set_notice(state.notice());
         view.set_focus(state.focus_target());
 
-        let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport());
+        let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport(), ui_style);
         menu.apply_theme(open_theme);
         menu.set_visible(false);
 
@@ -152,7 +154,9 @@ impl ShellRuntime {
         for effect in self.state.transition(event) {
             match effect {
                 ShellEffect::Quit => cx.quit(),
-                ShellEffect::SettingChanged { settings, change } => self.apply_setting_change(cx, settings, &change),
+                ShellEffect::SettingChanged { settings, change } => {
+                    self.apply_setting_change(cx, settings, &change);
+                }
                 other => self.apply_effect(other),
             }
         }
@@ -170,15 +174,24 @@ impl ShellRuntime {
         }
     }
 
-    fn apply_setting_change(
-        &mut self,
-        cx: &mut Cx<'_>,
-        settings: ThemeSettings,
-        change: &crate::config::writer::ConfigChange,
-    ) {
-        for effect in self.theme.transition_and_resolve(ThemeEvent::SettingsChanged(settings)) {
-            if let ThemeEffect::Publish { resolution } = effect {
-                self.publish_theme(cx, resolution.theme());
+    fn apply_setting_change(&mut self, cx: &mut Cx<'_>, settings: ThemeSettings, change: &ConfigChange) {
+        match change {
+            ConfigChange::ThemeName(_) | ConfigChange::ThemeMode(_) => {
+                for effect in self.theme.transition_and_resolve(ThemeEvent::SettingsChanged(settings)) {
+                    if let ThemeEffect::Publish { resolution } = effect {
+                        self.publish_theme(cx, resolution.theme());
+                    }
+                }
+            }
+            ConfigChange::UiStyle(style) => {
+                self.view.apply_ui_style(*style);
+                self.menu.apply_ui_style(*style);
+                self.menu.sync(
+                    self.state.menu_view(),
+                    self.state.menu_settings(),
+                    self.state.ui_style(),
+                    self.state.save_error(),
+                );
             }
         }
 
@@ -204,6 +217,12 @@ impl ShellRuntime {
         cx.app().set_theme(open_theme);
         self.view.apply_theme(open_theme, resolved);
         self.menu.apply_theme(open_theme);
+        self.menu.sync(
+            self.state.menu_view(),
+            self.state.menu_settings(),
+            self.state.ui_style(),
+            self.state.save_error(),
+        );
     }
 
     fn handle_menu_key(&mut self, cx: &mut Cx<'_>, key: MenuKey) {
@@ -252,7 +271,12 @@ impl ShellRuntime {
             ShellEffect::Focus(target) => {
                 self.view.set_focus(target);
                 if target == FocusTarget::Menu {
-                    self.menu.sync(self.state.menu_view(), self.state.menu_settings(), self.state.save_error());
+                    self.menu.sync(
+                        self.state.menu_view(),
+                        self.state.menu_settings(),
+                        self.state.ui_style(),
+                        self.state.save_error(),
+                    );
                 }
             }
             ShellEffect::Layout => {
@@ -265,7 +289,12 @@ impl ShellRuntime {
             }
             ShellEffect::Notice(notice) => self.view.set_notice(notice.as_ref()),
             ShellEffect::MenuChanged => {
-                self.menu.sync(self.state.menu_view(), self.state.menu_settings(), self.state.save_error());
+                self.menu.sync(
+                    self.state.menu_view(),
+                    self.state.menu_settings(),
+                    self.state.ui_style(),
+                    self.state.save_error(),
+                );
             }
             ShellEffect::SettingChanged { .. } | ShellEffect::Quit => {}
         }
@@ -298,12 +327,13 @@ pub(super) fn install(
     app: &App,
     target: &Target,
     settings: &ThemeSettings,
+    ui_style: UiStyle,
     startup_warnings: Vec<String>,
     config_location: Option<ConfigLocation>,
 ) -> ShellHandle {
     let proxy = app.proxy();
     let startup_notice = startup_warnings.first().map(String::as_str);
-    let mut runtime = ShellRuntime::new(app, target, &proxy, settings, startup_notice, config_location);
+    let mut runtime = ShellRuntime::new(app, target, &proxy, settings, ui_style, startup_notice, config_location);
     let menu_input = runtime.menu.input_adapter();
     let focus = runtime.view.focus_adapter();
 

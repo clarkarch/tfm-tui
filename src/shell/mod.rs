@@ -39,10 +39,12 @@
 //! - Mounted widgets are recolored when the active `OpenTUI` theme changes.
 //! - The `tfm` wordmark sits at the top of the sidebar.
 //! - The directory and selection bars belong to the file browser region.
+//! - The running interface style is one validated Solid or Outline value.
+//! - A valid interface-style change stays live if its atomic save fails.
 //!
-//! The default appearance is solid. Regions use filled surfaces without panel
-//! borders or outlines, and the focused region is identified by its title
-//! color.
+//! The default appearance is solid. Loaded configs may select Outline.
+//! Solid regions use filled surfaces without panel borders. Outline regions use
+//! rounded borders and transparent resting surfaces.
 
 mod layout;
 mod menu_view;
@@ -53,7 +55,7 @@ mod view;
 
 pub use runtime::ShellHandle;
 
-use crate::config::{ConfigLocation, LoadedConfig};
+use crate::config::{ConfigLocation, LoadedConfig, UiStyle};
 use crate::launch::Target;
 use crate::theme::ThemeSettings;
 use opentui::prelude::App;
@@ -87,7 +89,7 @@ pub fn build_with_settings_and_warnings(
     settings: &ThemeSettings,
     startup_warnings: Vec<String>,
 ) -> ShellHandle {
-    runtime::install(app, target, settings, startup_warnings, None)
+    runtime::install(app, target, settings, UiStyle::default(), startup_warnings, None)
 }
 
 /// Build the persistent app shell from a complete loaded config.
@@ -98,7 +100,14 @@ pub fn build_with_settings_and_warnings(
 #[must_use]
 pub fn build_with_loaded_config(app: &App, target: &Target, loaded: &LoadedConfig) -> ShellHandle {
     let startup_warnings = loaded.warnings.iter().map(ToString::to_string).collect();
-    runtime::install(app, target, &loaded.config.theme, startup_warnings, Some(loaded.location.clone()))
+    runtime::install(
+        app,
+        target,
+        &loaded.config.theme,
+        loaded.config.ui.style(),
+        startup_warnings,
+        Some(loaded.location.clone()),
+    )
 }
 
 /// Build the persistent app shell with a selected config location.
@@ -113,5 +122,5 @@ pub fn build_with_settings_and_warnings_and_location(
     startup_warnings: Vec<String>,
     config_location: ConfigLocation,
 ) -> ShellHandle {
-    runtime::install(app, target, settings, startup_warnings, Some(config_location))
+    runtime::install(app, target, settings, UiStyle::default(), startup_warnings, Some(config_location))
 }

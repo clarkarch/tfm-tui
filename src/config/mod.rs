@@ -22,16 +22,18 @@
 //! - Warnings are sorted by their exact setting path.
 //!
 //! The theme section supports the theme name, theme mode, and all 32 existing
-//! flat color overrides. Other sections remain deferred and are reported once
-//! per section.
+//! flat color overrides. The UI section supports the solid or outline
+//! interface style. Other settings remain deferred and produce exact warnings.
 
 mod loader;
 mod path;
 pub mod schema;
 pub(crate) mod settings;
+mod ui;
 mod warning;
 pub(crate) mod writer;
 
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
+pub use ui::{UiSettings, UiStyle, UnknownUiStyle};
 pub use warning::ConfigWarning;

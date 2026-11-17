@@ -1,6 +1,7 @@
 //! The pure Settings model used by the floating Settings panel.
 
 use super::schema::{ConfigKey, SettingSpec, SettingsCategory, visible_specs};
+use super::ui::UiStyle;
 use super::writer::ConfigChange;
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 
@@ -20,6 +21,8 @@ pub(crate) enum SettingsRowId {
     ThemeName,
     /// The theme mode row.
     ThemeMode,
+    /// The interface style row.
+    UiStyle,
 }
 
 /// One visible Settings row and its current value.
@@ -39,7 +42,19 @@ pub(crate) struct SettingsRow {
     pub(crate) value: String,
 }
 
-/// The current Settings values and their pure filtering and adjustment rules.
+/// One validated Settings adjustment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SettingsAdjustment {
+    /// The next validated theme settings.
+    pub(crate) settings: ThemeSettings,
+    /// The exact config change to persist.
+    pub(crate) change: ConfigChange,
+}
+
+/// The current theme values and their pure filtering and adjustment rules.
+///
+/// The running interface style is passed as context so this model never owns
+/// a second copy of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SettingsModel {
     settings: ThemeSettings,
@@ -52,8 +67,8 @@ impl SettingsModel {
         Self { settings }
     }
 
-    /// Replace the current validated settings.
-    pub(crate) fn replace(&mut self, settings: ThemeSettings) {
+    /// Replace the current validated theme settings.
+    pub(crate) fn replace_theme_settings(&mut self, settings: ThemeSettings) {
         self.settings = settings;
     }
 
@@ -71,9 +86,9 @@ impl SettingsModel {
 
     /// The visible rows that match a search query.
     #[must_use]
-    pub(crate) fn rows(&self, query: &str) -> Vec<SettingsRow> {
+    pub(crate) fn rows(&self, query: &str, ui_style: UiStyle) -> Vec<SettingsRow> {
         let query = query.trim().to_lowercase();
-        visible_specs().filter_map(|spec| self.row_for(spec)).filter(|row| row_matches(row, &query)).collect()
+        visible_specs().filter_map(|spec| self.row_for(spec, ui_style)).filter(|row| row_matches(row, &query)).collect()
     }
 
     /// Produce the next validated settings and the exact config change.
@@ -82,7 +97,8 @@ impl SettingsModel {
         &self,
         id: SettingsRowId,
         direction: SettingDirection,
-    ) -> Option<(ThemeSettings, ConfigChange)> {
+        ui_style: UiStyle,
+    ) -> Option<SettingsAdjustment> {
         match id {
             SettingsRowId::ThemeName => {
                 let current = self.settings.name().as_str();
@@ -94,7 +110,7 @@ impl SettingsModel {
                 let name = ThemeName::parse(&next_name).ok()?;
                 let settings = ThemeSettings::new(name, self.settings.mode(), self.settings.overrides().clone());
                 let change = ConfigChange::ThemeName(settings.name().clone());
-                Some((settings, change))
+                Some(SettingsAdjustment { settings, change })
             }
             SettingsRowId::ThemeMode => {
                 let choices = [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light];
@@ -103,20 +119,29 @@ impl SettingsModel {
                 let mode = *choices.get(next_index)?;
                 let settings =
                     ThemeSettings::new(self.settings.name().clone(), mode, self.settings.overrides().clone());
-                Some((settings, ConfigChange::ThemeMode(mode)))
+                Some(SettingsAdjustment { settings, change: ConfigChange::ThemeMode(mode) })
+            }
+            SettingsRowId::UiStyle => {
+                let choices = [UiStyle::Solid, UiStyle::Outline];
+                let current_index = choices.iter().position(|choice| *choice == ui_style)?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let style = *choices.get(next_index)?;
+                Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::UiStyle(style) })
             }
         }
     }
 
-    fn row_for(&self, spec: SettingSpec) -> Option<SettingsRow> {
+    fn row_for(&self, spec: SettingSpec, ui_style: UiStyle) -> Option<SettingsRow> {
         let id = match spec.key {
             ConfigKey::ThemeName => SettingsRowId::ThemeName,
             ConfigKey::ThemeMode => SettingsRowId::ThemeMode,
+            ConfigKey::UiStyle => SettingsRowId::UiStyle,
             ConfigKey::ThemeOverride(_) => return None,
         };
         let value = match id {
             SettingsRowId::ThemeName => theme_label(self.settings.name()),
             SettingsRowId::ThemeMode => mode_label(self.settings.mode()),
+            SettingsRowId::UiStyle => ui_style.label().to_owned(),
         };
         Some(SettingsRow {
             id,
@@ -165,6 +190,7 @@ fn mode_label(mode: ThemeMode) -> String {
 #[cfg(test)]
 mod tests {
     use super::{SettingDirection, SettingsModel, SettingsRowId};
+    use crate::config::ui::UiStyle;
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
     fn model() -> SettingsModel {
@@ -172,12 +198,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_implemented_rows_are_visible() {
-        let rows = model().rows("");
+    fn only_the_three_implemented_rows_are_visible() {
+        let rows = model().rows("", UiStyle::Solid);
 
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
+        assert_eq!(rows[2].id, SettingsRowId::UiStyle);
         assert!(rows.iter().all(|row| row.label != "bg"));
     }
 
@@ -185,37 +212,44 @@ mod tests {
     fn rows_filter_by_label_help_and_current_value() {
         let model = model();
 
-        assert_eq!(model.rows("theme").len(), 2);
-        assert_eq!(model.rows("appearance").len(), 1);
-        assert_eq!(model.rows("tokyo night").len(), 1);
-        assert_eq!(model.rows("not a setting").len(), 0);
+        assert_eq!(model.rows("theme", UiStyle::Solid).len(), 2);
+        assert_eq!(model.rows("appearance", UiStyle::Solid).len(), 1);
+        assert_eq!(model.rows("tokyo night", UiStyle::Solid).len(), 1);
+        assert_eq!(model.rows("not a setting", UiStyle::Solid).len(), 0);
     }
 
     #[test]
     fn theme_choices_wrap_through_system_and_the_catalog() {
         let model = model();
 
-        let (settings, change) =
-            model.adjust(SettingsRowId::ThemeName, SettingDirection::Previous).expect("the theme should adjust");
-        assert_eq!(settings.name().as_str(), "system");
-        assert!(matches!(change, super::ConfigChange::ThemeName(name) if name.as_str() == "system"));
+        let adjustment = model
+            .adjust(SettingsRowId::ThemeName, SettingDirection::Previous, UiStyle::Solid)
+            .expect("the theme should adjust");
+        assert_eq!(adjustment.settings.name().as_str(), "system");
+        assert!(matches!(
+            adjustment.change,
+            super::ConfigChange::ThemeName(name) if name.as_str() == "system"
+        ));
 
-        let (settings, _) =
-            model.adjust(SettingsRowId::ThemeName, SettingDirection::Next).expect("the theme should adjust");
-        assert_eq!(settings.name().as_str(), "opencode");
+        let adjustment = model
+            .adjust(SettingsRowId::ThemeName, SettingDirection::Next, UiStyle::Solid)
+            .expect("the theme should adjust");
+        assert_eq!(adjustment.settings.name().as_str(), "opencode");
     }
 
     #[test]
     fn mode_choices_use_system_dark_light_order() {
         let model = model();
 
-        let (settings, _) =
-            model.adjust(SettingsRowId::ThemeMode, SettingDirection::Previous).expect("the mode should adjust");
-        assert_eq!(settings.mode(), ThemeMode::System);
+        let adjustment = model
+            .adjust(SettingsRowId::ThemeMode, SettingDirection::Previous, UiStyle::Solid)
+            .expect("the mode should adjust");
+        assert_eq!(adjustment.settings.mode(), ThemeMode::System);
 
-        let (settings, _) =
-            model.adjust(SettingsRowId::ThemeMode, SettingDirection::Next).expect("the mode should adjust");
-        assert_eq!(settings.mode(), ThemeMode::Light);
+        let adjustment = model
+            .adjust(SettingsRowId::ThemeMode, SettingDirection::Next, UiStyle::Solid)
+            .expect("the mode should adjust");
+        assert_eq!(adjustment.settings.mode(), ThemeMode::Light);
     }
 
     #[test]
@@ -227,10 +261,27 @@ mod tests {
         );
         let model = SettingsModel::new(settings);
 
-        let (settings, _) =
-            model.adjust(SettingsRowId::ThemeName, SettingDirection::Next).expect("the theme should adjust");
+        let adjustment = model
+            .adjust(SettingsRowId::ThemeName, SettingDirection::Next, UiStyle::Solid)
+            .expect("the theme should adjust");
 
-        assert_eq!(settings.name().as_str(), "gruvbox");
-        assert_eq!(settings.mode(), ThemeMode::Light);
+        assert_eq!(adjustment.settings.name().as_str(), "gruvbox");
+        assert_eq!(adjustment.settings.mode(), ThemeMode::Light);
+    }
+
+    #[test]
+    fn ui_style_choices_wrap_in_solid_outline_order() {
+        let model = model();
+
+        let adjustment = model
+            .adjust(SettingsRowId::UiStyle, SettingDirection::Next, UiStyle::Solid)
+            .expect("the UI style should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::UiStyle(UiStyle::Outline));
+
+        let outline = SettingsModel::new(ThemeSettings::default());
+        let adjustment = outline
+            .adjust(SettingsRowId::UiStyle, SettingDirection::Next, UiStyle::Outline)
+            .expect("the UI style should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::UiStyle(UiStyle::Solid));
     }
 }

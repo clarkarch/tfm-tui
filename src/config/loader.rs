@@ -2,6 +2,7 @@
 
 use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path};
 use super::schema::{ConfigKey, SettingValue, key, validate};
+use super::ui::{UiSettings, UiStyle};
 use super::warning::ConfigWarning;
 use crate::theme::{ResolvedMode, ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 use std::fmt;
@@ -16,6 +17,8 @@ use toml::Value;
 pub struct Config {
     /// The validated theme settings.
     pub theme: ThemeSettings,
+    /// The validated interface settings.
+    pub ui: UiSettings,
 }
 
 /// The loaded config, its source, and any non-fatal warnings.
@@ -157,6 +160,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut name = None;
     let mut mode = None;
     let mut overrides = ThemeOverrides::default();
+    let mut ui_style = None;
     let mut warnings = Vec::new();
 
     let mut sections: Vec<_> = table.iter().collect();
@@ -164,6 +168,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     for (section, value) in sections {
         if section == "theme" {
             apply_theme(value, &mut name, &mut mode, &mut overrides, &mut warnings);
+        } else if section == "ui" {
+            apply_ui(value, &mut ui_style, &mut warnings);
         } else if value.is_table() {
             warnings.push(ConfigWarning::UnsupportedSection { section: section.clone() });
         } else {
@@ -171,7 +177,13 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
         }
     }
 
-    (Config { theme: ThemeSettings::new(name.unwrap_or_default(), mode.unwrap_or_default(), overrides) }, warnings)
+    (
+        Config {
+            theme: ThemeSettings::new(name.unwrap_or_default(), mode.unwrap_or_default(), overrides),
+            ui: UiSettings::new(ui_style.unwrap_or_default()),
+        },
+        warnings,
+    )
 }
 
 fn apply_theme(
@@ -202,6 +214,7 @@ fn apply_theme(
         match validate(config_key, value) {
             Ok(SettingValue::ThemeName(parsed)) => *name = Some(parsed),
             Ok(SettingValue::ThemeMode(parsed)) => *mode = Some(parsed),
+            Ok(SettingValue::UiStyle(_)) => {}
             Ok(SettingValue::Color(color)) => {
                 let ConfigKey::ThemeOverride(override_key) = config_key else {
                     warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
@@ -221,7 +234,7 @@ fn apply_theme(
                 match config_key {
                     ConfigKey::ThemeName => *name = Some(ThemeName::default()),
                     ConfigKey::ThemeMode => *mode = Some(ThemeMode::default()),
-                    ConfigKey::ThemeOverride(_) => {}
+                    ConfigKey::UiStyle | ConfigKey::ThemeOverride(_) => {}
                 }
             }
         }
@@ -242,6 +255,42 @@ fn apply_theme(
             *mode = inferred_mode;
         }
         *overrides = ThemeOverrides::default();
+    }
+}
+
+fn apply_ui(value: &Value, style: &mut Option<UiStyle>, warnings: &mut Vec<ConfigWarning>) {
+    let Some(table) = value.as_table() else {
+        warnings.push(ConfigWarning::InvalidValue {
+            setting: "ui".to_owned(),
+            value: display_value(value),
+            expected: "a table".to_owned(),
+            fallback: "the default interface style".to_owned(),
+        });
+        return;
+    };
+
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_by(|first, second| first.0.cmp(second.0));
+    for (toml_key, value) in entries {
+        let Some(config_key) = key("ui", toml_key) else {
+            warnings.push(ConfigWarning::UnknownSetting { setting: format!("ui.{toml_key}") });
+            continue;
+        };
+        match validate(config_key, value) {
+            Ok(SettingValue::UiStyle(parsed)) => *style = Some(parsed),
+            Ok(_) => {}
+            Err(error) => {
+                warnings.push(ConfigWarning::InvalidValue {
+                    setting: format!("ui.{toml_key}"),
+                    value: display_value(value),
+                    expected: error.expected.to_owned(),
+                    fallback: error.fallback.to_owned(),
+                });
+                if config_key == ConfigKey::UiStyle {
+                    *style = Some(UiStyle::default());
+                }
+            }
+        }
     }
 }
 
@@ -276,6 +325,7 @@ fn escape_display_text(text: &str) -> String {
 mod tests {
     use super::{Config, ConfigError, ConfigOrigin, load_with_environment};
     use crate::config::path::ConfigEnvironment;
+    use crate::config::ui::UiStyle;
     use crate::config::warning::ConfigWarning;
     use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
     use std::fs;
@@ -412,6 +462,38 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_style_loads_independently() {
+        let path = TestPath::new("ui-style");
+        let loaded = load_text(&path, "[ui]\nui-style = \"outline\"\n").expect("the UI style should load");
+
+        assert_eq!(loaded.config.ui.style(), UiStyle::Outline);
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn an_invalid_ui_style_falls_back_to_solid_with_an_exact_warning() {
+        let path = TestPath::new("invalid-ui-style");
+        let loaded = load_text(&path, "[ui]\nui-style = \"outline-partial\"\n").expect("the UI style should fall back");
+
+        assert_eq!(loaded.config.ui.style(), UiStyle::Solid);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "config warning: invalid value for 'ui.ui-style': 'outline-partial'; expected one of solid, outline; using 'solid'"
+        );
+    }
+
+    #[test]
+    fn unknown_ui_keys_keep_their_exact_paths() {
+        let path = TestPath::new("unknown-ui-style");
+        let loaded =
+            load_text(&path, "[ui]\nui-style = \"solid\"\nnotAKey = true\n").expect("the UI section should load");
+
+        assert_eq!(loaded.config.ui.style(), UiStyle::Solid);
+        assert_eq!(loaded.warnings, vec![ConfigWarning::UnknownSetting { setting: "ui.notAKey".to_owned() }]);
+    }
+
+    #[test]
     fn invalid_values_fall_back_without_discarding_valid_values() {
         let path = TestPath::new("fallbacks");
         let loaded = load_text(
@@ -469,6 +551,26 @@ mod tests {
         assert!(
             ThemeOverrides::keys().all(|key| loaded.config.theme.overrides().get(key).is_none()),
             "the materialized palette should not override the selected preset"
+        );
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn a_materialized_light_palette_infers_its_preset_and_mode() {
+        let path = TestPath::new("materialized-light-preset");
+        let preset =
+            BUILT_INS.iter().find(|preset| preset.slug == "tokyonight").expect("the Tokyo Night preset should exist");
+        let light = preset.light.expect("Tokyo Night should have a light palette");
+        let mut contents = String::from("[theme]\n");
+        append_overrides(&mut contents, &ThemeOverrides::from_resolved_theme(&light));
+
+        let loaded = load_text(&path, &contents).expect("the legacy config should load");
+
+        assert_eq!(loaded.config.theme.name().as_str(), "tokyonight");
+        assert_eq!(loaded.config.theme.mode(), ThemeMode::Light);
+        assert!(
+            ThemeOverrides::keys().all(|key| loaded.config.theme.overrides().get(key).is_none()),
+            "the materialized light palette should not remain an override"
         );
         assert_eq!(loaded.warnings, Vec::new());
     }

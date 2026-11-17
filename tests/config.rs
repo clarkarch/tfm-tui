@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use tfm::config::{ConfigEnvironment, load_with_environment};
+use tfm::config::{ConfigEnvironment, UiStyle, load_with_environment};
 use tfm::launch::Target;
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
@@ -66,6 +66,21 @@ fn a_loaded_config_recolors_the_running_shell() -> Result<(), Box<dyn std::error
     let frame = app.render();
     let brand = frame.cell(1, 0).expect("the brand starts in the second column");
     assert_eq!(brand.fg, OpenColor::rgb(0x58, 0xa6, 0xff));
+    Ok(())
+}
+
+#[test]
+fn a_loaded_ui_style_selects_the_outlined_workspace() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("shell-ui-style");
+    file.write("[ui]\nui-style = \"outline\"\n")?;
+    let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
+
+    assert_eq!(loaded.config.ui.style(), UiStyle::Outline);
+
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &target(), &loaded);
+    let frame = app.render();
+    assert_eq!(frame.cell(0, 0).expect("the workspace starts at the origin").symbol, "╭");
     Ok(())
 }
 

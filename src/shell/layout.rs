@@ -1,4 +1,10 @@
 //! Pure layout rules for the app shell.
+//!
+//! Floating profiles own the preferred dimensions and the style-dependent
+//! chrome calculation. The view layer uses the returned content dimensions
+//! instead of repeating border and padding arithmetic.
+
+use crate::config::UiStyle;
 
 /// The terminal size used by the shell layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,9 +106,180 @@ impl ShellLayout {
     }
 }
 
+/// The content shown in one floating panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FloatingPanelKind {
+    /// The compact Escape menu.
+    Root,
+    /// The two-pane Settings panel.
+    Settings,
+    /// The compact Help panel.
+    Help,
+    /// The compact About panel.
+    About,
+}
+
+/// The geometry profile used by one floating panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FloatingLayoutProfile {
+    /// A fixed preferred width with a content-derived height.
+    Portrait,
+    /// A fixed preferred height with a viewport-derived width.
+    Landscape,
+}
+
+/// The complete geometry for one floating panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FloatingPanelLayout {
+    /// The left edge in terminal cells.
+    pub(crate) left: u16,
+    /// The top edge in terminal cells.
+    pub(crate) top: u16,
+    /// The panel width in terminal cells.
+    pub(crate) width: u16,
+    /// The panel height in terminal cells.
+    pub(crate) height: u16,
+    /// The usable content width after panel chrome.
+    pub(crate) content_width: u16,
+    /// The usable content height after panel chrome.
+    pub(crate) content_height: u16,
+    /// The profile used to derive the geometry.
+    pub(crate) profile: FloatingLayoutProfile,
+}
+
+enum FloatingPanelSpec {
+    Portrait { preferred_width: u16, content_height: u16 },
+    Landscape { preferred_height: u16, min_width: u16, max_width: u16 },
+}
+
+impl FloatingPanelSpec {
+    fn for_kind(kind: FloatingPanelKind) -> Self {
+        match kind {
+            FloatingPanelKind::Root => Self::Portrait { preferred_width: 36, content_height: 6 },
+            FloatingPanelKind::Settings => Self::Landscape { preferred_height: 18, min_width: 64, max_width: 80 },
+            FloatingPanelKind::Help => Self::Portrait { preferred_width: 52, content_height: 13 },
+            FloatingPanelKind::About => Self::Portrait { preferred_width: 40, content_height: 9 },
+        }
+    }
+}
+
+/// Derive the floating-panel geometry for a terminal size.
+#[must_use]
+pub(crate) fn floating_panel_layout(
+    viewport: ShellViewport,
+    kind: FloatingPanelKind,
+    ui_style: UiStyle,
+) -> FloatingPanelLayout {
+    let (horizontal_chrome, vertical_chrome) = match ui_style {
+        UiStyle::Solid => (0, 2),
+        UiStyle::Outline => (2, 4),
+    };
+    let (profile, width, height) = match FloatingPanelSpec::for_kind(kind) {
+        FloatingPanelSpec::Portrait { preferred_width, content_height } => (
+            FloatingLayoutProfile::Portrait,
+            preferred_width.min(viewport.width),
+            content_height.saturating_add(vertical_chrome).min(viewport.height),
+        ),
+        FloatingPanelSpec::Landscape { preferred_height, min_width, max_width } => {
+            let desired_width = viewport.width.saturating_sub(4);
+            let width = desired_width.clamp(min_width, max_width).min(viewport.width);
+            (FloatingLayoutProfile::Landscape, width, preferred_height.min(viewport.height))
+        }
+    };
+    FloatingPanelLayout {
+        left: viewport.width.saturating_sub(width) / 2,
+        top: viewport.height.saturating_sub(height) / 2,
+        width,
+        height,
+        content_width: width.saturating_sub(horizontal_chrome),
+        content_height: height.saturating_sub(vertical_chrome),
+        profile,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ShellLayout, ShellViewport};
+    use super::{FloatingLayoutProfile, FloatingPanelKind, ShellLayout, ShellViewport, floating_panel_layout};
+    use crate::config::UiStyle;
+
+    #[test]
+    fn portrait_panels_keep_their_width_and_follow_their_content_height() {
+        let viewport = ShellViewport { width: 100, height: 30 };
+        let solid = floating_panel_layout(viewport, FloatingPanelKind::Root, UiStyle::Solid);
+        let outline = floating_panel_layout(viewport, FloatingPanelKind::Root, UiStyle::Outline);
+
+        assert_eq!(solid.profile, FloatingLayoutProfile::Portrait);
+        assert_eq!(solid.width, 36);
+        assert_eq!(solid.height, 8);
+        assert_eq!(solid.content_width, 36);
+        assert_eq!(solid.content_height, 6);
+        assert_eq!(outline.width, 36);
+        assert_eq!(outline.height, 10, "the Outline border needs two more rows");
+        assert_eq!(outline.content_width, 34, "the Outline border needs two fewer columns");
+        assert_eq!(outline.content_height, 6, "both styles keep the same content height");
+    }
+
+    #[test]
+    fn help_and_about_keep_their_portrait_widths() {
+        let viewport = ShellViewport { width: 100, height: 30 };
+        let help = floating_panel_layout(viewport, FloatingPanelKind::Help, UiStyle::Solid);
+        let about = floating_panel_layout(viewport, FloatingPanelKind::About, UiStyle::Solid);
+        let outlined_help = floating_panel_layout(viewport, FloatingPanelKind::Help, UiStyle::Outline);
+        let outlined_about = floating_panel_layout(viewport, FloatingPanelKind::About, UiStyle::Outline);
+
+        assert_eq!(help.profile, FloatingLayoutProfile::Portrait);
+        assert_eq!(help.width, 52);
+        assert_eq!(help.height, 15);
+        assert_eq!(outlined_help.width, 52);
+        assert_eq!(outlined_help.height, 17);
+        assert_eq!(about.profile, FloatingLayoutProfile::Portrait);
+        assert_eq!(about.width, 40);
+        assert_eq!(about.height, 11);
+        assert_eq!(outlined_about.width, 40);
+        assert_eq!(outlined_about.height, 13);
+    }
+
+    #[test]
+    fn landscape_settings_keep_their_height_and_follow_the_viewport_width() {
+        let wide = floating_panel_layout(
+            ShellViewport { width: 120, height: 30 },
+            FloatingPanelKind::Settings,
+            UiStyle::Solid,
+        );
+        let medium =
+            floating_panel_layout(ShellViewport { width: 70, height: 30 }, FloatingPanelKind::Settings, UiStyle::Solid);
+        let outline = floating_panel_layout(
+            ShellViewport { width: 120, height: 30 },
+            FloatingPanelKind::Settings,
+            UiStyle::Outline,
+        );
+
+        assert_eq!(wide.profile, FloatingLayoutProfile::Landscape);
+        assert_eq!(wide.height, 18);
+        assert_eq!(wide.width, 80);
+        assert_eq!(wide.content_width, 80);
+        assert_eq!(wide.content_height, 16);
+        assert_eq!(medium.width, 66);
+        assert_eq!(outline.width, 80);
+        assert_eq!(outline.content_width, 78);
+        assert_eq!(outline.content_height, 14);
+    }
+
+    #[test]
+    fn floating_panels_clamp_to_short_and_narrow_viewports() {
+        let viewport = ShellViewport { width: 20, height: 5 };
+        let root = floating_panel_layout(viewport, FloatingPanelKind::Root, UiStyle::Solid);
+        let settings = floating_panel_layout(viewport, FloatingPanelKind::Settings, UiStyle::Solid);
+
+        assert_eq!(root.width, 20);
+        assert_eq!(root.height, 5);
+        assert_eq!(settings.width, 20);
+        assert_eq!(settings.height, 5);
+        assert!(root.left + root.width <= viewport.width);
+        assert!(root.top + root.height <= viewport.height);
+        assert!(settings.left + settings.width <= viewport.width);
+        assert!(settings.top + settings.height <= viewport.height);
+    }
 
     #[test]
     fn the_file_area_stays_visible_at_narrow_widths() {
