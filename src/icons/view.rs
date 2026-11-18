@@ -1,0 +1,318 @@
+//! The `OpenTUI` adapter for raster and fallback icon slots.
+
+use super::raster::RgbaPixels;
+use crate::theme::Color;
+use opentui::native::{Context, Image, ImageFit, ImageProtocol};
+use opentui::prelude::{Align, Alignment, App, Color as OpenColor, Container, ImageView, Justify, Text, View, Widget};
+use std::error::Error;
+use std::fmt;
+
+/// The result of mounting one icon into a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MountOutcome {
+    /// The icon was mounted.
+    Accepted,
+    /// The completion belonged to an older generation.
+    Stale,
+}
+
+/// The visible presentation in one icon slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconSlotPresentation {
+    /// The slot is reserved but empty.
+    Empty,
+    /// The slot contains a raster image.
+    Raster,
+    /// The slot contains a terminal glyph.
+    Glyph(char),
+}
+
+enum MountedIcon {
+    Empty { generation: u64 },
+    Raster { generation: u64, image: Image },
+    Glyph { generation: u64, glyph: char },
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MountFault {
+    #[default]
+    None,
+    RejectNextRaster,
+}
+
+impl MountedIcon {
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Empty { generation } | Self::Raster { generation, .. } | Self::Glyph { generation, .. } => {
+                *generation
+            }
+        }
+    }
+}
+
+/// One fixed-size `OpenTUI` icon slot.
+///
+/// The adapter owns only framework objects and the mounted presentation. Icon
+/// recipes, cache keys, and pixels remain in the domain modules.
+pub struct IconView {
+    root: View,
+    raster: ImageView,
+    fallback: Text,
+    context: Context,
+    mounted: MountedIcon,
+    #[cfg(test)]
+    mount_fault: MountFault,
+}
+
+impl fmt::Debug for IconView {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("IconView")
+            .field("generation", &self.mounted.generation())
+            .field("presentation", &self.presentation())
+            .finish_non_exhaustive()
+    }
+}
+
+impl IconView {
+    /// Create a fixed-size icon slot.
+    #[must_use]
+    pub fn new(app: &App, width_cells: u16, height_cells: u16) -> Self {
+        let raster = ImageView::new(app)
+            .size(width_cells, height_cells)
+            .fit(ImageFit::Contain)
+            .protocol(ImageProtocol::Auto)
+            .visible(false);
+        let fallback =
+            Text::new(app, "").width(width_cells).height(height_cells).align(Alignment::Center).visible(false);
+        // A translucent surface should dim an icon placement instead of deleting it.
+        let root = View::new(app)
+            .row()
+            .width(width_cells)
+            .height(height_cells)
+            .justify(Justify::Center)
+            .align_items(Align::Center)
+            .fill_dims_images(true)
+            .child(&raster)
+            .child(&fallback);
+
+        Self {
+            root,
+            raster,
+            fallback,
+            context: app.session().context().clone(),
+            mounted: MountedIcon::Empty { generation: 0 },
+            #[cfg(test)]
+            mount_fault: MountFault::None,
+        }
+    }
+
+    /// The `OpenTUI` widget that owns the icon slot.
+    #[must_use]
+    pub fn slot(&self) -> &View {
+        &self.root
+    }
+
+    /// The generation currently mounted in the slot.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.mounted.generation()
+    }
+
+    /// The visible presentation in the slot.
+    #[must_use]
+    pub fn presentation(&self) -> IconSlotPresentation {
+        match &self.mounted {
+            MountedIcon::Empty { .. } => IconSlotPresentation::Empty,
+            MountedIcon::Raster { .. } => IconSlotPresentation::Raster,
+            MountedIcon::Glyph { glyph, .. } => IconSlotPresentation::Glyph(*glyph),
+        }
+    }
+
+    /// Whether the slot currently has a raster image.
+    #[must_use]
+    pub fn has_image(&self) -> bool {
+        matches!(self.presentation(), IconSlotPresentation::Raster)
+    }
+
+    /// The mounted raster's exact pixel dimensions.
+    #[must_use]
+    pub fn raster_size(&self) -> Option<(u32, u32)> {
+        let MountedIcon::Raster { image, .. } = &self.mounted else {
+            return None;
+        };
+        image.info().ok().map(|info| (info.width, info.height))
+    }
+
+    /// Prepare the slot for a raster without showing a terminal glyph.
+    ///
+    /// A current raster stays visible while a replacement is prepared. An old
+    /// raster or any glyph is cleared so the reserved slot never shows a
+    /// glyph while a raster is loading.
+    pub fn prepare_raster(&mut self, generation: u64) -> MountOutcome {
+        if self.is_stale(generation) {
+            return MountOutcome::Stale;
+        }
+        if matches!(
+            &self.mounted,
+            MountedIcon::Raster { generation: current, .. } if *current == generation
+        ) {
+            self.raster.visible(true);
+            self.fallback.visible(false);
+            return MountOutcome::Accepted;
+        }
+
+        self.raster.image(None);
+        self.raster.visible(false);
+        self.fallback.set_text("");
+        self.fallback.visible(false);
+        self.mounted = MountedIcon::Empty { generation };
+        MountOutcome::Accepted
+    }
+
+    /// Reject the next raster mount so the graphics-failure path can be tested.
+    #[cfg(test)]
+    pub(crate) fn reject_next_raster_mount(&mut self) {
+        self.mount_fault = MountFault::RejectNextRaster;
+    }
+
+    /// Mount straight-alpha RGBA pixels for one generation.
+    ///
+    /// # Errors
+    ///
+    /// Return [`IconViewError`] when `OpenTUI` cannot create the native image.
+    pub fn mount_raster(&mut self, pixels: &RgbaPixels, generation: u64) -> Result<MountOutcome, IconViewError> {
+        if self.is_stale(generation) {
+            return Ok(MountOutcome::Stale);
+        }
+        #[cfg(test)]
+        if self.mount_fault == MountFault::RejectNextRaster {
+            self.mount_fault = MountFault::None;
+            return Err(IconViewError::Injected);
+        }
+        let image = Image::from_rgba(&self.context, pixels.width(), pixels.height(), pixels.bytes())?;
+        self.raster.image(Some(image.clone()));
+        self.raster.visible(true);
+        self.fallback.set_text("");
+        self.fallback.visible(false);
+        self.mounted = MountedIcon::Raster { generation, image };
+        Ok(MountOutcome::Accepted)
+    }
+
+    /// Mount one terminal glyph for one generation.
+    pub fn mount_glyph(&mut self, glyph: char, generation: u64, tint: Color) -> MountOutcome {
+        if self.is_stale(generation) {
+            return MountOutcome::Stale;
+        }
+        self.raster.image(None);
+        self.raster.visible(false);
+        self.fallback.fg(OpenColor::rgb(tint.red(), tint.green(), tint.blue()));
+        self.fallback.set_text(glyph.to_string());
+        self.fallback.visible(true);
+        self.mounted = MountedIcon::Glyph { generation, glyph };
+        MountOutcome::Accepted
+    }
+
+    /// Clear the icon when the invalidation belongs to the current generation.
+    pub fn clear(&mut self, generation: u64) -> MountOutcome {
+        if self.is_stale(generation) {
+            return MountOutcome::Stale;
+        }
+        self.raster.image(None);
+        self.raster.visible(false);
+        self.fallback.set_text("");
+        self.fallback.visible(false);
+        self.mounted = MountedIcon::Empty { generation };
+        MountOutcome::Accepted
+    }
+
+    fn is_stale(&self, generation: u64) -> bool {
+        self.mounted.generation() > generation
+    }
+}
+
+/// Explain why an `OpenTUI` icon image could not be mounted.
+#[derive(Debug)]
+pub enum IconViewError {
+    /// `OpenTUI` rejected the native image.
+    OpenTui(opentui::Error),
+    /// The test adapter rejected one raster mount.
+    #[cfg(test)]
+    Injected,
+}
+
+impl fmt::Display for IconViewError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OpenTui(error) => write!(formatter, "cannot mount icon image: {error}"),
+            #[cfg(test)]
+            Self::Injected => formatter.write_str("cannot mount icon image: injected graphics failure"),
+        }
+    }
+}
+
+impl Error for IconViewError {}
+
+impl From<opentui::Error> for IconViewError {
+    fn from(error: opentui::Error) -> Self {
+        Self::OpenTui(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IconSlotPresentation, IconView, MountOutcome};
+    use crate::icons::raster::RgbaPixels;
+    use opentui::prelude::Container;
+    use opentui::testing::TestApp;
+
+    fn pixels() -> RgbaPixels {
+        RgbaPixels::from_rgba(2, 2, [20, 40, 60, 255].repeat(4)).expect("the pixel buffer should be valid")
+    }
+
+    #[test]
+    fn a_raster_icon_mounts_without_panicking() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+        app.root().add(icon.slot());
+
+        let outcome = icon.mount_raster(&pixels(), 1).expect("the image should mount");
+        assert_eq!(outcome, MountOutcome::Accepted);
+        assert_eq!(icon.presentation(), IconSlotPresentation::Raster);
+        assert!(icon.has_image());
+        let _ = app.render();
+    }
+
+    #[test]
+    fn a_stale_completion_does_not_replace_a_newer_image() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+        icon.mount_raster(&pixels(), 2).expect("the image should mount");
+
+        let outcome = icon.mount_raster(&pixels(), 1).expect("the stale image should be ignored");
+        assert_eq!(outcome, MountOutcome::Stale);
+        assert_eq!(icon.generation(), 2);
+    }
+
+    #[test]
+    fn clearing_removes_the_mounted_image() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+        icon.mount_raster(&pixels(), 1).expect("the image should mount");
+
+        assert_eq!(icon.clear(2), MountOutcome::Accepted);
+        assert!(!icon.has_image());
+        assert_eq!(icon.presentation(), IconSlotPresentation::Empty);
+    }
+
+    #[test]
+    fn preparing_a_raster_removes_a_glyph_without_mounting_one() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+        icon.mount_glyph('\u{f024b}', 1, crate::theme::Color::from_rgb(200, 200, 200));
+
+        assert_eq!(icon.prepare_raster(2), MountOutcome::Accepted);
+        assert_eq!(icon.presentation(), IconSlotPresentation::Empty);
+    }
+}

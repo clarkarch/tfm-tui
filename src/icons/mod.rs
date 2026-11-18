@@ -1,0 +1,366 @@
+//! Runtime icon recipes, rasterization, caching, and the `OpenTUI` adapter.
+//!
+//! The icon domain owns semantic roles, file recipes, normalized glyph coverage,
+//! final pixels, and cache transitions. It never owns a directory listing.
+//!
+//! ## States
+//!
+//! - A cache key is `Queued`, `Rendering`, `Ready`, or `Failed`.
+//! - `Queued` owns the exact render request.
+//! - `Rendering` owns the generation that must match a completion.
+//! - `Ready` owns the final pixels.
+//! - `Failed` owns the typed raster error.
+//!
+//! ## Events
+//!
+//! - A request queues a render for one key and generation.
+//! - A coverage result stores normalized alpha for one recipe and size.
+//! - A render start moves a queued request into rendering.
+//! - A render finish accepts matching pixels for a rendering key.
+//! - A render failure accepts a matching error for a rendering key.
+//! - A theme change invalidates affected final pixels but keeps coverage.
+//! - A pixel-size, icon-size, or explicit invalidation event advances the
+//!   generation and discards work from older generations.
+//!
+//! ## Invariants
+//!
+//! - Every cache key has exactly one lifecycle record.
+//! - A key cannot be queued and ready at the same time.
+//! - A failed render never becomes successful without a new request.
+//! - A result from an older generation is discarded.
+//! - A theme change keeps reusable glyph coverage.
+//! - A size change creates size-specific cache keys.
+//! - Every cache key names every input that can change its pixels.
+//! - A failed raster never claims that pixels were painted.
+//! - The domain never stores an `OpenTUI` `Image` or `ImageView`.
+//! - A procedural fallback always exists for a file recipe.
+
+pub mod catalog;
+pub mod glyph;
+pub mod raster;
+pub mod runtime;
+pub mod state;
+pub mod view;
+
+pub use catalog::SemanticIcon;
+
+use std::fmt;
+
+/// The selected artwork variant for a semantic icon.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IconStyle {
+    /// Use the filled artwork.
+    #[default]
+    Filled,
+    /// Use outline artwork when the catalog provides it, otherwise filled artwork.
+    Outline,
+}
+
+impl IconStyle {
+    /// Parse a stable icon-style name.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "filled" => Some(Self::Filled),
+            "outline" => Some(Self::Outline),
+            _ => None,
+        }
+    }
+
+    /// The stable public name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Filled => "filled",
+            Self::Outline => "outline",
+        }
+    }
+
+    /// The human-readable name shown in Settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Filled => "Filled",
+            Self::Outline => "Outline",
+        }
+    }
+}
+
+/// How an icon's alpha reaches the terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IconTransparency {
+    /// Composite the icon onto an opaque background.
+    #[default]
+    Flatten,
+    /// Keep straight alpha.
+    Alpha,
+    /// Keep straight alpha outside floating layers and flatten inside them.
+    AlphaExceptFloating,
+}
+
+impl IconTransparency {
+    /// Parse a stable icon-transparency name.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "flatten" => Some(Self::Flatten),
+            "alpha" => Some(Self::Alpha),
+            "alpha-except-floating" => Some(Self::AlphaExceptFloating),
+            _ => None,
+        }
+    }
+
+    /// The stable public name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Flatten => "flatten",
+            Self::Alpha => "alpha",
+            Self::AlphaExceptFloating => "alpha-except-floating",
+        }
+    }
+
+    /// The human-readable name shown in Settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Flatten => "Flatten",
+            Self::Alpha => "Alpha",
+            Self::AlphaExceptFloating => "Alpha except floating",
+        }
+    }
+
+    /// Resolve the effective pixel treatment for one placement.
+    #[must_use]
+    pub const fn resolve(self, in_floating_layer: bool) -> RasterTransparency {
+        match self {
+            Self::Flatten => RasterTransparency::Flatten,
+            Self::AlphaExceptFloating if in_floating_layer => RasterTransparency::Flatten,
+            Self::Alpha | Self::AlphaExceptFloating => RasterTransparency::Alpha,
+        }
+    }
+}
+
+/// The effective alpha treatment used for one rendered icon.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RasterTransparency {
+    /// Composite the icon onto an opaque background.
+    #[default]
+    Flatten,
+    /// Keep straight alpha.
+    Alpha,
+}
+
+impl RasterTransparency {
+    /// The stable public name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Flatten => "flatten",
+            Self::Alpha => "alpha",
+        }
+    }
+}
+
+/// How an icon is presented to the terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IconMode {
+    /// Render and mount a terminal-independent raster.
+    #[default]
+    Raster,
+    /// Mount a terminal font character as an explicit compatibility fallback.
+    ForcedGlyph,
+}
+
+/// The validated icon presentation settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IconSettings {
+    style: IconStyle,
+    transparency: IconTransparency,
+    mode: IconMode,
+}
+
+impl IconSettings {
+    /// Create icon settings from one validated value for each setting.
+    #[must_use]
+    pub const fn new(style: IconStyle, transparency: IconTransparency, mode: IconMode) -> Self {
+        Self { style, transparency, mode }
+    }
+
+    /// The selected artwork variant.
+    #[must_use]
+    pub const fn style(self) -> IconStyle {
+        self.style
+    }
+
+    /// Return these settings with one artwork variant.
+    #[must_use]
+    pub const fn with_style(self, style: IconStyle) -> Self {
+        Self { style, ..self }
+    }
+
+    /// The selected transparency behavior.
+    #[must_use]
+    pub const fn transparency(self) -> IconTransparency {
+        self.transparency
+    }
+
+    /// Return these settings with one transparency behavior.
+    #[must_use]
+    pub const fn with_transparency(self, transparency: IconTransparency) -> Self {
+        Self { transparency, ..self }
+    }
+
+    /// The selected presentation mode.
+    #[must_use]
+    pub const fn mode(self) -> IconMode {
+        self.mode
+    }
+
+    /// Return these settings with one presentation mode.
+    #[must_use]
+    pub const fn with_mode(self, mode: IconMode) -> Self {
+        Self { mode, ..self }
+    }
+
+    /// Whether the compatibility glyph mode is enabled.
+    #[must_use]
+    pub const fn forced_glyphs(self) -> bool {
+        matches!(self.mode, IconMode::ForcedGlyph)
+    }
+}
+
+/// A broad file category used by classification and procedural badges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FileCategory {
+    /// A file with no known semantic category.
+    Generic,
+    /// Source code or structured code-like data.
+    Code,
+    /// A document or text document.
+    Document,
+    /// A portable document.
+    Pdf,
+    /// An image.
+    Image,
+    /// A video.
+    Video,
+    /// Audio.
+    Audio,
+    /// A compressed archive.
+    Archive,
+    /// A font resource.
+    Font,
+    /// An executable or binary program.
+    Executable,
+    /// An operating-system package.
+    Package,
+    /// A disk or container image.
+    Disk,
+    /// A database.
+    Database,
+    /// A cryptographic certificate or key.
+    Certificate,
+    /// A configuration file.
+    Config,
+    /// An electronic book.
+    EBook,
+    /// A three-dimensional model or design file.
+    Model,
+    /// An email message.
+    Email,
+    /// A torrent file.
+    Torrent,
+}
+
+/// One complete icon rendering recipe.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum IconRecipe {
+    /// Rasterize one catalog glyph.
+    Glyph {
+        /// The stable semantic role.
+        role: SemanticIcon,
+        /// The resolved font codepoint.
+        codepoint: char,
+        /// The selected artwork variant.
+        style: IconStyle,
+    },
+    /// Draw a procedural document and optional extension badge.
+    ProceduralFile {
+        /// The lowercase extension without its dot, or an empty string.
+        extension: String,
+        /// The category that controls the badge treatment.
+        category: FileCategory,
+    },
+}
+
+impl IconRecipe {
+    /// The stable identity used by the coverage cache.
+    #[must_use]
+    pub fn identity(&self) -> RecipeIdentity {
+        match self {
+            Self::Glyph { role, style, .. } => RecipeIdentity::Glyph { role: role.clone(), style: *style },
+            Self::ProceduralFile { extension, category } => {
+                RecipeIdentity::Procedural { extension: extension.clone(), category: *category }
+            }
+        }
+    }
+
+    /// The terminal character used by forced-glyph mode.
+    ///
+    /// Procedural recipes do not have one semantic character and return `None`.
+    #[must_use]
+    pub fn terminal_glyph(&self) -> Option<char> {
+        match self {
+            Self::Glyph { codepoint, .. } => Some(*codepoint),
+            Self::ProceduralFile { .. } => None,
+        }
+    }
+}
+
+/// The cache identity of an icon recipe.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RecipeIdentity {
+    /// One semantic glyph and style.
+    Glyph {
+        /// The semantic role.
+        role: SemanticIcon,
+        /// The artwork style.
+        style: IconStyle,
+    },
+    /// One procedural file recipe.
+    Procedural {
+        /// The lowercase extension.
+        extension: String,
+        /// The file category.
+        category: FileCategory,
+    },
+}
+
+impl fmt::Display for RecipeIdentity {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Glyph { role, style } => write!(formatter, "{}:{}", role.as_str(), style.as_str()),
+            Self::Procedural { extension, category } => write!(formatter, "procedural:{extension}:{category:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IconTransparency, RasterTransparency};
+
+    #[test]
+    fn alpha_except_floating_flattens_only_inside_floating_layers() {
+        assert_eq!(IconTransparency::AlphaExceptFloating.resolve(false), RasterTransparency::Alpha);
+        assert_eq!(IconTransparency::AlphaExceptFloating.resolve(true), RasterTransparency::Flatten);
+    }
+
+    #[test]
+    fn flatten_and_alpha_keep_the_same_treatment_in_every_layer() {
+        assert_eq!(IconTransparency::Flatten.resolve(false), RasterTransparency::Flatten);
+        assert_eq!(IconTransparency::Flatten.resolve(true), RasterTransparency::Flatten);
+        assert_eq!(IconTransparency::Alpha.resolve(false), RasterTransparency::Alpha);
+        assert_eq!(IconTransparency::Alpha.resolve(true), RasterTransparency::Alpha);
+    }
+}

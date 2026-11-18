@@ -10,7 +10,13 @@ publish = false
 # forks changes the source, not our imports. The fork includes the native Linux
 # library, so builds need no extra toolchain or download.
 opentui = { git = "https://github.com/clarkarch/opentui-fork", tag = "v0.9.0-fork.1" }
+fontdue = "=0.9.5"
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
 toml = "1.2.1"
+
+[[example]]
+name = "icon-benchmark"
+path = "scripts/icon-benchmark.rs"
 
 [lints.rust]
 warnings = "deny"

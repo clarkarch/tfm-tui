@@ -3,6 +3,7 @@
 use super::path::{ConfigLocation, quoted_path};
 use super::schema::{ConfigKey, SettingSpec, SettingValue, specs, validate};
 use super::ui::UiStyle;
+use crate::icons::{IconStyle, IconTransparency};
 use crate::theme::{ThemeMode, ThemeName, ThemeOverrides};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -23,6 +24,12 @@ pub(crate) enum ConfigChange {
     ThemeMode(ThemeMode),
     /// Change the selected interface style.
     UiStyle(UiStyle),
+    /// Change the selected icon artwork variant.
+    IconStyle(IconStyle),
+    /// Change the selected icon transparency behavior.
+    IconTransparency(IconTransparency),
+    /// Change whether forced terminal-glyph mode is enabled.
+    ForcedGlyphs(bool),
 }
 
 impl ConfigChange {
@@ -31,14 +38,20 @@ impl ConfigChange {
             Self::ThemeName(_) => ConfigKey::ThemeName,
             Self::ThemeMode(_) => ConfigKey::ThemeMode,
             Self::UiStyle(_) => ConfigKey::UiStyle,
+            Self::IconStyle(_) => ConfigKey::IconStyle,
+            Self::IconTransparency(_) => ConfigKey::IconTransparency,
+            Self::ForcedGlyphs(_) => ConfigKey::ForcedGlyphs,
         }
     }
 
-    fn value(&self) -> String {
+    fn toml_value(&self) -> Value {
         match self {
-            Self::ThemeName(name) => name.as_str().to_owned(),
-            Self::ThemeMode(mode) => mode.as_str().to_owned(),
-            Self::UiStyle(style) => style.as_str().to_owned(),
+            Self::ThemeName(name) => Value::String(name.as_str().to_owned()),
+            Self::ThemeMode(mode) => Value::String(mode.as_str().to_owned()),
+            Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
+            Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
+            Self::IconTransparency(transparency) => Value::String(transparency.as_str().to_owned()),
+            Self::ForcedGlyphs(enabled) => Value::Boolean(*enabled),
         }
     }
 }
@@ -315,14 +328,14 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
             if matches!(change.key(), ConfigKey::ThemeName | ConfigKey::ThemeMode) {
                 remove_materialized_theme_palette(theme);
             }
-            theme.insert(spec.toml_key.to_owned(), Value::String(change.value()));
+            theme.insert(spec.toml_key.to_owned(), change.toml_value());
         }
         "ui" => {
             let ui = table.entry("ui").or_insert_with(|| Value::Table(Table::new()));
             let Some(ui) = ui.as_table_mut() else {
                 return Err(ConfigSaveError::InvalidUiSection { path: path.to_owned() });
             };
-            ui.insert(spec.toml_key.to_owned(), Value::String(change.value()));
+            ui.insert(spec.toml_key.to_owned(), change.toml_value());
         }
         _ => return Err(ConfigSaveError::InvalidThemeSection { path: path.to_owned() }),
     }
@@ -406,6 +419,7 @@ mod tests {
     use super::{ConfigChange, ConfigWriter};
     use crate::config::path::{ConfigLocation, ConfigOrigin};
     use crate::config::ui::UiStyle;
+    use crate::icons::{IconStyle, IconTransparency};
     use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -552,6 +566,27 @@ mod tests {
         assert_eq!(table["ui"]["ui-style"].as_str(), Some("outline"));
         assert_eq!(table["ui"]["notAKey"].as_bool(), Some(true));
         assert!(contents.contains("# Choose solid or outlined surfaces."));
+    }
+
+    #[test]
+    fn icon_settings_save_under_the_ui_section() {
+        let directory = TestDirectory::new("icon-settings");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[ui]\nnotAKey = true\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::IconStyle(IconStyle::Outline)).expect("the icon style should save");
+        writer
+            .save(&ConfigChange::IconTransparency(IconTransparency::AlphaExceptFloating))
+            .expect("the icon transparency should save");
+        writer.save(&ConfigChange::ForcedGlyphs(true)).expect("forced glyphs should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["ui"]["icon-style"].as_str(), Some("outline"));
+        assert_eq!(table["ui"]["icon-transparency"].as_str(), Some("alpha-except-floating"));
+        assert_eq!(table["ui"]["forced-glyphs"].as_bool(), Some(true));
+        assert_eq!(table["ui"]["notAKey"].as_bool(), Some(true));
     }
 
     #[test]

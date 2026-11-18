@@ -95,6 +95,49 @@ pub struct ResolvedTheme {
     pub ansi: [Color; 16],
 }
 
+impl ResolvedTheme {
+    /// Visit every color in a stable order.
+    ///
+    /// The order matches between two snapshots, so callers can pair old and
+    /// new values when they need exact color-change events.
+    pub fn colors(self) -> impl Iterator<Item = Color> {
+        [
+            self.text_base,
+            self.text_muted,
+            self.text_faint,
+            self.text_selected,
+            self.text_danger,
+            self.text_sidebar,
+            self.text_sidebar_muted,
+            self.surface_base,
+            self.surface_raised,
+            self.surface_high,
+            self.surface_selected,
+            self.surface_danger,
+            self.border_normal,
+            self.border_strong,
+            self.accent,
+            self.syntax_comment,
+            self.syntax_keyword,
+            self.syntax_function,
+            self.syntax_variable,
+            self.syntax_property,
+            self.syntax_string,
+            self.syntax_number,
+            self.syntax_type,
+            self.syntax_operator,
+            self.syntax_punctuation,
+            self.feedback_error,
+            self.feedback_warning,
+            self.feedback_success,
+            self.feedback_info,
+            self.scrollbar,
+        ]
+        .into_iter()
+        .chain(self.ansi)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ResolvedMode;

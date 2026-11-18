@@ -23,7 +23,9 @@
 //!
 //! The theme section supports the theme name, theme mode, and all 32 existing
 //! flat color overrides. The UI section supports the solid or outline
-//! interface style. Other settings remain deferred and produce exact warnings.
+//! interface style, filled or outline icons, three icon transparency modes,
+//! and explicit forced terminal glyphs. Other settings remain deferred and
+//! produce exact warnings.
 
 mod loader;
 mod path;

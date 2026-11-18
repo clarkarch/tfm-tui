@@ -2,13 +2,15 @@
 
 use super::layout::floating_panel_layout;
 use super::runtime::RuntimeEvent;
-use super::state::{MenuView as MenuState, RootMenuItem, SettingsPane};
+use super::state::{CloseButtonState, MenuView as MenuState, RootMenuItem, SettingsPane};
 use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
-use crate::config::settings::{SettingDirection, SettingsModel, SettingsRow, SettingsRowId};
+use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRow, SettingsRowId};
+use crate::icons::runtime::IconSlotSize;
+use crate::icons::view::IconView;
 use opentui::prelude::{
-    App, AppProxy, BorderStyle, Color, Container, Edge, Input, Justify, MousePointer, Sides, Text, Theme as OpenTheme,
-    View, Widget,
+    Align, App, AppProxy, BorderStyle, Color, Container, Edge, Input, Justify, MousePointer, Sides, Text,
+    Theme as OpenTheme, View, Widget, WrapMode,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,6 +21,16 @@ const SCRIM_ALPHA: u8 = 89;
 const SETTINGS_CHEVRON_WIDTH: usize = 2;
 /// The width of the centered Settings value between the chevrons.
 const SETTINGS_VALUE_WIDTH: usize = 16;
+/// The height reserved for the wrapped Settings description.
+const SETTINGS_FOOTER_HEIGHT: u16 = 3;
+/// The horizontal padding on each side of the Settings description footer.
+const SETTINGS_FOOTER_PADDING_X: u16 = 1;
+/// The gap between the Settings description marker and text.
+const SETTINGS_FOOTER_GAP: u16 = 1;
+/// The compact raster slot used by menu icons.
+pub(super) const MENU_ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
+/// The raster slot used by the Settings description marker.
+pub(super) const SETTINGS_FOOTER_ICON_SLOT: IconSlotSize = MENU_ICON_SLOT;
 
 /// Framework-owned input state for the floating menu.
 ///
@@ -50,6 +62,7 @@ pub(crate) use super::layout::FloatingPanelKind as MenuPanelKind;
 #[derive(Debug)]
 struct RootRowWidgets {
     root: View,
+    icon: IconView,
     text: Text,
 }
 
@@ -66,9 +79,17 @@ struct SettingsRowWidgets {
 }
 
 #[derive(Debug)]
+struct SettingsFooterWidgets {
+    root: View,
+    icon_slot: View,
+    icon: IconView,
+    text: Text,
+}
+
+#[derive(Debug)]
 struct CloseButtonWidgets {
     root: View,
-    text: Text,
+    icon: IconView,
 }
 
 #[derive(Debug)]
@@ -102,8 +123,8 @@ pub(crate) struct MenuView {
     search_label: Text,
     category_root: View,
     category_text: Text,
-    settings_rows: [SettingsRowWidgets; 3],
-    footer: Text,
+    settings_rows: [SettingsRowWidgets; 6],
+    footer: SettingsFooterWidgets,
     save_error: Text,
     help: HelpWidgets,
     about: AboutWidgets,
@@ -129,6 +150,7 @@ impl MenuView {
             .position(Edge::Top, 0)
             .z_index(100)
             .bg(Color::rgba(0, 0, 0, SCRIM_ALPHA))
+            .fill_dims_images(true)
             .visible(false);
         attach_scrim_handler(&scrim, proxy);
 
@@ -148,14 +170,13 @@ impl MenuView {
             View::new(app).column().width(20).height(1).bg(theme.surface).padding_x(1).child(&category_text);
         attach_category_handler(&category_root, proxy);
 
-        let settings_rows = [SettingsRowId::ThemeName, SettingsRowId::ThemeMode, SettingsRowId::UiStyle]
-            .map(|id| build_settings_row(app, proxy, theme, id));
+        let settings_rows = build_settings_rows(app, proxy, theme);
         let rows_column = View::new(app).column().grow(1.0);
         for row in &settings_rows {
             rows_column.child(&row.root);
         }
         let columns = View::new(app).row().grow(1.0).gap(2).child(&category_root).child(&rows_column);
-        let footer = Text::new(app, "").fg(theme.muted).selectable(false).truncate(true);
+        let footer = build_settings_footer(app, theme);
         let save_error = Text::new(app, "").fg(theme.error).selectable(false).truncate(true).visible(false);
         let settings_content = View::new(app)
             .column()
@@ -164,14 +185,14 @@ impl MenuView {
             .visible(false)
             .child(&search_row)
             .child(&columns)
-            .child(&footer)
+            .child(&footer.root)
             .child(&save_error);
 
         let help = build_help_content(app, theme);
         let about = build_about_content(app, theme);
 
         let panel_header = Text::new(app, "Menu").fg(theme.accent).bold().selectable(false);
-        let close_button = build_close_button(app, proxy, theme);
+        let close_button = build_close_button(app, proxy);
         let panel_header_row = View::new(app)
             .row()
             .height(1)
@@ -245,19 +266,71 @@ impl MenuView {
         self.panel.visible(visible);
     }
 
+    /// The runtime image mounted in the Settings description footer.
+    pub(super) fn footer_icon(&mut self) -> &mut IconView {
+        &mut self.footer.icon
+    }
+
+    /// The runtime image mounted in the floating-panel close button.
+    pub(super) fn close_icon(&mut self) -> &mut IconView {
+        &mut self.close_button.icon
+    }
+
+    /// The runtime image mounted beside one Escape-menu label.
+    pub(super) fn root_icon(&mut self, item: RootMenuItem) -> Option<&mut IconView> {
+        let index = RootMenuItem::ALL.iter().position(|candidate| *candidate == item)?;
+        self.root_rows.get_mut(index).map(|row| &mut row.icon)
+    }
+
+    /// Whether the Settings description footer currently contains a raster image.
+    #[cfg(test)]
+    pub(super) fn footer_icon_has_image(&self) -> bool {
+        self.footer.icon.has_image()
+    }
+
+    /// The current presentation in the Settings description footer.
+    #[cfg(test)]
+    pub(super) fn footer_icon_presentation(&self) -> crate::icons::view::IconSlotPresentation {
+        self.footer.icon.presentation()
+    }
+
+    /// The mounted raster size in the Settings description footer.
+    #[cfg(test)]
+    pub(super) fn footer_icon_raster_size(&self) -> Option<(u32, u32)> {
+        self.footer.icon.raster_size()
+    }
+
+    /// The current presentation in the close-button slot.
+    #[cfg(test)]
+    pub(super) fn close_icon_presentation(&self) -> crate::icons::view::IconSlotPresentation {
+        self.close_button.icon.presentation()
+    }
+
+    /// The current presentation beside one Escape-menu label.
+    #[cfg(test)]
+    pub(super) fn root_icon_presentation(
+        &self,
+        item: RootMenuItem,
+    ) -> Option<crate::icons::view::IconSlotPresentation> {
+        let index = RootMenuItem::ALL.iter().position(|candidate| *candidate == item)?;
+        self.root_rows.get(index).map(|row| row.icon.presentation())
+    }
+
     /// Synchronize the visible menu with the tagged shell state.
     pub(crate) fn sync(
         &mut self,
         state: Option<&MenuState>,
         settings: Option<&SettingsModel>,
-        ui_style: UiStyle,
+        context: SettingsContext,
         save_error: Option<&str>,
+        close_button: CloseButtonState,
     ) {
         let Some(state) = state else {
             self.set_visible(false);
             return;
         };
         self.set_visible(true);
+        self.set_close_button_state(close_button);
         match state {
             MenuState::Root { selected } => {
                 self.set_view(MenuPanelKind::Root, "Menu");
@@ -267,7 +340,7 @@ impl MenuView {
             MenuState::Settings { pane, query } => {
                 self.set_view(MenuPanelKind::Settings, "Settings");
                 self.set_search_value(query);
-                let rows = settings.map(|model| model.rows(query, ui_style)).unwrap_or_default();
+                let rows = settings.map(|model| model.rows(query, context)).unwrap_or_default();
                 let selected = selected_settings_row(state);
                 self.set_settings_rows(&rows, selected);
                 self.set_category_focus(matches!(pane, SettingsPane::Category { .. }));
@@ -290,7 +363,6 @@ impl MenuView {
     pub(crate) fn apply_theme(&mut self, theme: OpenTheme) {
         self.theme = theme;
         self.panel_header.fg(theme.accent);
-        self.close_button.text.fg(theme.muted);
         self.help.title.fg(theme.accent);
         for control in &self.help.controls {
             control.fg(theme.foreground);
@@ -301,7 +373,7 @@ impl MenuView {
         self.about.link.fg(theme.accent);
         self.search_label.fg(theme.muted);
         self.category_text.fg(theme.foreground);
-        self.footer.fg(theme.muted);
+        self.footer.text.fg(theme.muted);
         self.save_error.fg(theme.error);
         self.search_input
             .colors(theme.foreground, theme.input_bg)
@@ -337,6 +409,7 @@ impl MenuView {
         self.close_button.root.bg(surface);
         self.root_content.bg(surface);
         self.settings_content.bg(surface);
+        self.footer.root.bg(surface);
         self.help.root.bg(surface);
         self.about.root.bg(surface);
         self.category_root.bg(surface);
@@ -357,7 +430,14 @@ impl MenuView {
         let layout = floating_panel_layout(viewport, kind, self.ui_style);
         self.scrim.width(viewport.width).height(viewport.height);
         self.settings_content.width(layout.content_width);
-        self.footer.width(layout.content_width);
+        self.footer.root.width(layout.content_width);
+        self.footer.text.width(
+            layout
+                .content_width
+                .saturating_sub(SETTINGS_FOOTER_PADDING_X.saturating_mul(2))
+                .saturating_sub(MENU_ICON_SLOT.width())
+                .saturating_sub(SETTINGS_FOOTER_GAP),
+        );
         self.panel_header_row.width(layout.content_width);
         self.panel
             .width(layout.width)
@@ -375,6 +455,14 @@ impl MenuView {
         if self.panel_kind != kind {
             self.apply_layout(self.viewport, kind);
         }
+    }
+
+    fn set_close_button_state(&self, state: CloseButtonState) {
+        let background = match state {
+            CloseButtonState::Resting => Color::TRANSPARENT,
+            CloseButtonState::Hovered => self.theme.highlight_bg,
+        };
+        self.close_button.root.bg(background);
     }
 
     fn set_root_selection(&self, selected: Option<RootMenuItem>) {
@@ -423,17 +511,17 @@ impl MenuView {
         }
     }
 
-    fn set_footer(&self, row: Option<&SettingsRow>) {
+    fn set_footer(&mut self, row: Option<&SettingsRow>) {
         let text = row.map_or_else(String::new, |row| {
-            let mut text = String::from(" ⓘ ");
-            text.push_str(row.help);
+            let mut text = row.help.to_owned();
             if let Some(tradeoff) = row.tradeoff {
                 text.push_str("  ");
                 text.push_str(tradeoff);
             }
             text
         });
-        self.footer.set_text(text);
+        self.footer.text.set_text(text);
+        self.footer.icon_slot.visible(row.is_some());
     }
 
     fn resting_surface(&self) -> Color {
@@ -456,15 +544,15 @@ impl MenuView {
     }
 }
 
-fn build_close_button(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> CloseButtonWidgets {
-    let text = Text::new(app, "X").fg(theme.muted).selectable(false);
+fn build_close_button(app: &App, proxy: &AppProxy) -> CloseButtonWidgets {
+    let icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
     let root = View::new(app)
         .row()
-        .width(3)
-        .height(1)
+        .width(MENU_ICON_SLOT.width())
+        .height(MENU_ICON_SLOT.height())
         .justify(Justify::Center)
         .bg(Color::TRANSPARENT)
-        .child(&text)
+        .child(icon.slot())
         .mouse_pointer(MousePointer::POINTER);
 
     let click_proxy = proxy.clone();
@@ -473,21 +561,19 @@ fn build_close_button(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> CloseBu
         let _ = click_proxy.send(RuntimeEvent::State(super::state::ShellEvent::CloseMenu));
     });
 
-    let hover_app = app.clone();
-    let hover_root = root.clone();
-    let hover_text = text.clone();
+    let hover_proxy = proxy.clone();
     root.on_hover(move |_, hovered| {
-        let theme = hover_app.theme();
-        hover_root.bg(if hovered { theme.highlight_bg } else { Color::TRANSPARENT });
-        hover_text.fg(if hovered { theme.foreground } else { theme.muted });
+        let state = if hovered { CloseButtonState::Hovered } else { CloseButtonState::Resting };
+        let _ = hover_proxy.send(RuntimeEvent::State(super::state::ShellEvent::HoverClose(state)));
     });
 
-    CloseButtonWidgets { root, text }
+    CloseButtonWidgets { root, icon }
 }
 
 fn build_root_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, item: RootMenuItem) -> RootRowWidgets {
+    let icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
     let text = Text::new(app, item.label()).fg(theme.foreground).selectable(false);
-    let root = View::new(app).row().height(1).bg(theme.surface).padding_x(1).child(&text);
+    let root = View::new(app).row().height(1).gap(1).bg(theme.surface).padding_x(1).child(icon.slot()).child(&text);
     let item_proxy = proxy.clone();
     root.on_click(move |cx, _| {
         cx.stop_propagation();
@@ -499,7 +585,42 @@ fn build_root_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, item: RootMenu
             let _ = hover_proxy.send(RuntimeEvent::State(super::state::ShellEvent::HoverRoot(item)));
         }
     });
-    RootRowWidgets { root, text }
+    RootRowWidgets { root, icon, text }
+}
+
+fn build_settings_footer(app: &App, theme: &OpenTheme) -> SettingsFooterWidgets {
+    let icon = IconView::new(app, SETTINGS_FOOTER_ICON_SLOT.width(), SETTINGS_FOOTER_ICON_SLOT.height());
+    let icon_slot = View::new(app)
+        .width(SETTINGS_FOOTER_ICON_SLOT.width())
+        .height(SETTINGS_FOOTER_ICON_SLOT.height())
+        .child(icon.slot());
+    let text = Text::new(app, "")
+        .fg(theme.muted)
+        .selectable(false)
+        .wrap(WrapMode::Word)
+        .truncate(false)
+        .max_height(SETTINGS_FOOTER_HEIGHT);
+    let description =
+        View::new(app).row().align_items(Align::Start).gap(SETTINGS_FOOTER_GAP).child(&icon_slot).child(&text);
+    let root = View::new(app)
+        .row()
+        .height(SETTINGS_FOOTER_HEIGHT)
+        .align_items(Align::End)
+        .padding_x(SETTINGS_FOOTER_PADDING_X)
+        .child(&description);
+    SettingsFooterWidgets { root, icon_slot, icon, text }
+}
+
+fn build_settings_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SettingsRowWidgets; 6] {
+    [
+        SettingsRowId::ThemeName,
+        SettingsRowId::ThemeMode,
+        SettingsRowId::UiStyle,
+        SettingsRowId::IconStyle,
+        SettingsRowId::IconTransparency,
+        SettingsRowId::ForcedGlyphs,
+    ]
+    .map(|id| build_settings_row(app, proxy, theme, id))
 }
 
 fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: SettingsRowId) -> SettingsRowWidgets {

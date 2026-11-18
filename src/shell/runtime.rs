@@ -1,10 +1,10 @@
 //! The `OpenTUI` runtime that owns and updates the app shell.
 
 use super::layout::{ShellLayout, ShellViewport};
-use super::menu_view::{MenuPanelKind, MenuView};
+use super::menu_view::{MENU_ICON_SLOT, MenuPanelKind, MenuView, SETTINGS_FOOTER_ICON_SLOT};
 use super::state::{
-    FocusTarget, MenuDirection, MenuOpenSource, MenuView as MenuState, SettingsPane, ShellEffect, ShellEvent,
-    ShellNotice, ShellNoticeKind, ShellState,
+    CloseButtonState, FocusTarget, MenuDirection, MenuOpenSource, MenuView as MenuState, RootMenuItem, SettingsPane,
+    ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState,
 };
 use super::theme_adapter;
 use super::view::ShellView;
@@ -12,8 +12,12 @@ use crate::config::ConfigLocation;
 use crate::config::UiStyle;
 use crate::config::settings::{SettingDirection, SettingsRowId};
 use crate::config::writer::{ConfigChange, ConfigWriter};
+use crate::icons::IconSettings;
+use crate::icons::catalog::{CLOSE_ROLE, INFORMATION_ROLE};
+use crate::icons::runtime::{IconRuntime, IconSemanticRequest, graphics_support_for_session};
+use crate::icons::state::ColorChange;
 use crate::launch::Target;
-use crate::theme::{ResolvedMode, ThemeController, ThemeEffect, ThemeEvent, ThemeSettings};
+use crate::theme::{ResolvedMode, ResolvedTheme, ThemeController, ThemeEffect, ThemeEvent, ThemeSettings};
 use opentui::app::ProxyError;
 use opentui::prelude::{App, AppProxy, Cx, MouseButton, MouseEventKind, ThemeMode as OpenThemeMode};
 
@@ -40,6 +44,20 @@ pub(super) enum RuntimeEvent {
     OpenMenu(MenuOpenSource),
     /// Route one key through the floating menu.
     MenuKey(MenuKey),
+    /// The terminal changed its cell-grid size.
+    TerminalResized {
+        /// The new width in cells.
+        width: u16,
+        /// The new height in cells.
+        height: u16,
+    },
+    /// The terminal reported its physical pixel size.
+    PixelResolution {
+        /// The terminal width in pixels.
+        width: u32,
+        /// The terminal height in pixels.
+        height: u32,
+    },
 }
 
 /// A handle for changing the running shell from outside its event loop.
@@ -88,26 +106,30 @@ impl ShellHandle {
     }
 }
 
+struct ShellStartup<'a> {
+    settings: &'a ThemeSettings,
+    ui_style: UiStyle,
+    icons: IconSettings,
+    startup_notice: Option<&'a str>,
+    config_location: Option<ConfigLocation>,
+}
+
 /// The state and mounted widgets owned by one shell runtime.
 struct ShellRuntime {
     state: ShellState,
     view: ShellView,
     menu: MenuView,
     theme: ThemeController,
+    published_theme: ResolvedTheme,
+    icon_runtime: IconRuntime,
     writer: Option<ConfigWriter>,
 }
 
 impl ShellRuntime {
-    fn new(
-        app: &App,
-        target: &Target,
-        proxy: &AppProxy,
-        settings: &ThemeSettings,
-        ui_style: UiStyle,
-        startup_notice: Option<&str>,
-        config_location: Option<ConfigLocation>,
-    ) -> Self {
-        let state = ShellState::new_with_style(ShellViewport { width: app.size().0, height: app.size().1 }, ui_style);
+    fn new(app: &App, target: &Target, proxy: &AppProxy, startup: ShellStartup<'_>) -> Self {
+        let ShellStartup { settings, ui_style, icons, startup_notice, config_location } = startup;
+        let state =
+            ShellState::new_with_settings(ShellViewport { width: app.size().0, height: app.size().1 }, ui_style, icons);
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
         let theme = ThemeController::new(settings, terminal);
@@ -127,8 +149,15 @@ impl ShellRuntime {
         menu.apply_theme(open_theme);
         menu.set_visible(false);
 
+        let mut icon_runtime = IconRuntime::new();
+        let term = std::env::var("TERM").ok();
+        let capabilities = app.session().capabilities().ok();
+        icon_runtime.set_graphics_support(graphics_support_for_session(term.as_deref(), capabilities.as_ref()));
+        let pixel_resolution = app.pixel_resolution().map(|resolution| (resolution.width, resolution.height));
+        icon_runtime.set_terminal_metrics(app.size().0, app.size().1, pixel_resolution);
+
         let writer = config_location.map(ConfigWriter::new);
-        let mut runtime = Self { state, view, menu, theme, writer };
+        let mut runtime = Self { state, view, menu, theme, published_theme: resolved, icon_runtime, writer };
         if let Some(message) = startup_notice {
             let notice = ShellNotice { message: message.to_owned(), kind: ShellNoticeKind::Startup };
             for effect in runtime.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
@@ -147,6 +176,16 @@ impl ShellRuntime {
                 self.apply_state_event(cx, ShellEvent::OpenMenu { source: *source, settings });
             }
             RuntimeEvent::MenuKey(key) => self.handle_menu_key(cx, *key),
+            RuntimeEvent::TerminalResized { width, height } => {
+                self.apply_state_event(cx, ShellEvent::ViewportResized { width: *width, height: *height });
+                self.icon_runtime.set_terminal_metrics(*width, *height, None);
+                self.sync_menu();
+            }
+            RuntimeEvent::PixelResolution { width, height } => {
+                let metrics = self.icon_runtime.metrics();
+                self.icon_runtime.set_terminal_metrics(metrics.columns(), metrics.rows(), Some((*width, *height)));
+                self.sync_menu();
+            }
         }
     }
 
@@ -186,12 +225,11 @@ impl ShellRuntime {
             ConfigChange::UiStyle(style) => {
                 self.view.apply_ui_style(*style);
                 self.menu.apply_ui_style(*style);
-                self.menu.sync(
-                    self.state.menu_view(),
-                    self.state.menu_settings(),
-                    self.state.ui_style(),
-                    self.state.save_error(),
-                );
+                self.sync_menu();
+            }
+            ConfigChange::IconStyle(_) | ConfigChange::IconTransparency(_) | ConfigChange::ForcedGlyphs(_) => {
+                self.icon_runtime.invalidate();
+                self.sync_menu();
             }
         }
 
@@ -212,17 +250,72 @@ impl ShellRuntime {
         }
     }
 
-    fn publish_theme(&mut self, cx: &mut Cx<'_>, resolved: &crate::theme::ResolvedTheme) {
+    fn sync_menu(&mut self) {
+        let state = self.state.menu_view().cloned();
+        let settings = self.state.menu_settings().cloned();
+        let context = self.state.settings_context();
+        let save_error = self.state.save_error().map(str::to_owned);
+        let close_button = self.state.close_button_state();
+        self.menu.sync(state.as_ref(), settings.as_ref(), context, save_error.as_deref(), close_button);
+
+        let selected = match state.as_ref() {
+            Some(MenuState::Root { selected }) => *selected,
+            _ => None,
+        };
+        let close_tint = match close_button {
+            CloseButtonState::Resting => self.published_theme.text_muted,
+            CloseButtonState::Hovered => self.published_theme.text_base,
+        };
+        let close_background = match close_button {
+            CloseButtonState::Resting => self.published_theme.surface_raised,
+            CloseButtonState::Hovered => self.published_theme.surface_high,
+        };
+        let _ = self.icon_runtime.present_semantic(
+            self.menu.close_icon(),
+            IconSemanticRequest::new(CLOSE_ROLE, MENU_ICON_SLOT, context.icons(), close_tint, close_background, true),
+        );
+        for item in RootMenuItem::ALL {
+            let is_selected = selected == Some(item);
+            let tint = if is_selected { self.published_theme.text_selected } else { self.published_theme.text_base };
+            let background =
+                if is_selected { self.published_theme.surface_selected } else { self.published_theme.surface_raised };
+            let Some(icon) = self.menu.root_icon(item) else {
+                continue;
+            };
+            let _ = self.icon_runtime.present_semantic(
+                icon,
+                IconSemanticRequest::new(item.icon_role(), MENU_ICON_SLOT, context.icons(), tint, background, true),
+            );
+        }
+        let _ = self.icon_runtime.present_semantic(
+            self.menu.footer_icon(),
+            IconSemanticRequest::new(
+                INFORMATION_ROLE,
+                SETTINGS_FOOTER_ICON_SLOT,
+                context.icons(),
+                self.published_theme.text_muted,
+                self.published_theme.surface_raised,
+                true,
+            ),
+        );
+    }
+
+    fn publish_theme(&mut self, cx: &mut Cx<'_>, resolved: &ResolvedTheme) {
+        let changed_colors = self
+            .published_theme
+            .colors()
+            .zip(resolved.colors())
+            .filter(|(old, new)| old != new)
+            .map(|(old, new)| ColorChange::new(old, new))
+            .collect::<Vec<_>>();
+        self.icon_runtime.theme_changed(&changed_colors);
+
         let open_theme = theme_adapter::to_opentui(resolved);
         cx.app().set_theme(open_theme);
         self.view.apply_theme(open_theme, resolved);
         self.menu.apply_theme(open_theme);
-        self.menu.sync(
-            self.state.menu_view(),
-            self.state.menu_settings(),
-            self.state.ui_style(),
-            self.state.save_error(),
-        );
+        self.published_theme = *resolved;
+        self.sync_menu();
     }
 
     fn handle_menu_key(&mut self, cx: &mut Cx<'_>, key: MenuKey) {
@@ -271,12 +364,7 @@ impl ShellRuntime {
             ShellEffect::Focus(target) => {
                 self.view.set_focus(target);
                 if target == FocusTarget::Menu {
-                    self.menu.sync(
-                        self.state.menu_view(),
-                        self.state.menu_settings(),
-                        self.state.ui_style(),
-                        self.state.save_error(),
-                    );
+                    self.sync_menu();
                 }
             }
             ShellEffect::Layout => {
@@ -289,12 +377,7 @@ impl ShellRuntime {
             }
             ShellEffect::Notice(notice) => self.view.set_notice(notice.as_ref()),
             ShellEffect::MenuChanged => {
-                self.menu.sync(
-                    self.state.menu_view(),
-                    self.state.menu_settings(),
-                    self.state.ui_style(),
-                    self.state.save_error(),
-                );
+                self.sync_menu();
             }
             ShellEffect::SettingChanged { .. } | ShellEffect::Quit => {}
         }
@@ -328,12 +411,18 @@ pub(super) fn install(
     target: &Target,
     settings: &ThemeSettings,
     ui_style: UiStyle,
+    icons: IconSettings,
     startup_warnings: Vec<String>,
     config_location: Option<ConfigLocation>,
 ) -> ShellHandle {
     let proxy = app.proxy();
     let startup_notice = startup_warnings.first().map(String::as_str);
-    let mut runtime = ShellRuntime::new(app, target, &proxy, settings, ui_style, startup_notice, config_location);
+    let mut runtime = ShellRuntime::new(
+        app,
+        target,
+        &proxy,
+        ShellStartup { settings, ui_style, icons, startup_notice, config_location },
+    );
     let menu_input = runtime.menu.input_adapter();
     let focus = runtime.view.focus_adapter();
 
@@ -396,7 +485,13 @@ pub(super) fn install(
 
     let resize_proxy = proxy.clone();
     app.on_resize(move |_, width, height| {
-        let _ = resize_proxy.send(RuntimeEvent::State(ShellEvent::ViewportResized { width, height }));
+        let _ = resize_proxy.send(RuntimeEvent::TerminalResized { width, height });
+    });
+
+    let resolution_proxy = proxy.clone();
+    app.on_pixel_resolution(move |_, resolution| {
+        let _ =
+            resolution_proxy.send(RuntimeEvent::PixelResolution { width: resolution.width, height: resolution.height });
     });
 
     let mode_proxy = proxy.clone();
@@ -438,5 +533,188 @@ fn menu_key(key: &opentui::prelude::KeyEvent) -> Option<MenuKey> {
         Some(MenuKey::Tab)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ShellRuntime, ShellStartup};
+    use crate::icons::runtime::GraphicsSupport;
+    use crate::icons::view::IconSlotPresentation;
+    use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
+    use crate::launch::Target;
+    use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent};
+    use crate::theme::ThemeSettings;
+    use opentui::testing::TestApp;
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_settings_description_marker_is_a_runtime_raster() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let target = Target { directory: PathBuf::from("/tmp"), selected: None, explicit: false };
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui_style: crate::config::UiStyle::default(),
+                icons: IconSettings::default(),
+                startup_notice: None,
+                config_location: None,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
+        runtime.state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+        runtime.sync_menu();
+
+        assert!(runtime.menu.footer_icon_has_image());
+        assert_eq!(runtime.menu.footer_icon_presentation(), IconSlotPresentation::Raster);
+        assert_eq!(runtime.menu.footer_icon_raster_size(), Some((16, 16)));
+        assert!(!app.render().text().contains('ⓘ'));
+    }
+
+    #[test]
+    fn the_escape_menu_uses_runtime_rasters_for_the_close_button_and_root_items() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let target = Target { directory: PathBuf::from("/tmp"), selected: None, explicit: false };
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui_style: crate::config::UiStyle::default(),
+                icons: IconSettings::default(),
+                startup_notice: None,
+                config_location: None,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
+        runtime.sync_menu();
+
+        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Raster);
+        for item in RootMenuItem::ALL {
+            assert_eq!(runtime.menu.root_icon_presentation(item), Some(IconSlotPresentation::Raster));
+        }
+        assert!(!app.render().text().contains('X'));
+    }
+
+    #[test]
+    fn forced_glyph_mode_explicitly_mounts_the_settings_marker_as_a_glyph() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let target = Target { directory: PathBuf::from("/tmp"), selected: None, explicit: false };
+        let settings = ThemeSettings::default();
+        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui_style: crate::config::UiStyle::default(),
+                icons,
+                startup_notice: None,
+                config_location: None,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
+        runtime.state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+        runtime.sync_menu();
+
+        assert!(!runtime.menu.footer_icon_has_image());
+        assert_eq!(runtime.menu.footer_icon_presentation(), IconSlotPresentation::Glyph('\u{f05a}'));
+    }
+
+    #[test]
+    fn outline_style_changes_the_restyleable_escape_menu_glyphs() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let target = Target { directory: PathBuf::from("/tmp"), selected: None, explicit: false };
+        let settings = ThemeSettings::default();
+        let icons = IconSettings::new(IconStyle::Outline, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui_style: crate::config::UiStyle::default(),
+                icons,
+                startup_notice: None,
+                config_location: None,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
+        runtime.sync_menu();
+
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Settings),
+            Some(IconSlotPresentation::Glyph('\u{f423}'))
+        );
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Help),
+            Some(IconSlotPresentation::Glyph('\u{f29c}'))
+        );
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::About),
+            Some(IconSlotPresentation::Glyph('\u{f02fd}'))
+        );
+        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Glyph('\u{f467}'));
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Quit),
+            Some(IconSlotPresentation::Glyph('\u{f011}'))
+        );
+    }
+
+    #[test]
+    fn forced_glyph_mode_explicitly_mounts_the_menu_icons_as_glyphs() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let target = Target { directory: PathBuf::from("/tmp"), selected: None, explicit: false };
+        let settings = ThemeSettings::default();
+        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui_style: crate::config::UiStyle::default(),
+                icons,
+                startup_notice: None,
+                config_location: None,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
+        runtime.sync_menu();
+
+        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Glyph('\u{f467}'));
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Settings),
+            Some(IconSlotPresentation::Glyph('\u{f013}'))
+        );
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Help),
+            Some(IconSlotPresentation::Glyph('\u{f059}'))
+        );
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::About),
+            Some(IconSlotPresentation::Glyph('\u{f05a}'))
+        );
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Quit),
+            Some(IconSlotPresentation::Glyph('\u{f011}'))
+        );
     }
 }

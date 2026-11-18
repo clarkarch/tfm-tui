@@ -40,6 +40,7 @@
 //! - The `tfm` wordmark sits at the top of the sidebar.
 //! - The directory and selection bars belong to the file browser region.
 //! - The running interface style is one validated Solid or Outline value.
+//! - The running icon settings are one validated style, transparency, and mode snapshot.
 //! - A valid interface-style change stays live if its atomic save fails.
 //!
 //! The default appearance is solid. Loaded configs may select Outline.
@@ -56,6 +57,7 @@ mod view;
 pub use runtime::ShellHandle;
 
 use crate::config::{ConfigLocation, LoadedConfig, UiStyle};
+use crate::icons::IconSettings;
 use crate::launch::Target;
 use crate::theme::ThemeSettings;
 use opentui::prelude::App;
@@ -89,7 +91,7 @@ pub fn build_with_settings_and_warnings(
     settings: &ThemeSettings,
     startup_warnings: Vec<String>,
 ) -> ShellHandle {
-    runtime::install(app, target, settings, UiStyle::default(), startup_warnings, None)
+    runtime::install(app, target, settings, UiStyle::default(), IconSettings::default(), startup_warnings, None)
 }
 
 /// Build the persistent app shell from a complete loaded config.
@@ -105,6 +107,7 @@ pub fn build_with_loaded_config(app: &App, target: &Target, loaded: &LoadedConfi
         target,
         &loaded.config.theme,
         loaded.config.ui.style(),
+        loaded.config.icons,
         startup_warnings,
         Some(loaded.location.clone()),
     )
@@ -122,5 +125,13 @@ pub fn build_with_settings_and_warnings_and_location(
     startup_warnings: Vec<String>,
     config_location: ConfigLocation,
 ) -> ShellHandle {
-    runtime::install(app, target, settings, UiStyle::default(), startup_warnings, Some(config_location))
+    runtime::install(
+        app,
+        target,
+        settings,
+        UiStyle::default(),
+        IconSettings::default(),
+        startup_warnings,
+        Some(config_location),
+    )
 }

@@ -1,0 +1,580 @@
+[font]
+name = "Meslo LGS Nerd Font Mono Regular"
+version = "Nerd Fonts v3.5.1, Meslo LG 1.21"
+sha256 = "d14fdc035e41392917b9d665f91af5570b717191b63875532b5bb1b5d5aafcf8"
+
+[glyphs.generic-file]
+filled = "F0214"
+outline = "F0224"
+
+[glyphs.information]
+filled = "F05A"
+outline = "F02FD"
+
+[glyphs.close]
+filled = "F467"
+
+[glyphs.settings]
+filled = "F013"
+outline = "F423"
+
+[glyphs.help]
+filled = "F059"
+outline = "F29C"
+
+[glyphs.about]
+filled = "F05A"
+outline = "F02FD"
+
+[glyphs.quit]
+filled = "F011"
+
+[glyphs.folder]
+filled = "F024B"
+outline = "F0256"
+
+[glyphs.code-file]
+filled = "F022E"
+outline = "F102B"
+
+[glyphs.document-file]
+filled = "F0219"
+outline = "F09EE"
+
+[glyphs.image-file]
+filled = "F021F"
+outline = "F0EB0"
+
+[glyphs.video-file]
+filled = "F022B"
+outline = "F0E2C"
+
+[glyphs.audio-file]
+filled = "F0223"
+outline = "F0E2A"
+
+[glyphs.archive-file]
+filled = "F05C4"
+outline = "F0FFA"
+
+[glyphs.pdf-file]
+filled = "F0226"
+
+[glyphs.font-file]
+filled = "F06D6"
+
+[glyphs.executable-file]
+filled = "F0494"
+
+[glyphs.package-file]
+filled = "F03D3"
+
+[glyphs.disk-file]
+filled = "F02CA"
+
+[glyphs.database-file]
+filled = "F01BC"
+outline = "F1632"
+
+[glyphs.certificate-file]
+filled = "F0124"
+outline = "F1188"
+
+[glyphs.config-file]
+filled = "F1079"
+outline = "F107A"
+
+[glyphs.ebook-file]
+filled = "F00BD"
+outline = "F0B63"
+
+[glyphs.model-file]
+filled = "F01A6"
+outline = "F01A7"
+
+[glyphs.email-file]
+filled = "F01EE"
+outline = "F01F0"
+
+[glyphs.torrent-file]
+filled = "F0347"
+
+[glyphs.android-package]
+filled = "F0032"
+
+[glyphs.language-rust]
+filled = "E7A8"
+
+[glyphs.language-python]
+filled = "E73C"
+
+[glyphs.language-javascript]
+filled = "E74E"
+
+[glyphs.language-typescript]
+filled = "E8CA"
+
+[glyphs.language-go]
+filled = "E724"
+
+[glyphs.language-java]
+filled = "E738"
+
+[glyphs.language-c]
+filled = "E771"
+
+[glyphs.language-cpp]
+filled = "E61D"
+
+[glyphs.language-csharp]
+filled = "E7B2"
+
+[glyphs.language-php]
+filled = "E73D"
+
+[glyphs.language-ruby]
+filled = "E739"
+
+[glyphs.language-swift]
+filled = "E755"
+
+[glyphs.language-kotlin]
+filled = "E81B"
+
+[glyphs.language-lua]
+filled = "E826"
+
+[glyphs.language-html]
+filled = "E736"
+
+[glyphs.language-css]
+filled = "E749"
+
+[glyphs.language-sass]
+filled = "E74B"
+
+[glyphs.language-less]
+filled = "E758"
+
+[glyphs.language-markdown]
+filled = "E73E"
+
+[glyphs.language-json]
+filled = "E80B"
+
+[glyphs.language-yaml]
+filled = "E8EB"
+
+[glyphs.language-toml]
+filled = "E6B2"
+
+[glyphs.language-xml]
+filled = "E8EA"
+
+[glyphs.language-shell]
+filled = "E691"
+
+[glyphs.language-powershell]
+filled = "E86C"
+
+[glyphs.language-batch]
+filled = "E837"
+
+[glyphs.language-sql]
+filled = "E706"
+
+[glyphs.language-docker]
+filled = "E7B0"
+
+[glyphs.language-git]
+filled = "E702"
+
+[glyphs.language-github]
+filled = "EA84"
+
+[glyphs.language-node]
+filled = "E719"
+
+[glyphs.language-npm]
+filled = "E71E"
+
+[glyphs.language-bun]
+filled = "E76F"
+
+[glyphs.language-react]
+filled = "E7BA"
+
+[glyphs.language-vue]
+filled = "E8DC"
+
+[glyphs.language-angular]
+filled = "E753"
+
+[glyphs.language-svelte]
+filled = "E8B7"
+
+[glyphs.language-vim]
+filled = "E7C5"
+
+[glyphs.language-neovim]
+filled = "E83A"
+
+[glyphs.language-tex]
+filled = "E8BE"
+
+[glyphs.language-zig]
+filled = "E8EF"
+
+[glyphs.language-haskell]
+filled = "E777"
+
+[glyphs.language-elixir]
+filled = "E7CD"
+
+[glyphs.language-dart]
+filled = "E798"
+
+[glyphs.language-perl]
+filled = "E769"
+
+[glyphs.language-r]
+filled = "E881"
+
+[glyphs.language-julia]
+filled = "E80D"
+
+[glyphs.language-clojure]
+filled = "E768"
+
+[glyphs.language-erlang]
+filled = "E7B1"
+
+[glyphs.language-nim]
+filled = "E841"
+
+[glyphs.language-ocaml]
+filled = "E84E"
+
+[glyphs.language-gradle]
+filled = "E7F2"
+
+[glyphs.language-maven]
+filled = "E82C"
+
+[glyphs.language-bazel]
+filled = "E8F9"
+
+[glyphs.language-postgresql]
+filled = "E76E"
+
+[glyphs.language-mysql]
+filled = "E704"
+
+[glyphs.language-sqlite]
+filled = "E7C4"
+
+[extensions.rs]
+glyph = "language-rust"
+
+[extensions.py]
+glyph = "language-python"
+
+[extensions.pyw]
+glyph = "language-python"
+
+[extensions.pyi]
+glyph = "language-python"
+
+[extensions.ipynb]
+glyph = "language-python"
+
+[extensions.js]
+glyph = "language-javascript"
+
+[extensions.jsx]
+glyph = "language-javascript"
+
+[extensions.mjs]
+glyph = "language-javascript"
+
+[extensions.cjs]
+glyph = "language-javascript"
+
+[extensions.ts]
+glyph = "language-typescript"
+
+[extensions.tsx]
+glyph = "language-typescript"
+
+[extensions.mts]
+glyph = "language-typescript"
+
+[extensions.cts]
+glyph = "language-typescript"
+
+[extensions.go]
+glyph = "language-go"
+
+[extensions.java]
+glyph = "language-java"
+
+[extensions.c]
+glyph = "language-c"
+
+[extensions.h]
+glyph = "language-c"
+
+[extensions.cpp]
+glyph = "language-cpp"
+
+[extensions.cc]
+glyph = "language-cpp"
+
+[extensions.cxx]
+glyph = "language-cpp"
+
+[extensions.hpp]
+glyph = "language-cpp"
+
+[extensions.hxx]
+glyph = "language-cpp"
+
+[extensions.cs]
+glyph = "language-csharp"
+
+[extensions.php]
+glyph = "language-php"
+
+[extensions.rb]
+glyph = "language-ruby"
+
+[extensions.swift]
+glyph = "language-swift"
+
+[extensions.kt]
+glyph = "language-kotlin"
+
+[extensions.kts]
+glyph = "language-kotlin"
+
+[extensions.lua]
+glyph = "language-lua"
+
+[extensions.html]
+glyph = "language-html"
+
+[extensions.htm]
+glyph = "language-html"
+
+[extensions.css]
+glyph = "language-css"
+
+[extensions.scss]
+glyph = "language-sass"
+
+[extensions.sass]
+glyph = "language-sass"
+
+[extensions.less]
+glyph = "language-less"
+
+[extensions.md]
+glyph = "language-markdown"
+
+[extensions.markdown]
+glyph = "language-markdown"
+
+[extensions.json]
+glyph = "language-json"
+
+[extensions.jsonc]
+glyph = "language-json"
+
+[extensions.yaml]
+glyph = "language-yaml"
+
+[extensions.yml]
+glyph = "language-yaml"
+
+[extensions.toml]
+glyph = "language-toml"
+
+[extensions.xml]
+glyph = "language-xml"
+
+[extensions.sh]
+glyph = "language-shell"
+
+[extensions.bash]
+glyph = "language-shell"
+
+[extensions.zsh]
+glyph = "language-shell"
+
+[extensions.fish]
+glyph = "language-shell"
+
+[extensions.ps1]
+glyph = "language-powershell"
+
+[extensions.bat]
+glyph = "language-batch"
+
+[extensions.cmd]
+glyph = "language-batch"
+
+[extensions.sql]
+glyph = "language-sql"
+
+[extensions.psql]
+glyph = "language-postgresql"
+
+[extensions.vue]
+glyph = "language-vue"
+
+[extensions.svelte]
+glyph = "language-svelte"
+
+[extensions.astro]
+glyph = "language-vue"
+
+[extensions.dart]
+glyph = "language-dart"
+
+[extensions.ex]
+glyph = "language-elixir"
+
+[extensions.exs]
+glyph = "language-elixir"
+
+[extensions.erl]
+glyph = "language-erlang"
+
+[extensions.hrl]
+glyph = "language-erlang"
+
+[extensions.hs]
+glyph = "language-haskell"
+
+[extensions.lhs]
+glyph = "language-haskell"
+
+[extensions.ml]
+glyph = "language-ocaml"
+
+[extensions.r]
+glyph = "language-r"
+
+[extensions.jl]
+glyph = "language-julia"
+
+[extensions.clj]
+glyph = "language-clojure"
+
+[extensions.cljs]
+glyph = "language-clojure"
+
+[extensions.cljc]
+glyph = "language-clojure"
+
+[extensions.nim]
+glyph = "language-nim"
+
+[extensions.zig]
+glyph = "language-zig"
+
+[extensions.perl]
+glyph = "language-perl"
+
+[extensions.pl]
+glyph = "language-perl"
+
+[extensions.tex]
+glyph = "language-tex"
+
+[extensions.sty]
+glyph = "language-tex"
+
+[extensions.vim]
+glyph = "language-vim"
+
+[extensions.vimrc]
+glyph = "language-vim"
+
+[extensions.gradle]
+glyph = "language-gradle"
+
+[extensions.bzl]
+glyph = "language-bazel"
+
+[extensions.mysql]
+glyph = "language-mysql"
+
+[extensions.sqlite]
+glyph = "language-sqlite"
+
+[extensions.sqlite3]
+glyph = "language-sqlite"
+
+[filenames.Dockerfile]
+glyph = "language-docker"
+
+[filenames.Containerfile]
+glyph = "language-docker"
+
+[filenames."Cargo.toml"]
+glyph = "language-rust"
+
+[filenames."go.mod"]
+glyph = "language-go"
+
+[filenames."go.sum"]
+glyph = "language-go"
+
+[filenames."pyproject.toml"]
+glyph = "language-python"
+
+[filenames."requirements.txt"]
+glyph = "language-python"
+
+[filenames.Gemfile]
+glyph = "language-ruby"
+
+[filenames."composer.json"]
+glyph = "language-php"
+
+[filenames."pom.xml"]
+glyph = "language-maven"
+
+[filenames."build.gradle"]
+glyph = "language-gradle"
+
+[filenames."build.gradle.kts"]
+glyph = "language-gradle"
+
+[filenames.BUILD]
+glyph = "language-bazel"
+
+[filenames.WORKSPACE]
+glyph = "language-bazel"
+
+[filenames."package.json"]
+glyph = "language-node"
+
+[filenames."package-lock.json"]
+glyph = "language-npm"
+
+[filenames."yarn.lock"]
+glyph = "language-npm"
+
+[filenames."pnpm-lock.yaml"]
+glyph = "language-npm"
+
+[filenames."bun.lockb"]
+glyph = "language-bun"
+
+[filenames."CMakeLists.txt"]
+glyph = "code-file"
+
+[filenames.Makefile]
+glyph = "code-file"

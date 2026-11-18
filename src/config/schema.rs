@@ -1,6 +1,7 @@
 //! The single schema for supported config settings.
 
 use super::ui::UiStyle;
+use crate::icons::{IconStyle, IconTransparency};
 use crate::theme::{Color, ThemeMode, ThemeName, ThemeOverrides};
 use toml::Value;
 
@@ -13,6 +14,12 @@ pub enum ConfigKey {
     ThemeMode,
     /// The selected interface style.
     UiStyle,
+    /// The selected icon artwork variant.
+    IconStyle,
+    /// The selected icon transparency behavior.
+    IconTransparency,
+    /// Whether forced terminal-glyph mode is enabled.
+    ForcedGlyphs,
     /// One flat theme color override.
     ThemeOverride(&'static str),
 }
@@ -43,6 +50,12 @@ pub enum SettingKind {
     ThemeMode,
     /// An interface style.
     UiStyle,
+    /// An icon artwork variant.
+    IconStyle,
+    /// An icon transparency behavior.
+    IconTransparency,
+    /// A boolean setting.
+    Boolean,
     /// An opaque color.
     Color,
 }
@@ -120,9 +133,50 @@ const UI_STYLE_SPEC: SettingSpec = SettingSpec {
     presentation: SettingsPresentation::Choice,
 };
 
+const ICON_STYLE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::IconStyle,
+    section: "ui",
+    toml_key: "icon-style",
+    kind: SettingKind::IconStyle,
+    label: "Icon style",
+    category: SettingsCategory::Appearance,
+    default_text: "filled",
+    help: "Choose filled or outline icon artwork.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+};
+
+const ICON_TRANSPARENCY_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::IconTransparency,
+    section: "ui",
+    toml_key: "icon-transparency",
+    kind: SettingKind::IconTransparency,
+    label: "Icon transparency",
+    category: SettingsCategory::Appearance,
+    default_text: "flatten",
+    help: "Choose how icon alpha reaches the terminal.",
+    tradeoff: Some("Flattened icons are consistent across image protocols."),
+    presentation: SettingsPresentation::Choice,
+};
+
+const FORCED_GLYPHS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ForcedGlyphs,
+    section: "ui",
+    toml_key: "forced-glyphs",
+    kind: SettingKind::Boolean,
+    label: "Forced glyphs",
+    category: SettingsCategory::Appearance,
+    default_text: "false",
+    help: "Use terminal Nerd Font characters instead of raster images.",
+    tradeoff: Some("Your terminal font must contain the Nerd Font glyphs."),
+    presentation: SettingsPresentation::Choice,
+};
+
 /// Visit every supported setting in schema order.
 pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
-    [THEME_NAME_SPEC, THEME_MODE_SPEC, UI_STYLE_SPEC].into_iter().chain(ThemeOverrides::keys().map(override_spec))
+    [THEME_NAME_SPEC, THEME_MODE_SPEC, UI_STYLE_SPEC, ICON_STYLE_SPEC, ICON_TRANSPARENCY_SPEC, FORCED_GLYPHS_SPEC]
+        .into_iter()
+        .chain(ThemeOverrides::keys().map(override_spec))
 }
 
 /// Visit every setting that the Settings panel can show.
@@ -162,6 +216,26 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             };
             UiStyle::parse(text).map(SettingValue::UiStyle).map_err(|_| ValidationError::ui_style())
         }
+        ConfigKey::IconStyle => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::icon_style());
+            };
+            IconStyle::parse(text).map(SettingValue::IconStyle).ok_or_else(ValidationError::icon_style)
+        }
+        ConfigKey::IconTransparency => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::icon_transparency());
+            };
+            IconTransparency::parse(text)
+                .map(SettingValue::IconTransparency)
+                .ok_or_else(ValidationError::icon_transparency)
+        }
+        ConfigKey::ForcedGlyphs => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::forced_glyphs());
+            };
+            Ok(SettingValue::ForcedGlyphs(enabled))
+        }
         ConfigKey::ThemeOverride(_) => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::color());
@@ -180,6 +254,12 @@ pub enum SettingValue {
     ThemeMode(ThemeMode),
     /// A validated interface style.
     UiStyle(UiStyle),
+    /// A validated icon artwork variant.
+    IconStyle(IconStyle),
+    /// A validated icon transparency behavior.
+    IconTransparency(IconTransparency),
+    /// Whether forced terminal-glyph mode is enabled.
+    ForcedGlyphs(bool),
     /// A validated opaque color.
     Color(Color),
 }
@@ -206,6 +286,18 @@ impl ValidationError {
         Self { expected: "one of solid, outline", fallback: "'solid'" }
     }
 
+    fn icon_style() -> Self {
+        Self { expected: "one of filled, outline", fallback: "'filled'" }
+    }
+
+    fn icon_transparency() -> Self {
+        Self { expected: "one of flatten, alpha, alpha-except-floating", fallback: "'flatten'" }
+    }
+
+    fn forced_glyphs() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
     fn color() -> Self {
         Self { expected: "#RRGGBB or #RGB", fallback: "the selected preset value" }
     }
@@ -230,21 +322,25 @@ fn override_spec(key: &'static str) -> SettingSpec {
 mod tests {
     use super::{ConfigKey, SettingKind, SettingsCategory, SettingsPresentation, key, specs, validate, visible_specs};
     use crate::config::ui::UiStyle;
+    use crate::icons::{IconStyle, IconTransparency};
     use crate::theme::{ThemeMode, ThemeName};
     use toml::Value;
 
     #[test]
-    fn the_schema_contains_the_name_mode_style_and_every_flat_override() {
+    fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 35);
+        assert_eq!(rows.len(), 38);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
+        assert_eq!(rows[2].key, ConfigKey::UiStyle);
+        assert_eq!(rows[3].key, ConfigKey::IconStyle);
+        assert_eq!(rows[4].key, ConfigKey::IconTransparency);
+        assert_eq!(rows[5].key, ConfigKey::ForcedGlyphs);
         assert_eq!(rows[1].kind, SettingKind::ThemeMode);
         assert_eq!(rows[1].presentation, SettingsPresentation::Choice);
-        assert_eq!(rows[2].key, ConfigKey::UiStyle);
         assert_eq!(rows[2].kind, SettingKind::UiStyle);
         assert_eq!(rows[2].presentation, SettingsPresentation::Choice);
-        assert_eq!(rows[3].presentation, SettingsPresentation::HiddenRaw);
+        assert_eq!(rows[6].presentation, SettingsPresentation::HiddenRaw);
         assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 32);
     }
 
@@ -252,15 +348,24 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 6);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
+        assert_eq!(rows[3].label, "Icon style");
+        assert_eq!(rows[4].label, "Icon transparency");
+        assert_eq!(rows[5].label, "Forced glyphs");
         assert!(rows.iter().all(|row| row.category == SettingsCategory::Appearance));
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
-        assert!(rows.iter().all(|row| row.tradeoff.is_none()));
+        assert_eq!(rows[3].help, "Choose filled or outline icon artwork.");
+        assert_eq!(rows[4].help, "Choose how icon alpha reaches the terminal.");
+        assert_eq!(rows[5].help, "Use terminal Nerd Font characters instead of raster images.");
+        assert!(rows[..3].iter().all(|row| row.tradeoff.is_none()));
+        assert!(rows[3].tradeoff.is_none());
+        assert!(rows[4].tradeoff.is_some());
+        assert!(rows[5].tradeoff.is_some());
     }
 
     #[test]
@@ -283,5 +388,17 @@ mod tests {
 
         let value = Value::String("outline".to_owned());
         assert_eq!(validate(ConfigKey::UiStyle, &value), Ok(super::SettingValue::UiStyle(UiStyle::Outline)));
+
+        let value = Value::String("outline".to_owned());
+        assert_eq!(validate(ConfigKey::IconStyle, &value), Ok(super::SettingValue::IconStyle(IconStyle::Outline)));
+
+        let value = Value::String("alpha-except-floating".to_owned());
+        assert_eq!(
+            validate(ConfigKey::IconTransparency, &value),
+            Ok(super::SettingValue::IconTransparency(IconTransparency::AlphaExceptFloating))
+        );
+
+        let value = Value::Boolean(true);
+        assert_eq!(validate(ConfigKey::ForcedGlyphs, &value), Ok(super::SettingValue::ForcedGlyphs(true)));
     }
 }

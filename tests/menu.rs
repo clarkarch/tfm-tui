@@ -8,6 +8,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tfm::config::{Config, ConfigLocation, ConfigOrigin, LoadedConfig, UiSettings, UiStyle};
+use tfm::icons::IconSettings;
 use tfm::launch::Target;
 use tfm::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
@@ -51,7 +52,11 @@ fn build(app: &TestApp, config: &TempConfig) -> tfm::shell::ShellHandle {
 
 fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> tfm::shell::ShellHandle {
     let loaded = LoadedConfig {
-        config: Config { theme: ThemeSettings::default(), ui: UiSettings::new(ui_style) },
+        config: Config {
+            theme: ThemeSettings::default(),
+            ui: UiSettings::new(ui_style),
+            icons: IconSettings::default(),
+        },
         location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },
         warnings: Vec::new(),
     };
@@ -79,14 +84,15 @@ fn find_text_on_row(frame: &Capture, needle: &str, row: u16) -> Result<u16, io::
 }
 
 fn cell_column_for_byte(frame: &Capture, row: u32, byte: usize) -> Result<u16, io::Error> {
-    let mut consumed = 0;
+    let mut start = 0;
     for column in 0..frame.width {
-        if consumed == byte {
-            return u16::try_from(column).map_err(io::Error::other);
-        }
         let cell =
             frame.cell(column, row).ok_or_else(|| io::Error::other(format!("cell ({column}, {row}) should exist")))?;
-        consumed += cell.symbol.len();
+        let end = start + cell.symbol.len();
+        if byte >= start && byte < end {
+            return u16::try_from(column).map_err(io::Error::other);
+        }
+        start = end;
     }
     Err(io::Error::other(format!("byte {byte} should map to a cell")))
 }
@@ -94,6 +100,64 @@ fn cell_column_for_byte(frame: &Capture, row: u32, byte: usize) -> Result<u16, i
 fn text_foreground(frame: &Capture, needle: &str) -> Result<OpenColor, io::Error> {
     let (column, row) = find_text(frame, needle)?;
     Ok(cell_at(frame, column, row)?.fg)
+}
+
+fn footer_marker_signature(frame: &Capture, needle: &str) -> Result<String, io::Error> {
+    let (text_column, text_row) = find_text(frame, needle)?;
+    let left = text_column.saturating_sub(3);
+    let mut signature = String::new();
+    for column_offset in 0..2 {
+        let column = left.saturating_add(column_offset);
+        signature.push_str(&cell_at(frame, column, text_row)?.symbol);
+    }
+    Ok(signature)
+}
+
+fn find_icon_before_text(frame: &Capture, needle: &str) -> Result<(u16, u16), io::Error> {
+    let (text_column, text_row) = find_text(frame, needle)?;
+    for column in (0..text_column).rev() {
+        let cell = cell_at(frame, column, text_row)?;
+        if !cell.symbol.trim().is_empty() {
+            return Ok((column, text_row));
+        }
+    }
+    Err(io::Error::other(format!("an icon should precede {needle:?}:\n{}", frame.text())))
+}
+
+fn find_icon_after_text(frame: &Capture, needle: &str) -> Result<(u16, u16), io::Error> {
+    let (text_column, text_row) = find_text(frame, needle)?;
+    let first_column = usize::from(text_column) + needle.chars().count();
+    let width = usize::try_from(frame.width).map_err(io::Error::other)?;
+    for column in first_column..width {
+        let column = u16::try_from(column).map_err(io::Error::other)?;
+        let cell = cell_at(frame, column, text_row)?;
+        if !cell.symbol.trim().is_empty() {
+            return Ok((column, text_row));
+        }
+    }
+    Err(io::Error::other(format!("an icon should follow {needle:?}:\n{}", frame.text())))
+}
+
+fn find_row_with_cell(frame: &Capture, column: u16, symbol: &str) -> Result<u16, io::Error> {
+    for row in 0..frame.height {
+        let row = u16::try_from(row).map_err(io::Error::other)?;
+        if cell_at(frame, column, row)?.symbol == symbol {
+            return Ok(row);
+        }
+    }
+    Err(io::Error::other(format!("{symbol:?} should appear in column {column}:\n{}", frame.text())))
+}
+
+fn menu_icon_signature(frame: &Capture, label: &str) -> Result<Vec<(String, OpenColor, OpenColor)>, io::Error> {
+    let (text_column, text_row) = find_text(frame, label)?;
+    let left = text_column.saturating_sub(3);
+    let mut signature = Vec::with_capacity(2);
+    for column_offset in 0..2 {
+        let column = left.saturating_add(column_offset);
+        let cell = cell_at(frame, column, text_row)?;
+        signature.push((cell.symbol.clone(), cell.fg, cell.bg));
+    }
+    Ok(signature)
 }
 
 fn last_text_foreground(frame: &Capture, needle: &str) -> Result<OpenColor, io::Error> {
@@ -183,7 +247,7 @@ fn escape_opens_the_root_menu_above_a_dimmed_workspace() -> TestResult {
 }
 
 #[test]
-fn the_menu_uses_plain_titles_a_blank_row_and_a_close_button() -> TestResult {
+fn the_menu_uses_plain_titles_a_blank_row_and_raster_icons() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("menu-structure")?;
     let _shell = build(&app, &config);
@@ -195,10 +259,19 @@ fn the_menu_uses_plain_titles_a_blank_row_and_a_close_button() -> TestResult {
     assert!(!root.contains('~'), "the root menu should not have a divider below its title:\n{root}");
     let (_, title_row) = find_text(&root_frame, "Menu")?;
     let (_, first_row) = find_text(&root_frame, "Settings")?;
-    let (close_column, close_row) = find_text(&root_frame, "X")?;
+    let (close_column, close_row) = find_icon_after_text(&root_frame, "Menu")?;
     assert_eq!(first_row, title_row + 2, "one blank row should separate the title and options:\n{root}");
     assert_eq!(close_row, title_row, "the close button should share the title row:\n{root}");
-    assert_eq!(close_column, 75, "the close button should stay near the panel's right edge:\n{root}");
+    assert!(
+        close_column >= 73,
+        "the close button at column {close_column} should stay near the panel's right edge:\n{root}"
+    );
+    for label in ["Settings", "Help", "About", "Quit"] {
+        let (icon_column, icon_row) = find_icon_before_text(&root_frame, label)?;
+        let (_, label_row) = find_text(&root_frame, label)?;
+        assert_eq!(icon_row, label_row, "the {label} icon should share its row:\n{root}");
+        assert!(icon_column < 50, "the {label} icon should sit before its label:\n{root}");
+    }
 
     app.press("down");
     app.press("enter");
@@ -340,7 +413,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
 }
 
 #[test]
-fn the_settings_footer_stays_on_one_line_at_the_minimum_width() -> TestResult {
+fn the_settings_footer_wraps_at_the_minimum_width() -> TestResult {
     let app = TestApp::new(68, 24);
     let config = TempConfig::new("minimum-settings-width")?;
     let _shell = build_with_style(&app, &config, UiStyle::Outline);
@@ -348,18 +421,78 @@ fn the_settings_footer_stays_on_one_line_at_the_minimum_width() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("down");
+    app.press("down");
 
     let frame = app.render();
-    let (_, icon_row) = find_text(&frame, "ⓘ")?;
-    let (_, help_row) = find_text(&frame, "Choose a built-in")?;
-    let (_, tail_row) = find_text(&frame, "theme.")?;
+    assert!(!frame.text().contains('ⓘ'), "the description marker should be a runtime image, not terminal text");
+    let (help_column, help_row) = find_text(&frame, "Choose how icon")?;
+    let (tail_column, tail_row) = find_text(&frame, "icons are consistent")?;
+    assert!(tail_row > help_row, "the footer should wrap instead of truncating:\n{}", frame.text());
+    assert_eq!(tail_column, help_column, "wrapped footer lines should share the same left edge:\n{}", frame.text());
+    assert!(!frame.text().contains("Applies now."), "the footer should not contain decorative notices");
+    Ok(())
+}
+
+#[test]
+fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestResult {
+    let app = TestApp::new(68, 24);
+    let config = TempConfig::new("bottom-settings-description")?;
+    let _shell = build_with_style(&app, &config, UiStyle::Outline);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+
+    let frame = app.render();
+    let bottom_border = find_row_with_cell(&frame, 2, "╰")?;
+    let bottom_content_row = bottom_border
+        .checked_sub(2)
+        .ok_or_else(|| io::Error::other("the Settings panel should have a bottom border and padding"))?;
+    let (_, short_row) = find_text(&frame, "Choose a built-in")?;
     assert_eq!(
-        (help_row, tail_row),
-        (icon_row, icon_row),
-        "the footer should not wrap at the minimum Settings width:\n{}",
+        short_row,
+        bottom_content_row,
+        "a one-line description should stay on the bottom row:\n{}",
         frame.text()
     );
-    assert!(!frame.text().contains("Applies now."), "the footer should not contain decorative notices");
+    assert!(
+        !footer_marker_signature(&frame, "Choose a built-in")?.trim().is_empty(),
+        "the marker should share the description row:\n{}",
+        frame.text()
+    );
+
+    app.press("down");
+    app.press("down");
+    app.press("down");
+    app.press("down");
+
+    let frame = app.render();
+    let bottom_border = find_row_with_cell(&frame, 2, "╰")?;
+    let bottom_content_row = bottom_border
+        .checked_sub(2)
+        .ok_or_else(|| io::Error::other("the Settings panel should have a bottom border and padding"))?;
+    let (first_column, first_row) = find_text(&frame, "Choose how icon")?;
+    let (last_column, last_row) = find_text(&frame, "icons are consistent")?;
+    assert_eq!(
+        (first_row, last_row),
+        (bottom_content_row - 1, bottom_content_row),
+        "a wrapped description should grow upward from the bottom row:\n{}",
+        frame.text()
+    );
+    assert_eq!(first_column, last_column, "wrapped footer lines should share the same left edge:\n{}", frame.text());
+    assert!(
+        !footer_marker_signature(&frame, "Choose how icon")?.trim().is_empty(),
+        "the marker should move up with the first wrapped line:\n{}",
+        frame.text()
+    );
+    assert!(
+        footer_marker_signature(&frame, "icons are consistent")?.trim().is_empty(),
+        "the marker should not remain on the lower wrapped line:\n{}",
+        frame.text()
+    );
     Ok(())
 }
 
@@ -408,6 +541,108 @@ fn the_ui_style_can_switch_back_to_solid_live() -> TestResult {
 }
 
 #[test]
+fn icon_style_and_forced_glyphs_change_the_live_marker() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("icon-marker-live")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+
+    let filled = footer_marker_signature(&app.render(), "Choose a built-in theme.")?;
+    assert!(!filled.trim().is_empty(), "the filled marker should be visible:\n{filled}");
+
+    app.press("down");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+
+    let outline = footer_marker_signature(&app.render(), "Choose filled or outline icon artwork.")?;
+    assert_ne!(outline, filled, "the outline style should change the marker artwork");
+
+    app.press("down");
+    app.press("down");
+    app.press("right");
+
+    let forced = footer_marker_signature(&app.render(), "Use terminal Nerd Font characters")?;
+    assert!(
+        forced.contains('\u{f02fd}'),
+        "forced-glyph mode should mount the outline information character:\n{forced}"
+    );
+    Ok(())
+}
+
+#[test]
+fn changing_icon_style_changes_the_escape_menu_artwork() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("icon-style-escape-menu")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    let filled_frame = app.render();
+    let filled_settings = menu_icon_signature(&filled_frame, "Settings")?;
+    let filled_help = menu_icon_signature(&filled_frame, "Help")?;
+    let filled_about = menu_icon_signature(&filled_frame, "About")?;
+
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+    app.press("escape");
+    app.press("escape");
+
+    let outline_frame = app.render();
+    assert_ne!(
+        filled_settings,
+        menu_icon_signature(&outline_frame, "Settings")?,
+        "Outline should change the Settings menu artwork"
+    );
+    assert_ne!(
+        filled_help,
+        menu_icon_signature(&outline_frame, "Help")?,
+        "Outline should change the Help menu artwork"
+    );
+    assert_ne!(
+        filled_about,
+        menu_icon_signature(&outline_frame, "About")?,
+        "Outline should change the About menu artwork"
+    );
+    Ok(())
+}
+
+#[test]
+fn changing_icon_settings_updates_the_panel_and_saves_them() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("icon-settings-save")?;
+    let _shell = build(&app, &config);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+    app.press("down");
+    app.press("right");
+    app.press("down");
+    app.press("right");
+
+    let text = app.render().text();
+    assert!(text.contains("Outline"), "the live icon style should change:\n{text}");
+    assert!(text.contains("Alpha"), "the live icon transparency should change:\n{text}");
+    assert!(text.contains("On"), "the live forced glyph setting should change:\n{text}");
+    let saved = fs::read_to_string(&config.path)?;
+    assert!(saved.contains("icon-style = \"outline\""), "the icon style should be saved:\n{saved}");
+    assert!(saved.contains("icon-transparency = \"alpha\""), "the icon transparency should be saved:\n{saved}");
+    assert!(saved.contains("forced-glyphs = true"), "forced glyphs should be saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
 fn enter_opens_the_implemented_settings_rows() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("settings")?;
@@ -420,6 +655,9 @@ fn enter_opens_the_implemented_settings_rows() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("Appearance"), "the category should be visible:\n{text}");
     assert!(text.contains("Theme mode"), "the mode row should be visible:\n{text}");
+    assert!(text.contains("Icon style"), "the icon style row should be visible:\n{text}");
+    assert!(text.contains("Icon transparency"), "the icon transparency row should be visible:\n{text}");
+    assert!(text.contains("Forced glyphs"), "the forced glyph row should be visible:\n{text}");
     assert!(text.contains("Tokyo Night"), "the current theme should be visible:\n{text}");
     assert!(!text.contains("Background"), "raw color rows should stay hidden:\n{text}");
     Ok(())
@@ -470,15 +708,18 @@ fn hovering_the_close_button_highlights_it() -> TestResult {
 
     app.press("escape");
     let before = app.render();
-    let (column, row) = find_text(&before, "X")?;
-    let before_foreground = text_foreground(&before, "X")?;
-    let before_background = text_background(&before, "X")?;
+    let (column, row) = find_icon_after_text(&before, "Menu")?;
+    let before_cell = cell_at(&before, column, row)?;
 
     app.hover(column, row);
 
     let after = app.render();
-    assert_ne!(text_foreground(&after, "X")?, before_foreground, "hovering should brighten the close button");
-    assert_ne!(text_background(&after, "X")?, before_background, "hovering should fill the close button");
+    let after_cell = cell_at(&after, column, row)?;
+    assert_ne!(
+        (after_cell.fg, after_cell.bg),
+        (before_cell.fg, before_cell.bg),
+        "hovering should highlight the close button"
+    );
     Ok(())
 }
 
@@ -490,7 +731,7 @@ fn clicking_the_close_button_closes_the_menu() -> TestResult {
 
     app.press("escape");
     let frame = app.render();
-    let (column, row) = find_text(&frame, "X")?;
+    let (column, row) = find_icon_after_text(&frame, "Menu")?;
     app.click(column, row);
 
     let text = app.render().text();

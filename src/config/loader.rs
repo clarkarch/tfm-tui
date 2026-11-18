@@ -4,6 +4,7 @@ use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, 
 use super::schema::{ConfigKey, SettingValue, key, validate};
 use super::ui::{UiSettings, UiStyle};
 use super::warning::ConfigWarning;
+use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
 use crate::theme::{ResolvedMode, ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 use std::fmt;
 use std::fs;
@@ -19,6 +20,8 @@ pub struct Config {
     pub theme: ThemeSettings,
     /// The validated interface settings.
     pub ui: UiSettings,
+    /// The validated icon presentation settings.
+    pub icons: IconSettings,
 }
 
 /// The loaded config, its source, and any non-fatal warnings.
@@ -161,6 +164,9 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut mode = None;
     let mut overrides = ThemeOverrides::default();
     let mut ui_style = None;
+    let mut icon_style = None;
+    let mut icon_transparency = None;
+    let mut forced_glyphs = None;
     let mut warnings = Vec::new();
 
     let mut sections: Vec<_> = table.iter().collect();
@@ -169,7 +175,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
         if section == "theme" {
             apply_theme(value, &mut name, &mut mode, &mut overrides, &mut warnings);
         } else if section == "ui" {
-            apply_ui(value, &mut ui_style, &mut warnings);
+            apply_ui(value, &mut ui_style, &mut icon_style, &mut icon_transparency, &mut forced_glyphs, &mut warnings);
         } else if value.is_table() {
             warnings.push(ConfigWarning::UnsupportedSection { section: section.clone() });
         } else {
@@ -181,6 +187,11 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
         Config {
             theme: ThemeSettings::new(name.unwrap_or_default(), mode.unwrap_or_default(), overrides),
             ui: UiSettings::new(ui_style.unwrap_or_default()),
+            icons: IconSettings::new(
+                icon_style.unwrap_or_default(),
+                icon_transparency.unwrap_or_default(),
+                if forced_glyphs.unwrap_or_default() { IconMode::ForcedGlyph } else { IconMode::Raster },
+            ),
         },
         warnings,
     )
@@ -214,7 +225,6 @@ fn apply_theme(
         match validate(config_key, value) {
             Ok(SettingValue::ThemeName(parsed)) => *name = Some(parsed),
             Ok(SettingValue::ThemeMode(parsed)) => *mode = Some(parsed),
-            Ok(SettingValue::UiStyle(_)) => {}
             Ok(SettingValue::Color(color)) => {
                 let ConfigKey::ThemeOverride(override_key) = config_key else {
                     warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
@@ -224,6 +234,7 @@ fn apply_theme(
                     warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
                 }
             }
+            Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
                     setting: format!("theme.{toml_key}"),
@@ -234,7 +245,11 @@ fn apply_theme(
                 match config_key {
                     ConfigKey::ThemeName => *name = Some(ThemeName::default()),
                     ConfigKey::ThemeMode => *mode = Some(ThemeMode::default()),
-                    ConfigKey::UiStyle | ConfigKey::ThemeOverride(_) => {}
+                    ConfigKey::UiStyle
+                    | ConfigKey::IconStyle
+                    | ConfigKey::IconTransparency
+                    | ConfigKey::ForcedGlyphs
+                    | ConfigKey::ThemeOverride(_) => {}
                 }
             }
         }
@@ -258,7 +273,14 @@ fn apply_theme(
     }
 }
 
-fn apply_ui(value: &Value, style: &mut Option<UiStyle>, warnings: &mut Vec<ConfigWarning>) {
+fn apply_ui(
+    value: &Value,
+    style: &mut Option<UiStyle>,
+    icon_style: &mut Option<IconStyle>,
+    icon_transparency: &mut Option<IconTransparency>,
+    forced_glyphs: &mut Option<bool>,
+    warnings: &mut Vec<ConfigWarning>,
+) {
     let Some(table) = value.as_table() else {
         warnings.push(ConfigWarning::InvalidValue {
             setting: "ui".to_owned(),
@@ -278,6 +300,9 @@ fn apply_ui(value: &Value, style: &mut Option<UiStyle>, warnings: &mut Vec<Confi
         };
         match validate(config_key, value) {
             Ok(SettingValue::UiStyle(parsed)) => *style = Some(parsed),
+            Ok(SettingValue::IconStyle(parsed)) => *icon_style = Some(parsed),
+            Ok(SettingValue::IconTransparency(parsed)) => *icon_transparency = Some(parsed),
+            Ok(SettingValue::ForcedGlyphs(parsed)) => *forced_glyphs = Some(parsed),
             Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
@@ -286,8 +311,12 @@ fn apply_ui(value: &Value, style: &mut Option<UiStyle>, warnings: &mut Vec<Confi
                     expected: error.expected.to_owned(),
                     fallback: error.fallback.to_owned(),
                 });
-                if config_key == ConfigKey::UiStyle {
-                    *style = Some(UiStyle::default());
+                match config_key {
+                    ConfigKey::UiStyle => *style = Some(UiStyle::default()),
+                    ConfigKey::IconStyle => *icon_style = Some(IconStyle::default()),
+                    ConfigKey::IconTransparency => *icon_transparency = Some(IconTransparency::default()),
+                    ConfigKey::ForcedGlyphs => *forced_glyphs = Some(false),
+                    ConfigKey::ThemeName | ConfigKey::ThemeMode | ConfigKey::ThemeOverride(_) => {}
                 }
             }
         }
@@ -327,6 +356,7 @@ mod tests {
     use crate::config::path::ConfigEnvironment;
     use crate::config::ui::UiStyle;
     use crate::config::warning::ConfigWarning;
+    use crate::icons::{IconMode, IconStyle, IconTransparency};
     use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
     use std::fs;
     use std::io;
@@ -481,6 +511,34 @@ mod tests {
             loaded.warnings[0].to_string(),
             "config warning: invalid value for 'ui.ui-style': 'outline-partial'; expected one of solid, outline; using 'solid'"
         );
+    }
+
+    #[test]
+    fn icon_settings_load_independently() {
+        let path = TestPath::new("icon-settings");
+        let loaded = load_text(
+            &path,
+            "[ui]\nicon-style = \"outline\"\nicon-transparency = \"alpha-except-floating\"\nforced-glyphs = true\n",
+        )
+        .expect("the icon settings should load");
+
+        assert_eq!(loaded.config.icons.style(), IconStyle::Outline);
+        assert_eq!(loaded.config.icons.transparency(), IconTransparency::AlphaExceptFloating);
+        assert_eq!(loaded.config.icons.mode(), IconMode::ForcedGlyph);
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn invalid_icon_settings_use_their_documented_fallbacks() {
+        let path = TestPath::new("invalid-icon-settings");
+        let loaded =
+            load_text(&path, "[ui]\nicon-style = \"thin\"\nicon-transparency = \"glass\"\nforced-glyphs = \"yes\"\n")
+                .expect("the icon settings should fall back");
+
+        assert_eq!(loaded.config.icons.style(), IconStyle::Filled);
+        assert_eq!(loaded.config.icons.transparency(), IconTransparency::Flatten);
+        assert_eq!(loaded.config.icons.mode(), IconMode::Raster);
+        assert_eq!(loaded.warnings.len(), 3);
     }
 
     #[test]

@@ -41,9 +41,20 @@
 use super::layout::{ShellLayout, ShellViewport};
 use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
-use crate::config::settings::{SettingDirection, SettingsModel, SettingsRowId};
+use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
 use crate::config::writer::ConfigChange;
+use crate::icons::catalog::{ABOUT_ROLE, HELP_ROLE, QUIT_ROLE, SETTINGS_ROLE};
+use crate::icons::{IconMode, IconSettings};
 use crate::theme::ThemeSettings;
+
+/// The hover state of the shared floating-panel close button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseButtonState {
+    /// The pointer is outside the close button.
+    Resting,
+    /// The pointer is over the close button.
+    Hovered,
+}
 
 /// A root item in the floating Escape menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +80,16 @@ impl RootMenuItem {
             Self::Help => "Help",
             Self::About => "About",
             Self::Quit => "Quit",
+        }
+    }
+
+    /// The stable semantic role used for this item's runtime icon.
+    pub(crate) const fn icon_role(self) -> &'static str {
+        match self {
+            Self::Settings => SETTINGS_ROLE,
+            Self::Help => HELP_ROLE,
+            Self::About => ABOUT_ROLE,
+            Self::Quit => QUIT_ROLE,
         }
     }
 }
@@ -199,6 +220,8 @@ enum ShellMode {
         view: MenuView,
         /// The current Settings values.
         settings: SettingsModel,
+        /// The close-button hover state.
+        close_button: CloseButtonState,
     },
 }
 
@@ -270,6 +293,8 @@ pub(crate) enum ShellEvent {
     ActivateRoot(RootMenuItem),
     /// Highlight a root menu item under the pointer.
     HoverRoot(RootMenuItem),
+    /// Change the close-button hover state.
+    HoverClose(CloseButtonState),
     /// Change the Settings search text.
     ChangeSearch(String),
     /// Focus the Settings search field.
@@ -330,17 +355,19 @@ pub(crate) struct ShellState {
     viewport: ShellViewport,
     notice: Option<ShellNotice>,
     ui_style: UiStyle,
+    icons: IconSettings,
 }
 
 impl ShellState {
-    /// Create the initial shell state with one validated interface style.
+    /// Create the initial shell state with validated interface and icon settings.
     #[must_use]
-    pub(crate) fn new_with_style(viewport: ShellViewport, ui_style: UiStyle) -> Self {
+    pub(crate) fn new_with_settings(viewport: ShellViewport, ui_style: UiStyle, icons: IconSettings) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
             viewport,
             notice: None,
             ui_style,
+            icons,
         }
     }
 
@@ -367,6 +394,7 @@ impl ShellState {
             ShellEvent::MoveSettingsRow(direction) => self.move_settings_row(direction),
             ShellEvent::ActivateRoot(item) => self.activate_root(item),
             ShellEvent::HoverRoot(item) => self.hover_root(item),
+            ShellEvent::HoverClose(state) => self.hover_close(state),
             ShellEvent::ChangeSearch(query) => self.change_search(query),
             ShellEvent::FocusSearch => self.focus_search(),
             ShellEvent::FocusCategory => self.focus_category(),
@@ -417,9 +445,14 @@ impl ShellState {
     }
 
     /// The authoritative running interface style.
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn ui_style(&self) -> UiStyle {
         self.ui_style
+    }
+
+    pub(crate) fn settings_context(&self) -> SettingsContext {
+        SettingsContext::new(self.ui_style, self.icons)
     }
 
     /// The current floating menu view.
@@ -447,6 +480,15 @@ impl ShellState {
             .as_ref()
             .filter(|notice| notice.kind == ShellNoticeKind::SaveError)
             .map(|notice| notice.message.as_str())
+    }
+
+    /// The current close-button hover state.
+    #[must_use]
+    pub(crate) fn close_button_state(&self) -> CloseButtonState {
+        match &self.mode {
+            ShellMode::Menu { close_button, .. } => *close_button,
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => CloseButtonState::Resting,
+        }
     }
 
     fn focus_next(&mut self) -> Vec<ShellEffect> {
@@ -551,7 +593,12 @@ impl ShellState {
                     MenuOpenSource::Escape => MenuView::Root { selected: None },
                     MenuOpenSource::Help => MenuView::Help,
                 };
-                self.mode = ShellMode::Menu { return_to, view, settings: SettingsModel::new(settings) };
+                self.mode = ShellMode::Menu {
+                    return_to,
+                    view,
+                    settings: SettingsModel::new(settings),
+                    close_button: CloseButtonState::Resting,
+                };
                 vec![ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
             }
             ShellMode::Terminal { return_to } => {
@@ -562,6 +609,7 @@ impl ShellState {
                     return_to: RestoreFocus::Terminal { return_to: *return_to },
                     view: MenuView::Help,
                     settings: SettingsModel::new(settings),
+                    close_button: CloseButtonState::Resting,
                 };
                 vec![ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
             }
@@ -608,13 +656,14 @@ impl ShellState {
     }
 
     fn move_settings_row(&mut self, direction: SettingDirection) -> Vec<ShellEffect> {
+        let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, self.ui_style);
+        let rows = settings.rows(&query, context);
         if rows.is_empty() {
             return Vec::new();
         }
@@ -633,12 +682,13 @@ impl ShellState {
     }
 
     fn activate_root(&mut self, item: RootMenuItem) -> Vec<ShellEffect> {
+        let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
         match item {
             RootMenuItem::Settings => {
-                let selected = settings.rows("", self.ui_style).first().map_or(SettingsRowId::ThemeName, |row| row.id);
+                let selected = settings.rows("", context).first().map_or(SettingsRowId::ThemeName, |row| row.id);
                 *view = MenuView::Settings { pane: SettingsPane::Search { selected }, query: String::new() };
                 vec![ShellEffect::MenuChanged]
             }
@@ -672,11 +722,23 @@ impl ShellState {
         vec![ShellEffect::MenuChanged]
     }
 
+    fn hover_close(&mut self, state: CloseButtonState) -> Vec<ShellEffect> {
+        let ShellMode::Menu { close_button, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        if *close_button == state {
+            return Vec::new();
+        }
+        *close_button = state;
+        vec![ShellEffect::MenuChanged]
+    }
+
     fn change_search(&mut self, query: String) -> Vec<ShellEffect> {
+        let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, self.ui_style);
+        let rows = settings.rows(&query, context);
         let pane = match rows.first() {
             Some(row) => {
                 let selected = selected_settings_row(view)
@@ -703,13 +765,14 @@ impl ShellState {
     }
 
     fn focus_settings_pane(&mut self, focus: SettingsPaneFocus) -> Vec<ShellEffect> {
+        let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, self.ui_style);
+        let rows = settings.rows(&query, context);
         let Some(first) = rows.first() else {
             return Vec::new();
         };
@@ -729,6 +792,7 @@ impl ShellState {
     }
 
     fn select_category(&mut self, category: SettingsCategory) -> Vec<ShellEffect> {
+        let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
@@ -738,7 +802,7 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, self.ui_style);
+        let rows = settings.rows(&query, context);
         let Some(first) = rows.first() else {
             return Vec::new();
         };
@@ -750,13 +814,14 @@ impl ShellState {
     }
 
     fn select_row(&mut self, row: SettingsRowId) -> Vec<ShellEffect> {
+        let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        if !settings.rows(&query, self.ui_style).iter().any(|candidate| candidate.id == row) {
+        if !settings.rows(&query, context).iter().any(|candidate| candidate.id == row) {
             return Vec::new();
         }
         *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query };
@@ -764,13 +829,14 @@ impl ShellState {
     }
 
     fn hover_row(&mut self, row: SettingsRowId) -> Vec<ShellEffect> {
+        let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
         let MenuView::Settings { query, .. } = view else {
             return Vec::new();
         };
-        if !settings.rows(query, self.ui_style).iter().any(|candidate| candidate.id == row) {
+        if !settings.rows(query, context).iter().any(|candidate| candidate.id == row) {
             return Vec::new();
         }
         set_selected_settings_row(view, row);
@@ -778,26 +844,32 @@ impl ShellState {
     }
 
     fn adjust_setting(&mut self, row: SettingsRowId, direction: SettingDirection) -> Vec<ShellEffect> {
+        let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        if !settings.rows(&query, self.ui_style).iter().any(|candidate| candidate.id == row) {
+        if !settings.rows(&query, context).iter().any(|candidate| candidate.id == row) {
             return Vec::new();
         }
-        let Some(adjustment) = settings.adjust(row, direction, self.ui_style) else {
+        let Some(adjustment) = settings.adjust(row, direction, context) else {
             return Vec::new();
         };
-        let next_style = match &adjustment.change {
-            ConfigChange::UiStyle(style) => Some(*style),
-            ConfigChange::ThemeName(_) | ConfigChange::ThemeMode(_) => None,
-        };
+        match &adjustment.change {
+            ConfigChange::UiStyle(style) => self.ui_style = *style,
+            ConfigChange::IconStyle(style) => self.icons = self.icons.with_style(*style),
+            ConfigChange::IconTransparency(transparency) => {
+                self.icons = self.icons.with_transparency(*transparency);
+            }
+            ConfigChange::ForcedGlyphs(enabled) => {
+                let mode = if *enabled { IconMode::ForcedGlyph } else { IconMode::Raster };
+                self.icons = self.icons.with_mode(mode);
+            }
+            ConfigChange::ThemeName(_) | ConfigChange::ThemeMode(_) => {}
+        }
         settings.replace_theme_settings(adjustment.settings.clone());
-        if let Some(style) = next_style {
-            self.ui_style = style;
-        }
         *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query };
         vec![ShellEffect::SettingChanged { settings: adjustment.settings, change: adjustment.change }]
     }
@@ -825,6 +897,7 @@ impl ShellState {
     }
 
     fn theme_settings_changed(&mut self, settings: ThemeSettings) -> Vec<ShellEffect> {
+        let context = self.settings_context();
         let ShellMode::Menu { view, settings: model, .. } = &mut self.mode else {
             return Vec::new();
         };
@@ -832,7 +905,7 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return vec![ShellEffect::MenuChanged];
         };
-        let rows = model.rows(&query, self.ui_style);
+        let rows = model.rows(&query, context);
         if let Some(first) = rows.first() {
             let selected = selected_settings_row(view)
                 .filter(|selected| rows.iter().any(|row| row.id == *selected))
@@ -950,11 +1023,12 @@ mod tests {
     };
     use crate::config::UiStyle;
     use crate::config::settings::{SettingDirection, SettingsRowId};
+    use crate::icons::{IconSettings, IconStyle};
     use crate::shell::layout::ShellViewport;
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
     fn state(width: u16, height: u16) -> ShellState {
-        ShellState::new_with_style(ShellViewport { width, height }, UiStyle::default())
+        ShellState::new_with_settings(ShellViewport { width, height }, UiStyle::default(), IconSettings::default())
     }
 
     fn open_menu(state: &mut ShellState) {
@@ -1265,7 +1339,7 @@ mod tests {
         state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
         assert!(matches!(
             state.menu_view(),
-            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::ThemeName }, .. })
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::IconStyle }, .. })
         ));
     }
 
@@ -1344,7 +1418,29 @@ mod tests {
 
         state.transition(ShellEvent::SaveFailed("config not saved".to_owned()));
         let settings = state.menu_settings().expect("the Settings model should remain open");
-        assert_eq!(settings.rows("", state.ui_style()).last().map(|row| row.value.as_str()), Some("Outline"));
+        let rows = settings.rows("", state.settings_context());
+        let ui_style = rows.iter().find(|row| row.id == SettingsRowId::UiStyle).expect("the UI style row should exist");
+        assert_eq!(ui_style.value, "Outline");
+    }
+
+    #[test]
+    fn icon_settings_change_live_before_the_save_finishes() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        let effects = state
+            .transition(ShellEvent::AdjustSetting { row: SettingsRowId::IconStyle, direction: SettingDirection::Next });
+
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            ShellEffect::SettingChanged { change, .. }
+                if *change == crate::config::writer::ConfigChange::IconStyle(IconStyle::Outline)
+        )));
+        let settings = state.menu_settings().expect("the Settings model should remain open");
+        let rows = settings.rows("", state.settings_context());
+        let icon_style =
+            rows.iter().find(|row| row.id == SettingsRowId::IconStyle).expect("the icon style row should exist");
+        assert_eq!(icon_style.value, "Outline");
     }
 
     #[test]
@@ -1405,7 +1501,8 @@ mod tests {
             state.menu_view(),
             Some(MenuView::Settings { pane: SettingsPane::Search { selected: SettingsRowId::ThemeName }, .. })
         ));
-        let rows = state.menu_settings().map(|settings| settings.rows("", state.ui_style())).unwrap_or_default();
+        let rows =
+            state.menu_settings().map(|settings| settings.rows("", state.settings_context())).unwrap_or_default();
         let row = rows.first().expect("the theme row should exist");
         assert_eq!(row.value, "GitHub");
     }

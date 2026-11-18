@@ -7,7 +7,7 @@ use std::str::FromStr;
 ///
 /// Theme colors never carry transparency. The shell paints solid surfaces, and
 /// transparent palette entries are composited before they enter the domain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[must_use]
 pub struct Color {
     red: u8,

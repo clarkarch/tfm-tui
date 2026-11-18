@@ -6,6 +6,7 @@
 pub mod cli;
 pub mod config;
 pub mod fs;
+pub mod icons;
 pub mod launch;
 pub mod shell;
 pub mod theme;
