@@ -227,7 +227,7 @@ impl ShellRuntime {
                 self.menu.apply_ui_style(*style);
                 self.sync_menu();
             }
-            ConfigChange::IconStyle(_) | ConfigChange::IconTransparency(_) | ConfigChange::ForcedGlyphs(_) => {
+            ConfigChange::IconStyle(_) | ConfigChange::ForcedGlyphs(_) => {
                 self.icon_runtime.invalidate();
                 self.sync_menu();
             }

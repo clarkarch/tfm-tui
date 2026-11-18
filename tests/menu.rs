@@ -428,8 +428,8 @@ fn the_settings_footer_wraps_at_the_minimum_width() -> TestResult {
 
     let frame = app.render();
     assert!(!frame.text().contains('ⓘ'), "the description marker should be a runtime image, not terminal text");
-    let (help_column, help_row) = find_text(&frame, "Choose how icon")?;
-    let (tail_column, tail_row) = find_text(&frame, "icons are consistent")?;
+    let (help_column, help_row) = find_text(&frame, "Use terminal Nerd")?;
+    let (tail_column, tail_row) = find_text(&frame, "glyphs.")?;
     assert!(tail_row > help_row, "the footer should wrap instead of truncating:\n{}", frame.text());
     assert_eq!(tail_column, help_column, "wrapped footer lines should share the same left edge:\n{}", frame.text());
     assert!(!frame.text().contains("Applies now."), "the footer should not contain decorative notices");
@@ -474,22 +474,18 @@ fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestRe
     let bottom_content_row = bottom_border
         .checked_sub(2)
         .ok_or_else(|| io::Error::other("the Settings panel should have a bottom border and padding"))?;
-    let (first_column, first_row) = find_text(&frame, "Choose how icon")?;
-    let (last_column, last_row) = find_text(&frame, "icons are consistent")?;
-    assert_eq!(
-        (first_row, last_row),
-        (bottom_content_row - 1, bottom_content_row),
-        "a wrapped description should grow upward from the bottom row:\n{}",
-        frame.text()
-    );
+    let (first_column, first_row) = find_text(&frame, "Use terminal Nerd")?;
+    let (last_column, last_row) = find_text(&frame, "glyphs.")?;
+    assert_eq!(last_row, bottom_content_row, "a wrapped description should end on the bottom row:\n{}", frame.text());
+    assert!(first_row < last_row, "a wrapped description should grow upward from the bottom row:\n{}", frame.text());
     assert_eq!(first_column, last_column, "wrapped footer lines should share the same left edge:\n{}", frame.text());
     assert!(
-        !footer_marker_signature(&frame, "Choose how icon")?.trim().is_empty(),
+        !footer_marker_signature(&frame, "Use terminal Nerd")?.trim().is_empty(),
         "the marker should move up with the first wrapped line:\n{}",
         frame.text()
     );
     assert!(
-        footer_marker_signature(&frame, "icons are consistent")?.trim().is_empty(),
+        footer_marker_signature(&frame, "glyphs.")?.trim().is_empty(),
         "the marker should not remain on the lower wrapped line:\n{}",
         frame.text()
     );
@@ -562,7 +558,6 @@ fn icon_style_and_forced_glyphs_change_the_live_marker() -> TestResult {
     assert_ne!(outline, filled, "the outline style should change the marker artwork");
 
     app.press("down");
-    app.press("down");
     app.press("right");
 
     let forced = footer_marker_signature(&app.render(), "Use terminal Nerd Font characters")?;
@@ -628,16 +623,12 @@ fn changing_icon_settings_updates_the_panel_and_saves_them() -> TestResult {
     app.press("right");
     app.press("down");
     app.press("right");
-    app.press("down");
-    app.press("right");
 
     let text = app.render().text();
     assert!(text.contains("Outline"), "the live icon style should change:\n{text}");
-    assert!(text.contains("Alpha"), "the live icon transparency should change:\n{text}");
     assert!(text.contains("On"), "the live forced glyph setting should change:\n{text}");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("icon-style = \"outline\""), "the icon style should be saved:\n{saved}");
-    assert!(saved.contains("icon-transparency = \"alpha\""), "the icon transparency should be saved:\n{saved}");
     assert!(saved.contains("forced-glyphs = true"), "forced glyphs should be saved:\n{saved}");
     Ok(())
 }
@@ -656,8 +647,8 @@ fn enter_opens_the_implemented_settings_rows() -> TestResult {
     assert!(text.contains("Appearance"), "the category should be visible:\n{text}");
     assert!(text.contains("Theme mode"), "the mode row should be visible:\n{text}");
     assert!(text.contains("Icon style"), "the icon style row should be visible:\n{text}");
-    assert!(text.contains("Icon transparency"), "the icon transparency row should be visible:\n{text}");
     assert!(text.contains("Forced glyphs"), "the forced glyph row should be visible:\n{text}");
+    assert!(!text.contains("Icon transparency"), "the icon transparency row should stay hidden:\n{text}");
     assert!(text.contains("Tokyo Night"), "the current theme should be visible:\n{text}");
     assert!(!text.contains("Background"), "raw color rows should stay hidden:\n{text}");
     Ok(())

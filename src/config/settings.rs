@@ -3,7 +3,7 @@
 use super::schema::{ConfigKey, SettingSpec, SettingsCategory, visible_specs};
 use super::ui::UiStyle;
 use super::writer::ConfigChange;
-use crate::icons::{IconSettings, IconStyle, IconTransparency};
+use crate::icons::{IconSettings, IconStyle};
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 
 /// The direction of a value adjustment.
@@ -26,8 +26,6 @@ pub(crate) enum SettingsRowId {
     UiStyle,
     /// The icon artwork style row.
     IconStyle,
-    /// The icon transparency row.
-    IconTransparency,
     /// The forced terminal-glyph row.
     ForcedGlyphs,
 }
@@ -163,17 +161,6 @@ impl SettingsModel {
                 let style = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::IconStyle(style) })
             }
-            SettingsRowId::IconTransparency => {
-                let choices =
-                    [IconTransparency::Flatten, IconTransparency::Alpha, IconTransparency::AlphaExceptFloating];
-                let current_index = choices.iter().position(|choice| *choice == context.icons.transparency())?;
-                let next_index = next_index(current_index, choices.len(), direction);
-                let transparency = *choices.get(next_index)?;
-                Some(SettingsAdjustment {
-                    settings: self.settings.clone(),
-                    change: ConfigChange::IconTransparency(transparency),
-                })
-            }
             SettingsRowId::ForcedGlyphs => {
                 let choices = [false, true];
                 let current_index = choices.iter().position(|choice| *choice == context.icons.forced_glyphs())?;
@@ -193,16 +180,14 @@ impl SettingsModel {
             ConfigKey::ThemeMode => SettingsRowId::ThemeMode,
             ConfigKey::UiStyle => SettingsRowId::UiStyle,
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
-            ConfigKey::IconTransparency => SettingsRowId::IconTransparency,
+            ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) => return None,
             ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
-            ConfigKey::ThemeOverride(_) => return None,
         };
         let value = match id {
             SettingsRowId::ThemeName => theme_label(self.settings.name()),
             SettingsRowId::ThemeMode => mode_label(self.settings.mode()),
             SettingsRowId::UiStyle => context.ui_style.label().to_owned(),
             SettingsRowId::IconStyle => context.icons.style().label().to_owned(),
-            SettingsRowId::IconTransparency => context.icons.transparency().label().to_owned(),
             SettingsRowId::ForcedGlyphs => {
                 if context.icons.forced_glyphs() {
                     "On".to_owned()
@@ -259,7 +244,7 @@ fn mode_label(mode: ThemeMode) -> String {
 mod tests {
     use super::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
     use crate::config::ui::UiStyle;
-    use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
+    use crate::icons::{IconMode, IconSettings, IconStyle};
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
     fn model() -> SettingsModel {
@@ -274,13 +259,12 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", context(UiStyle::Solid));
 
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 5);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
         assert_eq!(rows[3].id, SettingsRowId::IconStyle);
-        assert_eq!(rows[4].id, SettingsRowId::IconTransparency);
-        assert_eq!(rows[5].id, SettingsRowId::ForcedGlyphs);
+        assert_eq!(rows[4].id, SettingsRowId::ForcedGlyphs);
         assert!(rows.iter().all(|row| row.label != "bg"));
     }
 
@@ -289,8 +273,9 @@ mod tests {
         let model = model();
 
         assert_eq!(model.rows("theme", context(UiStyle::Solid)).len(), 2);
-        assert_eq!(model.rows("terminal", context(UiStyle::Solid)).len(), 3);
+        assert_eq!(model.rows("terminal", context(UiStyle::Solid)).len(), 2);
         assert_eq!(model.rows("tokyo night", context(UiStyle::Solid)).len(), 1);
+        assert_eq!(model.rows("transparency", context(UiStyle::Solid)).len(), 0);
         assert_eq!(model.rows("not a setting", context(UiStyle::Solid)).len(), 0);
     }
 
@@ -370,14 +355,9 @@ mod tests {
             .expect("the icon style should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::IconStyle(IconStyle::Outline));
 
-        let adjustment = model
-            .adjust(SettingsRowId::IconTransparency, SettingDirection::Next, context(UiStyle::Solid))
-            .expect("the icon transparency should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::IconTransparency(IconTransparency::Alpha));
-
         let forced = SettingsContext::new(
             UiStyle::Solid,
-            IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph),
+            IconSettings::default().with_style(IconStyle::Filled).with_mode(IconMode::ForcedGlyph),
         );
         let adjustment = model
             .adjust(SettingsRowId::ForcedGlyphs, SettingDirection::Next, forced)

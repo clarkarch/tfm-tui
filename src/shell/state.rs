@@ -860,9 +860,6 @@ impl ShellState {
         match &adjustment.change {
             ConfigChange::UiStyle(style) => self.ui_style = *style,
             ConfigChange::IconStyle(style) => self.icons = self.icons.with_style(*style),
-            ConfigChange::IconTransparency(transparency) => {
-                self.icons = self.icons.with_transparency(*transparency);
-            }
             ConfigChange::ForcedGlyphs(enabled) => {
                 let mode = if *enabled { IconMode::ForcedGlyph } else { IconMode::Raster };
                 self.icons = self.icons.with_mode(mode);

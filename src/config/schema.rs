@@ -65,8 +65,8 @@ pub enum SettingKind {
 pub enum SettingsPresentation {
     /// A purpose-built interface choice.
     Choice,
-    /// A raw color override that stays hidden from the GUI.
-    HiddenRaw,
+    /// A supported config value that stays hidden from the GUI.
+    Hidden,
 }
 
 /// Metadata for one schema row.
@@ -156,7 +156,7 @@ const ICON_TRANSPARENCY_SPEC: SettingSpec = SettingSpec {
     default_text: "flatten",
     help: "Choose how icon alpha reaches the terminal.",
     tradeoff: Some("Flattened icons are consistent across image protocols."),
-    presentation: SettingsPresentation::Choice,
+    presentation: SettingsPresentation::Hidden,
 };
 
 const FORCED_GLYPHS_SPEC: SettingSpec = SettingSpec {
@@ -314,7 +314,7 @@ fn override_spec(key: &'static str) -> SettingSpec {
         default_text: "the selected preset value",
         help: "Overrides one color in the resolved theme.",
         tradeoff: None,
-        presentation: SettingsPresentation::HiddenRaw,
+        presentation: SettingsPresentation::Hidden,
     }
 }
 
@@ -340,7 +340,9 @@ mod tests {
         assert_eq!(rows[1].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[2].kind, SettingKind::UiStyle);
         assert_eq!(rows[2].presentation, SettingsPresentation::Choice);
-        assert_eq!(rows[6].presentation, SettingsPresentation::HiddenRaw);
+        assert_eq!(rows[4].presentation, SettingsPresentation::Hidden);
+        assert_eq!(rows[5].presentation, SettingsPresentation::Choice);
+        assert_eq!(rows[6].presentation, SettingsPresentation::Hidden);
         assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 32);
     }
 
@@ -348,24 +350,20 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 5);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
         assert_eq!(rows[3].label, "Icon style");
-        assert_eq!(rows[4].label, "Icon transparency");
-        assert_eq!(rows[5].label, "Forced glyphs");
+        assert_eq!(rows[4].label, "Forced glyphs");
         assert!(rows.iter().all(|row| row.category == SettingsCategory::Appearance));
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
         assert_eq!(rows[3].help, "Choose filled or outline icon artwork.");
-        assert_eq!(rows[4].help, "Choose how icon alpha reaches the terminal.");
-        assert_eq!(rows[5].help, "Use terminal Nerd Font characters instead of raster images.");
-        assert!(rows[..3].iter().all(|row| row.tradeoff.is_none()));
-        assert!(rows[3].tradeoff.is_none());
+        assert_eq!(rows[4].help, "Use terminal Nerd Font characters instead of raster images.");
+        assert!(rows[..4].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[4].tradeoff.is_some());
-        assert!(rows[5].tradeoff.is_some());
     }
 
     #[test]

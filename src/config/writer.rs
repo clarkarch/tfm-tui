@@ -3,7 +3,7 @@
 use super::path::{ConfigLocation, quoted_path};
 use super::schema::{ConfigKey, SettingSpec, SettingValue, specs, validate};
 use super::ui::UiStyle;
-use crate::icons::{IconStyle, IconTransparency};
+use crate::icons::IconStyle;
 use crate::theme::{ThemeMode, ThemeName, ThemeOverrides};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -26,8 +26,6 @@ pub(crate) enum ConfigChange {
     UiStyle(UiStyle),
     /// Change the selected icon artwork variant.
     IconStyle(IconStyle),
-    /// Change the selected icon transparency behavior.
-    IconTransparency(IconTransparency),
     /// Change whether forced terminal-glyph mode is enabled.
     ForcedGlyphs(bool),
 }
@@ -39,7 +37,6 @@ impl ConfigChange {
             Self::ThemeMode(_) => ConfigKey::ThemeMode,
             Self::UiStyle(_) => ConfigKey::UiStyle,
             Self::IconStyle(_) => ConfigKey::IconStyle,
-            Self::IconTransparency(_) => ConfigKey::IconTransparency,
             Self::ForcedGlyphs(_) => ConfigKey::ForcedGlyphs,
         }
     }
@@ -50,7 +47,6 @@ impl ConfigChange {
             Self::ThemeMode(mode) => Value::String(mode.as_str().to_owned()),
             Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
-            Self::IconTransparency(transparency) => Value::String(transparency.as_str().to_owned()),
             Self::ForcedGlyphs(enabled) => Value::Boolean(*enabled),
         }
     }
@@ -419,7 +415,7 @@ mod tests {
     use super::{ConfigChange, ConfigWriter};
     use crate::config::path::{ConfigLocation, ConfigOrigin};
     use crate::config::ui::UiStyle;
-    use crate::icons::{IconStyle, IconTransparency};
+    use crate::icons::IconStyle;
     use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -572,13 +568,11 @@ mod tests {
     fn icon_settings_save_under_the_ui_section() {
         let directory = TestDirectory::new("icon-settings");
         let path = directory.path().join("config.toml");
-        fs::write(&path, "[ui]\nnotAKey = true\n").expect("the config should be written");
+        fs::write(&path, "[ui]\nicon-transparency = \"alpha-except-floating\"\nnotAKey = true\n")
+            .expect("the config should be written");
         let writer = writer(path.clone());
 
         writer.save(&ConfigChange::IconStyle(IconStyle::Outline)).expect("the icon style should save");
-        writer
-            .save(&ConfigChange::IconTransparency(IconTransparency::AlphaExceptFloating))
-            .expect("the icon transparency should save");
         writer.save(&ConfigChange::ForcedGlyphs(true)).expect("forced glyphs should save");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
