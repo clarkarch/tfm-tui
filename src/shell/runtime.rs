@@ -804,7 +804,8 @@ impl ShellRuntime {
                 MenuKey::Enter => match pane {
                     SettingsPane::Search { .. } => Some(ShellEvent::FocusCategory),
                     SettingsPane::Category { .. } => Some(ShellEvent::FocusRow),
-                    SettingsPane::Row { .. } | SettingsPane::NoResults => None,
+                    SettingsPane::Row { .. } => selected_settings_row(view).map(ShellEvent::ActivateRow),
+                    SettingsPane::NoResults => None,
                 },
                 MenuKey::Tab => Some(match pane {
                     SettingsPane::Search { .. } => ShellEvent::FocusCategory,

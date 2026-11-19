@@ -883,7 +883,6 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     }
     app.press("enter");
     app.press("escape");
-    app.press("escape");
 
     let text = app.render().text();
     assert!(text.contains("settings reset to defaults"), "the reset is announced:\n{text}");

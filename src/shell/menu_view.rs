@@ -123,7 +123,7 @@ pub(crate) struct MenuView {
     search_label: Text,
     category_root: View,
     category_text: Text,
-    settings_rows: [SettingsRowWidgets; 12],
+    settings_rows: [SettingsRowWidgets; 14],
     footer: SettingsFooterWidgets,
     save_error: Text,
     help: HelpWidgets,
@@ -614,7 +614,7 @@ fn build_settings_footer(app: &App, theme: &OpenTheme) -> SettingsFooterWidgets 
     SettingsFooterWidgets { root, icon_slot, icon, text }
 }
 
-fn build_settings_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SettingsRowWidgets; 12] {
+fn build_settings_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SettingsRowWidgets; 14] {
     [
         SettingsRowId::ThemeName,
         SettingsRowId::ThemeMode,
@@ -627,6 +627,8 @@ fn build_settings_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [Setti
         SettingsRowId::TileHeight,
         SettingsRowId::IconSize,
         SettingsRowId::ListRowHeight,
+        SettingsRowId::SidebarWidth,
+        SettingsRowId::DoubleClickMs,
         SettingsRowId::ResetDefaults,
     ]
     .map(|id| build_settings_row(app, proxy, theme, id))

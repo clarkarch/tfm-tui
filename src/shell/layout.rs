@@ -315,7 +315,8 @@ mod tests {
 
     #[test]
     fn the_file_area_stays_visible_at_narrow_widths() {
-        let layout = ShellLayout::calculate(ShellViewport { width: 20, height: 8 });
+        let layout =
+            ShellLayout::calculate(ShellViewport { width: 20, height: 8 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
 
         assert!(!layout.shows_sidebar());
         assert!(!layout.shows_preview());
@@ -323,8 +324,10 @@ mod tests {
 
     #[test]
     fn the_sidebar_appears_at_its_breakpoint() {
-        let narrow = ShellLayout::calculate(ShellViewport { width: 59, height: 24 });
-        let visible = ShellLayout::calculate(ShellViewport { width: 60, height: 24 });
+        let narrow =
+            ShellLayout::calculate(ShellViewport { width: 59, height: 24 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let visible =
+            ShellLayout::calculate(ShellViewport { width: 60, height: 24 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
 
         assert!(!narrow.shows_sidebar());
         assert!(visible.shows_sidebar());
@@ -332,8 +335,10 @@ mod tests {
 
     #[test]
     fn the_preview_appears_at_its_breakpoint() {
-        let narrow = ShellLayout::calculate(ShellViewport { width: 99, height: 24 });
-        let visible = ShellLayout::calculate(ShellViewport { width: 100, height: 24 });
+        let narrow =
+            ShellLayout::calculate(ShellViewport { width: 99, height: 24 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let visible =
+            ShellLayout::calculate(ShellViewport { width: 100, height: 24 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
 
         assert!(!narrow.shows_preview());
         assert!(visible.shows_preview());
@@ -341,7 +346,8 @@ mod tests {
 
     #[test]
     fn the_terminal_drawer_never_takes_more_than_forty_percent() {
-        let layout = ShellLayout::calculate(ShellViewport { width: 80, height: 24 });
+        let layout =
+            ShellLayout::calculate(ShellViewport { width: 80, height: 24 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
         let available_height = 23;
 
         assert_eq!(layout.terminal_height(), 9);
@@ -350,14 +356,16 @@ mod tests {
 
     #[test]
     fn the_terminal_drawer_has_a_small_height_cap() {
-        let layout = ShellLayout::calculate(ShellViewport { width: 80, height: 100 });
+        let layout =
+            ShellLayout::calculate(ShellViewport { width: 80, height: 100 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
 
         assert_eq!(layout.terminal_height(), 12);
     }
 
     #[test]
     fn the_terminal_drawer_stays_within_forty_percent_at_very_small_heights() {
-        let layout = ShellLayout::calculate(ShellViewport { width: 80, height: 5 });
+        let layout =
+            ShellLayout::calculate(ShellViewport { width: 80, height: 5 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
         let available_height = 4;
 
         assert_eq!(layout.terminal_height(), 1);
@@ -366,14 +374,16 @@ mod tests {
 
     #[test]
     fn the_terminal_drawer_uses_the_space_after_the_notice_row() {
-        let layout = ShellLayout::calculate(ShellViewport { width: 80, height: 8 });
+        let layout =
+            ShellLayout::calculate(ShellViewport { width: 80, height: 8 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
 
         assert_eq!(layout.terminal_height(), 2);
     }
 
     #[test]
     fn the_terminal_drawer_height_calculation_does_not_overflow() {
-        let layout = ShellLayout::calculate(ShellViewport { width: 80, height: u16::MAX });
+        let layout =
+            ShellLayout::calculate(ShellViewport { width: 80, height: u16::MAX }, crate::config::SIDEBAR_WIDTH_DEFAULT);
 
         assert_eq!(layout.terminal_height(), 12);
     }
@@ -381,7 +391,7 @@ mod tests {
     #[test]
     fn file_content_subtracts_regions_bars_and_chrome() {
         let viewport = ShellViewport { width: 120, height: 24 };
-        let layout = ShellLayout::calculate(viewport);
+        let layout = ShellLayout::calculate(viewport, crate::config::SIDEBAR_WIDTH_DEFAULT);
 
         let (width, height) = layout.file_content_size(viewport, false, UiStyle::Solid);
         assert_eq!(width, 120 - 24 - 32 - 2);
@@ -398,7 +408,7 @@ mod tests {
     #[test]
     fn file_content_stays_safe_at_tiny_sizes() {
         let viewport = ShellViewport { width: 10, height: 3 };
-        let layout = ShellLayout::calculate(viewport);
+        let layout = ShellLayout::calculate(viewport, crate::config::SIDEBAR_WIDTH_DEFAULT);
 
         let (width, height) = layout.file_content_size(viewport, true, UiStyle::Outline);
         assert_eq!(width, 10 - 4);
