@@ -1305,10 +1305,16 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     let mut hint = None;
     for y in 0..24_u32 {
         if let Some(x) = frame.row(y).find("or wheel to scroll") {
-            hint = Some(x);
+            hint = Some((x, y));
         }
     }
-    let x = hint.ok_or_else(|| io::Error::other("the scroll hint should be visible"))?;
+    let (x, y) = hint.ok_or_else(|| io::Error::other("the scroll hint should be visible"))?;
     assert!(x > 60, "the hint sits at the bottom right:\n{}", frame.text());
+    assert_eq!(
+        frame.row(y).trim(),
+        "↑/↓ or wheel to scroll",
+        "the hint owns its row below the list:\n{}",
+        frame.text()
+    );
     Ok(())
 }
