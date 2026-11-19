@@ -79,8 +79,6 @@ pub(crate) struct SettingsRow {
     pub(crate) tradeoff: Option<&'static str>,
     /// The current human-readable value.
     pub(crate) value: String,
-    /// The TOML path this row edits, empty for purpose-built actions.
-    pub(crate) toml_path: String,
 }
 
 /// The live values that Settings rows read without owning them.
@@ -236,7 +234,6 @@ impl SettingsModel {
                     help: action.help(),
                     tradeoff: None,
                     value,
-                    toml_path: format!("keys.{}", action.command_name()),
                 };
                 if row_matches(&row, &query) {
                     rows.push(row);
@@ -251,7 +248,6 @@ impl SettingsModel {
                 help: "Restore every setting to its default and save the config.",
                 tradeoff: Some("Your current settings are overwritten."),
                 value: "Reset".to_owned(),
-                toml_path: String::new(),
             };
             if row_matches(&reset, &query) {
                 rows.push(reset);
@@ -486,7 +482,6 @@ impl SettingsModel {
             help: spec.help,
             tradeoff: spec.tradeoff,
             value,
-            toml_path: format!("{}.{}", spec.section, spec.toml_key),
         })
     }
 }

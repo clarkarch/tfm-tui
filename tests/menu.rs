@@ -1283,24 +1283,3 @@ fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
     assert!(!app2.is_quitting(), "unbound quit stays inert in the menu");
     Ok(())
 }
-
-#[test]
-fn the_settings_footer_names_the_toml_path() -> TestResult {
-    let app = TestApp::new(120, 24);
-    let config = TempConfig::new("footerpath")?;
-    let _shell = build(&app, &config)?;
-
-    app.press("escape");
-    app.press("down");
-    app.press("enter");
-    app.press("tab");
-    app.press("down");
-    app.press("enter");
-    for _ in 0..4 {
-        app.press("down");
-    }
-
-    let text = app.render().text();
-    assert!(text.contains("(file-view.tile-gap)"), "the footer bridges panel and file:\n{text}");
-    Ok(())
-}

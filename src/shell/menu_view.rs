@@ -640,11 +640,6 @@ impl MenuView {
                     text.push_str("  ");
                     text.push_str(tradeoff);
                 }
-                if !row.toml_path.is_empty() {
-                    text.push_str("  (");
-                    text.push_str(&row.toml_path);
-                    text.push(')');
-                }
                 text
             }),
         };
