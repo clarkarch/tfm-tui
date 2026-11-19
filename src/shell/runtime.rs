@@ -204,14 +204,6 @@ impl ShellHandle {
         self.proxy.send(RuntimeEvent::KeyChange(ConfigChange::Binding { action, shortcuts }))
     }
 
-    /// Select a keymap preset and save the change atomically.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn set_keymap_preset(&self, preset: crate::keys::presets::KeymapPreset) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::KeyChange(ConfigChange::KeymapPreset(preset)))
-    }
 }
 
 struct ShellStartup<'a> {
@@ -472,7 +464,7 @@ impl ShellRuntime {
     }
 
     fn show_notice(&mut self, message: String) {
-        let notice = ShellNotice { message, kind: ShellNoticeKind::Startup };
+        let notice = ShellNotice { message, kind: ShellNoticeKind::Operation };
         for effect in self.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
             self.apply_effect(effect);
         }
@@ -495,6 +487,23 @@ impl ShellRuntime {
     }
 
     fn apply_browser_event(&mut self, app: &App, event: BrowserEvent) {
+        // A changed listing invalidates the hovered index: the same slot can
+        // name a different entry under a stationary pointer.
+        if matches!(
+            event,
+            BrowserEvent::Navigate { .. }
+                | BrowserEvent::Refresh
+                | BrowserEvent::ToggleHiddenFiles
+                | BrowserEvent::ZoomIn
+                | BrowserEvent::ZoomOut
+                | BrowserEvent::SetSort(_)
+                | BrowserEvent::ReverseSort
+                | BrowserEvent::ResetPreferences(_)
+                | BrowserEvent::ListingLoaded { .. }
+                | BrowserEvent::ListingFailed { .. }
+        ) {
+            self.hovered = None;
+        }
         let effect = self.browser.transition(event);
         self.sync_file_area(app);
         self.apply_browser_effect(app, effect);

@@ -96,7 +96,8 @@ struct CloseButtonWidgets {
 struct HelpWidgets {
     root: View,
     title: Text,
-    controls: [Text; 5],
+    structural: Text,
+    controls: Vec<Text>,
 }
 
 #[derive(Debug)]
@@ -125,8 +126,11 @@ pub(crate) struct MenuView {
     search_label: Text,
     category_rows: Vec<CategoryRowWidgets>,
     settings_rows: Vec<SettingsRowWidgets>,
+    settings_order: Vec<SettingsRowId>,
     settings_scroll: ScrollBox,
     settings_columns: View,
+    settings_content_height: u16,
+    save_error_visible: bool,
     footer: SettingsFooterWidgets,
     save_error: Text,
     help: HelpWidgets,
@@ -226,8 +230,11 @@ impl MenuView {
             search_label,
             category_rows,
             settings_rows,
+            settings_order: Vec::new(),
             settings_scroll,
             settings_columns,
+            settings_content_height: 0,
+            save_error_visible: false,
             footer,
             save_error,
             help,
@@ -330,6 +337,8 @@ impl MenuView {
             MenuState::Settings { pane, query, category } => {
                 self.set_view(MenuPanelKind::Settings, "Settings");
                 self.set_search_value(query);
+                self.save_error_visible = save_error.is_some();
+                self.apply_rows_height();
                 let filter = if query.trim().is_empty() { Some(*category) } else { None };
                 let rows = settings.map(|model| model.rows(query, context, filter)).unwrap_or_default();
                 let selected = selected_settings_row(state);
@@ -341,6 +350,12 @@ impl MenuView {
             MenuState::Help => {
                 self.set_view(MenuPanelKind::Help, "Help");
                 self.set_search_focus(false);
+                let table = context.keys().binding_table();
+                for (control, action) in self.help.controls.iter().zip(HELP_ACTIONS) {
+                    let shortcuts = table.get(action);
+                    let keys = if shortcuts.is_empty() { "unbound".to_owned() } else { shortcuts.join(", ") };
+                    control.set_text(format!("{:<14}{keys}", action.label()));
+                }
             }
             MenuState::About => {
                 self.set_view(MenuPanelKind::About, "About");
@@ -355,6 +370,10 @@ impl MenuView {
         self.theme = theme;
         self.panel_header.fg(theme.accent);
         self.help.title.fg(theme.accent);
+        self.help.structural.fg(theme.muted);
+        for control in &self.help.controls {
+            control.fg(theme.foreground);
+        }
         for control in &self.help.controls {
             control.fg(theme.foreground);
         }
@@ -439,8 +458,15 @@ impl MenuView {
             .height(layout.height)
             .position(Edge::Left, layout.left)
             .position(Edge::Top, layout.top);
-        // Search row, two gaps, and the three-row footer leave the rest for rows.
-        let rows_height = layout.content_height.saturating_sub(6);
+        self.settings_content_height = layout.content_height;
+        self.apply_rows_height();
+    }
+
+    /// Search row, two gaps, and the three-row footer leave the rest for rows;
+    /// a visible save error reserves one more row plus its gap.
+    fn apply_rows_height(&self) {
+        let extra = if self.save_error_visible { 2 } else { 0 };
+        let rows_height = self.settings_content_height.saturating_sub(6 + extra);
         self.settings_columns.height(rows_height);
         self.settings_scroll.height(rows_height);
     }
@@ -480,12 +506,16 @@ impl MenuView {
                 self.settings_rows.push(widgets);
             }
         }
-        self.settings_scroll.clear();
-        for row in rows {
-            if let Some(widgets) = self.settings_rows.iter().find(|widgets| widgets.id == row.id) {
-                widgets.root.visible(true);
-                self.settings_scroll.add(&widgets.root);
+        let order: Vec<SettingsRowId> = rows.iter().map(|row| row.id).collect();
+        if order != self.settings_order {
+            self.settings_scroll.clear();
+            for row in rows {
+                if let Some(widgets) = self.settings_rows.iter().find(|widgets| widgets.id == row.id) {
+                    widgets.root.visible(true);
+                    self.settings_scroll.add(&widgets.root);
+                }
             }
+            self.settings_order = order;
         }
         for widgets in &self.settings_rows {
             let row = rows.iter().find(|row| row.id == widgets.id);
@@ -889,21 +919,31 @@ fn attach_search_handlers(input: &Input, proxy: &AppProxy) {
     });
 }
 
+/// The actions the Help cheat sheet lists, with their live bindings.
+const HELP_ACTIONS: [crate::keys::action::Action; 8] = [
+    crate::keys::action::Action::Quit,
+    crate::keys::action::Action::Help,
+    crate::keys::action::Action::ToggleTerminal,
+    crate::keys::action::Action::Parent,
+    crate::keys::action::Action::Open,
+    crate::keys::action::Action::MoveDown,
+    crate::keys::action::Action::ToggleSelection,
+    crate::keys::action::Action::SwitchView,
+];
+
 fn build_help_content(app: &App, theme: &OpenTheme) -> HelpWidgets {
     let title = Text::new(app, "Controls").fg(theme.accent).bold().selectable(false);
-    let control_text = [
-        "Escape  Open or close this menu",
-        "F1      Open Help",
-        "F4      Open or close the terminal",
-        "Tab     Move workspace focus",
-        "Ctrl+Q  Quit tfm",
-    ];
-    let controls = control_text.map(|control| Text::new(app, control).fg(theme.foreground).selectable(false));
-    let root = View::new(app).column().gap(1).padding_x(2).child(&title);
+    let structural = Text::new(app, "Escape menu, Tab focus").shrink(0.0).fg(theme.muted).selectable(false);
+    let table = crate::keys::config::KeyConfig::default().binding_table();
+    let controls = HELP_ACTIONS.map(|action| {
+        let keys = table.get(action).join(", ");
+        Text::new(app, &format!("{:<14}{keys}", action.label())).shrink(0.0).fg(theme.foreground).selectable(false)
+    });
+    let root = View::new(app).column().padding_x(2).child(&title).child(&structural);
     for control in &controls {
         root.child(control);
     }
-    HelpWidgets { root: root.bg(theme.surface), title, controls }
+    HelpWidgets { root: root.bg(theme.surface), title, structural, controls: controls.to_vec() }
 }
 
 fn build_about_content(app: &App, theme: &OpenTheme) -> AboutWidgets {

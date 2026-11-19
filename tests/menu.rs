@@ -416,7 +416,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
             UiStyle::Solid => (5, 18),
             UiStyle::Outline => (4, 19),
         };
-        for label in ["Controls", "Ctrl+Q"] {
+        for label in ["Controls", "ctrl+q"] {
             assert_text_inside(&help, label, 34, help_top, 85, help_bottom)?;
         }
 
@@ -1011,7 +1011,7 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     app.press("f1");
     let help = app.render();
     assert_eq!(text_foreground(&help, "Controls")?, OpenColor::rgb(0x58, 0xa6, 0xff));
-    assert_eq!(text_foreground(&help, "Ctrl+Q")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_foreground(&help, "ctrl+q")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
     assert_eq!(text_background(&help, "Controls")?, OpenColor::rgb(0x01, 0x04, 0x09));
 
     app.press("escape");
@@ -1122,7 +1122,7 @@ fn f1_opens_help() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("Controls"), "Help should open:\n{text}");
-    assert!(text.contains("Ctrl+Q"), "Help should list current controls:\n{text}");
+    assert!(text.contains("ctrl+q"), "Help should list current controls:\n{text}");
     Ok(())
 }
 

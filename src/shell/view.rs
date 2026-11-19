@@ -28,7 +28,6 @@ struct FileWidgets {
     body: View,
     path: Text,
     title: Text,
-    empty: Text,
     message: Text,
     grid: Option<ScrollBox>,
     list: Option<ScrollBox>,
@@ -74,7 +73,6 @@ pub(crate) struct ShellView {
     theme: Theme,
     resolved: ResolvedTheme,
     ui_style: UiStyle,
-    focus: FocusTarget,
     focus_adapter: ShellFocusAdapter,
 }
 
@@ -150,7 +148,6 @@ impl ShellView {
             theme,
             resolved: *resolved,
             ui_style,
-            focus: FocusTarget::Workspace(WorkspaceRegion::Files),
             focus_adapter: ShellFocusAdapter::new(),
         };
         view.apply_ui_style(ui_style);
@@ -169,7 +166,6 @@ impl ShellView {
         self.files.path.fg(theme.foreground);
         self.notice_text.fg(theme.warning);
         self.sidebar.empty.fg(to_open_color(self.resolved.text_sidebar_muted));
-        self.files.empty.fg(theme.muted);
         self.files.message.fg(theme.muted);
         self.preview_empty.fg(theme.muted);
         self.terminal_empty.fg(theme.muted);
@@ -299,7 +295,6 @@ impl ShellView {
 
     /// Move native focus and update the visible focus cue.
     pub(crate) fn set_focus(&mut self, target: FocusTarget) {
-        self.focus = target;
         self.focus_adapter.set(target);
         self.apply_focus_color();
         match target {
@@ -317,22 +312,22 @@ impl ShellView {
     }
 
     fn apply_focus_color(&self) {
-        self.sidebar.title.fg(if self.focus == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
+        self.sidebar.title.fg(if self.focus_adapter.target() == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
             self.theme.focus
         } else {
             to_open_color(self.resolved.text_sidebar_muted)
         });
-        self.files.title.fg(if self.focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
+        self.files.title.fg(if self.focus_adapter.target() == FocusTarget::Workspace(WorkspaceRegion::Files) {
             self.theme.focus
         } else {
             self.theme.muted
         });
-        self.preview_title.fg(if self.focus == FocusTarget::Workspace(WorkspaceRegion::Preview) {
+        self.preview_title.fg(if self.focus_adapter.target() == FocusTarget::Workspace(WorkspaceRegion::Preview) {
             self.theme.focus
         } else {
             self.theme.muted
         });
-        self.terminal_title.fg(if self.focus == FocusTarget::Terminal { self.theme.focus } else { self.theme.muted });
+        self.terminal_title.fg(if self.focus_adapter.target() == FocusTarget::Terminal { self.theme.focus } else { self.theme.muted });
     }
 }
 
@@ -369,7 +364,7 @@ fn build_files(app: &App, target: &Target, theme: &Theme) -> FileWidgets {
         .child(&body)
         .child(&status);
 
-    FileWidgets { root, directory_bar, body, path, title, empty, message, grid: None, list: None, status, status_text }
+    FileWidgets { root, directory_bar, body, path, title, message, grid: None, list: None, status, status_text }
 }
 
 fn attach_click_handlers(sidebar: &View, files: &View, preview: &View, terminal: &View, proxy: &AppProxy) {

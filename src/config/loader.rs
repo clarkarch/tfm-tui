@@ -169,7 +169,6 @@ pub fn load_with_environment(
 #[derive(Default)]
 struct BrowserLoading {
     view: Option<BrowserView>,
-    view_explicit: bool,
     show_hidden: Option<bool>,
     sort: Option<crate::browser::SortMode>,
     direction: Option<crate::browser::SortDirection>,
@@ -219,7 +218,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     }
 
     let preset = key_preset.unwrap_or_default();
-    let view = if browser.view_explicit { browser.view.unwrap_or_default() } else { preset.browser_view() };
+    let view = browser.view.unwrap_or_else(|| preset.browser_view());
 
     (
         Config {
@@ -411,10 +410,7 @@ fn apply_browser(value: &Value, browser: &mut BrowserLoading, warnings: &mut Vec
             continue;
         };
         match validate(config_key, value) {
-            Ok(SettingValue::BrowserView(parsed)) => {
-                browser.view = Some(parsed);
-                browser.view_explicit = true;
-            }
+            Ok(SettingValue::BrowserView(parsed)) => browser.view = Some(parsed),
             Ok(SettingValue::BrowserShowHidden(parsed)) => browser.show_hidden = Some(parsed),
             Ok(SettingValue::BrowserSort(parsed)) => browser.sort = Some(parsed),
             Ok(SettingValue::BrowserSortDirection(parsed)) => browser.direction = Some(parsed),

@@ -232,6 +232,8 @@ enum ShellMode {
 pub(crate) enum ShellNoticeKind {
     /// A warning captured during startup.
     Startup,
+    /// Feedback for a user-triggered operation or refusal.
+    Operation,
     /// A Settings save failure.
     SaveError,
 }
@@ -1146,7 +1148,7 @@ impl ShellState {
         }
         self.viewport = viewport;
 
-        let layout = ShellLayout::calculate(viewport, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let layout = ShellLayout::calculate(viewport, self.sidebar_width);
         let mut effects = vec![ShellEffect::Layout];
         match &mut self.mode {
             ShellMode::Workspace { focus, terminal } => {
