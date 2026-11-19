@@ -391,6 +391,10 @@ pub(crate) struct ShellState {
 impl ShellState {
     /// Create the initial shell state with validated interface, icon, and browser settings.
     #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one validated snapshot per config domain; a builder would hide missing domains"
+    )]
     pub(crate) fn new_with_settings(
         viewport: ShellViewport,
         ui: crate::config::UiSettings,

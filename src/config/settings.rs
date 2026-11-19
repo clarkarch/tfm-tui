@@ -107,6 +107,7 @@ impl SettingsContext {
         clippy::too_many_arguments,
         reason = "one snapshot of every live settings input; a builder would hide missing fields"
     )]
+    #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings carried into the snapshot")]
     pub(crate) fn new(
         ui_style: UiStyle,
         icons: IconSettings,
