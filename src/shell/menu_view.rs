@@ -9,8 +9,8 @@ use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, 
 use crate::icons::runtime::IconSlotSize;
 use crate::icons::view::IconView;
 use opentui::prelude::{
-    Align, App, AppProxy, BorderStyle, Color, Container, Edge, Input, Justify, MousePointer, Overflow, Sides, Text,
-    Theme as OpenTheme, View, Widget, WrapMode,
+    Align, App, AppProxy, BorderStyle, Color, Container, Edge, FlexDirection, Input, Justify, MousePointer, ScrollBox,
+    Sides, Text, Theme as OpenTheme, View, Widget, WrapMode,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -124,6 +124,8 @@ pub(crate) struct MenuView {
     category_root: View,
     category_text: Text,
     settings_rows: [SettingsRowWidgets; 14],
+    settings_scroll: ScrollBox,
+    settings_columns: View,
     footer: SettingsFooterWidgets,
     save_error: Text,
     help: HelpWidgets,
@@ -160,33 +162,17 @@ impl MenuView {
             root_content.child(&row.root);
         }
 
-        let search_input = Input::new(app).placeholder("Search settings").grow(1.0);
-        attach_search_handlers(&search_input, proxy);
-        let search_label = Text::new(app, "Search").fg(theme.muted).selectable(false);
-        let search_row = View::new(app).row().height(1).gap(1).padding_x(1).child(&search_label).child(&search_input);
-
-        let category_text = Text::new(app, SettingsCategory::Appearance.label()).fg(theme.foreground).selectable(false);
-        let category_root =
-            View::new(app).column().width(20).height(1).bg(theme.surface).padding_x(1).child(&category_text);
-        attach_category_handler(&category_root, proxy);
-
-        let settings_rows = build_settings_rows(app, proxy, theme);
-        let rows_column = View::new(app).column().grow(1.0).overflow(Overflow::Hidden);
-        for row in &settings_rows {
-            rows_column.child(&row.root);
-        }
-        let columns = View::new(app).row().grow(1.0).gap(2).child(&category_root).child(&rows_column);
-        let footer = build_settings_footer(app, theme);
-        let save_error = Text::new(app, "").fg(theme.error).selectable(false).truncate(true).visible(false);
-        let settings_content = View::new(app)
-            .column()
-            .grow(1.0)
-            .gap(1)
-            .visible(false)
-            .child(&search_row)
-            .child(&columns)
-            .child(&footer.root)
-            .child(&save_error);
+        let settings = build_settings_content(app, proxy, theme);
+        let search_input = settings.search_input;
+        let search_label = settings.search_label;
+        let category_root = settings.category_root;
+        let category_text = settings.category_text;
+        let settings_rows = settings.rows;
+        let settings_scroll = settings.scroll;
+        let settings_columns = settings.columns;
+        let footer = settings.footer;
+        let save_error = settings.save_error;
+        let settings_content = settings.content;
 
         let help = build_help_content(app, theme);
         let about = build_about_content(app, theme);
@@ -239,6 +225,8 @@ impl MenuView {
             category_root,
             category_text,
             settings_rows,
+            settings_scroll,
+            settings_columns,
             footer,
             save_error,
             help,
@@ -444,6 +432,10 @@ impl MenuView {
             .height(layout.height)
             .position(Edge::Left, layout.left)
             .position(Edge::Top, layout.top);
+        // Search row, two gaps, and the three-row footer leave the rest for rows.
+        let rows_height = layout.content_height.saturating_sub(6);
+        self.settings_columns.height(rows_height);
+        self.settings_scroll.height(rows_height);
     }
 
     fn set_view(&mut self, kind: MenuPanelKind, title: &str) {
@@ -474,6 +466,7 @@ impl MenuView {
     }
 
     fn set_settings_rows(&self, rows: &[SettingsRow], selected: Option<SettingsRowId>) {
+        self.scroll_selected_row(rows, selected);
         for widgets in &self.settings_rows {
             let row = rows.iter().find(|row| row.id == widgets.id);
             widgets.root.visible(row.is_some());
@@ -490,6 +483,30 @@ impl MenuView {
                 widgets.next_chevron.fg(if is_selected { self.theme.selection_fg } else { self.theme.muted });
             }
         }
+    }
+
+    /// Keep the selected row inside the scrolled row viewport.
+    fn scroll_selected_row(&self, rows: &[SettingsRow], selected: Option<SettingsRowId>) {
+        let Some(index) = rows.iter().position(|row| Some(row.id) == selected) else {
+            return;
+        };
+        // Search row, two gaps, and the three-row footer leave the rest for rows.
+        let layout = floating_panel_layout(self.viewport, self.panel_kind, self.ui_style);
+        let rows_viewport = layout.content_height.saturating_sub(6);
+        if rows_viewport == 0 {
+            return;
+        }
+        let index = f64::from(u16::try_from(index).unwrap_or(u16::MAX));
+        let viewport = f64::from(rows_viewport);
+        let current = self.settings_scroll.scroll_position().1;
+        let target = if index < current {
+            index
+        } else if index + 1.0 > current + viewport {
+            index + 1.0 - viewport
+        } else {
+            current
+        };
+        self.settings_scroll.scroll_to(0.0, target.max(0.0));
     }
 
     fn set_category_focus(&self, focused: bool) {
@@ -614,6 +631,63 @@ fn build_settings_footer(app: &App, theme: &OpenTheme) -> SettingsFooterWidgets 
     SettingsFooterWidgets { root, icon_slot, icon, text }
 }
 
+/// The mounted Settings panel pieces, built apart from the shell menu.
+struct SettingsWidgets {
+    content: View,
+    search_input: Input,
+    search_label: Text,
+    category_root: View,
+    category_text: Text,
+    rows: [SettingsRowWidgets; 14],
+    scroll: ScrollBox,
+    columns: View,
+    footer: SettingsFooterWidgets,
+    save_error: Text,
+}
+
+fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> SettingsWidgets {
+    let search_input = Input::new(app).placeholder("Search settings").grow(1.0);
+    attach_search_handlers(&search_input, proxy);
+    let search_label = Text::new(app, "Search").fg(theme.muted).selectable(false);
+    let search_row = View::new(app).row().height(1).gap(1).padding_x(1).child(&search_label).child(&search_input);
+
+    let category_text = Text::new(app, SettingsCategory::Appearance.label()).fg(theme.foreground).selectable(false);
+    let category_root =
+        View::new(app).column().width(20).height(1).bg(theme.surface).padding_x(1).child(&category_text);
+    attach_category_handler(&category_root, proxy);
+
+    let settings_rows = build_settings_rows(app, proxy, theme);
+    let settings_scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false).grow(1.0);
+    for row in &settings_rows {
+        settings_scroll.add(&row.root);
+    }
+    let columns = View::new(app).row().gap(2).child(&category_root).child(&settings_scroll);
+    let footer = build_settings_footer(app, theme);
+    let save_error = Text::new(app, "").fg(theme.error).selectable(false).truncate(true).visible(false);
+    let content = View::new(app)
+        .column()
+        .grow(1.0)
+        .gap(1)
+        .visible(false)
+        .child(&search_row)
+        .child(&columns)
+        .child(&footer.root)
+        .child(&save_error);
+
+    SettingsWidgets {
+        content,
+        search_input,
+        search_label,
+        category_root,
+        category_text,
+        rows: settings_rows,
+        scroll: settings_scroll,
+        columns,
+        footer,
+        save_error,
+    }
+}
+
 fn build_settings_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SettingsRowWidgets; 14] {
     [
         SettingsRowId::ThemeName,
@@ -678,6 +752,11 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
         .justify(Justify::Center)
         .child(&value)
         .mouse_pointer(MousePointer::POINTER);
+    if id == SettingsRowId::ResetDefaults {
+        // The reset row is one action, not a cycled value.
+        previous_root.visible(false);
+        next_root.visible(false);
+    }
     let value_root = View::new(app)
         .row()
         .height(1)

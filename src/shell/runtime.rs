@@ -289,7 +289,7 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
             }
             RuntimeEvent::FileEmptyClick => {
-                self.apply_browser_event(cx.app(), BrowserEvent::ClearSelection);
+                self.apply_browser_event(cx.app(), BrowserEvent::EmptyAreaClick);
             }
             RuntimeEvent::OpenMenu(source) => {
                 let settings = self.theme.request().settings();
@@ -513,24 +513,9 @@ impl ShellRuntime {
             .max(1)
     }
 
-    /// Whether the focused entry sits at the grid's left edge.
-    fn at_left_edge(&self) -> bool {
-        let columns = self.grid_columns();
-        match self.browser.focus() {
-            crate::browser::Focus::Entry { path, .. } => self
-                .browser
-                .visible_entries()
-                .iter()
-                .position(|entry| entry.path == *path)
-                .is_none_or(|index| index % columns == 0),
-            crate::browser::Focus::None => true,
-        }
-    }
-
     /// Directional movement: rows in the grid, entries in the list.
     ///
-    /// Left at the grid's left edge hands focus to the sidebar, as the old
-    /// tfm did; the sidebar returns focus with left or right.
+    /// Arrows never change the focused region; Tab owns focus switching.
     fn dispatch_move(&mut self, app: &App, direction: MoveDirection, extend: bool) {
         let (vertical, backwards) = match direction {
             MoveDirection::Up => (true, true),
@@ -542,14 +527,10 @@ impl ShellRuntime {
             ViewMode::Grid => {
                 if vertical {
                     FocusMove::ByCount { count: self.grid_columns(), backwards }
+                } else if backwards {
+                    FocusMove::Previous
                 } else {
-                    if backwards && self.at_left_edge() {
-                        for effect in self.state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar)) {
-                            self.apply_effect(effect);
-                        }
-                        return;
-                    }
-                    if backwards { FocusMove::Previous } else { FocusMove::Next }
+                    FocusMove::Next
                 }
             }
             ViewMode::List => {
@@ -1000,14 +981,6 @@ fn install_input_handlers(
         if let Some(event) = event {
             cx.prevent_default();
             let _ = key_proxy.send(RuntimeEvent::State(event));
-            return;
-        }
-
-        if focus.target() == FocusTarget::Workspace(WorkspaceRegion::Sidebar)
-            && (key.matches("left") || key.matches("right"))
-        {
-            cx.prevent_default();
-            let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Files)));
             return;
         }
 

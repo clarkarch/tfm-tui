@@ -185,7 +185,7 @@ fn up_and_down_move_by_grid_rows() -> TestResult {
 }
 
 #[test]
-fn left_at_the_left_edge_hands_focus_to_the_sidebar_and_right_returns() -> TestResult {
+fn left_at_the_left_edge_clamps_without_leaving_the_grid() -> TestResult {
     let tree = three_entries("edge")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build(&app, &tree.target());
@@ -193,21 +193,15 @@ fn left_at_the_left_edge_hands_focus_to_the_sidebar_and_right_returns() -> TestR
     let (places_x, places_y) = find(&frame, "Places")?;
     let resting_title =
         frame.cell(u32::from(places_x), u32::from(places_y)).ok_or_else(|| io::Error::other("places title"))?.fg;
+    let focused = background(&frame, "folder")?;
 
     app.press("left");
     let frame = app.render();
-    let focused_title =
+    let title =
         frame.cell(u32::from(places_x), u32::from(places_y)).ok_or_else(|| io::Error::other("places title"))?.fg;
-    assert_ne!(focused_title, resting_title, "the sidebar took focus at the left edge");
-
-    app.press("right");
-    let frame = app.render();
-    let returned_title =
-        frame.cell(u32::from(places_x), u32::from(places_y)).ok_or_else(|| io::Error::other("places title"))?.fg;
-    assert_eq!(returned_title, resting_title, "right returned focus to the grid");
-
-    app.press("right");
-    assert!(app.render().text().contains("1 selected of 3"), "the next right moves inside the grid");
+    assert_eq!(title, resting_title, "arrows never hand focus to the sidebar");
+    assert_eq!(background(&frame, "folder")?, focused, "the left edge clamps on the first entry");
+    assert!(frame.text().contains("0 selected of 3"), "a clamped move selects nothing");
     Ok(())
 }
 
@@ -644,8 +638,11 @@ fn an_empty_area_click_clears_the_selection() -> TestResult {
     // Below the three tiles, inside the file body background.
     app.click(60, 20);
 
-    let text = app.render().text();
+    let frame = app.render();
+    let text = frame.text();
     assert!(text.contains("0 selected of 3"), "the empty click cleared the selection:\n{text}");
+    let resting = background(&frame, "beta.rs")?;
+    assert_eq!(background(&frame, "folder")?, resting, "no focus highlight lingers after the empty click");
     Ok(())
 }
 
@@ -890,5 +887,35 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     assert!(saved.contains("name = \"tokyonight\""), "the default theme is saved:\n{saved}");
     assert!(saved.contains("tile-width = 16"), "the default layout is saved:\n{saved}");
     assert!(saved.contains("double-click-ms = 300"), "the default window is saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
+    let tree = three_entries("shortreset")?;
+    let (_cfg, config) = config_file("shortreset-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 16);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let frame = app.render();
+    assert!(!frame.text().contains("Reset settings"), "the reset row starts below the clipped viewport");
+
+    for _ in 0..13 {
+        app.press("down");
+    }
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("Reset settings"), "selection scrolling brought the reset row into view:\n{text}");
+    let row = find(&frame, "Reset settings")?.1;
+    assert!(!frame.row(u32::from(row)).contains('‹'), "the reset row has no previous chevron");
+    assert!(!frame.row(u32::from(row)).contains('›'), "the reset row has no next chevron");
+
+    app.press("enter");
+    app.press("escape");
+    assert!(app.render().text().contains("settings reset to defaults"), "the scrolled reset row activates");
     Ok(())
 }

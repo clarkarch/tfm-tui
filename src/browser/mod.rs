@@ -24,6 +24,7 @@
 //! - Range moves keep the anchor and select the range from it to the focus.
 //! - The generation matches the newest load request; stale results change nothing.
 //! - Navigation never keeps a selection from another directory.
+//! - An empty-area click leaves no selection and no focus highlight.
 //! - Hidden-file, sort, and refresh changes keep focus and selection by path.
 //! - One owner applies every transition.
 
@@ -281,6 +282,8 @@ pub enum Event {
     SelectAll,
     /// Clear the selection.
     ClearSelection,
+    /// Click on empty area: clear the selection and the focus highlight.
+    EmptyAreaClick,
     /// Open the focused entry.
     OpenFocused,
     /// Move to the parent directory.
@@ -388,6 +391,7 @@ impl Browser {
             Event::ToggleSelection => self.toggle_selection(),
             Event::SelectAll => self.select_all(),
             Event::ClearSelection => self.clear_selection(),
+            Event::EmptyAreaClick => self.empty_area_click(),
             Event::OpenFocused => self.open_focused(),
             Event::GoToParent => self.go_to_parent(),
             Event::Refresh => self.refresh(),
@@ -499,6 +503,10 @@ impl Browser {
         let Some(path) = paths.get(next).cloned() else {
             return Effect::None;
         };
+        if current == Some(next) {
+            // A clamped move changes nothing, as the old tfm did.
+            return Effect::None;
+        }
         if extend {
             let anchor =
                 self.selection_anchor().filter(|anchor| paths.contains(anchor)).unwrap_or_else(|| path.clone());
@@ -571,6 +579,12 @@ impl Browser {
 
     fn clear_selection(&mut self) -> Effect {
         self.selection.clear();
+        Effect::None
+    }
+
+    fn empty_area_click(&mut self) -> Effect {
+        self.selection.clear();
+        self.focus = Focus::None;
         Effect::None
     }
 
@@ -978,6 +992,28 @@ mod tests {
         assert!(browser.selection().is_empty());
         browser.transition(Event::ToggleSelection);
         assert_eq!(browser.selection().len(), 1);
+    }
+
+    #[test]
+    fn a_clamped_move_changes_nothing() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None)]);
+        let before = browser.clone();
+
+        browser.transition(Event::MoveFocus(FocusMove::Previous));
+
+        assert_eq!(browser, before, "the edge clamp leaves focus and selection untouched");
+    }
+
+    #[test]
+    fn an_empty_area_click_clears_selection_and_focus() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
+        browser.transition(Event::SelectAll);
+        browser.transition(Event::MoveFocus(FocusMove::Next));
+
+        browser.transition(Event::EmptyAreaClick);
+
+        assert!(browser.selection().is_empty());
+        assert_eq!(browser.focus(), &Focus::None);
     }
 
     #[test]
