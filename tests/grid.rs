@@ -1,10 +1,19 @@
-//! Check that the file grid paints real directory entries.
+//! Check that the file grid and list paint, navigate, select, and scroll.
+//!
+//! Every assertion names something that changes with the behavior under test:
+//! status counts, cell backgrounds, row layout, or the directory bar. A name
+//! merely being on screen is never the assertion.
 
-use opentui::testing::TestApp;
+use opentui::input::{Event, Modifiers, MouseButton, MouseEvent, MouseEventKind};
+use opentui::prelude::Color as OpenColor;
+use opentui::testing::{Capture, TestApp};
 use std::error::Error;
 use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use tfm::keys::action::Action;
 use tfm::launch::Target;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -16,11 +25,30 @@ struct TempTree {
 }
 
 impl TempTree {
-    fn new() -> Result<Self, Box<dyn Error>> {
+    fn new(label: &str) -> io::Result<Self> {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("tfm-grid-{}-{id}", std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir().join(format!("tfm-grid-{label}-{}-{id}-{nanos}", std::process::id()));
         fs::create_dir_all(&root)?;
         Ok(Self { root })
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+        let path = self.root.join(name);
+        fs::write(&path, bytes)?;
+        Ok(path)
+    }
+
+    fn dir(&self, name: &str) -> io::Result<PathBuf> {
+        let path = self.root.join(name);
+        fs::create_dir(&path)?;
+        Ok(path)
+    }
+
+    fn target(&self) -> Target {
+        Target { directory: self.root.clone(), selected: None, explicit: false }
     }
 }
 
@@ -30,69 +58,500 @@ impl Drop for TempTree {
     }
 }
 
-#[test]
-fn the_grid_paints_directory_entries_and_moves_focus() -> TestResult {
-    let tree = TempTree::new()?;
-    fs::write(tree.root.join("alpha.txt"), b"a")?;
-    fs::write(tree.root.join("beta.rs"), b"b")?;
-    fs::create_dir(tree.root.join("folder"))?;
+/// Locate one text's first cell, mapping byte offsets to display columns.
+fn find(frame: &Capture, needle: &str) -> io::Result<(u16, u16)> {
+    for y in 0..frame.height {
+        if let Some(byte) = frame.row(y).find(needle) {
+            let mut start = 0;
+            for column in 0..frame.width {
+                let cell = frame.cell(column, y).ok_or_else(|| io::Error::other("cell should exist"))?;
+                let end = start + cell.symbol.len();
+                if byte >= start && byte < end {
+                    let x = u16::try_from(column).map_err(io::Error::other)?;
+                    let y = u16::try_from(y).map_err(io::Error::other)?;
+                    return Ok((x, y));
+                }
+                start = end;
+            }
+        }
+    }
+    Err(io::Error::other(format!("{needle:?} should be visible:\n{}", frame.text())))
+}
 
+/// The background behind one text's first cell: the tile or row surface.
+fn background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
+    let (x, y) = find(frame, needle)?;
+    let cell = frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell should exist"))?;
+    Ok(cell.bg)
+}
+
+fn click_with_modifiers(app: &TestApp, x: u16, y: u16, modifiers: Modifiers) {
+    app.event(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), x, y, modifiers }));
+    app.event(Event::Mouse(MouseEvent { kind: MouseEventKind::Up(MouseButton::Left), x, y, modifiers }));
+}
+
+/// A three-entry tree: one folder and two files, folders first.
+fn three_entries(label: &str) -> io::Result<TempTree> {
+    let tree = TempTree::new(label)?;
+    tree.file("alpha.txt", b"a")?;
+    tree.file("beta.rs", b"bb")?;
+    tree.dir("folder")?;
+    Ok(tree)
+}
+
+/// A config file outside the browsed tree, so it is not counted as an entry.
+fn config_file(label: &str, text: &str) -> io::Result<(TempTree, PathBuf)> {
+    let tree = TempTree::new(label)?;
+    let path = tree.file("config.toml", text.as_bytes())?;
+    Ok((tree, path))
+}
+
+#[test]
+fn the_grid_paints_entries_and_focuses_the_first() -> TestResult {
+    let tree = three_entries("paint")?;
     let app = TestApp::new(120, 24);
-    let target = Target { directory: tree.root.clone(), selected: None, explicit: false };
-    let _shell = tfm::shell::build(&app, &target);
+    let _shell = tfm::shell::build(&app, &tree.target());
 
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("alpha.txt"), "the first tile should paint:\n{text}");
-    assert!(text.contains("beta.rs"), "the second tile should paint:\n{text}");
-    assert!(text.contains("folder"), "the folder tile should paint:\n{text}");
-    assert!(text.contains("alpha.txt"), "the focused path should be in the status bar:\n{text}");
+    assert!(text.contains("alpha.txt"), "entries paint:\n{text}");
+    assert!(text.contains("beta.rs"), "entries paint:\n{text}");
+    assert!(text.contains("0 selected of 3"), "the status counts the listing:\n{text}");
+    assert!(text.contains(&tree.root.to_string_lossy().to_string()), "the directory bar shows the location:\n{text}");
+    let focused = background(&frame, "folder")?;
+    let resting = background(&frame, "alpha.txt")?;
+    assert_ne!(focused, resting, "the first tile carries the focus surface");
+    Ok(())
+}
+
+#[test]
+fn arrow_keys_move_focus_and_selection_together() -> TestResult {
+    let tree = three_entries("arrows")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let resting = background(&frame, "alpha.txt")?;
+    // Learn the selected surface from a deliberate selection.
+    app.press("space");
+    let selected = background(&app.render(), "folder")?;
+    app.press("space");
+    assert_ne!(selected, resting, "selection has its own surface");
 
     app.press("down");
-    let moved = app.render().text();
-    assert!(moved.contains("beta.rs"), "the focused path should advance:\n{moved}");
+    let frame = app.render();
+    assert!(frame.text().contains("1 selected of 3"), "arrow navigation selects:\n{}", frame.text());
+    assert_eq!(background(&frame, "alpha.txt")?, selected, "focus and selection moved to alpha");
+    assert_eq!(background(&frame, "folder")?, resting, "the folder lost focus and selection");
 
+    app.press("down");
+    let frame = app.render();
+    assert_eq!(background(&frame, "beta.rs")?, selected, "focus moved to beta");
+    assert!(frame.text().contains("1 selected of 3"), "selection follows, it does not grow");
+
+    app.press("up");
+    let frame = app.render();
+    assert_eq!(background(&frame, "alpha.txt")?, selected, "focus moved back");
     Ok(())
 }
 
 #[test]
-fn the_yazi_preset_uses_its_own_movement_keys() -> TestResult {
-    let tree = TempTree::new()?;
-    fs::write(tree.root.join("alpha.txt"), b"a")?;
-    fs::write(tree.root.join("beta.rs"), b"b")?;
-
-    let config_path = tree.root.join("config.toml");
-    fs::write(&config_path, "[keys]\npreset = \"yazi\"\n")?;
-    let loaded = tfm::config::load_startup(Some(&config_path))?;
-
+fn shift_arrows_extend_the_range_from_the_anchor() -> TestResult {
+    let tree = three_entries("range")?;
     let app = TestApp::new(120, 24);
-    let target = Target { directory: tree.root.clone(), selected: None, explicit: false };
-    let _shell = tfm::shell::build_with_loaded_config(&app, &target, &loaded);
+    let _shell = tfm::shell::build(&app, &tree.target());
 
-    assert!(app.render().text().contains("alpha.txt"));
+    app.press("shift+down");
+    app.press("shift+down");
+    let text = app.render().text();
+    assert!(text.contains("3 selected of 3"), "the range covers anchor to focus:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn space_toggles_without_moving() -> TestResult {
+    let tree = three_entries("space")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    app.press("down");
+
+    app.press("space");
+    let frame = app.render();
+    assert!(frame.text().contains("0 selected of 3"), "space deselected:\n{}", frame.text());
+    let focused_only = background(&frame, "alpha.txt")?;
+
+    app.press("space");
+    let frame = app.render();
+    assert!(frame.text().contains("1 selected of 3"), "space selected again");
+    assert_ne!(background(&frame, "alpha.txt")?, focused_only, "the selected surface differs");
+
+    app.press("space");
+    let frame = app.render();
+    assert_eq!(background(&frame, "alpha.txt")?, focused_only, "focus stayed on alpha throughout");
+    Ok(())
+}
+
+#[test]
+fn ctrl_a_selects_every_visible_entry() -> TestResult {
+    let tree = three_entries("selectall")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+
+    app.press("ctrl+a");
+
+    assert!(app.render().text().contains("3 selected of 3"));
+    Ok(())
+}
+
+#[test]
+fn a_plain_click_selects_only_the_clicked_entry() -> TestResult {
+    let tree = three_entries("click")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    app.press("ctrl+a");
+    let frame = app.render();
+    let (x, y) = find(&frame, "beta.rs")?;
+
+    app.click(x, y);
+
+    let frame = app.render();
+    assert!(frame.text().contains("1 selected of 3"), "the click replaced the selection:\n{}", frame.text());
+    let focused = background(&frame, "beta.rs")?;
+    assert_ne!(focused, background(&frame, "alpha.txt")?, "beta carries the focus surface");
+    Ok(())
+}
+
+#[test]
+fn ctrl_click_toggles_membership_and_shift_click_extends() -> TestResult {
+    let tree = three_entries("modclick")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let (alpha_x, alpha_y) = find(&frame, "alpha.txt")?;
+    let (beta_x, beta_y) = find(&frame, "beta.rs")?;
+
+    app.click(alpha_x, alpha_y);
+    click_with_modifiers(&app, beta_x, beta_y, Modifiers::CTRL);
+    assert!(app.render().text().contains("2 selected of 3"), "ctrl+click added beta");
+
+    click_with_modifiers(&app, beta_x, beta_y, Modifiers::CTRL);
+    let text = app.render().text();
+    assert!(text.contains("1 selected of 3"), "ctrl+click removed beta again:\n{text}");
+
+    click_with_modifiers(&app, alpha_x, alpha_y, Modifiers::SHIFT);
+    assert!(app.render().text().contains("2 selected of 3"), "shift+click extended from the anchor");
+    Ok(())
+}
+
+#[test]
+fn a_double_click_opens_a_directory_and_backspace_returns() -> TestResult {
+    let tree = three_entries("double")?;
+    let folder = tree.root.join("folder");
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let (x, y) = find(&frame, "folder")?;
+
+    app.click(x, y);
+    app.click(x, y);
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains(&folder.to_string_lossy().to_string()), "the directory bar followed:\n{text}");
+    assert!(text.contains("0 selected of 0"), "the empty folder loaded:\n{text}");
+
+    app.press("backspace");
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains(&tree.root.to_string_lossy().to_string()), "backspace returned to the parent:\n{text}");
+    assert!(text.contains("0 selected of 3"), "the parent listing restored:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn modified_clicks_never_arm_a_double_click_open() -> TestResult {
+    let tree = three_entries("moddouble")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let (x, y) = find(&frame, "folder")?;
+
+    click_with_modifiers(&app, x, y, Modifiers::CTRL);
+    app.click(x, y);
+
+    let text = app.render().text();
+    assert!(text.contains("1 selected of 3"), "the plain click after ctrl+click must not open:\n{text}");
+    assert!(text.contains(&tree.root.to_string_lossy().to_string()), "the location did not change:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn hidden_files_toggle_live() -> TestResult {
+    let tree = three_entries("hidden")?;
+    tree.file(".hidden", b"h")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    assert!(app.render().text().contains("0 selected of 3"));
+
+    app.press("ctrl+h");
+    let text = app.render().text();
+    assert!(text.contains(".hidden"), "the dotfile appeared:\n{text}");
+    assert!(text.contains("0 selected of 4"), "the count includes it:\n{text}");
+
+    app.press("ctrl+h");
+    let text = app.render().text();
+    assert!(!text.contains(".hidden"), "the dotfile hid again:\n{text}");
+    assert!(text.contains("0 selected of 3"));
+    Ok(())
+}
+
+#[test]
+fn zoom_rebuilds_the_tile_layout() -> TestResult {
+    let tree = TempTree::new("zoom")?;
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"] {
+        tree.file(name, b"x")?;
+    }
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let row = find(&frame, "a.txt")?.1;
+    assert!(frame.row(u32::from(row)).contains("d.txt"), "four tiles fit before zoom");
+
+    app.press("ctrl+=");
+    app.press("ctrl+=");
+    let frame = app.render();
+    let row = find(&frame, "a.txt")?.1;
+    assert!(!frame.row(u32::from(row)).contains("d.txt"), "wider tiles wrap the fourth entry:\n{}", frame.text());
+    assert!(frame.text().contains("d.txt"), "the entry is still mounted");
+    Ok(())
+}
+
+#[test]
+fn end_scrolls_to_the_last_entry() -> TestResult {
+    let tree = TempTree::new("scroll")?;
+    for index in 0..60 {
+        tree.file(&format!("f{index:03}.txt"), b"x")?;
+    }
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    assert!(!app.render().text().contains("f059.txt"), "the last entry starts off screen");
+
+    app.press("end");
+
+    let text = app.render().text();
+    assert!(text.contains("f059.txt"), "end scrolled the last entry into view:\n{text}");
+    assert!(text.contains("1 selected of 60"), "the full listing stays counted:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn page_down_moves_one_geometry_page() -> TestResult {
+    let tree = TempTree::new("page")?;
+    for index in 0..60 {
+        tree.file(&format!("f{index:03}.txt"), b"x")?;
+    }
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+
+    app.press("pagedown");
+
+    let frame = app.render();
+    let text = frame.text();
+    // 120x24 fits four columns and three full rows of 12x5 tiles: a 12-entry page.
+    assert!(text.contains("f012.txt"), "the focus moved one page:\n{text}");
+    assert!(text.contains("1 selected of 60"));
+    let focused = background(&frame, "f012.txt")?;
+    assert_ne!(focused, background(&frame, "f011.txt")?, "the focus landed exactly on entry 12");
+
+    app.press("pagedown");
+    let text = app.render().text();
+    assert!(text.contains("f024.txt"), "the second page advanced:\n{text}");
+    assert!(!text.contains("f000.txt"), "the first row scrolled out:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn the_status_bar_reports_the_selection_size() -> TestResult {
+    let tree = TempTree::new("size")?;
+    tree.file("alpha.txt", &[0; 2048])?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let (x, y) = find(&frame, "alpha.txt")?;
+
+    app.click(x, y);
+
+    let text = app.render().text();
+    assert!(text.contains("1 selected of 1 (2.0 KiB)"), "the size summary is selection info:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_symlink_to_a_directory_navigates() -> TestResult {
+    let tree = TempTree::new("sym")?;
+    tree.dir("folder")?;
+    std::os::unix::fs::symlink("folder", tree.root.join("link"))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let (x, y) = find(&frame, "link")?;
+
+    app.click(x, y);
+    app.click(x, y);
+
+    let text = app.render().text();
+    let link_path = tree.root.join("link").to_string_lossy().to_string();
+    assert!(text.contains(&link_path), "the symlink target opened as a directory:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_directory_shows_an_error_pane() -> TestResult {
+    let tree = TempTree::new("locked")?;
+    let locked = tree.dir("locked")?;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    if fs::read_dir(&locked).is_ok() {
+        // Running with privileges that bypass the mode; the error path cannot run.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+        return Ok(());
+    }
+    let app = TestApp::new(120, 24);
+    let target = Target { directory: locked.clone(), selected: None, explicit: true };
+    let _shell = tfm::shell::build(&app, &target);
+
+    let text = app.render().text();
+    assert!(text.contains("cannot open"), "the failure is explained:\n{text}");
+    assert!(text.contains("0 selected of 0"), "no stale entries paint:\n{text}");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+#[test]
+fn ctrl_g_switches_between_grid_and_list() -> TestResult {
+    let tree = three_entries("switch")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    assert!(!app.render().text().contains("1 B"), "the grid has no size column");
+
+    app.press("ctrl+g");
+    let frame = app.render();
+    let row = find(&frame, "alpha.txt")?.1;
+    assert!(frame.row(u32::from(row)).contains("1 B"), "the list shows size on the entry row:\n{}", frame.text());
+    assert!(frame.text().contains("just now"), "the list shows the modified column");
+
+    app.press("ctrl+g");
+    assert!(!app.render().text().contains("1 B"), "the grid returned");
+    Ok(())
+}
+
+#[test]
+fn the_yazi_preset_starts_in_list_and_moves_with_j() -> TestResult {
+    let tree = three_entries("yazi")?;
+    let (_cfg, config) = config_file("yazi-cfg", "[keys]\npreset = \"yazi\"\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+    let frame = app.render();
+    assert!(frame.text().contains("1 B"), "yazi starts in list view:\n{}", frame.text());
+    assert!(frame.text().contains("0 selected of 3"));
+
     app.press("j");
-    let moved = app.render().text();
-    assert!(moved.contains("beta.rs"), "yazi j should move focus down:\n{moved}");
 
+    assert!(app.render().text().contains("1 selected of 3"), "j moved and selected");
     Ok(())
 }
 
 #[test]
-fn a_custom_binding_overrides_the_preset() -> TestResult {
-    let tree = TempTree::new()?;
-    fs::write(tree.root.join("alpha.txt"), b"a")?;
-    fs::write(tree.root.join("beta.rs"), b"b")?;
-
-    let config_path = tree.root.join("config.toml");
-    fs::write(&config_path, "[keys]\n\"move.next\" = [\"n\"]\n")?;
-    let loaded = tfm::config::load_startup(Some(&config_path))?;
-
+fn an_explicit_list_view_config_starts_in_list() -> TestResult {
+    let tree = three_entries("viewlist")?;
+    let (_cfg, config) = config_file("viewlist-cfg", "[browser]\nview = \"list\"\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let target = Target { directory: tree.root.clone(), selected: None, explicit: false };
-    let _shell = tfm::shell::build_with_loaded_config(&app, &target, &loaded);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    assert!(app.render().text().contains("1 B"), "the configured view is honored");
+    Ok(())
+}
+
+#[test]
+fn a_custom_binding_moves_and_an_empty_list_unbinds() -> TestResult {
+    let tree = three_entries("custom")?;
+    let (_cfg, config) = config_file("custom-cfg", "[keys]\n\"move.next\" = [\"n\"]\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    app.press("down");
+    assert!(app.render().text().contains("0 selected of 3"), "the preset key was replaced");
+    app.press("n");
+    assert!(app.render().text().contains("1 selected of 3"), "the custom key moves");
+    Ok(())
+}
+
+#[test]
+fn an_empty_binding_list_really_unbinds() -> TestResult {
+    let tree = three_entries("unbind")?;
+    let (_cfg, config) = config_file("unbind-cfg", "[keys]\n\"move.next\" = []\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    app.press("down");
+
+    assert!(app.render().text().contains("0 selected of 3"), "no lower layer keeps the binding alive");
+    Ok(())
+}
+
+#[test]
+fn a_live_remap_replaces_the_old_binding() -> TestResult {
+    let tree = three_entries("remap")?;
+    let app = TestApp::new(120, 24);
+    let shell = tfm::shell::build(&app, &tree.target());
+    shell.set_binding(Action::MoveNext, vec!["n".to_owned()])?;
+    // Drain the queued remap before the next key, as the event loop would.
+    app.event(Event::Wake);
 
     app.press("n");
-    assert!(app.render().text().contains("beta.rs"));
+    let frame = app.render();
+    assert!(frame.text().contains("1 selected of 3"), "the remapped key works");
+    let focused = background(&frame, "alpha.txt")?;
 
+    app.press("down");
+    let frame = app.render();
+    assert_eq!(background(&frame, "alpha.txt")?, focused, "the old key no longer moves focus");
+    assert_ne!(background(&frame, "beta.rs")?, focused, "beta did not take focus");
+    Ok(())
+}
+
+#[test]
+fn open_failure_is_visible() -> TestResult {
+    // Re-run the inner test with an empty PATH so xdg-open cannot be found.
+    let exe = std::env::current_exe()?;
+    let output = std::process::Command::new(exe)
+        .args(["--ignored", "--exact", "open_failure_with_no_path", "--nocapture"])
+        .env("PATH", "")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "the inner test failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "run by open_failure_is_visible with an empty PATH"]
+fn open_failure_with_no_path() -> TestResult {
+    let tree = three_entries("openfail")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let (x, y) = find(&frame, "alpha.txt")?;
+
+    app.click(x, y);
+    app.click(x, y);
+
+    let text = app.render().text();
+    assert!(text.contains("could not open"), "the failure is reported:\n{text}");
+    assert!(!text.contains("Opened"), "no false success is claimed:\n{text}");
     Ok(())
 }

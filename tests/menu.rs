@@ -36,22 +36,44 @@ impl Drop for TempConfig {
     }
 }
 
-fn target() -> Target {
-    Target { directory: PathBuf::from("/tmp/tfm-launch"), selected: None, explicit: true }
+/// An injected empty directory, so tests never browse the machine's real paths.
+struct TempTree {
+    root: PathBuf,
 }
 
-fn build(app: &TestApp, config: &TempConfig) -> tfm::shell::ShellHandle {
+impl TempTree {
+    fn new() -> io::Result<Self> {
+        let id = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tfm-menu-tree-{}-{id}", std::process::id()));
+        fs::create_dir_all(&root)?;
+        Ok(Self { root })
+    }
+
+    fn target(&self) -> Target {
+        Target { directory: self.root.clone(), selected: None, explicit: true }
+    }
+}
+
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn build(app: &TestApp, config: &TempConfig) -> io::Result<tfm::shell::ShellHandle> {
+    let tree = TempTree::new()?;
     let location = ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default };
-    tfm::shell::build_with_settings_and_warnings_and_location(
+    Ok(tfm::shell::build_with_settings_and_warnings_and_location(
         app,
-        &target(),
+        &tree.target(),
         &ThemeSettings::default(),
         Vec::new(),
         location,
-    )
+    ))
 }
 
-fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> tfm::shell::ShellHandle {
+fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io::Result<tfm::shell::ShellHandle> {
+    let tree = TempTree::new()?;
     let loaded = LoadedConfig {
         config: Config {
             browser: BrowserSettings::default(),
@@ -63,7 +85,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> tf
         location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },
         warnings: Vec::new(),
     };
-    tfm::shell::build_with_loaded_config(app, &target(), &loaded)
+    Ok(tfm::shell::build_with_loaded_config(app, &tree.target(), &loaded))
 }
 
 fn find_text(frame: &Capture, needle: &str) -> Result<(u16, u16), io::Error> {
@@ -231,7 +253,7 @@ fn cell_at(frame: &Capture, column: u16, row: u16) -> Result<&opentui::testing::
 fn escape_opens_the_root_menu_above_a_dimmed_workspace() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("root")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
     let before = app.render();
     let before_background = cell_at(&before, 0, 0)?.bg;
 
@@ -253,7 +275,7 @@ fn escape_opens_the_root_menu_above_a_dimmed_workspace() -> TestResult {
 fn the_menu_uses_plain_titles_a_blank_row_and_raster_icons() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("menu-structure")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     let root_frame = app.render();
@@ -297,7 +319,7 @@ fn the_menu_uses_plain_titles_a_blank_row_and_raster_icons() -> TestResult {
 fn settings_options_use_contiguous_one_cell_rows() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("settings-row-height")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -342,7 +364,7 @@ fn solid_and_outline_use_distinct_workspace_and_panel_surfaces() -> TestResult {
 fn the_root_uses_portrait_geometry_and_settings_uses_landscape_geometry() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("floating-geometry")?;
-    let _shell = build_with_style(&app, &config, UiStyle::Outline);
+    let _shell = build_with_style(&app, &config, UiStyle::Outline)?;
 
     app.press("escape");
     let root = app.render();
@@ -366,7 +388,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
     for (style, root_top, root_bottom) in [(UiStyle::Solid, 9, 14), (UiStyle::Outline, 9, 14)] {
         let app = TestApp::new(120, 24);
         let config = TempConfig::new("panel-content")?;
-        let _shell = build_with_style(&app, &config, style);
+        let _shell = build_with_style(&app, &config, style)?;
 
         app.press("escape");
         let root = app.render();
@@ -419,7 +441,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
 fn the_settings_footer_wraps_at_the_minimum_width() -> TestResult {
     let app = TestApp::new(68, 24);
     let config = TempConfig::new("minimum-settings-width")?;
-    let _shell = build_with_style(&app, &config, UiStyle::Outline);
+    let _shell = build_with_style(&app, &config, UiStyle::Outline)?;
 
     app.press("escape");
     app.press("down");
@@ -443,7 +465,7 @@ fn the_settings_footer_wraps_at_the_minimum_width() -> TestResult {
 fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestResult {
     let app = TestApp::new(68, 24);
     let config = TempConfig::new("bottom-settings-description")?;
-    let _shell = build_with_style(&app, &config, UiStyle::Outline);
+    let _shell = build_with_style(&app, &config, UiStyle::Outline)?;
 
     app.press("escape");
     app.press("down");
@@ -499,7 +521,7 @@ fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestRe
 fn changing_the_ui_style_updates_the_open_panel_and_saves_it() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("style-save")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -521,7 +543,7 @@ fn changing_the_ui_style_updates_the_open_panel_and_saves_it() -> TestResult {
 fn the_ui_style_can_switch_back_to_solid_live() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("style-round-trip")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -543,7 +565,7 @@ fn the_ui_style_can_switch_back_to_solid_live() -> TestResult {
 fn icon_style_and_forced_glyphs_change_the_live_marker() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("icon-marker-live")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -575,7 +597,7 @@ fn icon_style_and_forced_glyphs_change_the_live_marker() -> TestResult {
 fn changing_icon_style_changes_the_escape_menu_artwork() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("icon-style-escape-menu")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     let filled_frame = app.render();
@@ -615,7 +637,7 @@ fn changing_icon_style_changes_the_escape_menu_artwork() -> TestResult {
 fn changing_icon_settings_updates_the_panel_and_saves_them() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("icon-settings-save")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -640,7 +662,7 @@ fn changing_icon_settings_updates_the_panel_and_saves_them() -> TestResult {
 fn enter_opens_the_implemented_settings_rows() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("settings")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -661,7 +683,7 @@ fn enter_opens_the_implemented_settings_rows() -> TestResult {
 fn right_adjusts_the_theme_and_saves_it() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("theme-save")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -679,7 +701,7 @@ fn right_adjusts_the_theme_and_saves_it() -> TestResult {
 fn the_theme_mode_can_be_adjusted_and_saved() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("mode-save")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -698,7 +720,7 @@ fn the_theme_mode_can_be_adjusted_and_saved() -> TestResult {
 fn hovering_the_close_button_highlights_it() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("close-button-hover")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     let before = app.render();
@@ -721,7 +743,7 @@ fn hovering_the_close_button_highlights_it() -> TestResult {
 fn clicking_the_close_button_closes_the_menu() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("close-button")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     let frame = app.render();
@@ -738,7 +760,7 @@ fn clicking_the_close_button_closes_the_menu() -> TestResult {
 fn clicking_the_scrim_closes_the_menu() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("outside-click")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.click(0, 0);
@@ -753,7 +775,7 @@ fn clicking_the_scrim_closes_the_menu() -> TestResult {
 fn clicking_inside_the_panel_does_not_close_it() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("inside-click")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     let frame = app.render();
@@ -769,7 +791,7 @@ fn clicking_inside_the_panel_does_not_close_it() -> TestResult {
 fn clicking_a_settings_row_selects_it() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("row-click")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -790,7 +812,7 @@ fn clicking_a_settings_row_selects_it() -> TestResult {
 fn hovering_a_settings_row_selects_it() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("row-hover")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -809,7 +831,7 @@ fn hovering_a_settings_row_selects_it() -> TestResult {
 fn clicking_the_previous_chevron_selects_the_previous_value() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("previous-chevron-click")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -828,7 +850,7 @@ fn clicking_the_previous_chevron_selects_the_previous_value() -> TestResult {
 fn clicking_the_next_chevron_selects_the_next_value() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("next-chevron-click")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -847,7 +869,7 @@ fn clicking_the_next_chevron_selects_the_next_value() -> TestResult {
 fn clicking_the_centered_value_advances_it_once() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("value-click")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -865,7 +887,7 @@ fn clicking_the_centered_value_advances_it_once() -> TestResult {
 fn the_search_field_filters_settings() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("search")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -882,7 +904,7 @@ fn the_search_field_filters_settings() -> TestResult {
 fn escape_in_the_terminal_does_not_open_the_menu() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("terminal-escape")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("f4");
     app.press("escape");
@@ -897,7 +919,7 @@ fn escape_in_the_terminal_does_not_open_the_menu() -> TestResult {
 fn hovering_a_root_item_selects_it() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("hover")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     let frame = app.render();
@@ -914,7 +936,7 @@ fn hovering_a_root_item_selects_it() -> TestResult {
 fn clicking_about_opens_the_project_information() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("about")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     let frame = app.render();
@@ -931,7 +953,7 @@ fn clicking_about_opens_the_project_information() -> TestResult {
 fn a_live_theme_change_recolors_the_open_settings_panel() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("panel-theme")?;
-    let shell = build(&app, &config);
+    let shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -961,7 +983,7 @@ fn a_live_theme_change_recolors_the_open_settings_panel() -> TestResult {
 fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("all-floating-layers")?;
-    let shell = build(&app, &config);
+    let shell = build(&app, &config)?;
     let settings = ThemeSettings::new(ThemeName::parse("github")?, ThemeMode::Dark, ThemeOverrides::default());
     shell.set_theme(&settings)?;
 
@@ -1008,13 +1030,14 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
 #[test]
 fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
     let app = TestApp::new(120, 24);
+    let tree = TempTree::new()?;
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let directory = std::env::temp_dir().join(format!("tfm-menu-save-failure-{}-{sequence}", std::process::id()));
     fs::create_dir(&directory)?;
     let location = ConfigLocation { path: directory.clone(), origin: ConfigOrigin::Default };
     let _shell = tfm::shell::build_with_settings_and_warnings_and_location(
         &app,
-        &target(),
+        &tree.target(),
         &ThemeSettings::default(),
         Vec::new(),
         location,
@@ -1039,13 +1062,14 @@ fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
 #[test]
 fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestResult {
     let app = TestApp::new(120, 24);
+    let tree = TempTree::new()?;
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let directory = std::env::temp_dir().join(format!("tfm-menu-style-failure-{}-{sequence}", std::process::id()));
     fs::create_dir(&directory)?;
     let location = ConfigLocation { path: directory.clone(), origin: ConfigOrigin::Default };
     let shell = tfm::shell::build_with_settings_and_warnings_and_location(
         &app,
-        &target(),
+        &tree.target(),
         &ThemeSettings::default(),
         Vec::new(),
         location,
@@ -1074,7 +1098,7 @@ fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestRe
 fn a_search_with_no_matches_cannot_adjust_a_setting() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("no-results")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
@@ -1092,7 +1116,7 @@ fn a_search_with_no_matches_cannot_adjust_a_setting() -> TestResult {
 fn f1_opens_help() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("help")?;
-    let _shell = build(&app, &config);
+    let _shell = build(&app, &config)?;
 
     app.press("f1");
 

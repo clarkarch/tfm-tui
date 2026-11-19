@@ -879,12 +879,40 @@ mod tests {
     use crate::theme::ThemeSettings;
     use opentui::testing::TestApp;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    /// An injected empty directory, so tests never browse the machine's real paths.
+    struct TempTree {
+        root: PathBuf,
+    }
+
+    impl TempTree {
+        fn new() -> Self {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("tfm-runtime-test-{}-{id}", std::process::id()));
+            std::fs::create_dir_all(&root).expect("the temporary directory should be created");
+            Self { root }
+        }
+
+        fn target(&self) -> Target {
+            Target { directory: self.root.clone(), selected: None, explicit: false }
+        }
+    }
+
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
 
     #[test]
     fn the_settings_description_marker_is_a_runtime_raster() {
         let app = TestApp::new(120, 24);
         let proxy = app.proxy();
-        let target = Target { directory: PathBuf::from("/tmp"), selected: None, explicit: false };
+        let tree = TempTree::new();
+        let target = tree.target();
         let settings = ThemeSettings::default();
         let mut runtime = ShellRuntime::new(
             &app,
@@ -915,7 +943,8 @@ mod tests {
     fn the_escape_menu_uses_runtime_rasters_for_the_close_button_and_root_items() {
         let app = TestApp::new(120, 24);
         let proxy = app.proxy();
-        let target = Target { directory: PathBuf::from("/tmp"), selected: None, explicit: false };
+        let tree = TempTree::new();
+        let target = tree.target();
         let settings = ThemeSettings::default();
         let mut runtime = ShellRuntime::new(
             &app,
@@ -946,7 +975,8 @@ mod tests {
     fn forced_glyph_mode_explicitly_mounts_the_settings_marker_as_a_glyph() {
         let app = TestApp::new(120, 24);
         let proxy = app.proxy();
-        let target = Target { directory: PathBuf::from("/tmp"), selected: None, explicit: false };
+        let tree = TempTree::new();
+        let target = tree.target();
         let settings = ThemeSettings::default();
         let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
         let mut runtime = ShellRuntime::new(
@@ -976,7 +1006,8 @@ mod tests {
     fn outline_style_changes_the_restyleable_escape_menu_glyphs() {
         let app = TestApp::new(120, 24);
         let proxy = app.proxy();
-        let target = Target { directory: PathBuf::from("/tmp"), selected: None, explicit: false };
+        let tree = TempTree::new();
+        let target = tree.target();
         let settings = ThemeSettings::default();
         let icons = IconSettings::new(IconStyle::Outline, IconTransparency::Flatten, IconMode::ForcedGlyph);
         let mut runtime = ShellRuntime::new(
@@ -1020,7 +1051,8 @@ mod tests {
     fn forced_glyph_mode_explicitly_mounts_the_menu_icons_as_glyphs() {
         let app = TestApp::new(120, 24);
         let proxy = app.proxy();
-        let target = Target { directory: PathBuf::from("/tmp"), selected: None, explicit: false };
+        let tree = TempTree::new();
+        let target = tree.target();
         let settings = ThemeSettings::default();
         let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
         let mut runtime = ShellRuntime::new(

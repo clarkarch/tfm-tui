@@ -29,8 +29,8 @@ use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, Color as OpenColor, Container, Justify, ScrollBox, Text, Theme, View, Widget,
-    Wrap, WrapMode as TextWrap,
+    Align, Alignment, App, AppProxy, Color as OpenColor, Container, FlexDirection, Justify, ScrollBox, Text, Theme,
+    View, Widget, Wrap, WrapMode as TextWrap,
 };
 
 /// What one tile was last mounted with.
@@ -67,7 +67,7 @@ pub(crate) struct GridView {
 impl GridView {
     /// Build the scrollable grid container.
     pub(crate) fn new(app: &App, proxy: &AppProxy, wrap: WrapMode) -> Self {
-        let scroll = ScrollBox::new(app).flex_wrap(Wrap::Wrap).gap(1).focusable(false);
+        let scroll = ScrollBox::new(app).direction(FlexDirection::Row).flex_wrap(Wrap::Wrap).gap(1).focusable(false);
         let catalog = Catalog::embedded().ok();
         Self {
             scroll,

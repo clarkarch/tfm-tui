@@ -7,8 +7,30 @@ use std::path::PathBuf;
 use tfm::launch::Target;
 use tfm::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
-fn target() -> Target {
-    Target { directory: PathBuf::from("/tmp/tfm-launch"), selected: None, explicit: true }
+static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// An injected empty directory, so tests never browse the machine's real paths.
+struct TempTree {
+    root: PathBuf,
+}
+
+impl TempTree {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tfm-boot-test-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&root)?;
+        Ok(Self { root })
+    }
+
+    fn target(&self) -> Target {
+        Target { directory: self.root.clone(), selected: None, explicit: true }
+    }
+}
+
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
 }
 
 fn text_cell<'a>(frame: &'a Capture, needle: &str) -> Result<&'a Cell, String> {
@@ -24,12 +46,13 @@ fn text_cell<'a>(frame: &'a Capture, needle: &str) -> Result<&'a Cell, String> {
 #[test]
 fn the_wide_shell_renders_its_regions_and_launch_path() {
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build(&app, &target());
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let _shell = tfm::shell::build(&app, &tree.target());
 
     let frame = app.render();
     let text = frame.text();
     assert!(text.contains("tfm"), "the brand is on the frame:\n{text}");
-    assert!(text.contains("/tmp/tfm-launch"), "the launch directory is on the frame:\n{text}");
+    assert!(text.contains(&tree.root.to_string_lossy().to_string()), "the launch directory is on the frame:\n{text}");
     assert!(text.contains("Places"), "the sidebar is on the frame:\n{text}");
     assert!(text.contains("0 selected of 0"), "the file area is on the frame:\n{text}");
     assert!(text.contains("Preview"), "the preview is on the frame:\n{text}");
@@ -39,13 +62,14 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
 #[test]
 fn the_brand_and_browser_bars_live_in_their_regions() {
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build(&app, &target());
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let _shell = tfm::shell::build(&app, &tree.target());
 
     let frame = app.render();
     let top = frame.row(0);
     let bottom = frame.row(23);
     let brand_column = top.find("tfm").expect("the brand is in the top row");
-    let path_column = top.find("/tmp/tfm-launch").expect("the directory bar is in the top row");
+    let path_column = top.find(&tree.root.to_string_lossy().to_string()).expect("the directory bar is in the top row");
     let status_column = bottom.find("0 selected").expect("the status bar is in the bottom row");
 
     assert!(brand_column < 24, "the brand belongs to the sidebar: {top:?}");
@@ -56,7 +80,8 @@ fn the_brand_and_browser_bars_live_in_their_regions() {
 #[test]
 fn a_narrow_shell_hides_the_sidebar_and_preview() {
     let app = TestApp::new(50, 20);
-    let _shell = tfm::shell::build(&app, &target());
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let _shell = tfm::shell::build(&app, &tree.target());
 
     let text = app.render().text();
     assert!(text.contains("0 selected of 0"), "the file area stays visible:\n{text}");
@@ -67,7 +92,8 @@ fn a_narrow_shell_hides_the_sidebar_and_preview() {
 #[test]
 fn a_resize_updates_the_visible_regions() {
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build(&app, &target());
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let _shell = tfm::shell::build(&app, &tree.target());
     assert!(app.render().text().contains("Preview"));
 
     app.resize(50, 20);
@@ -80,7 +106,8 @@ fn a_resize_updates_the_visible_regions() {
 #[test]
 fn f4_opens_and_closes_the_terminal_drawer() {
     let app = TestApp::new(80, 20);
-    let _shell = tfm::shell::build(&app, &target());
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let _shell = tfm::shell::build(&app, &tree.target());
 
     app.press("f4");
     let open = app.render().text();
@@ -95,7 +122,8 @@ fn f4_opens_and_closes_the_terminal_drawer() {
 #[test]
 fn ctrl_q_quits_but_a_bare_q_does_not() {
     let app = TestApp::new(80, 20);
-    let _shell = tfm::shell::build(&app, &target());
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let _shell = tfm::shell::build(&app, &tree.target());
 
     app.press("q");
     assert!(!app.is_quitting(), "a bare q must not quit");
@@ -107,7 +135,8 @@ fn ctrl_q_quits_but_a_bare_q_does_not() {
 #[test]
 fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> {
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build(&app, &target());
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let shell = tfm::shell::build(&app, &tree.target());
 
     let initial = app.render();
     let initial_brand = initial.cell(1, 0).expect("the brand starts in the second column");
@@ -175,7 +204,8 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
 #[test]
 fn changing_the_mode_recolors_existing_widgets() {
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build(&app, &target());
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let shell = tfm::shell::build(&app, &tree.target());
 
     let settings = ThemeSettings::new(
         ThemeName::parse("tokyonight").expect("the built-in theme should parse"),
@@ -207,7 +237,8 @@ fn changing_the_mode_recolors_existing_widgets() {
 #[test]
 fn a_startup_notice_appears_without_blocking_input() {
     let app = TestApp::new(80, 20);
-    let shell = tfm::shell::build(&app, &target());
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let shell = tfm::shell::build(&app, &tree.target());
 
     shell.set_notice("config warning: theme.bg was ignored").expect("the notice event is accepted");
 
