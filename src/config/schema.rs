@@ -916,6 +916,74 @@ mod tests {
     }
 
     #[test]
+    fn the_example_config_documents_every_default() {
+        let example = include_str!("../../config.example.toml");
+        let table: toml::Table = toml::from_str(example).expect("the example is valid TOML");
+        let keys = crate::keys::config::KeyConfig::default();
+        for spec in specs() {
+            match spec.key {
+                ConfigKey::ThemeOverride(key) => {
+                    assert!(example.contains(&format!("# {key} = ")), "override {key} is documented");
+                }
+                ConfigKey::Binding(action) => {
+                    let expected: Vec<String> = keys
+                        .binding_table()
+                        .get(action)
+                        .iter()
+                        .map(|shortcut| {
+                            crate::keys::presets::canonical_shortcut(shortcut).expect("default shortcut parses")
+                        })
+                        .collect();
+                    let actual: Vec<String> = table
+                        .get("keys")
+                        .and_then(Value::as_table)
+                        .and_then(|section| section.get(action.command_name()))
+                        .and_then(Value::as_array)
+                        .map(|values| {
+                            values
+                                .iter()
+                                .map(|value| {
+                                    crate::keys::presets::canonical_shortcut(value.as_str().expect("shortcut text"))
+                                        .expect("example shortcut parses")
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    assert_eq!(actual, expected, "binding {} matches the preset", action.command_name());
+                }
+                _ => {
+                    let value = table
+                        .get(spec.section)
+                        .and_then(Value::as_table)
+                        .and_then(|section| section.get(spec.toml_key))
+                        .unwrap_or_else(|| panic!("{}.{} is documented", spec.section, spec.toml_key));
+                    let default = match spec.kind {
+                        SettingKind::Integer => Value::Integer(spec.default_text.parse().expect("integer default")),
+                        SettingKind::Boolean => Value::Boolean(spec.default_text.parse().expect("boolean default")),
+                        _ => Value::String(spec.default_text.to_owned()),
+                    };
+                    assert_eq!(value, &default, "{}.{} shows its default", spec.section, spec.toml_key);
+                    validate(spec.key, value).unwrap_or_else(|_| panic!("{}.{} is valid", spec.section, spec.toml_key));
+                }
+            }
+        }
+        for (section, value) in &table {
+            for name in value.as_table().expect("sections are tables").keys() {
+                assert!(key(section, name).is_some(), "{section}.{name} is a supported setting");
+            }
+        }
+    }
+
+    #[test]
+    fn the_example_config_loads_without_warnings() {
+        let path = std::env::temp_dir().join(format!("tfm-example-{}.toml", std::process::id()));
+        std::fs::write(&path, include_str!("../../config.example.toml")).expect("the example writes");
+        let loaded = crate::config::load_startup(Some(&path)).expect("the example loads");
+        let _ = std::fs::remove_file(&path);
+        assert!(loaded.warnings.is_empty(), "the example loads clean: {:?}", loaded.warnings);
+    }
+
+    #[test]
     fn every_schema_override_matches_the_theme_domain() {
         for override_key in crate::theme::ThemeOverrides::keys() {
             assert_eq!(key("theme", override_key), Some(ConfigKey::ThemeOverride(override_key)));

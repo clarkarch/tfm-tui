@@ -1,0 +1,200 @@
+# tfm example configuration.
+#
+# Every supported setting with its default. Copy it to your config path
+# (tfm prints the selected path at startup, or pass --config) and edit.
+# Uncomment a line to change it; commented lines are the defaults.
+# This file is kept in sync with the schema by a test: any config change
+# must update it in the same commit.
+
+[theme]
+# Theme appearance settings.
+# Choose a built-in theme.
+name = "tokyonight"
+
+# Choose dark or light, or let the terminal decide.
+mode = "dark"
+
+# Flat color overrides, applied after the preset and mode resolve.
+# Uncomment any line to pin that color. Values below are the Tokyo
+# Night dark palette, so uncommenting one changes nothing by itself.
+# bg = "#1a1b26"
+# sidebarBg = "#16161e"
+# sidebarFg = "#c0caf5"
+# sidebarFgMuted = "#565f89"
+# accent = "#7aa2f7"
+# accentBg = "#292e42"
+# hoverBg = "#24283b"
+# border = "#292e42"
+# divider = "#292e42"
+# white = "#c0caf5"
+# syntaxString = "#9ece6a"
+# syntaxNumber = "#ff9e64"
+# syntaxType = "#2ac3de"
+# syntaxFunction = "#7aa2f7"
+# syntaxOperator = "#89ddff"
+# syntaxProperty = "#73daca"
+# ansi0 = "#16161e"
+# ansi1 = "#f7768e"
+# ansi2 = "#9ece6a"
+# ansi3 = "#e0af68"
+# ansi4 = "#7aa2f7"
+# ansi5 = "#bb9af7"
+# ansi6 = "#7dcfff"
+# ansi7 = "#c0caf5"
+# ansi8 = "#565f89"
+# ansi9 = "#f7768e"
+# ansi10 = "#9ece6a"
+# ansi11 = "#e0af68"
+# ansi12 = "#7aa2f7"
+# ansi13 = "#bb9af7"
+# ansi14 = "#7dcfff"
+# ansi15 = "#c0caf5"
+
+[ui]
+# Interface appearance settings.
+# Choose solid or outlined surfaces.
+ui-style = "solid"
+
+# Choose filled or outline icon artwork.
+icon-style = "filled"
+
+# Choose how icon alpha reaches the terminal.
+icon-transparency = "flatten"
+
+# Use terminal Nerd Font characters instead of raster images.
+forced-glyphs = false
+
+# Places sidebar width in cells, from 12 to 48.
+sidebar-width = 24
+
+[browser]
+# File browsing settings.
+# Choose the startup file view.
+view = "grid"
+
+# Show dotfiles in the file area.
+show-hidden = false
+
+# Choose the file sort mode.
+sort = "name"
+
+# Reverse the natural direction of the sort mode.
+sort-direction = "ascending"
+
+# Scale grid tiles from -2 to 4.
+zoom = 0
+
+# Wrap file names by character or word, or keep one line.
+wrap = "none"
+
+# Where the ellipsis sits when a name is cut: left, middle, or right.
+truncate-position = "right"
+
+# Grid tile width in cells, from 8 to 32. Zoom scales it.
+tile-width = 16
+
+# Grid tile height in cells, from 3 to 16. Zoom scales it.
+tile-height = 4
+
+# Space between grid tiles in cells, from 0 to 4.
+tile-gap = 0
+
+# Grid icon height in cells, from 1 to 8. The slot is twice as wide.
+icon-size = 2
+
+# List row height in cells, from 1 to 4.
+list-row-height = 1
+
+# Milliseconds between two clicks that open an entry, from 100 to 2000.
+double-click-ms = 300
+
+[keys]
+# Keybinding settings.
+# Choose the TfM or Yazi key bindings.
+preset = "tfm"
+
+# One list per action. An empty list unbinds the action.
+# Aliases like enter/return and ctrl/control mean the same key.
+# app actions
+"app.quit" = ["ctrl+q"]
+"app.restart" = ["ctrl+alt+r"]
+"app.menu" = []
+"app.help" = ["f1"]
+"app.palette" = ["ctrl+p"]
+# file actions
+"file.copy" = ["ctrl+c"]
+"file.cut" = ["ctrl+x"]
+"file.paste" = ["ctrl+v"]
+"file.duplicate" = ["ctrl+d"]
+"file.trash" = ["delete"]
+"file.rename" = ["f2"]
+"file.undo" = ["ctrl+z"]
+"file.redo" = ["ctrl+y"]
+"file.new-file" = ["ctrl+alt+n"]
+"file.new-folder" = ["ctrl+shift+n"]
+# nav actions
+"nav.parent" = ["backspace"]
+"nav.back" = ["alt+left"]
+"nav.forward" = ["alt+right"]
+"nav.home" = ["alt+home"]
+"nav.path-editor" = ["ctrl+l"]
+# move actions
+"move.up" = ["up"]
+"move.down" = ["down"]
+"move.left" = ["left"]
+"move.right" = ["right"]
+"move.first" = ["home"]
+"move.last" = ["end"]
+"move.page-up" = ["pageup"]
+"move.page-down" = ["pagedown"]
+# select actions
+"select.range-up" = ["shift+up"]
+"select.range-down" = ["shift+down"]
+"select.range-left" = ["shift+left"]
+"select.range-right" = ["shift+right"]
+"select.range-first" = ["shift+home"]
+"select.range-last" = ["shift+end"]
+# move actions
+"move.open" = ["enter"]
+# select actions
+"select.toggle" = ["space"]
+"select.all" = ["ctrl+a"]
+# view actions
+"view.hidden" = ["ctrl+h"]
+"view.reload-places" = ["ctrl+r"]
+"view.preview" = ["f3"]
+"view.switch" = ["ctrl+g"]
+"view.zoom-in" = ["ctrl+="]
+"view.zoom-out" = ["ctrl+-"]
+# tab actions
+"tab.new" = ["ctrl+t"]
+"tab.close" = ["ctrl+w"]
+"tab.next" = ["ctrl+tab"]
+"tab.previous" = ["ctrl+shift+tab"]
+# pane actions
+"pane.toggle" = ["ctrl+shift+d"]
+"pane.switch" = ["tab"]
+"pane.copy" = ["f5"]
+"pane.move" = ["f6"]
+# terminal actions
+"terminal.toggle" = ["f4"]
+# archive actions
+"archive.extract" = ["f7"]
+"archive.compress" = ["f8"]
+# file actions
+"file.open-with" = ["f10"]
+"file.run" = ["f11"]
+"file.run-terminal" = ["f12"]
+# listing actions
+"listing.sort" = []
+"listing.reverse-sort" = []
+"listing.refresh" = []
+# select actions
+"select.invert" = []
+# trash actions
+"trash.empty" = []
+"trash.restore" = []
+# device actions
+"device.eject" = []
+"device.mount" = []
+"device.disconnect" = []
