@@ -385,7 +385,7 @@ fn parent_directory(path: &Path) -> Option<&Path> {
 
 /// The TOML section name for one config key.
 fn spec_section(key: ConfigKey) -> String {
-    spec_for(key).map_or_else(|| "theme".to_owned(), |spec| spec.section.to_owned())
+    spec_for(key).map_or_else(|| "appearance".to_owned(), |spec| spec.section.to_owned())
 }
 
 fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<(), ConfigSaveError> {
@@ -395,17 +395,17 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
     })?;
     match spec.section {
         "appearance" => {
-            let theme = table.entry("appearance").or_insert_with(|| Value::Table(Table::new()));
-            let Some(theme) = theme.as_table_mut() else {
+            let appearance = table.entry("appearance").or_insert_with(|| Value::Table(Table::new()));
+            let Some(appearance) = appearance.as_table_mut() else {
                 return Err(ConfigSaveError::InvalidSection {
                     section: spec.section.to_owned(),
                     path: path.to_owned(),
                 });
             };
             if matches!(change.key(), ConfigKey::ThemeName | ConfigKey::ThemeMode) {
-                remove_materialized_theme_palette(theme);
+                remove_materialized_theme_palette(appearance);
             }
-            theme.insert(spec.toml_key.to_owned(), change.toml_value());
+            appearance.insert(spec.toml_key.to_owned(), change.toml_value());
         }
         "sidebar" | "file-view" | "behavior" | "keys" => {
             let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
@@ -437,6 +437,11 @@ fn normalize_legacy_sections(table: &mut Table) {
             let section = super::schema::section_of(config_key);
             let target = table.entry(section).or_insert_with(|| Value::Table(Table::new()));
             if let Some(target) = target.as_table_mut() {
+                // The surface section wins duplicates; never overwrite it.
+                if target.contains_key(toml_key) {
+                    moved.push(toml_key.clone());
+                    continue;
+                }
                 target.insert(toml_key.clone(), value.clone());
                 moved.push(toml_key.clone());
             }
@@ -701,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ui_style_saves_under_the_ui_section() {
+    fn the_ui_style_saves_under_the_appearance_section() {
         let directory = TestDirectory::new("ui-style");
         let path = directory.path().join("config.toml");
         fs::write(&path, "[appearance]\nnotAKey = true\n").expect("the config should be written");
@@ -717,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn icon_settings_save_under_the_ui_section() {
+    fn icon_settings_save_under_the_appearance_section() {
         let directory = TestDirectory::new("icon-settings");
         let path = directory.path().join("config.toml");
         fs::write(&path, "[appearance]\nicon-transparency = \"alpha-except-floating\"\nnotAKey = true\n")
@@ -733,6 +738,57 @@ mod tests {
         assert_eq!(table["appearance"]["icon-transparency"].as_str(), Some("alpha-except-floating"));
         assert_eq!(table["appearance"]["forced-glyphs"].as_bool(), Some(true));
         assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn saving_keeps_the_surface_value_over_a_legacy_duplicate() {
+        let directory = TestDirectory::new("duplicate-save");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[browser]\ntile-gap = 2\n[file-view]\ntile-gap = 4\n").expect("write");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::WheelStep(3)).expect("the save should succeed");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["file-view"]["tile-gap"].as_integer(), Some(4), "the live value survives");
+        assert!(table.get("browser").is_none(), "the losing legacy duplicate is dropped");
+    }
+
+    #[test]
+    fn normalize_leaves_non_table_legacy_sections_alone() {
+        let directory = TestDirectory::new("non-table-legacy");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "browser = true\n[ui]\nsidebar-width = 32\n").expect("write");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::WheelStep(2)).expect("the save should succeed");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["browser"].as_bool(), Some(true), "unknown shapes survive untouched");
+        assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(32));
+        assert!(table.get("ui").is_none());
+    }
+
+    #[test]
+    fn saving_a_theme_removes_a_legacy_materialized_palette() {
+        let directory = TestDirectory::new("legacy-materialized-save");
+        let path = directory.path().join("config.toml");
+        let mut contents = String::from("[theme]\nname = \"tokyonight\"\n");
+        append_overrides(&mut contents, &tokyonight_overrides());
+        fs::write(&path, contents).expect("write");
+        let writer = writer(path.clone());
+
+        writer
+            .save(&ConfigChange::ThemeName(ThemeName::parse("aura").expect("the theme should parse")))
+            .expect("the config should save");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["appearance"]["name"].as_str(), Some("aura"));
+        assert!(
+            ThemeOverrides::keys().all(|key| table["appearance"].get(key).is_none()),
+            "the materialized palette should be gone"
+        );
+        assert!(table.get("theme").is_none());
     }
 
     #[test]

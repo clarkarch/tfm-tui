@@ -1318,3 +1318,97 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
+    let app = TestApp::new(120, 16);
+    let config = TempConfig::new("bottomselect")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    for _ in 0..4 {
+        app.press("down");
+    }
+    app.press("enter");
+    for _ in 0..66 {
+        app.press("down");
+    }
+
+    let last = tfm::keys::action::Action::all().last().expect("actions exist");
+    let text = app.render().text();
+    assert!(text.contains(last.label()), "the selected bottom row stays visible:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
+    let app = TestApp::new(120, 13);
+    let config = TempConfig::new("exactfit")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let text = app.render().text();
+    assert!(!text.contains("or wheel to scroll"), "five rows in five slots need no hint:\n{text}");
+
+    let app2 = TestApp::new(120, 12);
+    let config2 = TempConfig::new("oneover")?;
+    let _shell2 = build(&app2, &config2)?;
+    app2.press("escape");
+    app2.press("down");
+    app2.press("enter");
+    assert!(app2.render().text().contains("or wheel to scroll"), "one row over earns the hint");
+    Ok(())
+}
+
+#[test]
+fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
+    let id = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tfm-menu-hinterr-{}-{id}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("config.toml");
+    fs::write(&path, "")?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+
+    let app = TestApp::new(120, 13);
+    let tree = TempTree::new()?;
+    let location = ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default };
+    let _shell = tfm::shell::build_with_settings_and_warnings_and_location(
+        &app,
+        &tree.target(),
+        &ThemeSettings::default(),
+        Vec::new(),
+        location,
+    );
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    for _ in 0..4 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.press("right");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("config not saved"), "the save error is visible:\n{text}");
+    assert!(text.contains("or wheel to scroll"), "the hint survives the save error:\n{text}");
+    let mut hint_row = None;
+    for y in 0..13_u32 {
+        if frame.row(y).contains("or wheel to scroll") {
+            hint_row = Some(y);
+        }
+    }
+    let y = hint_row.ok_or_else(|| io::Error::other("hint row"))?;
+    assert_eq!(frame.row(y).trim(), "↑/↓ or wheel to scroll", "the hint owns its row:\n{text}");
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_dir(&dir);
+    Ok(())
+}

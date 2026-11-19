@@ -776,6 +776,7 @@ impl ShellRuntime {
                 self.reload_bindings(cx.app());
                 self.browser.transition(BrowserEvent::SetView(preset.browser_view()));
                 self.sync_file_area(cx.app());
+                self.sync_menu();
             }
             ConfigChange::Binding { .. } => self.reload_bindings(cx.app()),
         }

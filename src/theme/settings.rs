@@ -155,7 +155,7 @@ pub fn builtin_themes() -> impl Iterator<Item = ThemeInfo> + Clone {
     BUILT_INS.iter().map(|preset| ThemeInfo { slug: preset.slug, label: preset.label })
 }
 
-/// Every supported flat `[theme]` color override key.
+/// Every supported flat `[appearance]` color override key.
 pub const THEME_OVERRIDE_KEYS: [&str; 32] = [
     "bg",
     "sidebarBg",
@@ -191,7 +191,7 @@ pub const THEME_OVERRIDE_KEYS: [&str; 32] = [
     "ansi15",
 ];
 
-/// Flat `[theme]` color overrides.
+/// Flat `[appearance]` color overrides.
 ///
 /// The key names match the original tfm settings. Overrides apply after the
 /// selected preset and mode are resolved.

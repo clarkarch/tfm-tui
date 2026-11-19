@@ -26,6 +26,48 @@ const SETTINGS_VALUE_WIDTH: usize = 16;
 const CATEGORY_WIDTH: u16 = 20;
 /// The height reserved for the wrapped Settings description.
 const SETTINGS_FOOTER_HEIGHT: u16 = 3;
+/// Search row, its gap, the footer (three rows, plus one while the hint lives
+/// in it), and its gap. The hint row and
+/// the save error reserve extra rows on top of this base.
+const SETTINGS_BASE_CHROME: u16 = 6;
+
+/// Which extra chrome rows the Settings column reserves.
+///
+/// One fact, one owner: the sync pass derives it from the save error and the
+/// row overflow; the height math and the footer height read only this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsChrome {
+    /// Neither extra row.
+    Plain,
+    /// Only the save error row plus its gap.
+    SaveError,
+    /// Only the hint row inside the footer.
+    Hint,
+    /// Both.
+    SaveErrorAndHint,
+}
+
+impl SettingsChrome {
+    /// Whether the scroll hint is visible.
+    const fn hint(self) -> bool {
+        matches!(self, Self::Hint | Self::SaveErrorAndHint)
+    }
+
+    /// Rows plus gaps reserved beyond the base chrome.
+    const fn extra_rows(self) -> u16 {
+        match self {
+            Self::Plain => 0,
+            Self::Hint => 1,
+            Self::SaveError => 2,
+            Self::SaveErrorAndHint => 3,
+        }
+    }
+
+    /// The footer grows one row while the hint lives in it.
+    const fn footer_height(self) -> u16 {
+        SETTINGS_FOOTER_HEIGHT + if self.hint() { 1 } else { 0 }
+    }
+}
 /// The horizontal padding on each side of the Settings description footer.
 const SETTINGS_FOOTER_PADDING_X: u16 = 1;
 /// The gap between the Settings description marker and text.
@@ -141,13 +183,15 @@ pub(crate) struct MenuView {
     search_input: Input,
     search_label: Text,
     category_rows: Vec<CategoryRowWidgets>,
+    category_scroll: ScrollBox,
+    category_wheel_stride: Rc<Cell<u16>>,
     settings_rows: Vec<SettingsRowWidgets>,
     settings_order: Vec<SettingsRowId>,
     settings_scroll: ScrollBox,
     settings_wheel_stride: Rc<Cell<u16>>,
     settings_columns: View,
     settings_content_height: u16,
-    save_error_visible: bool,
+    chrome: SettingsChrome,
     scroll_hint_row: View,
     scroll_hint: Text,
     footer: SettingsFooterWidgets,
@@ -187,18 +231,13 @@ impl MenuView {
         }
 
         let settings = build_settings_content(app, proxy, theme);
-        let search_input = settings.search_input;
-        let search_label = settings.search_label;
-        let category_rows = settings.category_rows;
-        let settings_rows = settings.rows;
-        let settings_scroll = settings.scroll;
-        let settings_wheel_stride = settings.wheel_stride;
-        let scroll_hint_row = settings.hint_row;
-        let scroll_hint = settings.hint;
-        let settings_columns = settings.columns;
-        let footer = settings.footer;
-        let save_error = settings.save_error;
-        let settings_content = settings.content;
+        let (search_input, search_label) = (settings.search_input, settings.search_label);
+        let (category_rows, category_scroll) = (settings.category_rows, settings.category_scroll);
+        let (settings_rows, settings_scroll) = (settings.rows, settings.scroll);
+        let (settings_wheel_stride, category_wheel_stride) = (settings.wheel_stride, settings.category_wheel_stride);
+        let (scroll_hint_row, scroll_hint) = (settings.hint_row, settings.hint);
+        let (settings_columns, settings_content) = (settings.columns, settings.content);
+        let (footer, save_error) = (settings.footer, settings.save_error);
 
         let help = build_help_content(app, theme);
         let about = build_about_content(app, theme);
@@ -251,13 +290,15 @@ impl MenuView {
             search_input,
             search_label,
             category_rows,
+            category_scroll,
+            category_wheel_stride,
             settings_rows,
             settings_order: Vec::new(),
             settings_scroll,
             settings_wheel_stride,
             settings_columns,
             settings_content_height: 0,
-            save_error_visible: false,
+            chrome: SettingsChrome::Plain,
             scroll_hint_row,
             scroll_hint,
             footer,
@@ -357,7 +398,8 @@ impl MenuView {
             return;
         };
         self.set_visible(true);
-        self.settings_wheel_stride.set(context.wheel_step().max(1));
+        self.settings_wheel_stride.set(context.wheel_step());
+        self.category_wheel_stride.set(context.wheel_step());
         self.set_close_button_state(close_button);
         match state {
             MenuState::Root { selected } => {
@@ -370,10 +412,20 @@ impl MenuView {
                 self.set_search_value(query);
                 let filter = if query.trim().is_empty() { Some(*category) } else { None };
                 let rows = settings.map(|model| model.rows(query, context, filter)).unwrap_or_default();
-                self.save_error_visible = save_error.is_some();
-                let base = self.settings_content_height.saturating_sub(7 + if self.save_error_visible { 2 } else { 0 });
+                let base = self
+                    .settings_content_height
+                    .saturating_sub(SETTINGS_BASE_CHROME + if save_error.is_some() { 2 } else { 0 });
                 let overflow = rows.len() > usize::from(base);
-                self.scroll_hint_row.visible(overflow);
+                // The hint only earns its row when at least one row survives it.
+                let hint = overflow && base >= 2;
+                self.chrome = match (save_error.is_some(), hint) {
+                    (false, false) => SettingsChrome::Plain,
+                    (true, false) => SettingsChrome::SaveError,
+                    (false, true) => SettingsChrome::Hint,
+                    (true, true) => SettingsChrome::SaveErrorAndHint,
+                };
+                self.scroll_hint_row.visible(hint);
+                self.footer.root.height(self.chrome.footer_height());
                 self.apply_rows_height();
                 let selected = selected_settings_row(state);
                 self.set_settings_rows(&rows, selected);
@@ -494,13 +546,18 @@ impl MenuView {
         self.apply_rows_height();
     }
 
-    /// Search row, two gaps, and the three-row footer leave the rest for rows;
-    /// a visible save error reserves one more row plus its gap.
+    /// The row viewport: content minus the base chrome and whatever extra
+    /// chrome rows are live. One owner for sync, layout, and selection scroll.
+    fn rows_height(&self) -> u16 {
+        self.settings_content_height.saturating_sub(SETTINGS_BASE_CHROME + self.chrome.extra_rows())
+    }
+
+    /// Push the shared row viewport into the column and the scroll box.
     fn apply_rows_height(&self) {
-        let extra = if self.save_error_visible { 2 } else { 0 };
-        let rows_height = self.settings_content_height.saturating_sub(7 + extra);
+        let rows_height = self.rows_height();
         self.settings_columns.height(rows_height);
         self.settings_scroll.height(rows_height);
+        self.category_scroll.height(rows_height);
     }
 
     fn set_view(&mut self, kind: MenuPanelKind, title: &str) {
@@ -578,6 +635,9 @@ impl MenuView {
 
     /// Paint the category column: the active category, and which pane owns focus.
     fn set_category_state(&self, active: SettingsCategory, category_focused: bool) {
+        if let Some(index) = self.category_rows.iter().position(|row| row.category == active) {
+            super::surfaces::scroll_row_into_view(&self.category_scroll, index, 1, self.rows_height());
+        }
         for row in &self.category_rows {
             let is_active = row.category == active;
             let bg = if is_active && category_focused { self.theme.selection_bg } else { self.resting_surface() };
@@ -597,9 +657,7 @@ impl MenuView {
         let Some(index) = rows.iter().position(|row| Some(row.id) == selected) else {
             return;
         };
-        // Search row, two gaps, and the three-row footer leave the rest for rows.
-        let layout = floating_panel_layout(self.viewport, self.panel_kind, self.ui_style);
-        let rows_viewport = layout.content_height.saturating_sub(6);
+        let rows_viewport = self.rows_height();
         if rows_viewport == 0 {
             return;
         }
@@ -751,6 +809,8 @@ struct SettingsWidgets {
     search_input: Input,
     search_label: Text,
     category_rows: Vec<CategoryRowWidgets>,
+    category_scroll: ScrollBox,
+    category_wheel_stride: Rc<Cell<u16>>,
     rows: Vec<SettingsRowWidgets>,
     scroll: ScrollBox,
     wheel_stride: Rc<Cell<u16>>,
@@ -771,16 +831,18 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
         .into_iter()
         .map(|category| build_category_row(app, proxy, theme, category))
         .collect::<Vec<_>>();
-    let category_root = View::new(app).column().width(CATEGORY_WIDTH);
+    let category_scroll = ScrollBox::new(app).direction(FlexDirection::Column).width(CATEGORY_WIDTH).focusable(false);
+    let category_wheel_stride = Rc::new(Cell::new(1));
+    super::grid::attach_wheel(&category_scroll, category_wheel_stride.clone());
     for row in &category_rows {
-        category_root.child(&row.root);
+        category_scroll.add(&row.root);
     }
 
     let settings_rows = Vec::new();
     let settings_scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false).grow(1.0);
     let settings_wheel_stride = Rc::new(Cell::new(1));
     super::grid::attach_wheel(&settings_scroll, settings_wheel_stride.clone());
-    let columns = View::new(app).row().gap(2).child(&category_root).child(&settings_scroll);
+    let columns = View::new(app).row().gap(2).child(&category_scroll).child(&settings_scroll);
     let scroll_hint = Text::new(app, "↑/↓ or wheel to scroll").fg(theme.muted).selectable(false);
     let scroll_hint_row = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&scroll_hint);
     let footer = build_settings_footer(app, theme, &scroll_hint_row);
@@ -800,6 +862,8 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
         search_input,
         search_label,
         category_rows,
+        category_scroll,
+        category_wheel_stride,
         rows: settings_rows,
         scroll: settings_scroll,
         wheel_stride: settings_wheel_stride,
@@ -826,7 +890,7 @@ fn build_category_row(
     category: SettingsCategory,
 ) -> CategoryRowWidgets {
     let text = Text::new(app, category.label()).fg(theme.foreground).selectable(false);
-    let root = View::new(app).row().height(1).padding_x(1).child(&text);
+    let root = View::new(app).row().height(1).shrink(0.0).padding_x(1).child(&text);
     let click_proxy = proxy.clone();
     root.on_click(move |cx, _| {
         cx.stop_propagation();

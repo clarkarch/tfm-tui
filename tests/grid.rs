@@ -1101,6 +1101,16 @@ fn the_preset_row_switches_to_yazi_live() -> TestResult {
     app.press("escape");
     app.press("j");
     assert!(app.render().text().contains("1 selected of 3"), "yazi keys are live immediately");
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    app.press("down");
+    app.press("enter");
+    let text = app.render().text();
+    assert!(text.contains("List row height"), "the preset switch swaps the gated rows:\n{text}");
+    assert!(!text.contains("Tile width"), "grid rows hide in list view:\n{text}");
     Ok(())
 }
 
@@ -1386,5 +1396,39 @@ fn switching_to_list_swaps_the_gated_settings_rows() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("List row height"), "list view shows the list row:\n{text}");
     assert!(!text.contains("Tile width"), "list view hides the tile rows:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_live_wheel_step_adjustment_scrolls_two_rows() -> TestResult {
+    let tree = TempTree::new("livewheel")?;
+    for index in 0..60 {
+        tree.file(&format!("f{index:03}.txt"), b"x")?;
+    }
+    let (_cfg, config) = config_file("livewheel-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    for _ in 0..3 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.press("down");
+    app.press("right");
+    app.press("escape");
+    let _ = app.render();
+
+    app.scroll(40, 10, true);
+
+    let text = app.render().text();
+    assert!(!text.contains("f003.txt"), "one notch moved two rows:\n{text}");
+    assert!(text.contains("f006.txt"), "the third row is in view:\n{text}");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("wheel-step = 2"), "the step was saved:\n{saved}");
     Ok(())
 }

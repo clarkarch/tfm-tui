@@ -183,7 +183,7 @@ impl GridView {
             self.scroll.gap(f64::from(layout.gap()));
             self.gap = layout.gap();
         }
-        self.wheel_stride.set(metrics.height().saturating_add(layout.gap()).saturating_mul(paint.wheel_step.max(1)));
+        self.wheel_stride.set(metrics.height().saturating_add(layout.gap()).saturating_mul(paint.wheel_step));
         if metrics != self.metrics || layout.wrap() != self.wrap {
             self.scroll.clear();
             self.tiles.clear();

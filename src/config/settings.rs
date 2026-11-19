@@ -247,7 +247,7 @@ impl SettingsModel {
                 label: "Reset settings",
                 help: "Restore every setting to its default and save the config.",
                 tradeoff: Some("Your current settings are overwritten."),
-                value: "Reset".to_owned(),
+                value: String::new(),
             };
             if row_matches(&reset, &query) {
                 rows.push(reset);
@@ -468,12 +468,13 @@ impl SettingsModel {
             SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
             SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
             SettingsRowId::WheelStep => format!("{} rows", context.wheel_step()),
-            SettingsRowId::ResetDefaults => "Reset".to_owned(),
+            // Reset and binding rows are built inline in rows(); this arm
+            // only keeps the match exhaustive over every row id.
+            SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
             SettingsRowId::KeymapPreset => match context.keys().preset() {
                 KeymapPreset::Tfm => "Tfm".to_owned(),
                 KeymapPreset::Yazi => "Yazi".to_owned(),
             },
-            SettingsRowId::Binding(_) => String::new(),
         };
         Some(SettingsRow {
             id,

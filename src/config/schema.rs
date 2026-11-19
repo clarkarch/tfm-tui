@@ -562,12 +562,14 @@ pub fn key(section: &str, toml_key: &str) -> Option<ConfigKey> {
 /// The current section that owns one schema key.
 #[must_use]
 pub(crate) fn section_of(config_key: ConfigKey) -> &'static str {
+    // specs() covers every ConfigKey variant; the fallback keeps the fn total
+    // if a future key forgets its spec, instead of panicking.
     specs().find(|spec| spec.key == config_key).map_or("appearance", |spec| spec.section)
 }
 
 /// Resolve a legacy section/key pair onto the current schema.
 ///
-/// Old tfm and early Rust configs wrote `[appearance]`, `[appearance]`, and `[file-view]`.
+/// Old tfm and early Rust configs wrote `[theme]`, `[ui]`, and `[browser]`.
 /// Those names keep loading, with a moved-key warning, until the file is
 /// saved again and normalized into the surface sections.
 #[must_use]
@@ -1037,12 +1039,21 @@ mod tests {
         }
     }
 
+    /// A temp file that cleans itself up even if the test panics.
+    struct ExampleFile(std::path::PathBuf);
+
+    impl Drop for ExampleFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     #[test]
     fn the_example_config_loads_without_warnings() {
         let path = std::env::temp_dir().join(format!("tfm-example-{}.toml", std::process::id()));
+        let _guard = ExampleFile(path.clone());
         std::fs::write(&path, include_str!("../../config.example.toml")).expect("the example writes");
         let loaded = crate::config::load_startup(Some(&path)).expect("the example loads");
-        let _ = std::fs::remove_file(&path);
         assert!(loaded.warnings.is_empty(), "the example loads clean: {:?}", loaded.warnings);
     }
 

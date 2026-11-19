@@ -1,7 +1,8 @@
 //! The app shell's pure state and transitions.
 //!
 //! The shell has one state owner and one transition owner. [`ShellState::transition`]
-//! is the only operation that changes the state after construction.
+//! is the only operation that changes the state after construction, apart from
+//! `set_file_view`, the documented mirror sync for the live browser view.
 //!
 //! ## States
 //!
@@ -31,6 +32,10 @@
 //!   style before it leaves the state machine.
 //! - The running interface style has one owner. Settings rows receive it as
 //!   context instead of storing a second copy.
+//! - The live file view is mirrored into `file_view` so view-gated Settings
+//!   rows follow it. Every browser view transition is followed by the
+//!   runtime's file-area sync calling `set_file_view`, which is the mirror's
+//!   only writer; the browser domain stays the source of truth.
 //! - A failed save stays visible without reverting the live theme or
 //!   interface-style change.
 //! - Focus never points to a hidden region after a completed resize transition.
@@ -1009,6 +1014,23 @@ impl ShellState {
     /// Activate one Settings row. The reset row restores defaults; every
     /// other row advances its value once, like clicking the centered value.
     fn activate_row(&mut self, row: SettingsRowId) -> Vec<ShellEffect> {
+        // A queued click can arrive after the menu closed; only a visible row
+        // in an open menu may activate, mirroring adjust_setting.
+        let visible = {
+            let context = self.settings_context();
+            match &self.mode {
+                ShellMode::Menu { view, settings, .. } => settings_query(view).is_some_and(|query| {
+                    settings
+                        .rows(query, &context, settings_row_filter(view))
+                        .iter()
+                        .any(|candidate| candidate.id == row)
+                }),
+                ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => false,
+            }
+        };
+        if !visible {
+            return Vec::new();
+        }
         if let SettingsRowId::Binding(action) = row {
             if let Some(capture) = self.capture_mut() {
                 let _ = crate::keys::capture::transition(capture, crate::keys::capture::CaptureEvent::Begin(action));
@@ -1295,9 +1317,39 @@ mod tests {
     };
     use crate::config::UiStyle;
     use crate::config::settings::{SettingDirection, SettingsRowId};
+    use crate::config::writer::ConfigChange;
     use crate::icons::{IconSettings, IconStyle};
     use crate::shell::layout::ShellViewport;
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
+
+    #[test]
+    fn a_queued_reset_after_the_menu_closed_does_nothing() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::UiStyle(UiStyle::Outline));
+        let _ = state
+            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+        let _ = state.transition(ShellEvent::CloseMenu);
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+        assert!(effects.is_empty(), "a stale reset click must not fire: {effects:?}");
+        assert_eq!(state.ui_style(), UiStyle::Outline, "the live style survives the stale click");
+    }
+
+    #[test]
+    fn the_file_view_mirror_follows_set_file_view() {
+        let mut state = state(120, 24);
+        assert_eq!(state.settings_context().view(), crate::config::BrowserView::Grid);
+        state.set_file_view(crate::config::BrowserView::List);
+        assert_eq!(state.settings_context().view(), crate::config::BrowserView::List);
+    }
+
+    #[test]
+    fn a_wheel_step_change_updates_the_live_step() {
+        let mut state = state(120, 24);
+        let effects = state.apply_config_change(ConfigChange::WheelStep(3));
+        assert_eq!(state.wheel_step(), 3);
+        assert!(!effects.is_empty(), "the change reports effects for the sync passes");
+    }
 
     fn state(width: u16, height: u16) -> ShellState {
         ShellState::new_with_settings(
@@ -1676,7 +1728,7 @@ mod tests {
         };
         assert_eq!(settings.name().as_str(), "opencode");
         assert_eq!(settings.mode(), ThemeMode::Dark);
-        assert!(matches!(change, crate::config::writer::ConfigChange::ThemeName(name) if name.as_str() == "opencode"));
+        assert!(matches!(change, ConfigChange::ThemeName(name) if name.as_str() == "opencode"));
     }
 
     #[test]
@@ -1692,7 +1744,7 @@ mod tests {
         else {
             panic!("the UI style should produce one setting effect");
         };
-        assert_eq!(change, crate::config::writer::ConfigChange::UiStyle(UiStyle::Outline));
+        assert_eq!(change, ConfigChange::UiStyle(UiStyle::Outline));
         assert_eq!(state.ui_style(), UiStyle::Outline);
 
         state.transition(ShellEvent::SaveFailed("config not saved".to_owned()));
@@ -1714,7 +1766,7 @@ mod tests {
         assert!(effects.iter().any(|effect| matches!(
             effect,
             ShellEffect::SettingChanged { change, .. }
-                if *change == crate::config::writer::ConfigChange::IconStyle(IconStyle::Outline)
+                if *change == ConfigChange::IconStyle(IconStyle::Outline)
         )));
         let settings = state.menu_settings().expect("the Settings model should remain open");
         let rows =

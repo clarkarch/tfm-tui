@@ -189,8 +189,26 @@ struct EntryBuckets {
     keys: Vec<(ConfigKey, String, Value)>,
 }
 
+/// The bucket one config key routes into.
+fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(ConfigKey, String, Value)> {
+    match config_key {
+        ConfigKey::ThemeName | ConfigKey::ThemeMode | ConfigKey::ThemeOverride(_) => &mut buckets.theme,
+        ConfigKey::UiStyle | ConfigKey::IconStyle | ConfigKey::IconTransparency | ConfigKey::ForcedGlyphs => {
+            &mut buckets.ui
+        }
+        ConfigKey::SidebarWidth => &mut buckets.sidebar,
+        ConfigKey::FileView(_) => &mut buckets.file_view,
+        ConfigKey::Behavior(_) => &mut buckets.behavior,
+        ConfigKey::KeymapPreset | ConfigKey::Binding(_) => &mut buckets.keys,
+    }
+}
+
 /// Route one section's entries into their domain buckets, warning on legacy
 /// moves, unknown keys, and non-table sections.
+///
+/// Entries carry the setting path as written, so warnings name the section
+/// the user's file actually contains. Legacy entries lose to an already
+/// collected current-section entry: the surface section wins duplicates.
 fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, warnings: &mut Vec<ConfigWarning>) {
     let legacy = matches!(section, "theme" | "ui" | "browser");
     let current = matches!(section, "appearance" | "file-view" | "sidebar" | "behavior" | "keys");
@@ -219,10 +237,6 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
                 warnings.push(ConfigWarning::UnknownSetting { setting: format!("{section}.{toml_key}") });
                 continue;
             };
-            warnings.push(ConfigWarning::MovedSetting {
-                from: format!("{section}.{toml_key}"),
-                to: format!("{}.{}", super::schema::section_of(config_key), toml_key),
-            });
             config_key
         } else {
             let Some(config_key) = key(section, toml_key) else {
@@ -231,17 +245,17 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
             };
             config_key
         };
-        let entry = (config_key, toml_key.clone(), value.clone());
-        match config_key {
-            ConfigKey::ThemeName | ConfigKey::ThemeMode | ConfigKey::ThemeOverride(_) => buckets.theme.push(entry),
-            ConfigKey::UiStyle | ConfigKey::IconStyle | ConfigKey::IconTransparency | ConfigKey::ForcedGlyphs => {
-                buckets.ui.push(entry);
+        let bucket = bucket_for(buckets, config_key);
+        if legacy {
+            if bucket.iter().any(|(owned, _, _)| *owned == config_key) {
+                continue;
             }
-            ConfigKey::SidebarWidth => buckets.sidebar.push(entry),
-            ConfigKey::FileView(_) => buckets.file_view.push(entry),
-            ConfigKey::Behavior(_) => buckets.behavior.push(entry),
-            ConfigKey::KeymapPreset | ConfigKey::Binding(_) => buckets.keys.push(entry),
+            warnings.push(ConfigWarning::MovedSetting {
+                from: format!("{section}.{toml_key}"),
+                to: format!("{}.{}", super::schema::section_of(config_key), toml_key),
+            });
         }
+        bucket.push((config_key, format!("{section}.{toml_key}"), value.clone()));
     }
 }
 
@@ -263,31 +277,21 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut buckets = EntryBuckets::default();
     let mut sections: Vec<_> = table.iter().collect();
     sections.sort_by(|first, second| first.0.cmp(second.0));
-    for (section, value) in sections {
+    // Current sections first so a duplicate key in a legacy section loses.
+    for (section, value) in
+        sections.iter().filter(|(section, _)| !matches!(section.as_str(), "theme" | "ui" | "browser"))
+    {
+        collect_section(section, value, &mut buckets, &mut warnings);
+    }
+    for (section, value) in
+        sections.iter().filter(|(section, _)| matches!(section.as_str(), "theme" | "ui" | "browser"))
+    {
         collect_section(section, value, &mut buckets, &mut warnings);
     }
 
     apply_theme(&buckets.theme, &mut name, &mut mode, &mut overrides, &mut warnings);
-    apply_ui(
-        &buckets.ui,
-        "appearance",
-        &mut ui_style,
-        &mut icon_style,
-        &mut icon_transparency,
-        &mut forced_glyphs,
-        &mut sidebar_width,
-        &mut warnings,
-    );
-    apply_ui(
-        &buckets.sidebar,
-        "sidebar",
-        &mut ui_style,
-        &mut icon_style,
-        &mut icon_transparency,
-        &mut forced_glyphs,
-        &mut sidebar_width,
-        &mut warnings,
-    );
+    apply_ui(&buckets.ui, &mut ui_style, &mut icon_style, &mut icon_transparency, &mut forced_glyphs, &mut warnings);
+    apply_sidebar(&buckets.sidebar, &mut sidebar_width, &mut warnings);
     apply_browser(&buckets.file_view, &mut browser, &mut warnings);
     apply_behavior(&buckets.behavior, &mut behavior, &mut warnings);
     apply_keys(&buckets.keys, &mut key_preset, &mut key_overrides, &mut warnings);
@@ -339,8 +343,8 @@ fn apply_theme(
     overrides: &mut ThemeOverrides,
     warnings: &mut Vec<ConfigWarning>,
 ) {
-    for (config_key, toml_key, value) in entries {
-        let setting = format!("appearance.{toml_key}");
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
         match validate(*config_key, value) {
             Ok(SettingValue::ThemeName(parsed)) => *name = Some(parsed),
             Ok(SettingValue::ThemeMode(parsed)) => *mode = Some(parsed),
@@ -364,7 +368,16 @@ fn apply_theme(
                 match config_key {
                     ConfigKey::ThemeName => *name = Some(ThemeName::default()),
                     ConfigKey::ThemeMode => *mode = Some(ThemeMode::default()),
-                    _ => {}
+                    ConfigKey::UiStyle
+                    | ConfigKey::IconStyle
+                    | ConfigKey::IconTransparency
+                    | ConfigKey::ForcedGlyphs
+                    | ConfigKey::ThemeOverride(_)
+                    | ConfigKey::SidebarWidth
+                    | ConfigKey::FileView(_)
+                    | ConfigKey::Behavior(_)
+                    | ConfigKey::KeymapPreset
+                    | ConfigKey::Binding(_) => {}
                 }
             }
         }
@@ -388,34 +401,21 @@ fn apply_theme(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one pass owns every appearance target; splitting would duplicate the loop"
-)]
 fn apply_ui(
     entries: &[(ConfigKey, String, Value)],
-    label: &str,
     style: &mut Option<UiStyle>,
     icon_style: &mut Option<IconStyle>,
     icon_transparency: &mut Option<IconTransparency>,
     forced_glyphs: &mut Option<bool>,
-    sidebar_width: &mut Option<u16>,
     warnings: &mut Vec<ConfigWarning>,
 ) {
-    for (config_key, toml_key, value) in entries {
-        let setting = format!("{label}.{toml_key}");
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
         match validate(*config_key, value) {
             Ok(SettingValue::UiStyle(parsed)) => *style = Some(parsed),
             Ok(SettingValue::IconStyle(parsed)) => *icon_style = Some(parsed),
             Ok(SettingValue::IconTransparency(parsed)) => *icon_transparency = Some(parsed),
             Ok(SettingValue::ForcedGlyphs(parsed)) => *forced_glyphs = Some(parsed),
-            Ok(SettingValue::Integer(number)) => {
-                if config_key == &ConfigKey::SidebarWidth
-                    && let Ok(size) = u16::try_from(number)
-                {
-                    *sidebar_width = Some(size);
-                }
-            }
             Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
@@ -429,10 +429,40 @@ fn apply_ui(
                     ConfigKey::IconStyle => *icon_style = Some(IconStyle::default()),
                     ConfigKey::IconTransparency => *icon_transparency = Some(IconTransparency::default()),
                     ConfigKey::ForcedGlyphs => *forced_glyphs = Some(false),
-                    ConfigKey::SidebarWidth => *sidebar_width = Some(crate::config::SIDEBAR_WIDTH_DEFAULT),
-                    _ => {}
+                    ConfigKey::ThemeName
+                    | ConfigKey::ThemeMode
+                    | ConfigKey::ThemeOverride(_)
+                    | ConfigKey::SidebarWidth
+                    | ConfigKey::FileView(_)
+                    | ConfigKey::Behavior(_)
+                    | ConfigKey::KeymapPreset
+                    | ConfigKey::Binding(_) => {}
                 }
             }
+        }
+    }
+}
+
+fn apply_sidebar(
+    entries: &[(ConfigKey, String, Value)],
+    sidebar_width: &mut Option<u16>,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
+        match validate(*config_key, value) {
+            Ok(SettingValue::Integer(number)) => {
+                if let Ok(size) = u16::try_from(number) {
+                    *sidebar_width = Some(size);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => warnings.push(ConfigWarning::InvalidValue {
+                setting,
+                value: display_value(value),
+                expected: error.expected.to_owned(),
+                fallback: error.fallback.to_owned(),
+            }),
         }
     }
 }
@@ -442,8 +472,8 @@ fn apply_browser(
     browser: &mut BrowserLoading,
     warnings: &mut Vec<ConfigWarning>,
 ) {
-    for (config_key, toml_key, value) in entries {
-        let setting = format!("file-view.{toml_key}");
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
         match validate(*config_key, value) {
             Ok(SettingValue::View(parsed)) => browser.view = Some(parsed),
             Ok(SettingValue::ShowHidden(parsed)) => browser.show_hidden = Some(parsed),
@@ -497,8 +527,8 @@ fn apply_behavior(
     behavior: &mut BehaviorLoading,
     warnings: &mut Vec<ConfigWarning>,
 ) {
-    for (config_key, toml_key, value) in entries {
-        let setting = format!("behavior.{toml_key}");
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
         match validate(*config_key, value) {
             Ok(SettingValue::Integer(number)) => {
                 if let Ok(size) = u16::try_from(number) {
@@ -528,8 +558,8 @@ fn apply_keys(
     overrides: &mut Vec<(Action, Vec<String>)>,
     warnings: &mut Vec<ConfigWarning>,
 ) {
-    for (config_key, toml_key, value) in entries {
-        let setting = format!("keys.{toml_key}");
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
         match validate(*config_key, value) {
             Ok(SettingValue::KeymapPreset(parsed)) => *preset = Some(parsed),
             Ok(SettingValue::ShortcutList(parsed)) => {
@@ -904,6 +934,44 @@ mod tests {
             "the complete custom palette should remain intact"
         );
         assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn duplicate_keys_across_sections_prefer_the_surface_section() {
+        let path = TestPath::new("duplicate");
+        let loaded = load_text(&path, "[browser]\ntile-gap = 2\n[file-view]\ntile-gap = 4\n")
+            .expect("the mixed config should load");
+        assert_eq!(loaded.config.browser.layout().gap(), 4, "the surface section wins");
+        assert!(loaded.warnings.is_empty(), "a losing legacy duplicate is silent: {:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn legacy_invalid_values_name_the_as_written_path() {
+        let path = TestPath::new("legacy-invalid");
+        let loaded = load_text(&path, "[theme]\nname = \"bad\"\n").expect("the config should load");
+        assert_eq!(
+            loaded.warnings,
+            vec![
+                ConfigWarning::MovedSetting { from: "theme.name".to_owned(), to: "appearance.name".to_owned() },
+                ConfigWarning::InvalidValue {
+                    setting: "theme.name".to_owned(),
+                    value: "'bad'".to_owned(),
+                    expected: "a built-in theme name or 'system'".to_owned(),
+                    fallback: "'tokyonight'".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_materialized_builtin_palette_loads_from_legacy_theme() {
+        let path = TestPath::new("legacy-materialized");
+        let mut contents = String::from("[theme]\n");
+        append_overrides(&mut contents, &tokyonight_overrides());
+        let loaded = load_text(&path, &contents).expect("the legacy palette should load");
+        assert_eq!(loaded.config.theme.name().as_str(), "tokyonight");
+        assert_eq!(loaded.config.theme.mode(), ThemeMode::Dark);
+        assert!(ThemeOverrides::keys().all(|key| loaded.config.theme.overrides().get(key).is_none()));
     }
 
     #[test]
