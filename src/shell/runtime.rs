@@ -852,7 +852,8 @@ impl ShellRuntime {
                 (_, MenuKey::Enter) => match pane {
                     SettingsPane::Search { .. } => Some(ShellEvent::FocusCategory),
                     SettingsPane::Row { .. } => selected_settings_row(view).map(ShellEvent::ActivateRow),
-                    SettingsPane::Category { .. } | SettingsPane::NoResults => None,
+                    SettingsPane::NoResults => Some(ShellEvent::FocusSearch),
+                    SettingsPane::Category { .. } => None,
                 },
                 (_, MenuKey::Tab) => Some(match pane {
                     SettingsPane::Search { .. } => ShellEvent::FocusCategory,
@@ -860,9 +861,9 @@ impl ShellRuntime {
                     SettingsPane::Row { .. } | SettingsPane::NoResults => ShellEvent::FocusSearch,
                 }),
                 (_, MenuKey::BackTab) => Some(match pane {
-                    SettingsPane::Search { .. } => ShellEvent::FocusRow,
+                    SettingsPane::Search { .. } | SettingsPane::NoResults => ShellEvent::FocusSearch,
                     SettingsPane::Category { .. } => ShellEvent::FocusSearch,
-                    SettingsPane::Row { .. } | SettingsPane::NoResults => ShellEvent::FocusCategory,
+                    SettingsPane::Row { .. } => ShellEvent::FocusCategory,
                 }),
             },
             MenuState::Help | MenuState::About => None,

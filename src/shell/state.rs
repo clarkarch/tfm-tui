@@ -222,6 +222,8 @@ enum ShellMode {
         settings: SettingsModel,
         /// The close-button hover state.
         close_button: CloseButtonState,
+        /// The active key capture, if any. Closing the menu drops it.
+        capture: crate::keys::capture::CaptureState,
     },
 }
 
@@ -366,7 +368,6 @@ pub(crate) struct ShellState {
     sidebar_width: u16,
     double_click_ms: u16,
     key_config: crate::keys::config::KeyConfig,
-    capture: crate::keys::capture::CaptureState,
 }
 
 impl ShellState {
@@ -389,7 +390,6 @@ impl ShellState {
             sidebar_width: ui.sidebar_width(),
             double_click_ms: browser.double_click_ms(),
             key_config: keys,
-            capture: crate::keys::capture::CaptureState::Idle,
         }
     }
 
@@ -497,9 +497,21 @@ impl ShellState {
         &self.key_config
     }
 
-    /// The current key-capture state.
-    pub(crate) const fn capture(&self) -> &crate::keys::capture::CaptureState {
-        &self.capture
+    /// The current key-capture state. Only an open menu can capture.
+    pub(crate) fn capture(&self) -> &crate::keys::capture::CaptureState {
+        const IDLE: crate::keys::capture::CaptureState = crate::keys::capture::CaptureState::Idle;
+        match &self.mode {
+            ShellMode::Menu { capture, .. } => capture,
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => &IDLE,
+        }
+    }
+
+    /// The capture state of the open menu, when one is open.
+    fn capture_mut(&mut self) -> Option<&mut crate::keys::capture::CaptureState> {
+        match &mut self.mode {
+            ShellMode::Menu { capture, .. } => Some(capture),
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => None,
+        }
     }
 
     pub(crate) fn settings_context(&self) -> SettingsContext {
@@ -652,6 +664,7 @@ impl ShellState {
                     MenuOpenSource::Help => MenuView::Help,
                 };
                 self.mode = ShellMode::Menu {
+                    capture: crate::keys::capture::CaptureState::Idle,
                     return_to,
                     view,
                     settings: SettingsModel::new(settings),
@@ -664,6 +677,7 @@ impl ShellState {
                     return Vec::new();
                 }
                 self.mode = ShellMode::Menu {
+                    capture: crate::keys::capture::CaptureState::Idle,
                     return_to: RestoreFocus::Terminal { return_to: *return_to },
                     view: MenuView::Help,
                     settings: SettingsModel::new(settings),
@@ -841,7 +855,9 @@ impl ShellState {
         };
         let rows = settings.rows(&query, &context, settings_row_filter(view));
         let Some(first) = rows.first() else {
-            return Vec::new();
+            // With no matching rows the search field stays focused so the
+            // query can still be edited or cleared.
+            return vec![ShellEffect::MenuChanged];
         };
         let selected = selected_settings_row(view)
             .filter(|selected| rows.iter().any(|row| row.id == *selected))
@@ -964,8 +980,9 @@ impl ShellState {
     /// other row advances its value once, like clicking the centered value.
     fn activate_row(&mut self, row: SettingsRowId) -> Vec<ShellEffect> {
         if let SettingsRowId::Binding(action) = row {
-            let _ =
-                crate::keys::capture::transition(&mut self.capture, crate::keys::capture::CaptureEvent::Begin(action));
+            if let Some(capture) = self.capture_mut() {
+                let _ = crate::keys::capture::transition(capture, crate::keys::capture::CaptureEvent::Begin(action));
+            }
             return vec![ShellEffect::MenuChanged];
         }
         if row == SettingsRowId::ResetDefaults {
@@ -975,7 +992,9 @@ impl ShellState {
             self.sidebar_width = crate::config::SIDEBAR_WIDTH_DEFAULT;
             self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
             self.key_config = crate::keys::config::KeyConfig::default();
-            self.capture = crate::keys::capture::CaptureState::Idle;
+            if let Some(capture) = self.capture_mut() {
+                *capture = crate::keys::capture::CaptureState::Idle;
+            }
             return vec![ShellEffect::Layout, ShellEffect::MenuChanged, ShellEffect::ResetSettings];
         }
         self.adjust_setting(row, SettingDirection::Next)
@@ -1013,16 +1032,19 @@ impl ShellState {
     /// Record one pressed key for the active capture.
     pub(crate) fn capture_press(&mut self, shortcut: String) -> Vec<ShellEffect> {
         let occupant = self.key_config.binding_table().owner_of(&shortcut);
-        let effect = crate::keys::capture::transition(
-            &mut self.capture,
-            crate::keys::capture::CaptureEvent::Pressed { shortcut, occupant },
-        );
+        let Some(capture) = self.capture_mut() else {
+            return Vec::new();
+        };
+        let effect = crate::keys::capture::transition(capture, crate::keys::capture::CaptureEvent::Pressed { shortcut, occupant });
         self.apply_capture_effect(effect)
     }
 
     /// Resolve a capture conflict or cancel the capture.
     pub(crate) fn capture_resolve(&mut self, event: crate::keys::capture::CaptureEvent) -> Vec<ShellEffect> {
-        let effect = crate::keys::capture::transition(&mut self.capture, event);
+        let Some(capture) = self.capture_mut() else {
+            return Vec::new();
+        };
+        let effect = crate::keys::capture::transition(capture, event);
         self.apply_capture_effect(effect)
     }
 

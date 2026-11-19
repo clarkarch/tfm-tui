@@ -335,7 +335,7 @@ impl MenuView {
                 let selected = selected_settings_row(state);
                 self.set_settings_rows(&rows, selected);
                 self.set_category_state(*category, matches!(pane, SettingsPane::Category { .. }));
-                self.set_search_focus(matches!(pane, SettingsPane::Search { .. }));
+                self.set_search_focus(matches!(pane, SettingsPane::Search { .. } | SettingsPane::NoResults));
                 self.set_footer(rows.iter().find(|row| Some(row.id) == selected), capture);
             }
             MenuState::Help => {
@@ -819,7 +819,12 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
     let row_proxy = proxy.clone();
     root.on_click(move |cx, _| {
         cx.stop_propagation();
-        let _ = row_proxy.send(RuntimeEvent::State(super::state::ShellEvent::SelectRow(id)));
+        let event = if id == SettingsRowId::ResetDefaults {
+            super::state::ShellEvent::ActivateRow(id)
+        } else {
+            super::state::ShellEvent::SelectRow(id)
+        };
+        let _ = row_proxy.send(RuntimeEvent::State(event));
     });
     let hover_proxy = proxy.clone();
     root.on_hover(move |_, hovered| {
