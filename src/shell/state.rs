@@ -356,18 +356,25 @@ pub(crate) struct ShellState {
     notice: Option<ShellNotice>,
     ui_style: UiStyle,
     icons: IconSettings,
+    browser_layout: crate::browser::geometry::BrowserLayout,
 }
 
 impl ShellState {
-    /// Create the initial shell state with validated interface and icon settings.
+    /// Create the initial shell state with validated interface, icon, and layout settings.
     #[must_use]
-    pub(crate) fn new_with_settings(viewport: ShellViewport, ui_style: UiStyle, icons: IconSettings) -> Self {
+    pub(crate) fn new_with_settings(
+        viewport: ShellViewport,
+        ui_style: UiStyle,
+        icons: IconSettings,
+        browser_layout: crate::browser::geometry::BrowserLayout,
+    ) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
             viewport,
             notice: None,
             ui_style,
             icons,
+            browser_layout,
         }
     }
 
@@ -450,8 +457,14 @@ impl ShellState {
         self.ui_style
     }
 
+    /// The authoritative running file-view layout.
+    #[must_use]
+    pub(crate) const fn browser_layout(&self) -> crate::browser::geometry::BrowserLayout {
+        self.browser_layout
+    }
+
     pub(crate) fn settings_context(&self) -> SettingsContext {
-        SettingsContext::new(self.ui_style, self.icons)
+        SettingsContext::new(self.ui_style, self.icons, self.browser_layout)
     }
 
     /// The current floating menu view.
@@ -863,6 +876,7 @@ impl ShellState {
                 let mode = if *enabled { IconMode::ForcedGlyph } else { IconMode::Raster };
                 self.icons = self.icons.with_mode(mode);
             }
+            ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
             ConfigChange::ThemeName(_)
             | ConfigChange::ThemeMode(_)
             | ConfigChange::KeymapPreset(_)
@@ -1027,7 +1041,12 @@ mod tests {
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
     fn state(width: u16, height: u16) -> ShellState {
-        ShellState::new_with_settings(ShellViewport { width, height }, UiStyle::default(), IconSettings::default())
+        ShellState::new_with_settings(
+            ShellViewport { width, height },
+            UiStyle::default(),
+            IconSettings::default(),
+            crate::browser::geometry::BrowserLayout::default(),
+        )
     }
 
     fn open_menu(state: &mut ShellState) {

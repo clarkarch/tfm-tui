@@ -1,8 +1,12 @@
 //! The pure Settings model used by the floating Settings panel.
 
-use super::schema::{ConfigKey, SettingSpec, SettingsCategory, visible_specs};
+use super::schema::{BrowserKey, ConfigKey, SettingSpec, SettingsCategory, visible_specs};
 use super::ui::UiStyle;
 use super::writer::ConfigChange;
+use crate::browser::geometry::{
+    BrowserLayout, ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE,
+    TruncatePosition, WrapMode,
+};
 use crate::icons::{IconSettings, IconStyle};
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 
@@ -28,6 +32,18 @@ pub(crate) enum SettingsRowId {
     IconStyle,
     /// The forced terminal-glyph row.
     ForcedGlyphs,
+    /// The grid tile width row.
+    TileWidth,
+    /// The grid tile height row.
+    TileHeight,
+    /// The grid icon size row.
+    IconSize,
+    /// The list row height row.
+    ListRowHeight,
+    /// The file-name wrap row.
+    Wrap,
+    /// The ellipsis position row.
+    TruncatePosition,
 }
 
 /// One visible Settings row and its current value.
@@ -52,19 +68,26 @@ pub(crate) struct SettingsRow {
 pub(crate) struct SettingsContext {
     ui_style: UiStyle,
     icons: IconSettings,
+    layout: BrowserLayout,
 }
 
 impl SettingsContext {
     /// Create a Settings context from the shell's authoritative values.
     #[must_use]
-    pub(crate) const fn new(ui_style: UiStyle, icons: IconSettings) -> Self {
-        Self { ui_style, icons }
+    pub(crate) const fn new(ui_style: UiStyle, icons: IconSettings, layout: BrowserLayout) -> Self {
+        Self { ui_style, icons, layout }
     }
 
     /// The current icon presentation settings.
     #[must_use]
     pub(crate) const fn icons(self) -> IconSettings {
         self.icons
+    }
+
+    /// The current file-view layout.
+    #[must_use]
+    pub(crate) const fn layout(self) -> BrowserLayout {
+        self.layout
     }
 }
 
@@ -114,7 +137,11 @@ impl SettingsModel {
     #[must_use]
     pub(crate) fn rows(&self, query: &str, context: SettingsContext) -> Vec<SettingsRow> {
         let query = query.trim().to_lowercase();
-        visible_specs().filter_map(|spec| self.row_for(spec, context)).filter(|row| row_matches(row, &query)).collect()
+        visible_specs()
+            .filter(|spec| gate_open(spec, context))
+            .filter_map(|spec| self.row_for(spec, context))
+            .filter(|row| row_matches(row, &query))
+            .collect()
     }
 
     /// Produce the next validated settings and the exact config change.
@@ -171,6 +198,54 @@ impl SettingsModel {
                     change: ConfigChange::ForcedGlyphs(enabled),
                 })
             }
+            SettingsRowId::TileWidth => Some(size_adjustment(
+                self,
+                context.layout().tile_width(),
+                TILE_WIDTH_RANGE,
+                direction,
+                LayoutChange::TileWidth,
+            )),
+            SettingsRowId::TileHeight => Some(size_adjustment(
+                self,
+                context.layout().tile_height(),
+                TILE_HEIGHT_RANGE,
+                direction,
+                LayoutChange::TileHeight,
+            )),
+            SettingsRowId::IconSize => Some(size_adjustment(
+                self,
+                context.layout().icon_size(),
+                ICON_SIZE_RANGE,
+                direction,
+                LayoutChange::IconSize,
+            )),
+            SettingsRowId::ListRowHeight => Some(size_adjustment(
+                self,
+                context.layout().list_row_height(),
+                LIST_ROW_HEIGHT_RANGE,
+                direction,
+                LayoutChange::ListRowHeight,
+            )),
+            SettingsRowId::Wrap => {
+                let choices = [WrapMode::None, WrapMode::Char, WrapMode::Word];
+                let current_index = choices.iter().position(|choice| *choice == context.layout().wrap())?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let mode = *choices.get(next_index)?;
+                Some(SettingsAdjustment {
+                    settings: self.settings.clone(),
+                    change: ConfigChange::BrowserLayout(LayoutChange::Wrap(mode)),
+                })
+            }
+            SettingsRowId::TruncatePosition => {
+                let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
+                let current_index = choices.iter().position(|choice| *choice == context.layout().truncate())?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let position = *choices.get(next_index)?;
+                Some(SettingsAdjustment {
+                    settings: self.settings.clone(),
+                    change: ConfigChange::BrowserLayout(LayoutChange::Truncate(position)),
+                })
+            }
         }
     }
 
@@ -182,10 +257,22 @@ impl SettingsModel {
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
             ConfigKey::IconTransparency
             | ConfigKey::ThemeOverride(_)
-            | ConfigKey::Browser(_)
             | ConfigKey::KeymapPreset
             | ConfigKey::Binding(_) => return None,
             ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
+            ConfigKey::Browser(browser_key) => match browser_key {
+                BrowserKey::TileWidth => SettingsRowId::TileWidth,
+                BrowserKey::TileHeight => SettingsRowId::TileHeight,
+                BrowserKey::IconSize => SettingsRowId::IconSize,
+                BrowserKey::ListRowHeight => SettingsRowId::ListRowHeight,
+                BrowserKey::Wrap => SettingsRowId::Wrap,
+                BrowserKey::TruncatePosition => SettingsRowId::TruncatePosition,
+                BrowserKey::View
+                | BrowserKey::ShowHidden
+                | BrowserKey::Sort
+                | BrowserKey::SortDirection
+                | BrowserKey::Zoom => return None,
+            },
         };
         let value = match id {
             SettingsRowId::ThemeName => theme_label(self.settings.name()),
@@ -199,6 +286,12 @@ impl SettingsModel {
                     "Off".to_owned()
                 }
             }
+            SettingsRowId::TileWidth => format!("{} cells", context.layout().tile_width()),
+            SettingsRowId::TileHeight => format!("{} cells", context.layout().tile_height()),
+            SettingsRowId::IconSize => format!("{} cells", context.layout().icon_size()),
+            SettingsRowId::ListRowHeight => format!("{} cells", context.layout().list_row_height()),
+            SettingsRowId::Wrap => context.layout().wrap().label().to_owned(),
+            SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
         };
         Some(SettingsRow {
             id,
@@ -209,6 +302,44 @@ impl SettingsModel {
             value,
         })
     }
+}
+
+/// Whether a schema-declared gate is open for the live context.
+fn gate_open(spec: &SettingSpec, context: SettingsContext) -> bool {
+    let Some(gate) = spec.gate else {
+        return true;
+    };
+    match gate.key {
+        ConfigKey::Browser(BrowserKey::Wrap) => context.layout().wrap().as_str() == gate.equals,
+        _ => true,
+    }
+}
+
+/// Step one integer size through its inclusive range, wrapping at the ends.
+fn size_adjustment(
+    model: &SettingsModel,
+    current: u16,
+    range: (u16, u16),
+    direction: SettingDirection,
+    change: fn(u16) -> LayoutChange,
+) -> SettingsAdjustment {
+    let next = match direction {
+        SettingDirection::Previous => {
+            if current <= range.0 {
+                range.1
+            } else {
+                current - 1
+            }
+        }
+        SettingDirection::Next => {
+            if current >= range.1 {
+                range.0
+            } else {
+                current + 1
+            }
+        }
+    };
+    SettingsAdjustment { settings: model.settings.clone(), change: ConfigChange::BrowserLayout(change(next)) }
 }
 
 fn row_matches(row: &SettingsRow, query: &str) -> bool {
@@ -247,6 +378,9 @@ fn mode_label(mode: ThemeMode) -> String {
 #[cfg(test)]
 mod tests {
     use super::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
+    use crate::browser::geometry::{
+        BrowserLayout, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
+    };
     use crate::config::ui::UiStyle;
     use crate::icons::{IconMode, IconSettings, IconStyle};
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
@@ -256,20 +390,83 @@ mod tests {
     }
 
     fn context(ui_style: UiStyle) -> SettingsContext {
-        SettingsContext::new(ui_style, IconSettings::default())
+        SettingsContext::new(ui_style, IconSettings::default(), BrowserLayout::default())
     }
 
     #[test]
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", context(UiStyle::Solid));
 
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 11);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
         assert_eq!(rows[3].id, SettingsRowId::IconStyle);
         assert_eq!(rows[4].id, SettingsRowId::ForcedGlyphs);
+        assert_eq!(rows[5].id, SettingsRowId::Wrap);
+        assert_eq!(rows[6].id, SettingsRowId::TruncatePosition);
+        assert_eq!(rows[7].id, SettingsRowId::TileWidth);
+        assert_eq!(rows[8].id, SettingsRowId::TileHeight);
+        assert_eq!(rows[9].id, SettingsRowId::IconSize);
+        assert_eq!(rows[10].id, SettingsRowId::ListRowHeight);
         assert!(rows.iter().all(|row| row.label != "bg"));
+    }
+
+    #[test]
+    fn the_ellipsis_row_is_gated_by_the_wrap_mode() {
+        let wrapped = SettingsContext::new(
+            UiStyle::Solid,
+            IconSettings::default(),
+            BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
+        );
+        let rows = model().rows("", wrapped);
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::TruncatePosition));
+
+        let none = context(UiStyle::Solid);
+        assert!(model().rows("", none).iter().any(|row| row.id == SettingsRowId::TruncatePosition));
+    }
+
+    #[test]
+    fn size_rows_step_and_wrap_within_their_ranges() {
+        let model = model();
+        let adjustment = model
+            .adjust(SettingsRowId::TileWidth, SettingDirection::Next, context(UiStyle::Solid))
+            .expect("the tile width should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::TileWidth(17)));
+
+        let max = SettingsContext::new(
+            UiStyle::Solid,
+            IconSettings::default(),
+            BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
+        );
+        let adjustment =
+            model.adjust(SettingsRowId::TileWidth, SettingDirection::Next, max).expect("the tile width should wrap");
+        assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::TileWidth(TILE_WIDTH_RANGE.0)));
+
+        let adjustment = model
+            .adjust(SettingsRowId::ListRowHeight, SettingDirection::Previous, context(UiStyle::Solid))
+            .expect("the row height should wrap down");
+        assert_eq!(
+            adjustment.change,
+            super::ConfigChange::BrowserLayout(LayoutChange::ListRowHeight(LIST_ROW_HEIGHT_RANGE.1))
+        );
+    }
+
+    #[test]
+    fn wrap_and_ellipsis_rows_cycle_their_choices() {
+        let model = model();
+        let adjustment = model
+            .adjust(SettingsRowId::Wrap, SettingDirection::Next, context(UiStyle::Solid))
+            .expect("the wrap mode should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::Wrap(WrapMode::Char)));
+
+        let adjustment = model
+            .adjust(SettingsRowId::TruncatePosition, SettingDirection::Previous, context(UiStyle::Solid))
+            .expect("the ellipsis position should adjust");
+        assert_eq!(
+            adjustment.change,
+            super::ConfigChange::BrowserLayout(LayoutChange::Truncate(TruncatePosition::Middle))
+        );
     }
 
     #[test]
@@ -362,6 +559,7 @@ mod tests {
         let forced = SettingsContext::new(
             UiStyle::Solid,
             IconSettings::default().with_style(IconStyle::Filled).with_mode(IconMode::ForcedGlyph),
+            BrowserLayout::default(),
         );
         let adjustment = model
             .adjust(SettingsRowId::ForcedGlyphs, SettingDirection::Next, forced)

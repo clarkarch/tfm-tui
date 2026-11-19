@@ -39,6 +39,8 @@ pub(crate) enum ConfigChange {
         /// The new shortcut list.
         shortcuts: Vec<String>,
     },
+    /// Change one file-view layout setting.
+    BrowserLayout(crate::browser::geometry::LayoutChange),
 }
 
 impl ConfigChange {
@@ -51,6 +53,7 @@ impl ConfigChange {
             Self::ForcedGlyphs(_) => ConfigKey::ForcedGlyphs,
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
             Self::Binding { action, .. } => ConfigKey::Binding(*action),
+            Self::BrowserLayout(change) => ConfigKey::Browser(layout_key(*change)),
         }
     }
 
@@ -63,7 +66,34 @@ impl ConfigChange {
             Self::ForcedGlyphs(enabled) => Value::Boolean(*enabled),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
+            Self::BrowserLayout(change) => layout_value(*change),
         }
+    }
+}
+
+/// The schema key for one layout change.
+fn layout_key(change: crate::browser::geometry::LayoutChange) -> super::schema::BrowserKey {
+    use crate::browser::geometry::LayoutChange;
+    match change {
+        LayoutChange::TileWidth(_) => super::schema::BrowserKey::TileWidth,
+        LayoutChange::TileHeight(_) => super::schema::BrowserKey::TileHeight,
+        LayoutChange::IconSize(_) => super::schema::BrowserKey::IconSize,
+        LayoutChange::ListRowHeight(_) => super::schema::BrowserKey::ListRowHeight,
+        LayoutChange::Wrap(_) => super::schema::BrowserKey::Wrap,
+        LayoutChange::Truncate(_) => super::schema::BrowserKey::TruncatePosition,
+    }
+}
+
+/// The TOML value for one layout change.
+fn layout_value(change: crate::browser::geometry::LayoutChange) -> Value {
+    use crate::browser::geometry::LayoutChange;
+    match change {
+        LayoutChange::TileWidth(size)
+        | LayoutChange::TileHeight(size)
+        | LayoutChange::IconSize(size)
+        | LayoutChange::ListRowHeight(size) => Value::Integer(i64::from(size)),
+        LayoutChange::Wrap(mode) => Value::String(mode.as_str().to_owned()),
+        LayoutChange::Truncate(position) => Value::String(position.as_str().to_owned()),
     }
 }
 

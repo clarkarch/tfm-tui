@@ -78,6 +78,10 @@ pub(crate) enum RuntimeEvent {
         /// The modifiers held during the click.
         modifiers: Modifiers,
     },
+    /// The pointer entered or left a file tile or row.
+    FileHover(Option<usize>),
+    /// The empty file-area background was clicked.
+    FileEmptyClick,
     /// A theme state event.
     Theme(ThemeEvent),
     /// Open the floating menu with the current theme settings.
@@ -189,14 +193,19 @@ struct ShellRuntime {
     keybindings: KeyBindings,
     key_config: KeyConfig,
     click_state: ClickState,
+    hovered: Option<usize>,
     published_location: PathBuf,
 }
 
 impl ShellRuntime {
     fn new(app: &App, target: &Target, proxy: &AppProxy, startup: ShellStartup<'_>) -> Self {
         let ShellStartup { settings, ui_style, icons, browser, keys, startup_notice, config_location } = startup;
-        let state =
-            ShellState::new_with_settings(ShellViewport { width: app.size().0, height: app.size().1 }, ui_style, icons);
+        let state = ShellState::new_with_settings(
+            ShellViewport { width: app.size().0, height: app.size().1 },
+            ui_style,
+            icons,
+            browser.layout(),
+        );
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
         let theme = ThemeController::new(settings, terminal);
@@ -223,7 +232,7 @@ impl ShellRuntime {
         let pixel_resolution = app.pixel_resolution().map(|resolution| (resolution.width, resolution.height));
         icon_runtime.set_terminal_metrics(app.size().0, app.size().1, pixel_resolution);
 
-        let grid = GridView::new(app, proxy, browser.wrap());
+        let grid = GridView::new(app, proxy);
         let list = ListView::new(app, proxy);
         view.mount_file_area(grid.widget(), list.widget());
         let (browser_state, effect) =
@@ -244,6 +253,7 @@ impl ShellRuntime {
             keybindings: KeyBindings::new(proxy, &keys.binding_table()),
             key_config: keys,
             click_state: ClickState::None,
+            hovered: None,
             published_location: target.directory.clone(),
         };
         runtime.sync_file_area(app);
@@ -268,6 +278,13 @@ impl ShellRuntime {
             }
             RuntimeEvent::FileClick { index, modifiers } => {
                 self.handle_file_click(cx.app(), *index, *modifiers);
+            }
+            RuntimeEvent::FileHover(index) => {
+                self.hovered = *index;
+                self.sync_file_area(cx.app());
+            }
+            RuntimeEvent::FileEmptyClick => {
+                self.apply_browser_event(cx.app(), BrowserEvent::ClearSelection);
             }
             RuntimeEvent::OpenMenu(source) => {
                 let settings = self.theme.request().settings();
@@ -360,12 +377,13 @@ impl ShellRuntime {
         let viewport = self.state.viewport();
         let layout = ShellLayout::calculate(viewport);
         let (width, height) = layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        let layout = self.state.browser_layout();
         let page = match self.browser.preferences().view {
             ViewMode::Grid => {
-                let metrics = tile_metrics(self.browser.preferences().zoom);
-                GridGeometry::new(width, height, metrics.width(), metrics.height(), 1).page()
+                let metrics = tile_metrics(layout, self.browser.preferences().zoom);
+                GridGeometry::new(width.saturating_sub(1), height, metrics.width(), metrics.height(), 1).page()
             }
-            ViewMode::List => usize::from(height),
+            ViewMode::List => usize::from(height / layout.list_row_height().max(1)),
         };
         page.max(1)
     }
@@ -452,12 +470,36 @@ impl ShellRuntime {
                 self.view.set_active_view(mode);
                 let resolved = self.published_theme;
                 let icons = self.state.settings_context().icons();
+                let layout = self.state.browser_layout();
+                let viewport = self.state.viewport();
+                let shell_layout = ShellLayout::calculate(viewport);
+                let (content_width, content_height) =
+                    shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
                 match mode {
                     ViewMode::Grid => {
-                        self.grid.sync(app, &self.browser, &mut self.icon_runtime, icons, &resolved);
+                        let mut paint = super::grid::GridPaint {
+                            app,
+                            icon_runtime: &mut self.icon_runtime,
+                            icons,
+                            resolved: &resolved,
+                        };
+                        self.grid.sync(&self.browser, layout, self.hovered, (content_width, content_height), &mut paint);
                     }
                     ViewMode::List => {
-                        self.list.sync(app, &self.browser, &mut self.icon_runtime, icons, &resolved, SystemTime::now());
+                        let mut paint = super::list::ListPaint {
+                            app,
+                            icon_runtime: &mut self.icon_runtime,
+                            icons,
+                            resolved: &resolved,
+                        };
+                        self.list.sync(
+                            &self.browser,
+                            layout,
+                            self.hovered,
+                            (content_width, content_height),
+                            &mut paint,
+                            SystemTime::now(),
+                        );
                     }
                 }
             }
@@ -521,6 +563,12 @@ impl ShellRuntime {
             ConfigChange::IconStyle(_) | ConfigChange::ForcedGlyphs(_) => {
                 self.icon_runtime.invalidate();
                 self.repaint_icon_surfaces(cx.app());
+            }
+            ConfigChange::BrowserLayout(_) => {
+                // The shell state already applied the layout; repaint the
+                // file views with the new sizes and the Settings rows.
+                self.sync_file_area(cx.app());
+                self.sync_menu();
             }
             ConfigChange::KeymapPreset(preset) => {
                 self.key_config = KeyConfig::new(*preset, self.key_config.overrides().to_vec());

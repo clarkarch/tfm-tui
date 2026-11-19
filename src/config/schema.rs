@@ -2,7 +2,9 @@
 
 use super::browser::BrowserView;
 use super::ui::UiStyle;
-use crate::browser::geometry::WrapMode;
+use crate::browser::geometry::{
+    ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
+};
 use crate::browser::{SortDirection, SortMode};
 use crate::icons::{IconStyle, IconTransparency};
 use crate::keys::action::Action;
@@ -51,6 +53,16 @@ pub enum BrowserKey {
     Zoom,
     /// The label wrap mode.
     Wrap,
+    /// The grid tile width in cells.
+    TileWidth,
+    /// The grid tile height in cells.
+    TileHeight,
+    /// The grid icon slot height in cells.
+    IconSize,
+    /// The list row height in cells.
+    ListRowHeight,
+    /// The ellipsis position for truncated names.
+    TruncatePosition,
 }
 
 /// A category shown in the Settings panel.
@@ -58,6 +70,8 @@ pub enum BrowserKey {
 pub enum SettingsCategory {
     /// Palette and appearance choices.
     Appearance,
+    /// Sizes and spacing of the file views.
+    Layout,
 }
 
 impl SettingsCategory {
@@ -66,6 +80,7 @@ impl SettingsCategory {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
+            Self::Layout => "Layout",
         }
     }
 }
@@ -97,6 +112,8 @@ pub enum SettingKind {
     SortDirection,
     /// A label wrap mode.
     WrapMode,
+    /// An ellipsis position.
+    TruncatePosition,
     /// A named keymap preset.
     KeymapPreset,
     /// A list of shortcut strings.
@@ -135,6 +152,17 @@ pub struct SettingSpec {
     pub tradeoff: Option<&'static str>,
     /// The GUI presentation.
     pub presentation: SettingsPresentation,
+    /// The dependent gate: the row shows only when this key holds this value.
+    pub gate: Option<SettingGate>,
+}
+
+/// A schema-declared visibility gate for a dependent setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingGate {
+    /// The setting the row depends on.
+    pub key: ConfigKey,
+    /// The config name of the required value.
+    pub equals: &'static str,
 }
 
 const THEME_NAME_SPEC: SettingSpec = SettingSpec {
@@ -148,6 +176,7 @@ const THEME_NAME_SPEC: SettingSpec = SettingSpec {
     help: "Choose a built-in theme.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
+    gate: None,
 };
 
 const THEME_MODE_SPEC: SettingSpec = SettingSpec {
@@ -161,6 +190,7 @@ const THEME_MODE_SPEC: SettingSpec = SettingSpec {
     help: "Choose dark or light, or let the terminal decide.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
+    gate: None,
 };
 
 const UI_STYLE_SPEC: SettingSpec = SettingSpec {
@@ -174,6 +204,7 @@ const UI_STYLE_SPEC: SettingSpec = SettingSpec {
     help: "Choose solid or outlined surfaces.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
+    gate: None,
 };
 
 const ICON_STYLE_SPEC: SettingSpec = SettingSpec {
@@ -187,6 +218,7 @@ const ICON_STYLE_SPEC: SettingSpec = SettingSpec {
     help: "Choose filled or outline icon artwork.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
+    gate: None,
 };
 
 const ICON_TRANSPARENCY_SPEC: SettingSpec = SettingSpec {
@@ -200,6 +232,7 @@ const ICON_TRANSPARENCY_SPEC: SettingSpec = SettingSpec {
     help: "Choose how icon alpha reaches the terminal.",
     tradeoff: Some("Flattened icons are consistent across image protocols."),
     presentation: SettingsPresentation::Hidden,
+    gate: None,
 };
 
 const FORCED_GLYPHS_SPEC: SettingSpec = SettingSpec {
@@ -213,6 +246,7 @@ const FORCED_GLYPHS_SPEC: SettingSpec = SettingSpec {
     help: "Use terminal Nerd Font characters instead of raster images.",
     tradeoff: Some("Your terminal font must contain the Nerd Font glyphs."),
     presentation: SettingsPresentation::Choice,
+    gate: None,
 };
 
 const BROWSER_VIEW_SPEC: SettingSpec = SettingSpec {
@@ -226,6 +260,7 @@ const BROWSER_VIEW_SPEC: SettingSpec = SettingSpec {
     help: "Choose the startup file view.",
     tradeoff: None,
     presentation: SettingsPresentation::Hidden,
+    gate: None,
 };
 
 const BROWSER_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
@@ -239,6 +274,7 @@ const BROWSER_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
     help: "Show dotfiles in the file area.",
     tradeoff: None,
     presentation: SettingsPresentation::Hidden,
+    gate: None,
 };
 
 const BROWSER_SORT_SPEC: SettingSpec = SettingSpec {
@@ -252,6 +288,7 @@ const BROWSER_SORT_SPEC: SettingSpec = SettingSpec {
     help: "Choose the file sort mode.",
     tradeoff: None,
     presentation: SettingsPresentation::Hidden,
+    gate: None,
 };
 
 const BROWSER_SORT_DIRECTION_SPEC: SettingSpec = SettingSpec {
@@ -265,6 +302,7 @@ const BROWSER_SORT_DIRECTION_SPEC: SettingSpec = SettingSpec {
     help: "Reverse the natural direction of the sort mode.",
     tradeoff: None,
     presentation: SettingsPresentation::Hidden,
+    gate: None,
 };
 
 const BROWSER_ZOOM_SPEC: SettingSpec = SettingSpec {
@@ -278,6 +316,7 @@ const BROWSER_ZOOM_SPEC: SettingSpec = SettingSpec {
     help: "Scale grid tiles from -2 to 4.",
     tradeoff: None,
     presentation: SettingsPresentation::Hidden,
+    gate: None,
 };
 
 const BROWSER_WRAP_SPEC: SettingSpec = SettingSpec {
@@ -285,12 +324,83 @@ const BROWSER_WRAP_SPEC: SettingSpec = SettingSpec {
     section: "browser",
     toml_key: "wrap",
     kind: SettingKind::WrapMode,
-    label: "Wrap",
+    label: "Name wrap",
     category: SettingsCategory::Appearance,
-    default_text: "truncate",
-    help: "Wrap tile labels by character or word, or truncate them.",
+    default_text: "none",
+    help: "Wrap file names by character or word, or keep one line.",
     tradeoff: None,
-    presentation: SettingsPresentation::Hidden,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const BROWSER_TRUNCATE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::TruncatePosition),
+    section: "browser",
+    toml_key: "truncate-position",
+    kind: SettingKind::TruncatePosition,
+    label: "Ellipsis position",
+    category: SettingsCategory::Appearance,
+    default_text: "right",
+    help: "Where the ellipsis sits when a name is cut: left, middle, or right.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::Browser(BrowserKey::Wrap), equals: "none" }),
+};
+
+const BROWSER_TILE_WIDTH_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::TileWidth),
+    section: "browser",
+    toml_key: "tile-width",
+    kind: SettingKind::Integer,
+    label: "Tile width",
+    category: SettingsCategory::Layout,
+    default_text: "16",
+    help: "Grid tile width in cells, from 8 to 32. Zoom scales it.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const BROWSER_TILE_HEIGHT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::TileHeight),
+    section: "browser",
+    toml_key: "tile-height",
+    kind: SettingKind::Integer,
+    label: "Tile height",
+    category: SettingsCategory::Layout,
+    default_text: "4",
+    help: "Grid tile height in cells, from 3 to 16. Zoom scales it.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const BROWSER_ICON_SIZE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::IconSize),
+    section: "browser",
+    toml_key: "icon-size",
+    kind: SettingKind::Integer,
+    label: "Icon size",
+    category: SettingsCategory::Layout,
+    default_text: "2",
+    help: "Grid icon height in cells, from 1 to 8. The slot is twice as wide.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const BROWSER_LIST_ROW_HEIGHT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::ListRowHeight),
+    section: "browser",
+    toml_key: "list-row-height",
+    kind: SettingKind::Integer,
+    label: "List row height",
+    category: SettingsCategory::Layout,
+    default_text: "1",
+    help: "List row height in cells, from 1 to 4.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
 };
 
 const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
@@ -304,6 +414,7 @@ const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
     help: "Choose the TfM or Yazi key bindings.",
     tradeoff: None,
     presentation: SettingsPresentation::Hidden,
+    gate: None,
 };
 
 fn binding_spec(action: Action) -> SettingSpec {
@@ -318,6 +429,7 @@ fn binding_spec(action: Action) -> SettingSpec {
         help: action.help(),
         tradeoff: None,
         presentation: SettingsPresentation::Hidden,
+        gate: None,
     }
 }
 
@@ -336,6 +448,11 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         BROWSER_SORT_DIRECTION_SPEC,
         BROWSER_ZOOM_SPEC,
         BROWSER_WRAP_SPEC,
+        BROWSER_TRUNCATE_SPEC,
+        BROWSER_TILE_WIDTH_SPEC,
+        BROWSER_TILE_HEIGHT_SPEC,
+        BROWSER_ICON_SIZE_SPEC,
+        BROWSER_LIST_ROW_HEIGHT_SPEC,
         KEYMAP_PRESET_SPEC,
     ]
     .into_iter()
@@ -455,6 +572,35 @@ fn validate_browser(key: BrowserKey, value: &Value) -> Result<SettingValue, Vali
             };
             WrapMode::parse(text).map(SettingValue::BrowserWrap).ok_or_else(ValidationError::browser_wrap)
         }
+        BrowserKey::TruncatePosition => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::browser_truncate_position());
+            };
+            TruncatePosition::parse(text)
+                .map(SettingValue::BrowserTruncatePosition)
+                .ok_or_else(ValidationError::browser_truncate_position)
+        }
+        BrowserKey::TileWidth => validate_size(value, TILE_WIDTH_RANGE, ValidationError::browser_tile_width),
+        BrowserKey::TileHeight => validate_size(value, TILE_HEIGHT_RANGE, ValidationError::browser_tile_height),
+        BrowserKey::IconSize => validate_size(value, ICON_SIZE_RANGE, ValidationError::browser_icon_size),
+        BrowserKey::ListRowHeight => {
+            validate_size(value, LIST_ROW_HEIGHT_RANGE, ValidationError::browser_list_row_height)
+        }
+    }
+}
+
+/// Validate one integer size against its inclusive range.
+fn validate_size(
+    value: &Value,
+    range: (u16, u16),
+    error: fn() -> ValidationError,
+) -> Result<SettingValue, ValidationError> {
+    let Some(number) = value.as_integer() else {
+        return Err(error());
+    };
+    match u16::try_from(number) {
+        Ok(size) if (range.0..=range.1).contains(&size) => Ok(SettingValue::Integer(number)),
+        _ => Err(error()),
     }
 }
 
@@ -511,6 +657,10 @@ pub enum SettingValue {
     BrowserZoom(i8),
     /// A validated wrap mode.
     BrowserWrap(WrapMode),
+    /// A validated ellipsis position.
+    BrowserTruncatePosition(TruncatePosition),
+    /// A validated integer size.
+    Integer(i64),
     /// A validated keymap preset.
     KeymapPreset(KeymapPreset),
     /// A validated list of shortcut strings.
@@ -576,7 +726,27 @@ impl ValidationError {
     }
 
     fn browser_wrap() -> Self {
-        Self { expected: "one of truncate, char, word", fallback: "'truncate'" }
+        Self { expected: "one of none, char, word", fallback: "'none'" }
+    }
+
+    fn browser_truncate_position() -> Self {
+        Self { expected: "one of left, middle, right", fallback: "'right'" }
+    }
+
+    fn browser_tile_width() -> Self {
+        Self { expected: "an integer from 8 to 32", fallback: "16" }
+    }
+
+    fn browser_tile_height() -> Self {
+        Self { expected: "an integer from 3 to 16", fallback: "4" }
+    }
+
+    fn browser_icon_size() -> Self {
+        Self { expected: "an integer from 1 to 8", fallback: "2" }
+    }
+
+    fn browser_list_row_height() -> Self {
+        Self { expected: "an integer from 1 to 4", fallback: "1" }
     }
 
     fn keymap_preset() -> Self {
@@ -600,12 +770,16 @@ fn override_spec(key: &'static str) -> SettingSpec {
         help: "Overrides one color in the resolved theme.",
         tradeoff: None,
         presentation: SettingsPresentation::Hidden,
+        gate: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigKey, SettingKind, SettingsCategory, SettingsPresentation, key, specs, validate, visible_specs};
+    use super::{
+        BrowserKey, ConfigKey, SettingGate, SettingKind, SettingsCategory, SettingsPresentation, key, specs, validate,
+        visible_specs,
+    };
     use crate::config::ui::UiStyle;
     use crate::icons::{IconStyle, IconTransparency};
     use crate::theme::{ThemeMode, ThemeName};
@@ -614,7 +788,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 107);
+        assert_eq!(rows.len(), 112);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -635,13 +809,20 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 11);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
         assert_eq!(rows[3].label, "Icon style");
         assert_eq!(rows[4].label, "Forced glyphs");
-        assert!(rows.iter().all(|row| row.category == SettingsCategory::Appearance));
+        assert_eq!(rows[5].label, "Name wrap");
+        assert_eq!(rows[6].label, "Ellipsis position");
+        assert_eq!(rows[7].label, "Tile width");
+        assert_eq!(rows[8].label, "Tile height");
+        assert_eq!(rows[9].label, "Icon size");
+        assert_eq!(rows[10].label, "List row height");
+        assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
+        assert!(rows[7..].iter().all(|row| row.category == SettingsCategory::Layout));
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
@@ -649,6 +830,7 @@ mod tests {
         assert_eq!(rows[4].help, "Use terminal Nerd Font characters instead of raster images.");
         assert!(rows[..4].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[4].tradeoff.is_some());
+        assert_eq!(rows[6].gate, Some(SettingGate { key: ConfigKey::Browser(BrowserKey::Wrap), equals: "none" }));
     }
 
     #[test]

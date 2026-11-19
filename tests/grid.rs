@@ -195,17 +195,17 @@ fn the_icon_flatten_background_matches_the_tile_surface() -> TestResult {
     let tree = three_entries("flatten")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build(&app, &tree.target());
-    // The first tile starts at (25, 1); its 4x2 icon slot is centered, so the
-    // slot's top-left corner cell is (29, 2). The test renderer samples the
-    // raster into half blocks: the corner's foreground carries the flatten
-    // background behind the artwork.
+    // The first tile starts at (25, 1) and is 16x4; its 4x2 icon slot is
+    // centered, so the slot's top-left corner cell is (31, 2). The test
+    // renderer samples the raster into half blocks: the corner's foreground
+    // carries the flatten background behind the artwork.
     let frame = app.render();
-    let corner = frame.cell(29, 2).ok_or_else(|| io::Error::other("icon corner cell"))?;
+    let corner = frame.cell(31, 2).ok_or_else(|| io::Error::other("icon corner cell"))?;
     assert_eq!(corner.fg, background(&frame, "folder")?, "the focused icon flattens onto the focus surface");
 
     app.press("space");
     let frame = app.render();
-    let corner = frame.cell(29, 2).ok_or_else(|| io::Error::other("icon corner cell"))?;
+    let corner = frame.cell(31, 2).ok_or_else(|| io::Error::other("icon corner cell"))?;
     assert_eq!(corner.fg, background(&frame, "folder")?, "the selected icon flattens onto the selected surface");
     Ok(())
 }
@@ -333,14 +333,15 @@ fn zoom_rebuilds_the_tile_layout() -> TestResult {
     let _shell = tfm::shell::build(&app, &tree.target());
     let frame = app.render();
     let row = find(&frame, "a.txt")?.1;
-    assert!(frame.row(u32::from(row)).contains("d.txt"), "four tiles fit before zoom");
+    assert!(frame.row(u32::from(row)).contains("c.txt"), "three 16-cell tiles fit before zoom");
 
-    app.press("ctrl+=");
-    app.press("ctrl+=");
+    for _ in 0..4 {
+        app.press("ctrl+=");
+    }
     let frame = app.render();
     let row = find(&frame, "a.txt")?.1;
-    assert!(!frame.row(u32::from(row)).contains("d.txt"), "wider tiles wrap the fourth entry:\n{}", frame.text());
-    assert!(frame.text().contains("d.txt"), "the entry is still mounted");
+    assert!(!frame.row(u32::from(row)).contains("c.txt"), "wider tiles wrap the third entry:\n{}", frame.text());
+    assert!(frame.text().contains("c.txt"), "the entry is still mounted");
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 //! Validated browser preferences from the `[browser]` config section.
 
-use crate::browser::geometry::WrapMode;
+use crate::browser::geometry::BrowserLayout;
 use crate::browser::{Preferences, SortDirection, SortMode};
 
 /// The file view shown at startup. The domain owns the type; config re-exports
@@ -15,7 +15,7 @@ pub struct BrowserSettings {
     direction: SortDirection,
     zoom: i8,
     view: BrowserView,
-    wrap: WrapMode,
+    layout: BrowserLayout,
 }
 
 impl Default for BrowserSettings {
@@ -26,7 +26,7 @@ impl Default for BrowserSettings {
             direction: SortDirection::Ascending,
             zoom: 0,
             view: BrowserView::Grid,
-            wrap: WrapMode::Truncate,
+            layout: BrowserLayout::default(),
         }
     }
 }
@@ -40,9 +40,9 @@ impl BrowserSettings {
         direction: SortDirection,
         zoom: i8,
         view: BrowserView,
-        wrap: WrapMode,
+        layout: BrowserLayout,
     ) -> Self {
-        Self { show_hidden, sort, direction, zoom, view, wrap }
+        Self { show_hidden, sort, direction, zoom, view, layout }
     }
 
     /// Project into the pure browser preferences.
@@ -87,17 +87,17 @@ impl BrowserSettings {
         self.view
     }
 
-    /// The label wrap mode.
+    /// The configured file-view layout.
     #[must_use]
-    pub const fn wrap(self) -> WrapMode {
-        self.wrap
+    pub const fn layout(self) -> BrowserLayout {
+        self.layout
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{BrowserSettings, BrowserView};
-    use crate::browser::geometry::WrapMode;
+    use crate::browser::geometry::{BrowserLayout, TruncatePosition, WrapMode};
     use crate::browser::{SortDirection, SortMode};
 
     #[test]
@@ -108,7 +108,12 @@ mod tests {
         assert_eq!(settings.direction(), SortDirection::Ascending);
         assert_eq!(settings.zoom(), 0);
         assert_eq!(settings.view(), BrowserView::Grid);
-        assert_eq!(settings.wrap(), WrapMode::Truncate);
+        assert_eq!(settings.layout().wrap(), WrapMode::None);
+        assert_eq!(settings.layout().truncate(), TruncatePosition::Right);
+        assert_eq!(settings.layout().tile_width(), 16);
+        assert_eq!(settings.layout().tile_height(), 4);
+        assert_eq!(settings.layout().icon_size(), 2);
+        assert_eq!(settings.layout().list_row_height(), 1);
     }
 
     #[test]
@@ -119,8 +124,14 @@ mod tests {
 
     #[test]
     fn the_view_projects_into_the_browser_preferences() {
-        let settings =
-            BrowserSettings::new(false, SortMode::Name, SortDirection::Ascending, 0, BrowserView::List, WrapMode::Word);
+        let settings = BrowserSettings::new(
+            false,
+            SortMode::Name,
+            SortDirection::Ascending,
+            0,
+            BrowserView::List,
+            BrowserLayout::default(),
+        );
         assert_eq!(settings.preferences().view, BrowserView::List);
     }
 }

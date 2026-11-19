@@ -174,7 +174,7 @@ struct BrowserLoading {
     sort: Option<crate::browser::SortMode>,
     direction: Option<crate::browser::SortDirection>,
     zoom: Option<i8>,
-    wrap: Option<crate::browser::geometry::WrapMode>,
+    layout: crate::browser::geometry::BrowserLayout,
 }
 
 fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
@@ -226,7 +226,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 browser.direction.unwrap_or_default(),
                 browser.zoom.unwrap_or_default(),
                 view,
-                browser.wrap.unwrap_or_default(),
+                browser.layout,
             ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
         },
@@ -395,7 +395,34 @@ fn apply_browser(value: &Value, browser: &mut BrowserLoading, warnings: &mut Vec
             Ok(SettingValue::BrowserSort(parsed)) => browser.sort = Some(parsed),
             Ok(SettingValue::BrowserSortDirection(parsed)) => browser.direction = Some(parsed),
             Ok(SettingValue::BrowserZoom(parsed)) => browser.zoom = Some(parsed),
-            Ok(SettingValue::BrowserWrap(parsed)) => browser.wrap = Some(parsed),
+            Ok(SettingValue::BrowserWrap(parsed)) => {
+                browser.layout = browser.layout.apply(crate::browser::geometry::LayoutChange::Wrap(parsed));
+            }
+            Ok(SettingValue::BrowserTruncatePosition(parsed)) => {
+                browser.layout = browser.layout.apply(crate::browser::geometry::LayoutChange::Truncate(parsed));
+            }
+            Ok(SettingValue::Integer(number)) => {
+                if let Ok(size) = u16::try_from(number) {
+                    let change = match config_key {
+                        ConfigKey::Browser(super::schema::BrowserKey::TileWidth) => {
+                            Some(crate::browser::geometry::LayoutChange::TileWidth(size))
+                        }
+                        ConfigKey::Browser(super::schema::BrowserKey::TileHeight) => {
+                            Some(crate::browser::geometry::LayoutChange::TileHeight(size))
+                        }
+                        ConfigKey::Browser(super::schema::BrowserKey::IconSize) => {
+                            Some(crate::browser::geometry::LayoutChange::IconSize(size))
+                        }
+                        ConfigKey::Browser(super::schema::BrowserKey::ListRowHeight) => {
+                            Some(crate::browser::geometry::LayoutChange::ListRowHeight(size))
+                        }
+                        _ => None,
+                    };
+                    if let Some(change) = change {
+                        browser.layout = browser.layout.apply(change);
+                    }
+                }
+            }
             Ok(_) => {}
             Err(error) => warnings.push(ConfigWarning::InvalidValue {
                 setting: format!("browser.{toml_key}"),
@@ -821,7 +848,7 @@ mod tests {
         let path = TestPath::new("browser-config");
         let loaded = load_text(
             &path,
-            "[browser]\nview = \"list\"\nshow-hidden = true\nsort = \"size\"\nsort-direction = \"descending\"\nzoom = 2\nwrap = \"word\"\n",
+            "[browser]\nview = \"list\"\nshow-hidden = true\nsort = \"size\"\nsort-direction = \"descending\"\nzoom = 2\nwrap = \"word\"\ntile-width = 20\ntile-height = 6\nicon-size = 3\nlist-row-height = 2\ntruncate-position = \"left\"\n",
         )
         .expect("the browser config should load");
         assert_eq!(loaded.warnings, Vec::new());
@@ -830,17 +857,25 @@ mod tests {
         assert_eq!(loaded.config.browser.sort(), crate::browser::SortMode::Size);
         assert_eq!(loaded.config.browser.direction(), crate::browser::SortDirection::Descending);
         assert_eq!(loaded.config.browser.zoom(), 2);
-        assert_eq!(loaded.config.browser.wrap(), crate::browser::geometry::WrapMode::Word);
+        let layout = loaded.config.browser.layout();
+        assert_eq!(layout.wrap(), crate::browser::geometry::WrapMode::Word);
+        assert_eq!(layout.tile_width(), 20);
+        assert_eq!(layout.tile_height(), 6);
+        assert_eq!(layout.icon_size(), 3);
+        assert_eq!(layout.list_row_height(), 2);
+        assert_eq!(layout.truncate(), crate::browser::geometry::TruncatePosition::Left);
     }
 
     #[test]
     fn an_invalid_browser_value_falls_back_and_warns() {
         let path = TestPath::new("browser-invalid");
-        let loaded = load_text(&path, "[browser]\nsort = \"nope\"\nzoom = 99\n")
+        let loaded = load_text(&path, "[browser]\nsort = \"nope\"\nzoom = 99\ntile-width = 999\nwrap = \"truncate\"\n")
             .expect("the browser config should load with warnings");
-        assert_eq!(loaded.warnings.len(), 2);
+        assert_eq!(loaded.warnings.len(), 4);
         assert_eq!(loaded.config.browser.sort(), crate::browser::SortMode::Name);
         assert_eq!(loaded.config.browser.zoom(), 0);
+        assert_eq!(loaded.config.browser.layout().tile_width(), 16);
+        assert_eq!(loaded.config.browser.layout().wrap(), crate::browser::geometry::WrapMode::None);
     }
 
     #[test]

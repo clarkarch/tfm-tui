@@ -48,6 +48,7 @@
 //! rounded borders and transparent resting surfaces.
 
 mod grid;
+mod label;
 mod layout;
 mod list;
 mod menu_view;

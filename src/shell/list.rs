@@ -7,8 +7,9 @@
 //!
 //! ## Events
 //!
-//! `sync` diffs the browser state against the mounted descriptors. `reset`
-//! returns the scroll position to the top after a navigation.
+//! `sync` diffs the browser state and the running layout against the mounted
+//! descriptors. `reset_scroll` returns to the top after a navigation. Row
+//! clicks, row hovers, and empty-area clicks arrive as runtime events.
 //!
 //! ## Invariants
 //!
@@ -17,11 +18,15 @@
 //! - The icon slot is two cells wide by one cell tall, a physically square
 //!   pixel box at nominal cell geometry.
 //! - The flatten background matches the surface behind the icon.
+//! - Selection uses the accent-derived surface, hover the subtle palette
+//!   surface, and keyboard focus the transient surface.
 //! - The focused row is scrolled into view when the focus index changes.
+//! - Row clicks stop propagation; only empty-area clicks clear the selection.
 
+use super::label;
 use super::runtime::RuntimeEvent;
 use super::theme_adapter::to_open_color;
-use crate::browser::geometry::display_name;
+use crate::browser::geometry::{BrowserLayout, WrapMode};
 use crate::browser::{Browser, Focus};
 use crate::fs::listing::{Entry, EntryKind};
 use crate::icons::IconSettings;
@@ -30,7 +35,8 @@ use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, Color as OpenColor, Container, FlexDirection, ScrollBox, Text, Theme, View, Widget,
+    Align, Alignment, App, AppProxy, Color as OpenColor, Container, FlexDirection, ScrollBox, Text, Theme, View,
+    Widget, WrapMode as TextWrap,
 };
 use std::time::SystemTime;
 
@@ -40,6 +46,43 @@ const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 const SIZE_WIDTH: u16 = 9;
 /// The modified column width in cells.
 const MODIFIED_WIDTH: u16 = 16;
+/// The non-name columns and gaps: icon 2 + size 9 + modified 16 + three gaps.
+const NAME_CHROME: u16 = 30;
+
+/// The visual emphasis of one row. Selection wins over focus, focus over hover.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Emphasis {
+    Resting,
+    Hovered,
+    Focused,
+    Selected,
+}
+
+/// The framework inputs for one list sync pass.
+pub(crate) struct ListPaint<'a> {
+    /// The app that owns the widgets.
+    pub(crate) app: &'a App,
+    /// The shared icon engine.
+    pub(crate) icon_runtime: &'a mut IconRuntime,
+    /// The icon presentation settings.
+    pub(crate) icons: IconSettings,
+    /// The published theme.
+    pub(crate) resolved: &'a ResolvedTheme,
+}
+
+/// The shared presentation inputs for one sync pass.
+struct RowContext<'a> {
+    app: &'a App,
+    layout: BrowserLayout,
+    name_width: u16,
+    icon_runtime: &'a mut IconRuntime,
+    icons: IconSettings,
+    resolved: &'a ResolvedTheme,
+    now: SystemTime,
+    generation: u64,
+    selected_surface: Color,
+    selected_text: Color,
+}
 
 /// What one row was last mounted with.
 struct Mounted {
@@ -66,29 +109,15 @@ struct Row {
     mounted: Option<Mounted>,
 }
 
-/// The shared presentation inputs for one sync pass.
-struct RowContext<'a> {
-    icon_runtime: &'a mut IconRuntime,
-    icons: IconSettings,
-    resolved: &'a ResolvedTheme,
-    now: SystemTime,
-    generation: u64,
-}
-
-/// The visual emphasis of one row. Selection wins over focus.
-#[derive(Clone, Copy)]
-enum RowEmphasis {
-    Resting,
-    Focused,
-    Selected,
-}
-
 /// The mounted list and its reusable rows.
 pub(crate) struct ListView {
     scroll: ScrollBox,
     rows: Vec<Row>,
     proxy: AppProxy,
     catalog: Option<Catalog>,
+    row_height: u16,
+    name_width: u16,
+    wrap: WrapMode,
     focused_index: Option<usize>,
 }
 
@@ -96,8 +125,21 @@ impl ListView {
     /// Build the scrollable list container.
     pub(crate) fn new(app: &App, proxy: &AppProxy) -> Self {
         let scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false);
+        let empty_proxy = proxy.clone();
+        scroll.on_click(move |_, _| {
+            let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
+        });
         let catalog = Catalog::embedded().ok();
-        Self { scroll, rows: Vec::new(), proxy: proxy.clone(), catalog, focused_index: None }
+        Self {
+            scroll,
+            rows: Vec::new(),
+            proxy: proxy.clone(),
+            catalog,
+            row_height: 1,
+            name_width: 0,
+            wrap: WrapMode::None,
+            focused_index: None,
+        }
     }
 
     /// The widget that belongs in the file region body.
@@ -116,26 +158,54 @@ impl ListView {
         self.focused_index = None;
     }
 
-    /// Sync rows with the current browser state, touching only what changed.
+    /// Sync rows with the browser state and the running layout.
     pub(crate) fn sync(
         &mut self,
-        app: &App,
         browser: &Browser,
-        icon_runtime: &mut IconRuntime,
-        icons: IconSettings,
-        resolved: &ResolvedTheme,
+        layout: BrowserLayout,
+        hovered: Option<usize>,
+        area: (u16, u16),
+        paint: &mut ListPaint<'_>,
         now: SystemTime,
     ) {
+        let (content_width, content_height) = area;
+        let app = paint.app;
+        let icon_runtime = &mut *paint.icon_runtime;
+        let icons = paint.icons;
+        let resolved = paint.resolved;
+        let name_width = content_width.saturating_sub(NAME_CHROME).max(1);
+        if layout.list_row_height() != self.row_height || name_width != self.name_width || layout.wrap() != self.wrap {
+            self.scroll.clear();
+            self.rows.clear();
+            self.row_height = layout.list_row_height();
+            self.name_width = name_width;
+            self.wrap = layout.wrap();
+            self.focused_index = None;
+        }
+
         let entries = browser.visible_entries();
-        self.ensure_rows(app, entries.len());
+        self.ensure_rows(app, entries.len(), layout);
 
         let focused = match browser.focus() {
             Focus::Entry { path, .. } => Some(path.clone()),
             Focus::None => None,
         };
         let selection = browser.selection();
+        let selected_surface = resolved.surface_base.blend(resolved.accent, 22);
+        let selected_text = resolved.text_base.readable_on(selected_surface);
         let generation = icon_runtime.generation();
-        let mut context = RowContext { icon_runtime, icons, resolved, now, generation };
+        let mut context = RowContext {
+            app,
+            layout,
+            name_width,
+            icon_runtime,
+            icons,
+            resolved,
+            now,
+            generation,
+            selected_surface,
+            selected_text,
+        };
         let mut focused_index = None;
         for index in 0..self.rows.len() {
             let Some(entry) = entries.get(index) else {
@@ -148,33 +218,43 @@ impl ListView {
                 }
                 continue;
             };
-            let selected = selection.contains(&entry.path);
-            let is_focused = focused.as_ref() == Some(&entry.path);
-            if is_focused {
+            if focused.as_ref() == Some(&entry.path) {
                 focused_index = Some(index);
             }
-            let emphasis = if selected {
-                RowEmphasis::Selected
-            } else if is_focused {
-                RowEmphasis::Focused
+            let emphasis = if selection.contains(&entry.path) {
+                Emphasis::Selected
+            } else if focused.as_ref() == Some(&entry.path) {
+                Emphasis::Focused
+            } else if hovered == Some(index) {
+                Emphasis::Hovered
             } else {
-                RowEmphasis::Resting
+                Emphasis::Resting
             };
             self.sync_row(index, entry, emphasis, &mut context);
         }
 
         if focused_index != self.focused_index {
-            if let Some(index) = focused_index
-                && let Some(row) = self.rows.get(index)
-            {
-                self.scroll.scroll_into_view(&row.root);
+            if let Some(index) = focused_index {
+                let stride = f64::from(self.row_height);
+                let row_top = f64::from(u16::try_from(index).unwrap_or(u16::MAX)) * stride;
+                let row_bottom = row_top + stride;
+                let viewport = f64::from(content_height);
+                let current = self.scroll.scroll_position().1;
+                let target = if row_top < current {
+                    row_top
+                } else if row_bottom > current + viewport {
+                    row_bottom - viewport
+                } else {
+                    current
+                };
+                self.scroll.scroll_to(0.0, target.max(0.0));
             }
             self.focused_index = focused_index;
         }
     }
 
     /// Diff one row against its mounted descriptor.
-    fn sync_row(&mut self, index: usize, entry: &Entry, emphasis: RowEmphasis, context: &mut RowContext<'_>) {
+    fn sync_row(&mut self, index: usize, entry: &Entry, emphasis: Emphasis, context: &mut RowContext<'_>) {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
@@ -185,18 +265,40 @@ impl ListView {
 
         let role =
             self.catalog.as_ref().map_or_else(|| "generic-file".to_owned(), |catalog| catalog.role_id_for_entry(entry));
-        let name = display_name(&entry.name);
+        let name = label::render(context.app, &entry.name, context.name_width, context.layout);
         let size = format_size(entry);
         let modified = format_modified(entry.modified, context.now);
         let resolved = context.resolved;
-        let (background, flatten, selected) = match emphasis {
-            RowEmphasis::Selected => (to_open_color(resolved.surface_selected), resolved.surface_selected, true),
-            RowEmphasis::Focused => (to_open_color(resolved.surface_high), resolved.surface_high, false),
-            RowEmphasis::Resting => (OpenColor::TRANSPARENT, resolved.surface_base, false),
+        let (background, flatten, tint, name_fg, meta_fg) = match emphasis {
+            Emphasis::Selected => (
+                to_open_color(context.selected_surface),
+                context.selected_surface,
+                context.selected_text,
+                to_open_color(context.selected_text),
+                to_open_color(context.selected_text),
+            ),
+            Emphasis::Focused => (
+                to_open_color(resolved.surface_high),
+                resolved.surface_high,
+                resolved.text_base,
+                to_open_color(resolved.text_base),
+                to_open_color(resolved.text_muted),
+            ),
+            Emphasis::Hovered => (
+                to_open_color(resolved.surface_selected),
+                resolved.surface_selected,
+                resolved.text_base,
+                to_open_color(resolved.text_base),
+                to_open_color(resolved.text_muted),
+            ),
+            Emphasis::Resting => (
+                OpenColor::TRANSPARENT,
+                resolved.surface_base,
+                resolved.text_base,
+                to_open_color(resolved.text_base),
+                to_open_color(resolved.text_muted),
+            ),
         };
-        let tint = if selected { resolved.text_selected } else { resolved.text_base };
-        let text_fg = if selected { to_open_color(resolved.text_selected) } else { to_open_color(resolved.text_base) };
-        let meta_fg = if selected { to_open_color(resolved.text_selected) } else { to_open_color(resolved.text_muted) };
 
         let mounted = row.mounted.as_ref();
         if mounted.is_none_or(|m| m.name != name) {
@@ -211,8 +313,8 @@ impl ListView {
         if mounted.is_none_or(|m| m.background != background) {
             row.root.bg(background);
         }
-        if mounted.is_none_or(|m| m.name_fg != text_fg) {
-            row.name.fg(text_fg);
+        if mounted.is_none_or(|m| m.name_fg != name_fg) {
+            row.name.fg(name_fg);
         }
         if mounted.is_none_or(|m| m.meta_fg != meta_fg) {
             row.size.fg(meta_fg);
@@ -232,7 +334,7 @@ impl ListView {
                     background,
                     flatten,
                     tint,
-                    name_fg: text_fg,
+                    name_fg,
                     meta_fg,
                     generation: context.generation,
                 });
@@ -244,20 +346,30 @@ impl ListView {
             mounted.size = size;
             mounted.modified = modified;
             mounted.background = background;
-            mounted.name_fg = text_fg;
+            mounted.name_fg = name_fg;
             mounted.meta_fg = meta_fg;
         }
     }
 
-    fn ensure_rows(&mut self, app: &App, needed: usize) {
+    fn ensure_rows(&mut self, app: &App, needed: usize, layout: BrowserLayout) {
         while self.rows.len() < needed {
             let icon = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
-            let name = Text::new(app, "").grow(1.0).truncate(true).selectable(false);
+            let (text_wrap, name_height) = match layout.wrap() {
+                WrapMode::None => (TextWrap::None, 1),
+                WrapMode::Char => (TextWrap::Char, self.row_height),
+                WrapMode::Word => (TextWrap::Word, self.row_height),
+            };
+            let name = Text::new(app, "")
+                .width(self.name_width)
+                .height(name_height)
+                .wrap(text_wrap)
+                .truncate(false)
+                .selectable(false);
             let size = Text::new(app, "").width(SIZE_WIDTH).align(Alignment::Right).selectable(false);
             let modified = Text::new(app, "").width(MODIFIED_WIDTH).selectable(false);
             let root = View::new(app)
                 .row()
-                .height(1)
+                .height(self.row_height)
                 .gap(1)
                 .align_items(Align::Center)
                 .child(icon.slot())
@@ -267,8 +379,14 @@ impl ListView {
 
             let index = self.rows.len();
             let proxy = self.proxy.clone();
-            root.on_click(move |_, event| {
+            root.on_click(move |cx, event| {
+                cx.stop_propagation();
                 let _ = proxy.send(RuntimeEvent::FileClick { index, modifiers: event.modifiers });
+            });
+            let hover_proxy = self.proxy.clone();
+            root.on_hover(move |_, hovered| {
+                let index = if hovered { Some(index) } else { None };
+                let _ = hover_proxy.send(RuntimeEvent::FileHover(index));
             });
 
             self.scroll.add(&root);
