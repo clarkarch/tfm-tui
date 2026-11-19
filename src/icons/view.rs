@@ -114,6 +114,15 @@ impl IconView {
         &self.root
     }
 
+    /// Keep the raster fully opaque under a modal scrim dim.
+    ///
+    /// The scrim dims every image placement it covers, independent of paint
+    /// order. Icons inside the floating panel itself must opt out with an
+    /// explicit placement opacity, or they render at the scrim's alpha.
+    pub fn exempt_from_dim(&self) {
+        self.raster.placement_opacity(Some(1.0));
+    }
+
     /// The generation currently mounted in the slot.
     #[must_use]
     pub fn generation(&self) -> u64 {
