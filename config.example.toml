@@ -7,10 +7,14 @@
 # must update it in the same commit. Regenerate with
 # python3 scripts/gen-config-example.py
 
-[theme]
-# Theme appearance settings.
+[appearance]
+# Palette and interface appearance settings.
 name = "tokyonight"                    # Choose a built-in theme.
 mode = "dark"                          # Choose dark or light, or let the terminal decide.
+ui-style = "solid"                     # Choose solid or outlined surfaces.
+icon-style = "filled"                  # Choose filled or outline icon artwork.
+icon-transparency = "flatten"          # Choose how icon alpha reaches the terminal.
+forced-glyphs = false                  # Use terminal Nerd Font characters instead of raster images.
 # Flat color overrides, applied after the preset and mode resolve.
 # Uncomment any line to pin that color. Values below are the Tokyo
 # Night dark palette, so uncommenting one changes nothing by itself.
@@ -47,16 +51,8 @@ mode = "dark"                          # Choose dark or light, or let the termin
 # ansi14 = "#7dcfff"
 # ansi15 = "#c0caf5"
 
-[ui]
-# Interface appearance settings.
-ui-style = "solid"                     # Choose solid or outlined surfaces.
-icon-style = "filled"                  # Choose filled or outline icon artwork.
-icon-transparency = "flatten"          # Choose how icon alpha reaches the terminal.
-forced-glyphs = false                  # Use terminal Nerd Font characters instead of raster images.
-sidebar-width = 24                     # Places sidebar width in cells, from 12 to 48.
-
-[browser]
-# File browsing settings.
+[file-view]
+# File view settings.
 view = "grid"                          # Choose the startup file view.
 show-hidden = false                    # Show dotfiles in the file area.
 sort = "name"                          # Choose the file sort mode.
@@ -69,7 +65,15 @@ tile-height = 4                        # Grid tile height in cells, from 3 to 16
 tile-gap = 0                           # Space between grid tiles in cells, from 0 to 4.
 icon-size = 2                          # Grid icon height in cells, from 1 to 8. The slot is twice as wide.
 list-row-height = 1                    # List row height in cells, from 1 to 4.
+
+[sidebar]
+# Places sidebar settings.
+sidebar-width = 24                     # Places sidebar width in cells, from 12 to 48.
+
+[behavior]
+# Interaction threshold settings.
 double-click-ms = 300                  # Milliseconds between two clicks that open an entry, from 100 to 2000.
+wheel-step = 1                         # Rows scrolled per wheel notch, from 1 to 5.
 
 [keys]
 # Keybinding settings.

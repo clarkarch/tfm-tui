@@ -50,9 +50,10 @@ overrides += [(f'ansi{i}', None) for i in range(16)]
 
 # (code, description) pairs; block comments are inserted as (None, text) markers.
 lines = []
-headers = {"theme": "Theme appearance settings.", "ui": "Interface appearance settings.",
-           "browser": "File browsing settings.", "keys": "Keybinding settings."}
-for sec in ["theme", "ui", "browser", "keys"]:
+headers = {"appearance": "Palette and interface appearance settings.", "file-view": "File view settings.",
+           "sidebar": "Places sidebar settings.", "behavior": "Interaction threshold settings.",
+           "keys": "Keybinding settings."}
+for sec in ["appearance", "file-view", "sidebar", "behavior", "keys"]:
     lines.append((f"[{sec}]", None))
     lines.append((None, headers[sec]))
     for sp in specs:
@@ -60,7 +61,7 @@ for sec in ["theme", "ui", "browser", "keys"]:
             continue
         val = sp['default'] if sp['kind'] in ('Integer', 'Boolean') else '"' + sp['default'] + '"'
         lines.append((f"{sp['toml']} = {val}", sp['help']))
-    if sec == "theme":
+    if sec == "appearance":
         lines.append((None, "Flat color overrides, applied after the preset and mode resolve."))
         lines.append((None, "Uncomment any line to pin that color. Values below are the Tokyo"))
         lines.append((None, "Night dark palette, so uncommenting one changes nothing by itself."))

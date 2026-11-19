@@ -1,4 +1,4 @@
-//! Validated browser preferences from the `[browser]` config section.
+//! Validated file-view preferences from the `[file-view]` config section.
 
 use crate::browser::geometry::BrowserLayout;
 use crate::browser::{Preferences, SortDirection, SortMode};
@@ -6,11 +6,6 @@ use crate::browser::{Preferences, SortDirection, SortMode};
 /// The file view shown at startup. The domain owns the type; config re-exports
 /// it so schema rows and presets share one definition.
 pub use crate::browser::ViewMode as BrowserView;
-
-/// The default double-click window in milliseconds.
-pub const DOUBLE_CLICK_MS_DEFAULT: u16 = 300;
-/// The inclusive double-click window range.
-pub const DOUBLE_CLICK_MS_RANGE: (u16, u16) = (100, 2000);
 
 /// The validated browser preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +16,6 @@ pub struct BrowserSettings {
     zoom: i8,
     view: BrowserView,
     layout: BrowserLayout,
-    double_click_ms: u16,
 }
 
 impl Default for BrowserSettings {
@@ -33,7 +27,6 @@ impl Default for BrowserSettings {
             zoom: 0,
             view: BrowserView::Grid,
             layout: BrowserLayout::default(),
-            double_click_ms: DOUBLE_CLICK_MS_DEFAULT,
         }
     }
 }
@@ -48,17 +41,8 @@ impl BrowserSettings {
         zoom: i8,
         view: BrowserView,
         layout: BrowserLayout,
-        double_click_ms: u16,
     ) -> Self {
-        Self {
-            show_hidden,
-            sort,
-            direction,
-            zoom,
-            view,
-            layout,
-            double_click_ms: double_click_ms.clamp(DOUBLE_CLICK_MS_RANGE.0, DOUBLE_CLICK_MS_RANGE.1),
-        }
+        Self { show_hidden, sort, direction, zoom, view, layout }
     }
 
     /// Project into the pure browser preferences.
@@ -108,12 +92,6 @@ impl BrowserSettings {
     pub const fn layout(self) -> BrowserLayout {
         self.layout
     }
-
-    /// The double-click window in milliseconds.
-    #[must_use]
-    pub const fn double_click_ms(self) -> u16 {
-        self.double_click_ms
-    }
 }
 
 #[cfg(test)]
@@ -130,8 +108,6 @@ mod tests {
         assert_eq!(settings.direction(), SortDirection::Ascending);
         assert_eq!(settings.zoom(), 0);
         assert_eq!(settings.view(), BrowserView::Grid);
-        assert_eq!(settings.double_click_ms(), super::DOUBLE_CLICK_MS_DEFAULT);
-        assert_eq!(super::DOUBLE_CLICK_MS_DEFAULT, 300);
         assert_eq!(settings.layout().wrap(), WrapMode::None);
         assert_eq!(settings.layout().truncate(), TruncatePosition::Right);
         assert_eq!(settings.layout().tile_width(), 16);
@@ -155,7 +131,6 @@ mod tests {
             0,
             BrowserView::List,
             BrowserLayout::default(),
-            super::DOUBLE_CLICK_MS_DEFAULT,
         );
         assert_eq!(settings.preferences().view, BrowserView::List);
     }

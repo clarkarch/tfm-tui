@@ -78,6 +78,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
     let loaded = LoadedConfig {
         config: Config {
             browser: BrowserSettings::default(),
+            behavior: tfm::config::BehaviorSettings::default(),
             keys: KeyConfig::default(),
             theme: ThemeSettings::default(),
             ui: UiSettings::new(ui_style, tfm::config::SIDEBAR_WIDTH_DEFAULT),
@@ -1136,13 +1137,13 @@ fn the_ellipsis_row_follows_the_wrap_mode() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    // File view category owns Name wrap and the gated ellipsis row.
+    app.press("tab");
+    app.press("down");
+    app.press("enter");
     let text = app.render().text();
     assert!(text.contains("Ellipsis position"), "the row shows while wrap is none:\n{text}");
 
-    // Theme, Theme mode, UI style, Icon style, Forced glyphs, then Name wrap.
-    for _ in 0..5 {
-        app.press("down");
-    }
     app.press("right");
 
     let text = app.render().text();
@@ -1211,12 +1212,13 @@ fn tab_cycles_through_every_settings_pane() -> TestResult {
     app.press("tab");
     app.press("down");
     let text = app.render().text();
-    assert!(text.contains("Tile width"), "Category pane moved to Layout:\n{text}");
+    assert!(text.contains("Tile width"), "Category pane moved to File view:\n{text}");
 
     app.press("tab");
     app.press("down");
+    app.press("down");
     let text = app.render().text();
-    assert!(text.contains("from 3 to 16"), "Row pane moves rows, not categories:\n{text}");
+    assert!(text.contains("from 8 to 32"), "Row pane moves rows, not categories:\n{text}");
 
     app.press("tab");
     app.type_text("zzz");
@@ -1279,5 +1281,26 @@ fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
     app2.press("escape");
     app2.press("ctrl+q");
     assert!(!app2.is_quitting(), "unbound quit stays inert in the menu");
+    Ok(())
+}
+
+#[test]
+fn the_settings_footer_names_the_toml_path() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("footerpath")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    app.press("down");
+    app.press("enter");
+    for _ in 0..4 {
+        app.press("down");
+    }
+
+    let text = app.render().text();
+    assert!(text.contains("(file-view.tile-gap)"), "the footer bridges panel and file:\n{text}");
     Ok(())
 }

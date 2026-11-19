@@ -58,7 +58,7 @@ fn path_text(path: &Path) -> io::Result<&str> {
 #[test]
 fn a_loaded_config_recolors_the_running_shell() -> Result<(), Box<dyn std::error::Error>> {
     let file = TempFile::new("shell-theme");
-    file.write("[theme]\nname = \"github\"\n")?;
+    file.write("[appearance]\nname = \"github\"\n")?;
     let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
 
     let app = TestApp::new(80, 20);
@@ -72,7 +72,7 @@ fn a_loaded_config_recolors_the_running_shell() -> Result<(), Box<dyn std::error
 #[test]
 fn a_loaded_ui_style_selects_the_outlined_workspace() -> Result<(), Box<dyn std::error::Error>> {
     let file = TempFile::new("shell-ui-style");
-    file.write("[ui]\nui-style = \"outline\"\n")?;
+    file.write("[appearance]\nui-style = \"outline\"\n")?;
     let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
 
     assert_eq!(loaded.config.ui.style(), UiStyle::Outline);
@@ -87,7 +87,7 @@ fn a_loaded_ui_style_selects_the_outlined_workspace() -> Result<(), Box<dyn std:
 #[test]
 fn the_shell_keeps_all_warnings_and_shows_the_first() -> Result<(), Box<dyn std::error::Error>> {
     let file = TempFile::new("shell-warnings");
-    file.write("[theme]\nmode = \"blue\"\nnotAKey = true\n")?;
+    file.write("[appearance]\nmode = \"blue\"\nnotAKey = true\n")?;
     let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
     let warnings: Vec<_> = loaded.warnings.iter().map(ToString::to_string).collect();
 
@@ -96,7 +96,10 @@ fn the_shell_keeps_all_warnings_and_shows_the_first() -> Result<(), Box<dyn std:
 
     assert_eq!(shell.startup_warnings(), warnings.as_slice());
     let text = app.render().text();
-    assert!(text.contains("config warning: invalid value for 'theme.mode'"), "the first warning is visible:\n{text}");
+    assert!(
+        text.contains("config warning: invalid value for 'appearance.mode'"),
+        "the first warning is visible:\n{text}"
+    );
     Ok(())
 }
 
@@ -149,7 +152,7 @@ fn invalid_toml_fails_before_opentui_starts() -> Result<(), Box<dyn std::error::
 #[test]
 fn a_value_warning_is_printed_before_startup_continues() -> Result<(), Box<dyn std::error::Error>> {
     let file = TempFile::new("warning");
-    file.write("[theme]\nmode = \"blue\"\n")?;
+    file.write("[appearance]\nmode = \"blue\"\n")?;
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let missing_launch =
         std::env::temp_dir().join(format!("tfm-config-missing-launch-{}-{sequence}", std::process::id()));
@@ -159,7 +162,7 @@ fn a_value_warning_is_printed_before_startup_continues() -> Result<(), Box<dyn s
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "tfm: config warning: invalid value for 'theme.mode': 'blue'; expected one of dark, light, system; using 'dark'"
+            "tfm: config warning: invalid value for 'appearance.mode': 'blue'; expected one of dark, light, system; using 'dark'"
         ),
         "the exact warning and fallback are visible:\n{stderr}"
     );

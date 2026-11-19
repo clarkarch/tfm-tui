@@ -59,6 +59,8 @@ pub(crate) struct ListPaint<'a> {
     pub(crate) icons: IconSettings,
     /// The published theme.
     pub(crate) resolved: &'a ResolvedTheme,
+    /// The wheel step in rows per notch.
+    pub(crate) wheel_step: u16,
 }
 
 /// The shared presentation inputs for one sync pass.
@@ -177,7 +179,7 @@ impl ListView {
         let icons = paint.icons;
         let resolved = paint.resolved;
         let name_width = content_width.saturating_sub(NAME_CHROME).max(1);
-        self.wheel_stride.set(layout.list_row_height());
+        self.wheel_stride.set(layout.list_row_height().saturating_mul(paint.wheel_step.max(1)));
         if layout.list_row_height() != self.row_height || name_width != self.name_width || layout.wrap() != self.wrap {
             self.scroll.clear();
             self.rows.clear();

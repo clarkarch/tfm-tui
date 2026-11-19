@@ -27,6 +27,7 @@
 //! and explicit forced terminal glyphs. Other settings remain deferred and
 //! produce exact warnings.
 
+pub mod behavior;
 pub mod browser;
 mod loader;
 mod path;
@@ -36,7 +37,10 @@ mod ui;
 mod warning;
 pub(crate) mod writer;
 
-pub use browser::{BrowserSettings, BrowserView, DOUBLE_CLICK_MS_DEFAULT, DOUBLE_CLICK_MS_RANGE};
+pub use behavior::{
+    BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, DOUBLE_CLICK_MS_RANGE, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
+};
+pub use browser::{BrowserSettings, BrowserView};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
 pub use ui::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, UiSettings, UiStyle, UnknownUiStyle};

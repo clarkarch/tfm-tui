@@ -67,6 +67,8 @@ pub(crate) struct GridPaint<'a> {
     pub(crate) icons: IconSettings,
     /// The published theme.
     pub(crate) resolved: &'a ResolvedTheme,
+    /// The wheel step in rows per notch.
+    pub(crate) wheel_step: u16,
 }
 
 /// The shared presentation inputs for one sync pass.
@@ -181,7 +183,7 @@ impl GridView {
             self.scroll.gap(f64::from(layout.gap()));
             self.gap = layout.gap();
         }
-        self.wheel_stride.set(metrics.height().saturating_add(layout.gap()));
+        self.wheel_stride.set(metrics.height().saturating_add(layout.gap()).saturating_mul(paint.wheel_step.max(1)));
         if metrics != self.metrics || layout.wrap() != self.wrap {
             self.scroll.clear();
             self.tiles.clear();

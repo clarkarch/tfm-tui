@@ -7,7 +7,7 @@ use crate::browser::geometry::{
     WrapMode,
 };
 use crate::browser::{SortDirection, SortMode};
-use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE};
+use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE, WHEEL_STEP_RANGE};
 use crate::icons::{IconStyle, IconTransparency};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
@@ -33,17 +33,19 @@ pub enum ConfigKey {
     ThemeOverride(&'static str),
     /// The places sidebar width in cells.
     SidebarWidth,
-    /// One browser preference from `[browser]`.
-    Browser(BrowserKey),
+    /// One file-view preference from `[file-view]`.
+    FileView(FileViewKey),
+    /// One interaction threshold from `[behavior]`.
+    Behavior(BehaviorKey),
     /// The selected keymap preset.
     KeymapPreset,
     /// One action binding from `[keys]`.
     Binding(Action),
 }
 
-/// One browser preference.
+/// One file-view preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BrowserKey {
+pub enum FileViewKey {
     /// The startup view.
     View,
     /// Whether dotfiles are visible.
@@ -68,8 +70,15 @@ pub enum BrowserKey {
     ListRowHeight,
     /// The ellipsis position for truncated names.
     TruncatePosition,
+}
+
+/// One cross-surface interaction threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BehaviorKey {
     /// The double-click window in milliseconds.
     DoubleClickMs,
+    /// The wheel step in rows per notch.
+    WheelStep,
 }
 
 /// A category shown in the Settings panel.
@@ -78,7 +87,9 @@ pub enum SettingsCategory {
     /// Palette and appearance choices.
     Appearance,
     /// Sizes and spacing of the file views.
-    Layout,
+    FileView,
+    /// The places sidebar.
+    Sidebar,
     /// Interaction thresholds and behavior.
     Behavior,
     /// Keybindings and presets.
@@ -93,7 +104,8 @@ impl SettingsCategory {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
-            Self::Layout => "Layout",
+            Self::FileView => "File view",
+            Self::Sidebar => "Sidebar",
             Self::Behavior => "Behavior",
             Self::Keys => "Keys",
             Self::Advanced => "Advanced",
@@ -183,7 +195,7 @@ pub struct SettingGate {
 
 const THEME_NAME_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::ThemeName,
-    section: "theme",
+    section: "appearance",
     toml_key: "name",
     kind: SettingKind::ThemeName,
     label: "Theme",
@@ -197,7 +209,7 @@ const THEME_NAME_SPEC: SettingSpec = SettingSpec {
 
 const THEME_MODE_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::ThemeMode,
-    section: "theme",
+    section: "appearance",
     toml_key: "mode",
     kind: SettingKind::ThemeMode,
     label: "Theme mode",
@@ -211,7 +223,7 @@ const THEME_MODE_SPEC: SettingSpec = SettingSpec {
 
 const UI_STYLE_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::UiStyle,
-    section: "ui",
+    section: "appearance",
     toml_key: "ui-style",
     kind: SettingKind::UiStyle,
     label: "UI style",
@@ -225,7 +237,7 @@ const UI_STYLE_SPEC: SettingSpec = SettingSpec {
 
 const ICON_STYLE_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::IconStyle,
-    section: "ui",
+    section: "appearance",
     toml_key: "icon-style",
     kind: SettingKind::IconStyle,
     label: "Icon style",
@@ -239,7 +251,7 @@ const ICON_STYLE_SPEC: SettingSpec = SettingSpec {
 
 const ICON_TRANSPARENCY_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::IconTransparency,
-    section: "ui",
+    section: "appearance",
     toml_key: "icon-transparency",
     kind: SettingKind::IconTransparency,
     label: "Icon transparency",
@@ -253,7 +265,7 @@ const ICON_TRANSPARENCY_SPEC: SettingSpec = SettingSpec {
 
 const FORCED_GLYPHS_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::ForcedGlyphs,
-    section: "ui",
+    section: "appearance",
     toml_key: "forced-glyphs",
     kind: SettingKind::Boolean,
     label: "Forced glyphs",
@@ -265,9 +277,9 @@ const FORCED_GLYPHS_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const BROWSER_VIEW_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::View),
-    section: "browser",
+const FILE_VIEW_VIEW_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::View),
+    section: "file-view",
     toml_key: "view",
     kind: SettingKind::BrowserView,
     label: "View",
@@ -279,9 +291,9 @@ const BROWSER_VIEW_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const BROWSER_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::ShowHidden),
-    section: "browser",
+const FILE_VIEW_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::ShowHidden),
+    section: "file-view",
     toml_key: "show-hidden",
     kind: SettingKind::Boolean,
     label: "Show hidden",
@@ -293,9 +305,9 @@ const BROWSER_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const BROWSER_SORT_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::Sort),
-    section: "browser",
+const FILE_VIEW_SORT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::Sort),
+    section: "file-view",
     toml_key: "sort",
     kind: SettingKind::SortMode,
     label: "Sort",
@@ -307,9 +319,9 @@ const BROWSER_SORT_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const BROWSER_SORT_DIRECTION_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::SortDirection),
-    section: "browser",
+const FILE_VIEW_SORT_DIRECTION_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::SortDirection),
+    section: "file-view",
     toml_key: "sort-direction",
     kind: SettingKind::SortDirection,
     label: "Sort direction",
@@ -321,9 +333,9 @@ const BROWSER_SORT_DIRECTION_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const BROWSER_ZOOM_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::Zoom),
-    section: "browser",
+const FILE_VIEW_ZOOM_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::Zoom),
+    section: "file-view",
     toml_key: "zoom",
     kind: SettingKind::Integer,
     label: "Zoom",
@@ -335,13 +347,13 @@ const BROWSER_ZOOM_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const BROWSER_WRAP_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::Wrap),
-    section: "browser",
+const FILE_VIEW_WRAP_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::Wrap),
+    section: "file-view",
     toml_key: "wrap",
     kind: SettingKind::WrapMode,
     label: "Name wrap",
-    category: SettingsCategory::Appearance,
+    category: SettingsCategory::FileView,
     default_text: "none",
     help: "Wrap file names by character or word, or keep one line.",
     tradeoff: None,
@@ -349,97 +361,97 @@ const BROWSER_WRAP_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const BROWSER_TRUNCATE_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::TruncatePosition),
-    section: "browser",
+const FILE_VIEW_TRUNCATE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::TruncatePosition),
+    section: "file-view",
     toml_key: "truncate-position",
     kind: SettingKind::TruncatePosition,
     label: "Ellipsis position",
-    category: SettingsCategory::Appearance,
+    category: SettingsCategory::FileView,
     default_text: "right",
     help: "Where the ellipsis sits when a name is cut: left, middle, or right.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::Browser(BrowserKey::Wrap), equals: "none" }),
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }),
 };
 
-const BROWSER_TILE_WIDTH_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::TileWidth),
-    section: "browser",
+const FILE_VIEW_TILE_WIDTH_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::TileWidth),
+    section: "file-view",
     toml_key: "tile-width",
     kind: SettingKind::Integer,
     label: "Tile width",
-    category: SettingsCategory::Layout,
+    category: SettingsCategory::FileView,
     default_text: "16",
     help: "Grid tile width in cells, from 8 to 32. Zoom scales it.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), equals: "grid" }),
 };
 
-const BROWSER_TILE_HEIGHT_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::TileHeight),
-    section: "browser",
+const FILE_VIEW_TILE_HEIGHT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::TileHeight),
+    section: "file-view",
     toml_key: "tile-height",
     kind: SettingKind::Integer,
     label: "Tile height",
-    category: SettingsCategory::Layout,
+    category: SettingsCategory::FileView,
     default_text: "4",
     help: "Grid tile height in cells, from 3 to 16. Zoom scales it.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), equals: "grid" }),
 };
 
-const BROWSER_GAP_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::Gap),
-    section: "browser",
+const FILE_VIEW_GAP_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::Gap),
+    section: "file-view",
     toml_key: "tile-gap",
     kind: SettingKind::Integer,
     label: "Tile gap",
-    category: SettingsCategory::Layout,
+    category: SettingsCategory::FileView,
     default_text: "0",
     help: "Space between grid tiles in cells, from 0 to 4.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), equals: "grid" }),
 };
 
-const BROWSER_ICON_SIZE_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::IconSize),
-    section: "browser",
+const FILE_VIEW_ICON_SIZE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::IconSize),
+    section: "file-view",
     toml_key: "icon-size",
     kind: SettingKind::Integer,
     label: "Icon size",
-    category: SettingsCategory::Layout,
+    category: SettingsCategory::FileView,
     default_text: "2",
     help: "Grid icon height in cells, from 1 to 8. The slot is twice as wide.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), equals: "grid" }),
 };
 
-const BROWSER_LIST_ROW_HEIGHT_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::ListRowHeight),
-    section: "browser",
+const FILE_VIEW_LIST_ROW_HEIGHT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::ListRowHeight),
+    section: "file-view",
     toml_key: "list-row-height",
     kind: SettingKind::Integer,
     label: "List row height",
-    category: SettingsCategory::Layout,
+    category: SettingsCategory::FileView,
     default_text: "1",
     help: "List row height in cells, from 1 to 4.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), equals: "list" }),
 };
 
 const SIDEBAR_WIDTH_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::SidebarWidth,
-    section: "ui",
+    section: "sidebar",
     toml_key: "sidebar-width",
     kind: SettingKind::Integer,
     label: "Sidebar width",
-    category: SettingsCategory::Layout,
+    category: SettingsCategory::Sidebar,
     default_text: "24",
     help: "Places sidebar width in cells, from 12 to 48.",
     tradeoff: None,
@@ -448,14 +460,28 @@ const SIDEBAR_WIDTH_SPEC: SettingSpec = SettingSpec {
 };
 
 const DOUBLE_CLICK_MS_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Browser(BrowserKey::DoubleClickMs),
-    section: "browser",
+    key: ConfigKey::Behavior(BehaviorKey::DoubleClickMs),
+    section: "behavior",
     toml_key: "double-click-ms",
     kind: SettingKind::Integer,
     label: "Double-click window",
     category: SettingsCategory::Behavior,
     default_text: "300",
     help: "Milliseconds between two clicks that open an entry, from 100 to 2000.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const WHEEL_STEP_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Behavior(BehaviorKey::WheelStep),
+    section: "behavior",
+    toml_key: "wheel-step",
+    kind: SettingKind::Integer,
+    label: "Wheel step",
+    category: SettingsCategory::Behavior,
+    default_text: "1",
+    help: "Rows scrolled per wheel notch, from 1 to 5.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -500,20 +526,21 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         ICON_STYLE_SPEC,
         ICON_TRANSPARENCY_SPEC,
         FORCED_GLYPHS_SPEC,
-        BROWSER_VIEW_SPEC,
-        BROWSER_SHOW_HIDDEN_SPEC,
-        BROWSER_SORT_SPEC,
-        BROWSER_SORT_DIRECTION_SPEC,
-        BROWSER_ZOOM_SPEC,
-        BROWSER_WRAP_SPEC,
-        BROWSER_TRUNCATE_SPEC,
-        BROWSER_TILE_WIDTH_SPEC,
-        BROWSER_TILE_HEIGHT_SPEC,
-        BROWSER_GAP_SPEC,
-        BROWSER_ICON_SIZE_SPEC,
-        BROWSER_LIST_ROW_HEIGHT_SPEC,
+        FILE_VIEW_VIEW_SPEC,
+        FILE_VIEW_SHOW_HIDDEN_SPEC,
+        FILE_VIEW_SORT_SPEC,
+        FILE_VIEW_SORT_DIRECTION_SPEC,
+        FILE_VIEW_ZOOM_SPEC,
+        FILE_VIEW_WRAP_SPEC,
+        FILE_VIEW_TRUNCATE_SPEC,
+        FILE_VIEW_TILE_WIDTH_SPEC,
+        FILE_VIEW_TILE_HEIGHT_SPEC,
+        FILE_VIEW_GAP_SPEC,
+        FILE_VIEW_ICON_SIZE_SPEC,
+        FILE_VIEW_LIST_ROW_HEIGHT_SPEC,
         SIDEBAR_WIDTH_SPEC,
         DOUBLE_CLICK_MS_SPEC,
+        WHEEL_STEP_SPEC,
         KEYMAP_PRESET_SPEC,
     ]
     .into_iter()
@@ -530,6 +557,29 @@ pub fn visible_specs() -> impl Iterator<Item = SettingSpec> + Clone {
 #[must_use]
 pub fn key(section: &str, toml_key: &str) -> Option<ConfigKey> {
     specs().find(|spec| spec.section == section && spec.toml_key == toml_key).map(|spec| spec.key)
+}
+
+/// The current section that owns one schema key.
+#[must_use]
+pub(crate) fn section_of(config_key: ConfigKey) -> &'static str {
+    specs().find(|spec| spec.key == config_key).map_or("appearance", |spec| spec.section)
+}
+
+/// Resolve a legacy section/key pair onto the current schema.
+///
+/// Old tfm and early Rust configs wrote `[appearance]`, `[appearance]`, and `[file-view]`.
+/// Those names keep loading, with a moved-key warning, until the file is
+/// saved again and normalized into the surface sections.
+#[must_use]
+pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
+    let current = match (section, toml_key) {
+        ("ui", "sidebar-width") => "sidebar",
+        ("browser", "double-click-ms") => "behavior",
+        ("theme" | "ui", _) => "appearance",
+        ("browser", _) => "file-view",
+        _ => return None,
+    };
+    key(current, toml_key)
 }
 
 /// Validate one TOML value against its schema key.
@@ -585,71 +635,78 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             Color::parse(text).map(SettingValue::Color).map_err(|_| ValidationError::color())
         }
         ConfigKey::SidebarWidth => validate_size(value, SIDEBAR_WIDTH_RANGE, ValidationError::sidebar_width),
-        ConfigKey::Browser(browser_key) => validate_browser(browser_key, value),
+        ConfigKey::FileView(browser_key) => validate_browser(browser_key, value),
+        ConfigKey::Behavior(behavior_key) => validate_behavior(behavior_key, value),
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
     }
 }
 
-fn validate_browser(key: BrowserKey, value: &Value) -> Result<SettingValue, ValidationError> {
+fn validate_behavior(key: BehaviorKey, value: &Value) -> Result<SettingValue, ValidationError> {
     match key {
-        BrowserKey::View => {
+        BehaviorKey::DoubleClickMs => validate_size(value, DOUBLE_CLICK_MS_RANGE, ValidationError::double_click_ms),
+        BehaviorKey::WheelStep => validate_size(value, WHEEL_STEP_RANGE, ValidationError::wheel_step),
+    }
+}
+
+fn validate_browser(key: FileViewKey, value: &Value) -> Result<SettingValue, ValidationError> {
+    match key {
+        FileViewKey::View => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::browser_view());
             };
-            BrowserView::parse(text).map(SettingValue::BrowserView).ok_or_else(ValidationError::browser_view)
+            BrowserView::parse(text).map(SettingValue::View).ok_or_else(ValidationError::browser_view)
         }
-        BrowserKey::ShowHidden => {
+        FileViewKey::ShowHidden => {
             let Some(enabled) = value.as_bool() else {
                 return Err(ValidationError::browser_show_hidden());
             };
-            Ok(SettingValue::BrowserShowHidden(enabled))
+            Ok(SettingValue::ShowHidden(enabled))
         }
-        BrowserKey::Sort => {
+        FileViewKey::Sort => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::browser_sort());
             };
-            SortMode::parse(text).map(SettingValue::BrowserSort).ok_or_else(ValidationError::browser_sort)
+            SortMode::parse(text).map(SettingValue::Sort).ok_or_else(ValidationError::browser_sort)
         }
-        BrowserKey::SortDirection => {
+        FileViewKey::SortDirection => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::browser_sort_direction());
             };
             SortDirection::parse(text)
-                .map(SettingValue::BrowserSortDirection)
+                .map(SettingValue::SortDirection)
                 .ok_or_else(ValidationError::browser_sort_direction)
         }
-        BrowserKey::Zoom => {
+        FileViewKey::Zoom => {
             let Some(number) = value.as_integer() else {
                 return Err(ValidationError::browser_zoom());
             };
             match i8::try_from(number) {
-                Ok(level) if (-2..=4).contains(&level) => Ok(SettingValue::BrowserZoom(level)),
+                Ok(level) if (-2..=4).contains(&level) => Ok(SettingValue::Zoom(level)),
                 _ => Err(ValidationError::browser_zoom()),
             }
         }
-        BrowserKey::Wrap => {
+        FileViewKey::Wrap => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::browser_wrap());
             };
-            WrapMode::parse(text).map(SettingValue::BrowserWrap).ok_or_else(ValidationError::browser_wrap)
+            WrapMode::parse(text).map(SettingValue::Wrap).ok_or_else(ValidationError::browser_wrap)
         }
-        BrowserKey::TruncatePosition => {
+        FileViewKey::TruncatePosition => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::browser_truncate_position());
             };
             TruncatePosition::parse(text)
-                .map(SettingValue::BrowserTruncatePosition)
+                .map(SettingValue::TruncatePosition)
                 .ok_or_else(ValidationError::browser_truncate_position)
         }
-        BrowserKey::TileWidth => validate_size(value, TILE_WIDTH_RANGE, ValidationError::browser_tile_width),
-        BrowserKey::TileHeight => validate_size(value, TILE_HEIGHT_RANGE, ValidationError::browser_tile_height),
-        BrowserKey::Gap => validate_size(value, TILE_GAP_RANGE, ValidationError::browser_gap),
-        BrowserKey::IconSize => validate_size(value, ICON_SIZE_RANGE, ValidationError::browser_icon_size),
-        BrowserKey::ListRowHeight => {
+        FileViewKey::TileWidth => validate_size(value, TILE_WIDTH_RANGE, ValidationError::browser_tile_width),
+        FileViewKey::TileHeight => validate_size(value, TILE_HEIGHT_RANGE, ValidationError::browser_tile_height),
+        FileViewKey::Gap => validate_size(value, TILE_GAP_RANGE, ValidationError::browser_gap),
+        FileViewKey::IconSize => validate_size(value, ICON_SIZE_RANGE, ValidationError::browser_icon_size),
+        FileViewKey::ListRowHeight => {
             validate_size(value, LIST_ROW_HEIGHT_RANGE, ValidationError::browser_list_row_height)
         }
-        BrowserKey::DoubleClickMs => validate_size(value, DOUBLE_CLICK_MS_RANGE, ValidationError::double_click_ms),
     }
 }
 
@@ -710,19 +767,19 @@ pub enum SettingValue {
     /// A validated opaque color.
     Color(Color),
     /// A validated startup view.
-    BrowserView(BrowserView),
+    View(BrowserView),
     /// Whether dotfiles are visible.
-    BrowserShowHidden(bool),
+    ShowHidden(bool),
     /// A validated sort mode.
-    BrowserSort(SortMode),
+    Sort(SortMode),
     /// A validated sort direction.
-    BrowserSortDirection(SortDirection),
+    SortDirection(SortDirection),
     /// A validated zoom level.
-    BrowserZoom(i8),
+    Zoom(i8),
     /// A validated wrap mode.
-    BrowserWrap(WrapMode),
+    Wrap(WrapMode),
     /// A validated ellipsis position.
-    BrowserTruncatePosition(TruncatePosition),
+    TruncatePosition(TruncatePosition),
     /// A validated integer size.
     Integer(i64),
     /// A validated keymap preset.
@@ -813,6 +870,10 @@ impl ValidationError {
         Self { expected: "an integer from 1 to 8", fallback: "2" }
     }
 
+    fn wheel_step() -> Self {
+        Self { expected: "an integer from 1 to 5", fallback: "1" }
+    }
+
     fn browser_list_row_height() -> Self {
         Self { expected: "an integer from 1 to 4", fallback: "1" }
     }
@@ -837,13 +898,13 @@ impl ValidationError {
 fn override_spec(key: &'static str) -> SettingSpec {
     SettingSpec {
         key: ConfigKey::ThemeOverride(key),
-        section: "theme",
+        section: "appearance",
         toml_key: key,
         kind: SettingKind::Color,
         label: key,
         category: SettingsCategory::Appearance,
         default_text: "the selected preset value",
-        help: "Overrides one color in the resolved theme.",
+        help: "Overrides one color in the resolved appearance.",
         tradeoff: None,
         presentation: SettingsPresentation::Hidden,
         gate: None,
@@ -853,7 +914,7 @@ fn override_spec(key: &'static str) -> SettingSpec {
 #[cfg(test)]
 mod tests {
     use super::{
-        BrowserKey, ConfigKey, SettingGate, SettingKind, SettingsCategory, SettingsPresentation, key, specs, validate,
+        ConfigKey, FileViewKey, SettingGate, SettingKind, SettingsCategory, SettingsPresentation, key, specs, validate,
         visible_specs,
     };
     use crate::config::ui::UiStyle;
@@ -864,7 +925,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 119);
+        assert_eq!(rows.len(), 120);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -885,7 +946,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 15);
+        assert_eq!(rows.len(), 16);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -900,11 +961,13 @@ mod tests {
         assert_eq!(rows[11].label, "List row height");
         assert_eq!(rows[12].label, "Sidebar width");
         assert_eq!(rows[13].label, "Double-click window");
-        assert_eq!(rows[14].label, "Keymap preset");
-        assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
-        assert!(rows[7..13].iter().all(|row| row.category == SettingsCategory::Layout));
-        assert_eq!(rows[13].category, SettingsCategory::Behavior);
-        assert_eq!(rows[14].category, SettingsCategory::Keys);
+        assert_eq!(rows[14].label, "Wheel step");
+        assert_eq!(rows[15].label, "Keymap preset");
+        assert!(rows[..5].iter().all(|row| row.category == SettingsCategory::Appearance));
+        assert!(rows[5..12].iter().all(|row| row.category == SettingsCategory::FileView));
+        assert_eq!(rows[12].category, SettingsCategory::Sidebar);
+        assert!(rows[13..15].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[15].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
@@ -912,7 +975,7 @@ mod tests {
         assert_eq!(rows[4].help, "Use terminal Nerd Font characters instead of raster images.");
         assert!(rows[..4].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[4].tradeoff.is_some());
-        assert_eq!(rows[6].gate, Some(SettingGate { key: ConfigKey::Browser(BrowserKey::Wrap), equals: "none" }));
+        assert_eq!(rows[6].gate, Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }));
     }
 
     #[test]
@@ -986,7 +1049,7 @@ mod tests {
     #[test]
     fn every_schema_override_matches_the_theme_domain() {
         for override_key in crate::theme::ThemeOverrides::keys() {
-            assert_eq!(key("theme", override_key), Some(ConfigKey::ThemeOverride(override_key)));
+            assert_eq!(key("appearance", override_key), Some(ConfigKey::ThemeOverride(override_key)));
         }
     }
 

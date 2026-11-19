@@ -25,8 +25,10 @@ pub struct Config {
     pub ui: UiSettings,
     /// The validated icon presentation settings.
     pub icons: IconSettings,
-    /// The validated browser preferences.
+    /// The validated file-view preferences.
     pub browser: super::browser::BrowserSettings,
+    /// The validated interaction thresholds.
+    pub behavior: super::behavior::BehaviorSettings,
     /// The validated keybinding configuration.
     pub keys: crate::keys::config::KeyConfig,
 }
@@ -174,7 +176,73 @@ struct BrowserLoading {
     direction: Option<crate::browser::SortDirection>,
     zoom: Option<i8>,
     layout: crate::browser::geometry::BrowserLayout,
-    double_click_ms: Option<u16>,
+}
+
+/// The per-domain entry buckets one config document routes into.
+#[derive(Default)]
+struct EntryBuckets {
+    theme: Vec<(ConfigKey, String, Value)>,
+    ui: Vec<(ConfigKey, String, Value)>,
+    sidebar: Vec<(ConfigKey, String, Value)>,
+    file_view: Vec<(ConfigKey, String, Value)>,
+    behavior: Vec<(ConfigKey, String, Value)>,
+    keys: Vec<(ConfigKey, String, Value)>,
+}
+
+/// Route one section's entries into their domain buckets, warning on legacy
+/// moves, unknown keys, and non-table sections.
+fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, warnings: &mut Vec<ConfigWarning>) {
+    let legacy = matches!(section, "theme" | "ui" | "browser");
+    let current = matches!(section, "appearance" | "file-view" | "sidebar" | "behavior" | "keys");
+    if !legacy && !current {
+        if value.is_table() {
+            warnings.push(ConfigWarning::UnsupportedSection { section: section.to_owned() });
+        } else {
+            warnings.push(ConfigWarning::UnknownSetting { setting: section.to_owned() });
+        }
+        return;
+    }
+    let Some(entries) = value.as_table() else {
+        warnings.push(ConfigWarning::InvalidValue {
+            setting: section.to_owned(),
+            value: display_value(value),
+            expected: "a table".to_owned(),
+            fallback: "the defaults for that section".to_owned(),
+        });
+        return;
+    };
+    let mut entries: Vec<_> = entries.iter().collect();
+    entries.sort_by(|first, second| first.0.cmp(second.0));
+    for (toml_key, value) in entries {
+        let config_key = if legacy {
+            let Some(config_key) = super::schema::legacy_key(section, toml_key) else {
+                warnings.push(ConfigWarning::UnknownSetting { setting: format!("{section}.{toml_key}") });
+                continue;
+            };
+            warnings.push(ConfigWarning::MovedSetting {
+                from: format!("{section}.{toml_key}"),
+                to: format!("{}.{}", super::schema::section_of(config_key), toml_key),
+            });
+            config_key
+        } else {
+            let Some(config_key) = key(section, toml_key) else {
+                warnings.push(ConfigWarning::UnknownSetting { setting: format!("{section}.{toml_key}") });
+                continue;
+            };
+            config_key
+        };
+        let entry = (config_key, toml_key.clone(), value.clone());
+        match config_key {
+            ConfigKey::ThemeName | ConfigKey::ThemeMode | ConfigKey::ThemeOverride(_) => buckets.theme.push(entry),
+            ConfigKey::UiStyle | ConfigKey::IconStyle | ConfigKey::IconTransparency | ConfigKey::ForcedGlyphs => {
+                buckets.ui.push(entry);
+            }
+            ConfigKey::SidebarWidth => buckets.sidebar.push(entry),
+            ConfigKey::FileView(_) => buckets.file_view.push(entry),
+            ConfigKey::Behavior(_) => buckets.behavior.push(entry),
+            ConfigKey::KeymapPreset | ConfigKey::Binding(_) => buckets.keys.push(entry),
+        }
+    }
 }
 
 fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
@@ -187,35 +255,42 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut forced_glyphs = None;
     let mut sidebar_width = None;
     let mut browser = BrowserLoading::default();
+    let mut behavior = BehaviorLoading::default();
     let mut key_preset = None;
     let mut key_overrides = Vec::new();
     let mut warnings = Vec::new();
 
+    let mut buckets = EntryBuckets::default();
     let mut sections: Vec<_> = table.iter().collect();
     sections.sort_by(|first, second| first.0.cmp(second.0));
     for (section, value) in sections {
-        if section == "theme" {
-            apply_theme(value, &mut name, &mut mode, &mut overrides, &mut warnings);
-        } else if section == "ui" {
-            apply_ui(
-                value,
-                &mut ui_style,
-                &mut icon_style,
-                &mut icon_transparency,
-                &mut forced_glyphs,
-                &mut sidebar_width,
-                &mut warnings,
-            );
-        } else if section == "browser" {
-            apply_browser(value, &mut browser, &mut warnings);
-        } else if section == "keys" {
-            apply_keys(value, &mut key_preset, &mut key_overrides, &mut warnings);
-        } else if value.is_table() {
-            warnings.push(ConfigWarning::UnsupportedSection { section: section.clone() });
-        } else {
-            warnings.push(ConfigWarning::UnknownSetting { setting: section.clone() });
-        }
+        collect_section(section, value, &mut buckets, &mut warnings);
     }
+
+    apply_theme(&buckets.theme, &mut name, &mut mode, &mut overrides, &mut warnings);
+    apply_ui(
+        &buckets.ui,
+        "appearance",
+        &mut ui_style,
+        &mut icon_style,
+        &mut icon_transparency,
+        &mut forced_glyphs,
+        &mut sidebar_width,
+        &mut warnings,
+    );
+    apply_ui(
+        &buckets.sidebar,
+        "sidebar",
+        &mut ui_style,
+        &mut icon_style,
+        &mut icon_transparency,
+        &mut forced_glyphs,
+        &mut sidebar_width,
+        &mut warnings,
+    );
+    apply_browser(&buckets.file_view, &mut browser, &mut warnings);
+    apply_behavior(&buckets.behavior, &mut behavior, &mut warnings);
+    apply_keys(&buckets.keys, &mut key_preset, &mut key_overrides, &mut warnings);
 
     let preset = key_preset.unwrap_or_default();
     let view = browser.view.unwrap_or_else(|| preset.browser_view());
@@ -239,7 +314,10 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 browser.zoom.unwrap_or_default(),
                 view,
                 browser.layout,
-                browser.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
+            ),
+            behavior: super::behavior::BehaviorSettings::new(
+                behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
+                behavior.wheel_step.unwrap_or(crate::config::WHEEL_STEP_DEFAULT),
             ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
         },
@@ -247,47 +325,38 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     )
 }
 
+/// The interaction thresholds still being loaded from `[behavior]`.
+#[derive(Default)]
+struct BehaviorLoading {
+    double_click_ms: Option<u16>,
+    wheel_step: Option<u16>,
+}
+
 fn apply_theme(
-    value: &Value,
+    entries: &[(ConfigKey, String, Value)],
     name: &mut Option<ThemeName>,
     mode: &mut Option<ThemeMode>,
     overrides: &mut ThemeOverrides,
     warnings: &mut Vec<ConfigWarning>,
 ) {
-    let Some(table) = value.as_table() else {
-        warnings.push(ConfigWarning::InvalidValue {
-            setting: "theme".to_owned(),
-            value: display_value(value),
-            expected: "a table".to_owned(),
-            fallback: "the default theme settings".to_owned(),
-        });
-        return;
-    };
-
-    let mut entries: Vec<_> = table.iter().collect();
-    entries.sort_by(|first, second| first.0.cmp(second.0));
-    for (toml_key, value) in entries {
-        let Some(config_key) = key("theme", toml_key) else {
-            warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
-            continue;
-        };
-
-        match validate(config_key, value) {
+    for (config_key, toml_key, value) in entries {
+        let setting = format!("appearance.{toml_key}");
+        match validate(*config_key, value) {
             Ok(SettingValue::ThemeName(parsed)) => *name = Some(parsed),
             Ok(SettingValue::ThemeMode(parsed)) => *mode = Some(parsed),
             Ok(SettingValue::Color(color)) => {
                 let ConfigKey::ThemeOverride(override_key) = config_key else {
-                    warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
+                    warnings.push(ConfigWarning::UnknownSetting { setting });
                     continue;
                 };
                 if overrides.set(override_key, color).is_err() {
-                    warnings.push(ConfigWarning::UnknownSetting { setting: format!("theme.{toml_key}") });
+                    warnings.push(ConfigWarning::UnknownSetting { setting });
                 }
             }
             Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
-                    setting: format!("theme.{toml_key}"),
+                    setting,
                     value: display_value(value),
                     expected: error.expected.to_owned(),
                     fallback: error.fallback.to_owned(),
@@ -295,15 +364,7 @@ fn apply_theme(
                 match config_key {
                     ConfigKey::ThemeName => *name = Some(ThemeName::default()),
                     ConfigKey::ThemeMode => *mode = Some(ThemeMode::default()),
-                    ConfigKey::UiStyle
-                    | ConfigKey::IconStyle
-                    | ConfigKey::IconTransparency
-                    | ConfigKey::ForcedGlyphs
-                    | ConfigKey::SidebarWidth
-                    | ConfigKey::ThemeOverride(_)
-                    | ConfigKey::Browser(_)
-                    | ConfigKey::KeymapPreset
-                    | ConfigKey::Binding(_) => {}
+                    _ => {}
                 }
             }
         }
@@ -327,8 +388,13 @@ fn apply_theme(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one pass owns every appearance target; splitting would duplicate the loop"
+)]
 fn apply_ui(
-    value: &Value,
+    entries: &[(ConfigKey, String, Value)],
+    label: &str,
     style: &mut Option<UiStyle>,
     icon_style: &mut Option<IconStyle>,
     icon_transparency: &mut Option<IconTransparency>,
@@ -336,30 +402,15 @@ fn apply_ui(
     sidebar_width: &mut Option<u16>,
     warnings: &mut Vec<ConfigWarning>,
 ) {
-    let Some(table) = value.as_table() else {
-        warnings.push(ConfigWarning::InvalidValue {
-            setting: "ui".to_owned(),
-            value: display_value(value),
-            expected: "a table".to_owned(),
-            fallback: "the default interface style".to_owned(),
-        });
-        return;
-    };
-
-    let mut entries: Vec<_> = table.iter().collect();
-    entries.sort_by(|first, second| first.0.cmp(second.0));
-    for (toml_key, value) in entries {
-        let Some(config_key) = key("ui", toml_key) else {
-            warnings.push(ConfigWarning::UnknownSetting { setting: format!("ui.{toml_key}") });
-            continue;
-        };
-        match validate(config_key, value) {
+    for (config_key, toml_key, value) in entries {
+        let setting = format!("{label}.{toml_key}");
+        match validate(*config_key, value) {
             Ok(SettingValue::UiStyle(parsed)) => *style = Some(parsed),
             Ok(SettingValue::IconStyle(parsed)) => *icon_style = Some(parsed),
             Ok(SettingValue::IconTransparency(parsed)) => *icon_transparency = Some(parsed),
             Ok(SettingValue::ForcedGlyphs(parsed)) => *forced_glyphs = Some(parsed),
             Ok(SettingValue::Integer(number)) => {
-                if config_key == ConfigKey::SidebarWidth
+                if config_key == &ConfigKey::SidebarWidth
                     && let Ok(size) = u16::try_from(number)
                 {
                     *sidebar_width = Some(size);
@@ -368,7 +419,7 @@ fn apply_ui(
             Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
-                    setting: format!("ui.{toml_key}"),
+                    setting,
                     value: display_value(value),
                     expected: error.expected.to_owned(),
                     fallback: error.fallback.to_owned(),
@@ -379,69 +430,49 @@ fn apply_ui(
                     ConfigKey::IconTransparency => *icon_transparency = Some(IconTransparency::default()),
                     ConfigKey::ForcedGlyphs => *forced_glyphs = Some(false),
                     ConfigKey::SidebarWidth => *sidebar_width = Some(crate::config::SIDEBAR_WIDTH_DEFAULT),
-                    ConfigKey::ThemeName
-                    | ConfigKey::ThemeMode
-                    | ConfigKey::ThemeOverride(_)
-                    | ConfigKey::Browser(_)
-                    | ConfigKey::KeymapPreset
-                    | ConfigKey::Binding(_) => {}
+                    _ => {}
                 }
             }
         }
     }
 }
 
-fn apply_browser(value: &Value, browser: &mut BrowserLoading, warnings: &mut Vec<ConfigWarning>) {
-    let Some(table) = value.as_table() else {
-        warnings.push(ConfigWarning::InvalidValue {
-            setting: "browser".to_owned(),
-            value: display_value(value),
-            expected: "a table".to_owned(),
-            fallback: "the default browser settings".to_owned(),
-        });
-        return;
-    };
-
-    let mut entries: Vec<_> = table.iter().collect();
-    entries.sort_by(|first, second| first.0.cmp(second.0));
-    for (toml_key, value) in entries {
-        let Some(config_key) = key("browser", toml_key) else {
-            warnings.push(ConfigWarning::UnknownSetting { setting: format!("browser.{toml_key}") });
-            continue;
-        };
-        match validate(config_key, value) {
-            Ok(SettingValue::BrowserView(parsed)) => browser.view = Some(parsed),
-            Ok(SettingValue::BrowserShowHidden(parsed)) => browser.show_hidden = Some(parsed),
-            Ok(SettingValue::BrowserSort(parsed)) => browser.sort = Some(parsed),
-            Ok(SettingValue::BrowserSortDirection(parsed)) => browser.direction = Some(parsed),
-            Ok(SettingValue::BrowserZoom(parsed)) => browser.zoom = Some(parsed),
-            Ok(SettingValue::BrowserWrap(parsed)) => {
+fn apply_browser(
+    entries: &[(ConfigKey, String, Value)],
+    browser: &mut BrowserLoading,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (config_key, toml_key, value) in entries {
+        let setting = format!("file-view.{toml_key}");
+        match validate(*config_key, value) {
+            Ok(SettingValue::View(parsed)) => browser.view = Some(parsed),
+            Ok(SettingValue::ShowHidden(parsed)) => browser.show_hidden = Some(parsed),
+            Ok(SettingValue::Sort(parsed)) => browser.sort = Some(parsed),
+            Ok(SettingValue::SortDirection(parsed)) => browser.direction = Some(parsed),
+            Ok(SettingValue::Zoom(parsed)) => browser.zoom = Some(parsed),
+            Ok(SettingValue::Wrap(parsed)) => {
                 browser.layout = browser.layout.apply(crate::browser::geometry::LayoutChange::Wrap(parsed));
             }
-            Ok(SettingValue::BrowserTruncatePosition(parsed)) => {
+            Ok(SettingValue::TruncatePosition(parsed)) => {
                 browser.layout = browser.layout.apply(crate::browser::geometry::LayoutChange::Truncate(parsed));
             }
             Ok(SettingValue::Integer(number)) => {
                 if let Ok(size) = u16::try_from(number) {
                     let change = match config_key {
-                        ConfigKey::Browser(super::schema::BrowserKey::TileWidth) => {
+                        ConfigKey::FileView(super::schema::FileViewKey::TileWidth) => {
                             Some(crate::browser::geometry::LayoutChange::TileWidth(size))
                         }
-                        ConfigKey::Browser(super::schema::BrowserKey::TileHeight) => {
+                        ConfigKey::FileView(super::schema::FileViewKey::TileHeight) => {
                             Some(crate::browser::geometry::LayoutChange::TileHeight(size))
                         }
-                        ConfigKey::Browser(super::schema::BrowserKey::Gap) => {
+                        ConfigKey::FileView(super::schema::FileViewKey::Gap) => {
                             Some(crate::browser::geometry::LayoutChange::Gap(size))
                         }
-                        ConfigKey::Browser(super::schema::BrowserKey::IconSize) => {
+                        ConfigKey::FileView(super::schema::FileViewKey::IconSize) => {
                             Some(crate::browser::geometry::LayoutChange::IconSize(size))
                         }
-                        ConfigKey::Browser(super::schema::BrowserKey::ListRowHeight) => {
+                        ConfigKey::FileView(super::schema::FileViewKey::ListRowHeight) => {
                             Some(crate::browser::geometry::LayoutChange::ListRowHeight(size))
-                        }
-                        ConfigKey::Browser(super::schema::BrowserKey::DoubleClickMs) => {
-                            browser.double_click_ms = Some(size);
-                            None
                         }
                         _ => None,
                     };
@@ -452,7 +483,37 @@ fn apply_browser(value: &Value, browser: &mut BrowserLoading, warnings: &mut Vec
             }
             Ok(_) => {}
             Err(error) => warnings.push(ConfigWarning::InvalidValue {
-                setting: format!("browser.{toml_key}"),
+                setting,
+                value: display_value(value),
+                expected: error.expected.to_owned(),
+                fallback: error.fallback.to_owned(),
+            }),
+        }
+    }
+}
+
+fn apply_behavior(
+    entries: &[(ConfigKey, String, Value)],
+    behavior: &mut BehaviorLoading,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (config_key, toml_key, value) in entries {
+        let setting = format!("behavior.{toml_key}");
+        match validate(*config_key, value) {
+            Ok(SettingValue::Integer(number)) => {
+                if let Ok(size) = u16::try_from(number) {
+                    match config_key {
+                        ConfigKey::Behavior(super::schema::BehaviorKey::DoubleClickMs) => {
+                            behavior.double_click_ms = Some(size);
+                        }
+                        ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep) => behavior.wheel_step = Some(size),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(error) => warnings.push(ConfigWarning::InvalidValue {
+                setting,
                 value: display_value(value),
                 expected: error.expected.to_owned(),
                 fallback: error.fallback.to_owned(),
@@ -462,40 +523,25 @@ fn apply_browser(value: &Value, browser: &mut BrowserLoading, warnings: &mut Vec
 }
 
 fn apply_keys(
-    value: &Value,
+    entries: &[(ConfigKey, String, Value)],
     preset: &mut Option<KeymapPreset>,
     overrides: &mut Vec<(Action, Vec<String>)>,
     warnings: &mut Vec<ConfigWarning>,
 ) {
-    let Some(table) = value.as_table() else {
-        warnings.push(ConfigWarning::InvalidValue {
-            setting: "keys".to_owned(),
-            value: display_value(value),
-            expected: "a table".to_owned(),
-            fallback: "the default keymap".to_owned(),
-        });
-        return;
-    };
-
-    let mut entries: Vec<_> = table.iter().collect();
-    entries.sort_by(|first, second| first.0.cmp(second.0));
-    for (toml_key, value) in entries {
-        let Some(config_key) = key("keys", toml_key) else {
-            warnings.push(ConfigWarning::UnknownSetting { setting: format!("keys.{toml_key}") });
-            continue;
-        };
-        match validate(config_key, value) {
+    for (config_key, toml_key, value) in entries {
+        let setting = format!("keys.{toml_key}");
+        match validate(*config_key, value) {
             Ok(SettingValue::KeymapPreset(parsed)) => *preset = Some(parsed),
             Ok(SettingValue::ShortcutList(parsed)) => {
                 let ConfigKey::Binding(action) = config_key else {
-                    warnings.push(ConfigWarning::UnknownSetting { setting: format!("keys.{toml_key}") });
+                    warnings.push(ConfigWarning::UnknownSetting { setting });
                     continue;
                 };
-                overrides.push((action, parsed));
+                overrides.push((*action, parsed));
             }
             Ok(_) => {}
             Err(error) => warnings.push(ConfigWarning::InvalidValue {
-                setting: format!("keys.{toml_key}"),
+                setting,
                 value: display_value(value),
                 expected: error.expected.to_owned(),
                 fallback: error.fallback.to_owned(),
@@ -646,7 +692,7 @@ mod tests {
     #[test]
     fn valid_theme_values_load_independently() {
         let path = TestPath::new("valid");
-        let loaded = load_text(&path, "[theme]\nname = \"github\"\nmode = \"light\"\nbg = \"#102030\"\n")
+        let loaded = load_text(&path, "[appearance]\nname = \"github\"\nmode = \"light\"\nbg = \"#102030\"\n")
             .expect("the valid config should load");
         assert_eq!(loaded.config.theme.name().as_str(), "github");
         assert_eq!(loaded.config.theme.mode(), ThemeMode::Light);
@@ -657,7 +703,7 @@ mod tests {
     #[test]
     fn missing_theme_values_use_the_documented_defaults() {
         let path = TestPath::new("missing-theme-values");
-        let loaded = load_text(&path, "[theme]\naccent = \"#abcdef\"\n").expect("the partial theme should load");
+        let loaded = load_text(&path, "[appearance]\naccent = \"#abcdef\"\n").expect("the partial theme should load");
         assert_eq!(loaded.config.theme.name().as_str(), "tokyonight");
         assert_eq!(loaded.config.theme.mode(), ThemeMode::Dark);
         assert_eq!(loaded.warnings, Vec::new());
@@ -666,8 +712,8 @@ mod tests {
     #[test]
     fn system_theme_values_are_valid() {
         let path = TestPath::new("system-theme");
-        let loaded =
-            load_text(&path, "[theme]\nname = \"system\"\nmode = \"system\"\n").expect("the system theme should load");
+        let loaded = load_text(&path, "[appearance]\nname = \"system\"\nmode = \"system\"\n")
+            .expect("the system theme should load");
         assert!(loaded.config.theme.name().is_system());
         assert_eq!(loaded.config.theme.mode(), ThemeMode::System);
         assert_eq!(loaded.warnings, Vec::new());
@@ -676,7 +722,7 @@ mod tests {
     #[test]
     fn the_ui_style_loads_independently() {
         let path = TestPath::new("ui-style");
-        let loaded = load_text(&path, "[ui]\nui-style = \"outline\"\n").expect("the UI style should load");
+        let loaded = load_text(&path, "[appearance]\nui-style = \"outline\"\n").expect("the UI style should load");
 
         assert_eq!(loaded.config.ui.style(), UiStyle::Outline);
         assert_eq!(loaded.warnings, Vec::new());
@@ -685,13 +731,14 @@ mod tests {
     #[test]
     fn an_invalid_ui_style_falls_back_to_solid_with_an_exact_warning() {
         let path = TestPath::new("invalid-ui-style");
-        let loaded = load_text(&path, "[ui]\nui-style = \"outline-partial\"\n").expect("the UI style should fall back");
+        let loaded =
+            load_text(&path, "[appearance]\nui-style = \"outline-partial\"\n").expect("the UI style should fall back");
 
         assert_eq!(loaded.config.ui.style(), UiStyle::Solid);
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "config warning: invalid value for 'ui.ui-style': 'outline-partial'; expected one of solid, outline; using 'solid'"
+            "config warning: invalid value for 'appearance.ui-style': 'outline-partial'; expected one of solid, outline; using 'solid'"
         );
     }
 
@@ -700,7 +747,7 @@ mod tests {
         let path = TestPath::new("icon-settings");
         let loaded = load_text(
             &path,
-            "[ui]\nicon-style = \"outline\"\nicon-transparency = \"alpha-except-floating\"\nforced-glyphs = true\n",
+            "[appearance]\nicon-style = \"outline\"\nicon-transparency = \"alpha-except-floating\"\nforced-glyphs = true\n",
         )
         .expect("the icon settings should load");
 
@@ -713,9 +760,11 @@ mod tests {
     #[test]
     fn invalid_icon_settings_use_their_documented_fallbacks() {
         let path = TestPath::new("invalid-icon-settings");
-        let loaded =
-            load_text(&path, "[ui]\nicon-style = \"thin\"\nicon-transparency = \"glass\"\nforced-glyphs = \"yes\"\n")
-                .expect("the icon settings should fall back");
+        let loaded = load_text(
+            &path,
+            "[appearance]\nicon-style = \"thin\"\nicon-transparency = \"glass\"\nforced-glyphs = \"yes\"\n",
+        )
+        .expect("the icon settings should fall back");
 
         assert_eq!(loaded.config.icons.style(), IconStyle::Filled);
         assert_eq!(loaded.config.icons.transparency(), IconTransparency::Flatten);
@@ -726,11 +775,11 @@ mod tests {
     #[test]
     fn unknown_ui_keys_keep_their_exact_paths() {
         let path = TestPath::new("unknown-ui-style");
-        let loaded =
-            load_text(&path, "[ui]\nui-style = \"solid\"\nnotAKey = true\n").expect("the UI section should load");
+        let loaded = load_text(&path, "[appearance]\nui-style = \"solid\"\nnotAKey = true\n")
+            .expect("the UI section should load");
 
         assert_eq!(loaded.config.ui.style(), UiStyle::Solid);
-        assert_eq!(loaded.warnings, vec![ConfigWarning::UnknownSetting { setting: "ui.notAKey".to_owned() }]);
+        assert_eq!(loaded.warnings, vec![ConfigWarning::UnknownSetting { setting: "appearance.notAKey".to_owned() }]);
     }
 
     #[test]
@@ -738,7 +787,7 @@ mod tests {
         let path = TestPath::new("fallbacks");
         let loaded = load_text(
             &path,
-            "[theme]\nname = \"not-a-theme\"\nmode = \"blue\"\nbg = \"not-a-color\"\naccent = \"#abcdef\"\n",
+            "[appearance]\nname = \"not-a-theme\"\nmode = \"blue\"\nbg = \"not-a-color\"\naccent = \"#abcdef\"\n",
         )
         .expect("the config should load with warnings");
         assert_eq!(loaded.config.theme.name().as_str(), "tokyonight");
@@ -748,13 +797,14 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 3);
         let messages: Vec<_> = loaded.warnings.iter().map(ToString::to_string).collect();
         assert!(messages.iter().any(|message| {
-            message.contains("invalid value for 'theme.name': 'not-a-theme'") && message.contains("using 'tokyonight'")
+            message.contains("invalid value for 'appearance.name': 'not-a-theme'")
+                && message.contains("using 'tokyonight'")
         }));
         assert!(messages.iter().any(|message| {
-            message.contains("invalid value for 'theme.mode': 'blue'") && message.contains("using 'dark'")
+            message.contains("invalid value for 'appearance.mode': 'blue'") && message.contains("using 'dark'")
         }));
         assert!(messages.iter().any(|message| {
-            message.contains("invalid value for 'theme.bg': 'not-a-color'")
+            message.contains("invalid value for 'appearance.bg': 'not-a-color'")
                 && message.contains("using the selected preset value")
         }));
     }
@@ -762,7 +812,7 @@ mod tests {
     #[test]
     fn every_flat_override_loads_from_the_theme_section() {
         let path = TestPath::new("all-overrides");
-        let mut contents = String::from("[theme]\n");
+        let mut contents = String::from("[appearance]\n");
         for key in ThemeOverrides::keys() {
             contents.push_str(key);
             contents.push_str(" = \"#010203\"\n");
@@ -781,7 +831,7 @@ mod tests {
     #[test]
     fn a_materialized_builtin_palette_does_not_mask_the_selected_preset() {
         let path = TestPath::new("materialized-preset");
-        let mut contents = String::from("[theme]\nname = \"aura\"\nmode = \"dark\"\n");
+        let mut contents = String::from("[appearance]\nname = \"aura\"\nmode = \"dark\"\n");
         append_overrides(&mut contents, &tokyonight_overrides());
 
         let loaded = load_text(&path, &contents).expect("the legacy config should load");
@@ -801,7 +851,7 @@ mod tests {
         let preset =
             BUILT_INS.iter().find(|preset| preset.slug == "tokyonight").expect("the Tokyo Night preset should exist");
         let light = &preset.light;
-        let mut contents = String::from("[theme]\n");
+        let mut contents = String::from("[appearance]\n");
         append_overrides(&mut contents, &ThemeOverrides::from_resolved_theme(light));
 
         let loaded = load_text(&path, &contents).expect("the legacy config should load");
@@ -820,7 +870,7 @@ mod tests {
         let path = TestPath::new("partial-preset");
         let preset =
             BUILT_INS.iter().find(|preset| preset.slug == "tokyonight").expect("the Tokyo Night preset should exist");
-        let mut contents = String::from("[theme]\nname = \"aura\"\n");
+        let mut contents = String::from("[appearance]\nname = \"aura\"\n");
         contents.push_str("bg = \"");
         contents.push_str(&preset.dark.surface_base.to_hex());
         contents.push_str("\"\n");
@@ -837,7 +887,7 @@ mod tests {
         let path = TestPath::new("custom-palette");
         let mut overrides = tokyonight_overrides();
         overrides.set("bg", Color::from_rgb(0x01, 0x02, 0x03)).expect("the background override should be known");
-        let mut contents = String::from("[theme]\nname = \"aura\"\n");
+        let mut contents = String::from("[appearance]\nname = \"aura\"\n");
         append_overrides(&mut contents, &overrides);
 
         let loaded = load_text(&path, &contents).expect("the custom config should load");
@@ -857,15 +907,48 @@ mod tests {
     }
 
     #[test]
+    fn legacy_sections_load_with_moved_warnings() {
+        let path = TestPath::new("legacy");
+        let loaded = load_text(
+            &path,
+            "[theme]\nname = \"aura\"\n[ui]\nui-style = \"outline\"\nsidebar-width = 32\n[browser]\ntile-gap = 2\ndouble-click-ms = 150\n",
+        )
+        .expect("legacy sections should load");
+        assert_eq!(loaded.config.theme.name().as_str(), "aura");
+        assert_eq!(loaded.config.ui.style(), UiStyle::Outline);
+        assert_eq!(loaded.config.ui.sidebar_width(), 32);
+        assert_eq!(loaded.config.browser.layout().gap(), 2);
+        assert_eq!(loaded.config.behavior.double_click_ms(), 150);
+        let moved: Vec<_> = loaded
+            .warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                ConfigWarning::MovedSetting { from, to } => Some((from.as_str(), to.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            moved,
+            vec![
+                ("browser.double-click-ms", "behavior.double-click-ms"),
+                ("browser.tile-gap", "file-view.tile-gap"),
+                ("theme.name", "appearance.name"),
+                ("ui.sidebar-width", "sidebar.sidebar-width"),
+                ("ui.ui-style", "appearance.ui-style"),
+            ]
+        );
+    }
+
+    #[test]
     fn unknown_theme_and_browser_keys_have_exact_paths() {
         let path = TestPath::new("unknown");
-        let loaded = load_text(&path, "[theme]\nnotAKey = true\n[browser]\nanything = true\n")
+        let loaded = load_text(&path, "[appearance]\nnotAKey = true\n[file-view]\nanything = true\n")
             .expect("the config should load with warnings");
         assert_eq!(
             loaded.warnings,
             vec![
-                ConfigWarning::UnknownSetting { setting: "browser.anything".to_owned() },
-                ConfigWarning::UnknownSetting { setting: "theme.notAKey".to_owned() },
+                ConfigWarning::UnknownSetting { setting: "appearance.notAKey".to_owned() },
+                ConfigWarning::UnknownSetting { setting: "file-view.anything".to_owned() },
             ]
         );
     }
@@ -875,7 +958,7 @@ mod tests {
         let path = TestPath::new("browser-config");
         let loaded = load_text(
             &path,
-            "[browser]\nview = \"list\"\nshow-hidden = true\nsort = \"size\"\nsort-direction = \"descending\"\nzoom = 2\nwrap = \"word\"\ntile-width = 20\ntile-height = 6\nicon-size = 3\nlist-row-height = 2\ntruncate-position = \"left\"\ndouble-click-ms = 100\n[ui]\nsidebar-width = 32\n",
+            "[file-view]\nview = \"list\"\nshow-hidden = true\nsort = \"size\"\nsort-direction = \"descending\"\nzoom = 2\nwrap = \"word\"\ntile-width = 20\ntile-height = 6\nicon-size = 3\nlist-row-height = 2\ntruncate-position = \"left\"\n[behavior]\ndouble-click-ms = 100\n[sidebar]\nsidebar-width = 32\n",
         )
         .expect("the browser config should load");
         assert_eq!(loaded.warnings, Vec::new());
@@ -884,7 +967,7 @@ mod tests {
         assert_eq!(loaded.config.browser.sort(), crate::browser::SortMode::Size);
         assert_eq!(loaded.config.browser.direction(), crate::browser::SortDirection::Descending);
         assert_eq!(loaded.config.browser.zoom(), 2);
-        assert_eq!(loaded.config.browser.double_click_ms(), 100);
+        assert_eq!(loaded.config.behavior.double_click_ms(), 100);
         assert_eq!(loaded.config.ui.sidebar_width(), 32);
         let layout = loaded.config.browser.layout();
         assert_eq!(layout.wrap(), crate::browser::geometry::WrapMode::Word);
@@ -898,8 +981,9 @@ mod tests {
     #[test]
     fn an_invalid_browser_value_falls_back_and_warns() {
         let path = TestPath::new("browser-invalid");
-        let loaded = load_text(&path, "[browser]\nsort = \"nope\"\nzoom = 99\ntile-width = 999\nwrap = \"truncate\"\n")
-            .expect("the browser config should load with warnings");
+        let loaded =
+            load_text(&path, "[file-view]\nsort = \"nope\"\nzoom = 99\ntile-width = 999\nwrap = \"truncate\"\n")
+                .expect("the browser config should load with warnings");
         assert_eq!(loaded.warnings.len(), 4);
         assert_eq!(loaded.config.browser.sort(), crate::browser::SortMode::Name);
         assert_eq!(loaded.config.browser.zoom(), 0);
@@ -911,7 +995,7 @@ mod tests {
     fn invalid_string_values_are_printed_on_one_safe_line() {
         let path = TestPath::new("escaped-warning");
         let loaded =
-            load_text(&path, "[theme]\nname = \"bad\\nname\"\n").expect("the config should load with a warning");
+            load_text(&path, "[appearance]\nname = \"bad\\nname\"\n").expect("the config should load with a warning");
         let message = loaded.warnings.first().map(ToString::to_string).unwrap_or_default();
         assert!(!message.contains('\n'), "the warning stays on one line: {message:?}");
         assert!(message.contains("'bad\\nname'"), "the control character is escaped: {message:?}");
@@ -920,10 +1004,11 @@ mod tests {
     #[test]
     fn warning_order_is_deterministic() {
         let path = TestPath::new("warning-order");
-        let loaded = load_text(&path, "[theme]\nmode = \"blue\"\nname = \"not-a-theme\"\nzzz = true\naaa = true\n")
-            .expect("the config should load with warnings");
+        let loaded =
+            load_text(&path, "[appearance]\nmode = \"blue\"\nname = \"not-a-theme\"\nzzz = true\naaa = true\n")
+                .expect("the config should load with warnings");
         let paths: Vec<_> = loaded.warnings.iter().map(ConfigWarning::setting_path).collect();
-        assert_eq!(paths, ["theme.aaa", "theme.mode", "theme.name", "theme.zzz"]);
+        assert_eq!(paths, ["appearance.aaa", "appearance.mode", "appearance.name", "appearance.zzz"]);
     }
 
     #[test]
@@ -934,7 +1019,7 @@ mod tests {
         assert!(error.to_string().contains(&path.path.to_string_lossy().into_owned()));
 
         let duplicate = TestPath::new("duplicate");
-        let error = load_text(&duplicate, "[theme]\nname = \"github\"\nname = \"dracula\"\n")
+        let error = load_text(&duplicate, "[appearance]\nname = \"github\"\nname = \"dracula\"\n")
             .expect_err("duplicate keys should fail");
         assert!(matches!(error, ConfigError::Parse { .. }));
     }

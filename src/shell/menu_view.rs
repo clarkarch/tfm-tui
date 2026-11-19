@@ -144,6 +144,7 @@ pub(crate) struct MenuView {
     settings_rows: Vec<SettingsRowWidgets>,
     settings_order: Vec<SettingsRowId>,
     settings_scroll: ScrollBox,
+    settings_wheel_stride: Rc<Cell<u16>>,
     settings_columns: View,
     settings_content_height: u16,
     save_error_visible: bool,
@@ -189,6 +190,7 @@ impl MenuView {
         let category_rows = settings.category_rows;
         let settings_rows = settings.rows;
         let settings_scroll = settings.scroll;
+        let settings_wheel_stride = settings.wheel_stride;
         let settings_columns = settings.columns;
         let footer = settings.footer;
         let save_error = settings.save_error;
@@ -248,6 +250,7 @@ impl MenuView {
             settings_rows,
             settings_order: Vec::new(),
             settings_scroll,
+            settings_wheel_stride,
             settings_columns,
             settings_content_height: 0,
             save_error_visible: false,
@@ -348,6 +351,7 @@ impl MenuView {
             return;
         };
         self.set_visible(true);
+        self.settings_wheel_stride.set(context.wheel_step().max(1));
         self.set_close_button_state(close_button);
         match state {
             MenuState::Root { selected } => {
@@ -636,6 +640,11 @@ impl MenuView {
                     text.push_str("  ");
                     text.push_str(tradeoff);
                 }
+                if !row.toml_path.is_empty() {
+                    text.push_str("  (");
+                    text.push_str(&row.toml_path);
+                    text.push(')');
+                }
                 text
             }),
         };
@@ -741,6 +750,7 @@ struct SettingsWidgets {
     category_rows: Vec<CategoryRowWidgets>,
     rows: Vec<SettingsRowWidgets>,
     scroll: ScrollBox,
+    wheel_stride: Rc<Cell<u16>>,
     columns: View,
     footer: SettingsFooterWidgets,
     save_error: Text,
@@ -763,7 +773,8 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
 
     let settings_rows = Vec::new();
     let settings_scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false).grow(1.0);
-    super::grid::attach_wheel(&settings_scroll, Rc::new(Cell::new(1)));
+    let settings_wheel_stride = Rc::new(Cell::new(1));
+    super::grid::attach_wheel(&settings_scroll, settings_wheel_stride.clone());
     let columns = View::new(app).row().gap(2).child(&category_root).child(&settings_scroll);
     let footer = build_settings_footer(app, theme);
     let save_error = Text::new(app, "").fg(theme.error).selectable(false).truncate(true).visible(false);
@@ -784,6 +795,7 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
         category_rows,
         rows: settings_rows,
         scroll: settings_scroll,
+        wheel_stride: settings_wheel_stride,
         columns,
         footer,
         save_error,

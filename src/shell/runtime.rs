@@ -210,6 +210,7 @@ struct ShellStartup<'a> {
     ui: crate::config::UiSettings,
     icons: IconSettings,
     browser: BrowserSettings,
+    behavior: crate::config::BehaviorSettings,
     keys: KeyConfig,
     startup_notice: Option<&'a str>,
     config_location: Option<ConfigLocation>,
@@ -236,12 +237,13 @@ struct ShellRuntime {
 
 impl ShellRuntime {
     fn new(app: &App, target: &Target, proxy: &AppProxy, startup: ShellStartup<'_>) -> Self {
-        let ShellStartup { settings, ui, icons, browser, keys, startup_notice, config_location } = startup;
+        let ShellStartup { settings, ui, icons, browser, behavior, keys, startup_notice, config_location } = startup;
         let state = ShellState::new_with_settings(
             ShellViewport { width: app.size().0, height: app.size().1 },
             ui,
             icons,
             browser,
+            behavior,
             keys.clone(),
         );
         let palette = app.palette();
@@ -641,6 +643,7 @@ impl ShellRuntime {
     /// Sync the active file view, the directory bar, and the status bar.
     fn sync_file_area(&mut self, app: &App) {
         let mode = self.browser.preferences().view;
+        self.state.set_file_view(mode);
         match self.browser.phase() {
             Phase::Loading { .. } => self.view.set_file_message(Some("Loading…")),
             Phase::Failed { error } => self.view.set_file_message(Some(&error.to_string())),
@@ -663,6 +666,7 @@ impl ShellRuntime {
                             icon_runtime: &mut self.icon_runtime,
                             icons,
                             resolved: &resolved,
+                            wheel_step: self.state.wheel_step(),
                         };
                         self.grid.sync(
                             &self.browser,
@@ -678,6 +682,7 @@ impl ShellRuntime {
                             icon_runtime: &mut self.icon_runtime,
                             icons,
                             resolved: &resolved,
+                            wheel_step: self.state.wheel_step(),
                         };
                         self.list.sync(
                             &self.browser,
@@ -763,6 +768,10 @@ impl ShellRuntime {
                 self.sync_menu();
             }
             ConfigChange::DoubleClickMs(_) => self.sync_menu(),
+            ConfigChange::WheelStep(_) => {
+                self.sync_file_area(cx.app());
+                self.sync_menu();
+            }
             ConfigChange::KeymapPreset(preset) => {
                 self.reload_bindings(cx.app());
                 self.browser.transition(BrowserEvent::SetView(preset.browser_view()));
@@ -982,6 +991,8 @@ pub(super) struct ShellInstall<'a> {
     pub(super) icons: IconSettings,
     /// The validated browser settings.
     pub(super) browser: BrowserSettings,
+    /// The validated interaction thresholds.
+    pub(super) behavior: crate::config::BehaviorSettings,
     /// The validated keybinding settings.
     pub(super) keys: KeyConfig,
     /// The startup warnings.
@@ -992,14 +1003,14 @@ pub(super) struct ShellInstall<'a> {
 
 /// Install the app shell and return a handle for later runtime changes.
 pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> ShellHandle {
-    let ShellInstall { settings, ui, icons, browser, keys, startup_warnings, config_location } = options;
+    let ShellInstall { settings, ui, icons, browser, behavior, keys, startup_warnings, config_location } = options;
     let proxy = app.proxy();
     let startup_notice = startup_warnings.first().map(String::as_str);
     let mut runtime = ShellRuntime::new(
         app,
         target,
         &proxy,
-        ShellStartup { settings, ui, icons, browser, keys, startup_notice, config_location },
+        ShellStartup { settings, ui, icons, browser, behavior, keys, startup_notice, config_location },
     );
     let menu_input = runtime.menu.input_adapter();
     let focus = runtime.view.focus_adapter();
@@ -1216,6 +1227,7 @@ mod tests {
                 ui: crate::config::UiSettings::default(),
                 icons: IconSettings::default(),
                 browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1248,6 +1260,7 @@ mod tests {
                 ui: crate::config::UiSettings::default(),
                 icons: IconSettings::default(),
                 browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1281,6 +1294,7 @@ mod tests {
                 ui: crate::config::UiSettings::default(),
                 icons,
                 browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1312,6 +1326,7 @@ mod tests {
                 ui: crate::config::UiSettings::default(),
                 icons,
                 browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1357,6 +1372,7 @@ mod tests {
                 ui: crate::config::UiSettings::default(),
                 icons,
                 browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,

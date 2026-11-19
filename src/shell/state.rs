@@ -374,6 +374,8 @@ pub(crate) struct ShellState {
     browser_layout: crate::browser::geometry::BrowserLayout,
     sidebar_width: u16,
     double_click_ms: u16,
+    wheel_step: u16,
+    file_view: crate::config::BrowserView,
     key_config: crate::keys::config::KeyConfig,
 }
 
@@ -385,6 +387,7 @@ impl ShellState {
         ui: crate::config::UiSettings,
         icons: IconSettings,
         browser: crate::config::browser::BrowserSettings,
+        behavior: crate::config::BehaviorSettings,
         keys: crate::keys::config::KeyConfig,
     ) -> Self {
         Self {
@@ -395,7 +398,9 @@ impl ShellState {
             icons,
             browser_layout: browser.layout(),
             sidebar_width: ui.sidebar_width(),
-            double_click_ms: browser.double_click_ms(),
+            double_click_ms: behavior.double_click_ms(),
+            wheel_step: behavior.wheel_step(),
+            file_view: browser.preferences().view,
             key_config: keys,
         }
     }
@@ -499,6 +504,17 @@ impl ShellState {
         self.double_click_ms
     }
 
+    /// The wheel step in rows per notch.
+    #[must_use]
+    pub(crate) const fn wheel_step(&self) -> u16 {
+        self.wheel_step
+    }
+
+    /// Track the live file view so view-gated Settings rows follow it.
+    pub(crate) const fn set_file_view(&mut self, view: crate::config::BrowserView) {
+        self.file_view = view;
+    }
+
     /// The running icon presentation settings.
     pub(crate) const fn icons(&self) -> IconSettings {
         self.icons
@@ -533,6 +549,8 @@ impl ShellState {
             self.browser_layout,
             self.sidebar_width,
             self.double_click_ms,
+            self.wheel_step,
+            self.file_view,
             self.key_config.clone(),
         )
     }
@@ -1003,6 +1021,7 @@ impl ShellState {
             self.browser_layout = crate::browser::geometry::BrowserLayout::default();
             self.sidebar_width = crate::config::SIDEBAR_WIDTH_DEFAULT;
             self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
+            self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
             self.key_config = crate::keys::config::KeyConfig::default();
             if let Some(capture) = self.capture_mut() {
                 *capture = crate::keys::capture::CaptureState::Idle;
@@ -1024,6 +1043,7 @@ impl ShellState {
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
             ConfigChange::SidebarWidth(width) => self.sidebar_width = *width,
             ConfigChange::DoubleClickMs(ms) => self.double_click_ms = *ms,
+            ConfigChange::WheelStep(step) => self.wheel_step = *step,
             ConfigChange::KeymapPreset(preset) => {
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
             }
@@ -1285,6 +1305,7 @@ mod tests {
             crate::config::UiSettings::default(),
             IconSettings::default(),
             crate::config::browser::BrowserSettings::default(),
+            crate::config::BehaviorSettings::default(),
             crate::keys::config::KeyConfig::default(),
         )
     }

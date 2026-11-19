@@ -9,7 +9,7 @@ use std::fmt;
 pub enum ConfigWarning {
     /// A supported setting had an invalid value.
     InvalidValue {
-        /// The full setting path, such as `theme.mode`.
+        /// The full setting path, such as `appearance.mode`.
         setting: String,
         /// The invalid value in a safe, readable form.
         value: String,
@@ -22,6 +22,13 @@ pub enum ConfigWarning {
     UnknownSetting {
         /// The full setting path.
         setting: String,
+    },
+    /// A legacy section/key pair that moved to a surface section.
+    MovedSetting {
+        /// The legacy full setting path.
+        from: String,
+        /// The current full setting path.
+        to: String,
     },
     /// A config section is not implemented in this slice.
     UnsupportedSection {
@@ -36,6 +43,7 @@ impl ConfigWarning {
     pub fn setting_path(&self) -> &str {
         match self {
             Self::InvalidValue { setting, .. } | Self::UnknownSetting { setting } => setting,
+            Self::MovedSetting { from, .. } => from,
             Self::UnsupportedSection { section } => section,
         }
     }
@@ -50,6 +58,9 @@ impl fmt::Display for ConfigWarning {
             ),
             Self::UnknownSetting { setting } => {
                 write!(formatter, "config warning: unknown setting '{setting}'; ignored")
+            }
+            Self::MovedSetting { from, to } => {
+                write!(formatter, "config warning: '{from}' moved to '{to}'; update the file, saving migrates it")
             }
             Self::UnsupportedSection { section } => {
                 write!(formatter, "config warning: unsupported config section '{section}'; ignored")
@@ -67,21 +78,21 @@ mod tests {
     #[test]
     fn warning_text_names_the_setting_value_and_fallback() {
         let warning = ConfigWarning::InvalidValue {
-            setting: "theme.mode".to_owned(),
+            setting: "appearance.mode".to_owned(),
             value: "'blue'".to_owned(),
             expected: "one of dark, light, system".to_owned(),
             fallback: "'dark'".to_owned(),
         };
         assert_eq!(
             warning.to_string(),
-            "config warning: invalid value for 'theme.mode': 'blue'; expected one of dark, light, system; using 'dark'"
+            "config warning: invalid value for 'appearance.mode': 'blue'; expected one of dark, light, system; using 'dark'"
         );
     }
 
     #[test]
     fn unknown_settings_have_a_stable_message() {
-        let warning = ConfigWarning::UnknownSetting { setting: "theme.notAKey".to_owned() };
-        assert_eq!(warning.to_string(), "config warning: unknown setting 'theme.notAKey'; ignored");
-        assert_eq!(warning.setting_path(), "theme.notAKey");
+        let warning = ConfigWarning::UnknownSetting { setting: "appearance.notAKey".to_owned() };
+        assert_eq!(warning.to_string(), "config warning: unknown setting 'appearance.notAKey'; ignored");
+        assert_eq!(warning.setting_path(), "appearance.notAKey");
     }
 }

@@ -1,13 +1,13 @@
 //! The pure Settings model used by the floating Settings panel.
 
-use super::schema::{BrowserKey, ConfigKey, SettingSpec, SettingsCategory, visible_specs};
+use super::schema::{BehaviorKey, ConfigKey, FileViewKey, SettingSpec, SettingsCategory, visible_specs};
 use super::ui::UiStyle;
 use super::writer::ConfigChange;
 use crate::browser::geometry::{
     BrowserLayout, ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_GAP_RANGE, TILE_HEIGHT_RANGE,
     TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
 };
-use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE};
+use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE, WHEEL_STEP_RANGE};
 use crate::icons::{IconSettings, IconStyle};
 use crate::keys::action::Action;
 use crate::keys::config::KeyConfig;
@@ -54,6 +54,8 @@ pub(crate) enum SettingsRowId {
     SidebarWidth,
     /// The double-click window row.
     DoubleClickMs,
+    /// The wheel step in rows per notch.
+    WheelStep,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The keymap preset row.
@@ -77,6 +79,8 @@ pub(crate) struct SettingsRow {
     pub(crate) tradeoff: Option<&'static str>,
     /// The current human-readable value.
     pub(crate) value: String,
+    /// The TOML path this row edits, empty for purpose-built actions.
+    pub(crate) toml_path: String,
 }
 
 /// The live values that Settings rows read without owning them.
@@ -87,21 +91,29 @@ pub(crate) struct SettingsContext {
     layout: BrowserLayout,
     sidebar_width: u16,
     double_click_ms: u16,
+    wheel_step: u16,
+    view: crate::config::BrowserView,
     keys: KeyConfig,
 }
 
 impl SettingsContext {
     /// Create a Settings context from the shell's authoritative values.
     #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one snapshot of every live settings input; a builder would hide missing fields"
+    )]
     pub(crate) fn new(
         ui_style: UiStyle,
         icons: IconSettings,
         layout: BrowserLayout,
         sidebar_width: u16,
         double_click_ms: u16,
+        wheel_step: u16,
+        view: crate::config::BrowserView,
         keys: KeyConfig,
     ) -> Self {
-        Self { ui_style, icons, layout, sidebar_width, double_click_ms, keys }
+        Self { ui_style, icons, layout, sidebar_width, double_click_ms, wheel_step, view, keys }
     }
 
     /// The running keybinding configuration.
@@ -119,6 +131,18 @@ impl SettingsContext {
     #[must_use]
     pub(crate) fn double_click_ms(&self) -> u16 {
         self.double_click_ms
+    }
+
+    /// The wheel step in rows per notch.
+    #[must_use]
+    pub(crate) const fn wheel_step(&self) -> u16 {
+        self.wheel_step
+    }
+
+    /// The current file view.
+    #[must_use]
+    pub(crate) const fn view(&self) -> crate::config::BrowserView {
+        self.view
     }
 
     /// The current icon presentation settings.
@@ -212,6 +236,7 @@ impl SettingsModel {
                     help: action.help(),
                     tradeoff: None,
                     value,
+                    toml_path: format!("keys.{}", action.command_name()),
                 };
                 if row_matches(&row, &query) {
                     rows.push(row);
@@ -226,6 +251,7 @@ impl SettingsModel {
                 help: "Restore every setting to its default and save the config.",
                 tradeoff: Some("Your current settings are overwritten."),
                 value: "Reset".to_owned(),
+                toml_path: String::new(),
             };
             if row_matches(&reset, &query) {
                 rows.push(reset);
@@ -295,6 +321,7 @@ impl SettingsModel {
             | SettingsRowId::ListRowHeight
             | SettingsRowId::SidebarWidth
             | SettingsRowId::DoubleClickMs
+            | SettingsRowId::WheelStep
             | SettingsRowId::Wrap
             | SettingsRowId::TruncatePosition => self.adjust_layout(id, direction, context),
             SettingsRowId::KeymapPreset => {
@@ -372,6 +399,14 @@ impl SettingsModel {
                 direction,
                 ConfigChange::DoubleClickMs,
             )),
+            SettingsRowId::WheelStep => Some(size_adjustment(
+                self,
+                context.wheel_step(),
+                WHEEL_STEP_RANGE,
+                1,
+                direction,
+                ConfigChange::WheelStep,
+            )),
             SettingsRowId::TruncatePosition => {
                 let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
                 let current_index = choices.iter().position(|choice| *choice == context.layout().truncate())?;
@@ -396,20 +431,23 @@ impl SettingsModel {
             ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
             ConfigKey::SidebarWidth => SettingsRowId::SidebarWidth,
             ConfigKey::KeymapPreset => SettingsRowId::KeymapPreset,
-            ConfigKey::Browser(browser_key) => match browser_key {
-                BrowserKey::TileWidth => SettingsRowId::TileWidth,
-                BrowserKey::TileHeight => SettingsRowId::TileHeight,
-                BrowserKey::Gap => SettingsRowId::Gap,
-                BrowserKey::IconSize => SettingsRowId::IconSize,
-                BrowserKey::ListRowHeight => SettingsRowId::ListRowHeight,
-                BrowserKey::Wrap => SettingsRowId::Wrap,
-                BrowserKey::TruncatePosition => SettingsRowId::TruncatePosition,
-                BrowserKey::DoubleClickMs => SettingsRowId::DoubleClickMs,
-                BrowserKey::View
-                | BrowserKey::ShowHidden
-                | BrowserKey::Sort
-                | BrowserKey::SortDirection
-                | BrowserKey::Zoom => return None,
+            ConfigKey::FileView(browser_key) => match browser_key {
+                FileViewKey::TileWidth => SettingsRowId::TileWidth,
+                FileViewKey::TileHeight => SettingsRowId::TileHeight,
+                FileViewKey::Gap => SettingsRowId::Gap,
+                FileViewKey::IconSize => SettingsRowId::IconSize,
+                FileViewKey::ListRowHeight => SettingsRowId::ListRowHeight,
+                FileViewKey::Wrap => SettingsRowId::Wrap,
+                FileViewKey::TruncatePosition => SettingsRowId::TruncatePosition,
+                FileViewKey::View
+                | FileViewKey::ShowHidden
+                | FileViewKey::Sort
+                | FileViewKey::SortDirection
+                | FileViewKey::Zoom => return None,
+            },
+            ConfigKey::Behavior(behavior_key) => match behavior_key {
+                BehaviorKey::DoubleClickMs => SettingsRowId::DoubleClickMs,
+                BehaviorKey::WheelStep => SettingsRowId::WheelStep,
             },
         };
         let value = match id {
@@ -433,6 +471,7 @@ impl SettingsModel {
             SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
             SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
             SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
+            SettingsRowId::WheelStep => format!("{} rows", context.wheel_step()),
             SettingsRowId::ResetDefaults => "Reset".to_owned(),
             SettingsRowId::KeymapPreset => match context.keys().preset() {
                 KeymapPreset::Tfm => "Tfm".to_owned(),
@@ -447,6 +486,7 @@ impl SettingsModel {
             help: spec.help,
             tradeoff: spec.tradeoff,
             value,
+            toml_path: format!("{}.{}", spec.section, spec.toml_key),
         })
     }
 }
@@ -457,7 +497,8 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
         return true;
     };
     match gate.key {
-        ConfigKey::Browser(BrowserKey::Wrap) => context.layout().wrap().as_str() == gate.equals,
+        ConfigKey::FileView(FileViewKey::Wrap) => context.layout().wrap().as_str() == gate.equals,
+        ConfigKey::FileView(FileViewKey::View) => context.view().as_str() == gate.equals,
         // An unknown gate key stays closed so a new gate cannot be forgotten.
         _ => false,
     }
@@ -546,6 +587,8 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::WHEEL_STEP_DEFAULT,
+            crate::config::BrowserView::Grid,
             KeyConfig::default(),
         )
     }
@@ -566,9 +609,9 @@ mod tests {
         assert_eq!(rows[8].id, SettingsRowId::TileHeight);
         assert_eq!(rows[9].id, SettingsRowId::Gap);
         assert_eq!(rows[10].id, SettingsRowId::IconSize);
-        assert_eq!(rows[11].id, SettingsRowId::ListRowHeight);
-        assert_eq!(rows[12].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[13].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[11].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[12].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[13].id, SettingsRowId::WheelStep);
         assert_eq!(rows[14].id, SettingsRowId::KeymapPreset);
         assert_eq!(rows[15].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
         assert_eq!(rows[81].id, SettingsRowId::ResetDefaults);
@@ -579,6 +622,37 @@ mod tests {
     }
 
     #[test]
+    fn every_category_has_at_least_one_visible_row() {
+        let context = context(UiStyle::Solid);
+        for category in SettingsModel::categories() {
+            let rows = model().rows("", &context, Some(category));
+            assert!(!rows.is_empty(), "{category:?} should not be an empty drawer");
+        }
+    }
+
+    #[test]
+    fn view_gates_swap_tile_rows_for_list_rows() {
+        let grid = context(UiStyle::Solid);
+        let rows = model().rows("", &grid, Some(super::SettingsCategory::FileView));
+        assert!(rows.iter().any(|row| row.id == SettingsRowId::TileWidth));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::ListRowHeight));
+
+        let list = SettingsContext::new(
+            UiStyle::Solid,
+            IconSettings::default(),
+            BrowserLayout::default(),
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::WHEEL_STEP_DEFAULT,
+            crate::config::BrowserView::List,
+            KeyConfig::default(),
+        );
+        let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::TileWidth));
+        assert!(rows.iter().any(|row| row.id == SettingsRowId::ListRowHeight));
+    }
+
+    #[test]
     fn the_ellipsis_row_is_gated_by_the_wrap_mode() {
         let wrapped = SettingsContext::new(
             UiStyle::Solid,
@@ -586,6 +660,8 @@ mod tests {
             BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::WHEEL_STEP_DEFAULT,
+            crate::config::BrowserView::Grid,
             KeyConfig::default(),
         );
         let rows = model().rows("", &wrapped, None);
@@ -609,6 +685,8 @@ mod tests {
             BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::WHEEL_STEP_DEFAULT,
+            crate::config::BrowserView::Grid,
             KeyConfig::default(),
         );
         let adjustment =
@@ -755,6 +833,8 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::WHEEL_STEP_DEFAULT,
+            crate::config::BrowserView::Grid,
             KeyConfig::default(),
         );
         let adjustment = model

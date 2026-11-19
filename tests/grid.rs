@@ -533,7 +533,7 @@ fn the_yazi_preset_starts_in_list_and_moves_with_j() -> TestResult {
 #[test]
 fn an_explicit_list_view_config_starts_in_list() -> TestResult {
     let tree = three_entries("viewlist")?;
-    let (_cfg, config) = config_file("viewlist-cfg", "[browser]\nview = \"list\"\n")?;
+    let (_cfg, config) = config_file("viewlist-cfg", "[file-view]\nview = \"list\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -692,7 +692,7 @@ fn configured_tile_sizes_drive_the_layout() -> TestResult {
     for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"] {
         tree.file(name, b"x")?;
     }
-    let (_cfg, config) = config_file("tilesizes-cfg", "[browser]\ntile-width = 24\ntile-height = 6\n")?;
+    let (_cfg, config) = config_file("tilesizes-cfg", "[file-view]\ntile-width = 24\ntile-height = 6\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -708,7 +708,7 @@ fn configured_tile_sizes_drive_the_layout() -> TestResult {
 fn the_truncate_position_config_keeps_the_configured_end() -> TestResult {
     let tree = TempTree::new("truncate")?;
     tree.file("abcdefghijklmnop.txt", b"x")?;
-    let (_cfg, config) = config_file("truncate-cfg", "[browser]\ntruncate-position = \"left\"\n")?;
+    let (_cfg, config) = config_file("truncate-cfg", "[file-view]\ntruncate-position = \"left\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -724,7 +724,7 @@ fn the_truncate_position_config_keeps_the_configured_end() -> TestResult {
 fn word_wrap_shows_multiple_label_lines() -> TestResult {
     let tree = TempTree::new("wrap")?;
     tree.file("a very long file name.txt", b"x")?;
-    let (_cfg, config) = config_file("wrap-cfg", "[browser]\nwrap = \"word\"\n")?;
+    let (_cfg, config) = config_file("wrap-cfg", "[file-view]\nwrap = \"word\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -745,7 +745,7 @@ fn word_wrap_shows_multiple_label_lines() -> TestResult {
 #[test]
 fn the_list_row_height_config_spreads_the_rows() -> TestResult {
     let tree = three_entries("rowheight")?;
-    let (_cfg, config) = config_file("rowheight-cfg", "[browser]\nview = \"list\"\nlist-row-height = 2\n")?;
+    let (_cfg, config) = config_file("rowheight-cfg", "[file-view]\nview = \"list\"\nlist-row-height = 2\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -767,13 +767,13 @@ fn a_live_wrap_adjustment_relayouts_and_saves() -> TestResult {
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
     assert!(app.render().text().contains("…"), "starts truncated");
 
-    // Escape menu -> Settings -> Name wrap row -> Word.
+    // Escape menu -> Settings -> File view category -> Name wrap row -> Word.
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..5 {
-        app.press("down");
-    }
+    app.press("tab");
+    app.press("down");
+    app.press("enter");
     app.press("right");
     app.press("right");
     app.press("escape");
@@ -812,7 +812,7 @@ fn menu_icons_stay_full_strength_under_the_scrim() -> TestResult {
 #[test]
 fn the_double_click_window_config_controls_opening() -> TestResult {
     let tree = three_entries("dcwindow")?;
-    let (_cfg, config) = config_file("dcwindow-cfg", "[browser]\ndouble-click-ms = 100\n")?;
+    let (_cfg, config) = config_file("dcwindow-cfg", "[behavior]\ndouble-click-ms = 100\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -833,7 +833,7 @@ fn the_double_click_window_config_controls_opening() -> TestResult {
 fn a_double_click_inside_a_wide_window_opens() -> TestResult {
     let tree = three_entries("dcwide")?;
     // A 2000 ms window against a 150 ms gap leaves a wide scheduling margin.
-    let (_cfg, config) = config_file("dcwide-cfg", "[browser]\ndouble-click-ms = 2000\n")?;
+    let (_cfg, config) = config_file("dcwide-cfg", "[behavior]\ndouble-click-ms = 2000\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -852,7 +852,7 @@ fn a_double_click_inside_a_wide_window_opens() -> TestResult {
 #[test]
 fn the_sidebar_width_config_moves_the_file_area() -> TestResult {
     let tree = three_entries("sidebarwidth")?;
-    let (_cfg, config) = config_file("sidebarwidth-cfg", "[ui]\nsidebar-width = 32\n")?;
+    let (_cfg, config) = config_file("sidebarwidth-cfg", "[sidebar]\nsidebar-width = 32\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -879,7 +879,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("right");
     assert!(app.render().text().contains("OpenCode"), "the theme changed first");
     app.press("shift+tab");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     app.press("enter");
@@ -908,7 +908,7 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     app.press("enter");
@@ -967,7 +967,7 @@ fn the_wheel_scrolls_settings_rows() -> TestResult {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    for _ in 0..3 {
+    for _ in 0..4 {
         app.press("down");
     }
     app.press("enter");
@@ -990,7 +990,7 @@ fn open_keys_rows(app: &TestApp) {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    for _ in 0..3 {
+    for _ in 0..4 {
         app.press("down");
     }
     app.press("enter");
@@ -1236,7 +1236,7 @@ fn clicking_a_category_row_filters_the_settings_rows() -> TestResult {
     app.press("down");
     app.press("enter");
     let frame = app.render();
-    let (x, y) = find(&frame, "Layout")?;
+    let (x, y) = find(&frame, "File view")?;
     app.click(x, y);
 
     let text = app.render().text();
@@ -1248,7 +1248,7 @@ fn clicking_a_category_row_filters_the_settings_rows() -> TestResult {
 #[test]
 fn clicking_the_reset_row_restores_the_live_workspace() -> TestResult {
     let tree = three_entries("resetlive")?;
-    let (_cfg, config) = config_file("resetlive-cfg", "[browser]\ntile-width = 24\n")?;
+    let (_cfg, config) = config_file("resetlive-cfg", "[file-view]\ntile-width = 24\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -1291,7 +1291,7 @@ fn the_tile_gap_config_spreads_the_rows() -> TestResult {
     let d = find(&frame, "d.txt")?;
     assert_eq!(d.1 - a.1, 4, "gap 0 packs rows at the tile height:\n{}", frame.text());
 
-    let (_cfg, config) = config_file("tilegap-cfg", "[browser]\ntile-gap = 2\n")?;
+    let (_cfg, config) = config_file("tilegap-cfg", "[file-view]\ntile-gap = 2\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app2 = TestApp::new(120, 24);
     let _shell2 = tfm::shell::build_with_loaded_config(&app2, &tree.target(), &loaded);
@@ -1308,7 +1308,7 @@ fn the_tile_gap_config_counts_toward_columns() -> TestResult {
     for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"] {
         tree.file(name, b"x")?;
     }
-    let (_cfg, config) = config_file("tilegapcols-cfg", "[browser]\ntile-gap = 4\n")?;
+    let (_cfg, config) = config_file("tilegapcols-cfg", "[file-view]\ntile-gap = 4\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -1332,11 +1332,12 @@ fn the_tile_gap_row_adjusts_from_settings() -> TestResult {
     app.press("down");
     app.press("enter");
     let frame = app.render();
-    let (x, y) = find(&frame, "Layout")?;
+    let (x, y) = find(&frame, "File view")?;
     app.click(x, y);
     app.press("right");
-    app.press("down");
-    app.press("down");
+    for _ in 0..4 {
+        app.press("down");
+    }
     app.press("right");
 
     let frame = app.render();
@@ -1344,5 +1345,45 @@ fn the_tile_gap_row_adjusts_from_settings() -> TestResult {
     assert!(frame.row(u32::from(row)).contains("1 cells"), "the gap advanced to 1:\n{}", frame.text());
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("tile-gap = 1"), "the gap was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn the_wheel_step_config_scrolls_multiple_rows() -> TestResult {
+    let tree = TempTree::new("wheelstep")?;
+    for index in 0..60 {
+        tree.file(&format!("f{index:03}.txt"), b"x")?;
+    }
+    let (_cfg, config) = config_file("wheelstep-cfg", "[behavior]\nwheel-step = 2\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+    let _ = app.render();
+
+    app.scroll(40, 10, true);
+
+    let text = app.render().text();
+    assert!(!text.contains("f003.txt"), "one notch moved two rows:\n{text}");
+    assert!(text.contains("f006.txt"), "the third row is in view:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn switching_to_list_swaps_the_gated_settings_rows() -> TestResult {
+    let tree = three_entries("gateswitch")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+
+    app.press("ctrl+g");
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    app.press("down");
+    app.press("enter");
+
+    let text = app.render().text();
+    assert!(text.contains("List row height"), "list view shows the list row:\n{text}");
+    assert!(!text.contains("Tile width"), "list view hides the tile rows:\n{text}");
     Ok(())
 }

@@ -45,6 +45,8 @@ pub(crate) enum ConfigChange {
     SidebarWidth(u16),
     /// Change the double-click window.
     DoubleClickMs(u16),
+    /// Change the wheel step in rows per notch.
+    WheelStep(u16),
 }
 
 impl ConfigChange {
@@ -57,9 +59,10 @@ impl ConfigChange {
             Self::ForcedGlyphs(_) => ConfigKey::ForcedGlyphs,
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
             Self::Binding { action, .. } => ConfigKey::Binding(*action),
-            Self::BrowserLayout(change) => ConfigKey::Browser(layout_key(*change)),
+            Self::BrowserLayout(change) => ConfigKey::FileView(layout_key(*change)),
             Self::SidebarWidth(_) => ConfigKey::SidebarWidth,
-            Self::DoubleClickMs(_) => ConfigKey::Browser(super::schema::BrowserKey::DoubleClickMs),
+            Self::DoubleClickMs(_) => ConfigKey::Behavior(super::schema::BehaviorKey::DoubleClickMs),
+            Self::WheelStep(_) => ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep),
         }
     }
 
@@ -75,21 +78,22 @@ impl ConfigChange {
             Self::BrowserLayout(change) => layout_value(*change),
             Self::SidebarWidth(width) => Value::Integer(i64::from(*width)),
             Self::DoubleClickMs(ms) => Value::Integer(i64::from(*ms)),
+            Self::WheelStep(step) => Value::Integer(i64::from(*step)),
         }
     }
 }
 
 /// The schema key for one layout change.
-fn layout_key(change: crate::browser::geometry::LayoutChange) -> super::schema::BrowserKey {
+fn layout_key(change: crate::browser::geometry::LayoutChange) -> super::schema::FileViewKey {
     use crate::browser::geometry::LayoutChange;
     match change {
-        LayoutChange::TileWidth(_) => super::schema::BrowserKey::TileWidth,
-        LayoutChange::TileHeight(_) => super::schema::BrowserKey::TileHeight,
-        LayoutChange::Gap(_) => super::schema::BrowserKey::Gap,
-        LayoutChange::IconSize(_) => super::schema::BrowserKey::IconSize,
-        LayoutChange::ListRowHeight(_) => super::schema::BrowserKey::ListRowHeight,
-        LayoutChange::Wrap(_) => super::schema::BrowserKey::Wrap,
-        LayoutChange::Truncate(_) => super::schema::BrowserKey::TruncatePosition,
+        LayoutChange::TileWidth(_) => super::schema::FileViewKey::TileWidth,
+        LayoutChange::TileHeight(_) => super::schema::FileViewKey::TileHeight,
+        LayoutChange::Gap(_) => super::schema::FileViewKey::Gap,
+        LayoutChange::IconSize(_) => super::schema::FileViewKey::IconSize,
+        LayoutChange::ListRowHeight(_) => super::schema::FileViewKey::ListRowHeight,
+        LayoutChange::Wrap(_) => super::schema::FileViewKey::Wrap,
+        LayoutChange::Truncate(_) => super::schema::FileViewKey::TruncatePosition,
     }
 }
 
@@ -132,6 +136,7 @@ impl ConfigWriter {
     pub(crate) fn save(&self, change: &ConfigChange) -> Result<(), ConfigSaveError> {
         let path = &self.location.path;
         let mut table = Self::read_table(path)?;
+        normalize_legacy_sections(&mut table);
         patch_table(path, &mut table, change)?;
         self.write_table(&table)
     }
@@ -389,8 +394,8 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
         path: path.to_owned(),
     })?;
     match spec.section {
-        "theme" => {
-            let theme = table.entry("theme").or_insert_with(|| Value::Table(Table::new()));
+        "appearance" => {
+            let theme = table.entry("appearance").or_insert_with(|| Value::Table(Table::new()));
             let Some(theme) = theme.as_table_mut() else {
                 return Err(ConfigSaveError::InvalidSection {
                     section: spec.section.to_owned(),
@@ -402,17 +407,7 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
             }
             theme.insert(spec.toml_key.to_owned(), change.toml_value());
         }
-        "ui" => {
-            let ui = table.entry("ui").or_insert_with(|| Value::Table(Table::new()));
-            let Some(ui) = ui.as_table_mut() else {
-                return Err(ConfigSaveError::InvalidSection {
-                    section: spec.section.to_owned(),
-                    path: path.to_owned(),
-                });
-            };
-            ui.insert(spec.toml_key.to_owned(), change.toml_value());
-        }
-        "browser" | "keys" => {
+        "sidebar" | "file-view" | "behavior" | "keys" => {
             let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
             let Some(section) = section.as_table_mut() else {
                 return Err(ConfigSaveError::InvalidSection {
@@ -425,6 +420,39 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
         _ => return Err(ConfigSaveError::InvalidSection { section: spec.section.to_owned(), path: path.to_owned() }),
     }
     Ok(())
+}
+
+/// Move known legacy entries into their surface sections, dropping emptied
+/// legacy sections. Unknown keys and sections survive untouched.
+fn normalize_legacy_sections(table: &mut Table) {
+    for legacy in ["theme", "ui", "browser"] {
+        let Some(Value::Table(entries)) = table.get(legacy).cloned() else {
+            continue;
+        };
+        let mut moved = Vec::new();
+        for (toml_key, value) in &entries {
+            let Some(config_key) = super::schema::legacy_key(legacy, toml_key) else {
+                continue;
+            };
+            let section = super::schema::section_of(config_key);
+            let target = table.entry(section).or_insert_with(|| Value::Table(Table::new()));
+            if let Some(target) = target.as_table_mut() {
+                target.insert(toml_key.clone(), value.clone());
+                moved.push(toml_key.clone());
+            }
+        }
+        if moved.is_empty() {
+            continue;
+        }
+        if let Some(Value::Table(entries)) = table.get_mut(legacy) {
+            for key in moved {
+                entries.remove(&key);
+            }
+            if entries.is_empty() {
+                table.remove(legacy);
+            }
+        }
+    }
 }
 
 fn remove_materialized_theme_palette(theme: &mut Table) {
@@ -464,7 +492,7 @@ fn default_table() -> Table {
             spec.key,
             ConfigKey::ThemeOverride(_)
                 | ConfigKey::Binding(_)
-                | ConfigKey::Browser(crate::config::schema::BrowserKey::View)
+                | ConfigKey::FileView(crate::config::schema::FileViewKey::View)
         ) {
             continue;
         }
@@ -499,15 +527,16 @@ fn add_setting_comments(rendered: &str) -> String {
         if trimmed.starts_with('[') {
             section = trimmed;
             match section {
-                "[theme]" => output.push_str("# Theme appearance settings.\n"),
-                "[ui]" => output.push_str("# Interface appearance settings.\n"),
-                "[browser]" => output.push_str("# File browsing settings.\n"),
+                "[appearance]" => output.push_str("# Palette and interface appearance settings.\n"),
+                "[file-view]" => output.push_str("# File view settings.\n"),
+                "[sidebar]" => output.push_str("# Places sidebar settings.\n"),
+                "[behavior]" => output.push_str("# Interaction threshold settings.\n"),
                 "[keys]" => output.push_str("# Keybinding settings.\n"),
                 _ => {}
             }
         }
 
-        if matches!(section, "[theme]" | "[ui]" | "[browser]" | "[keys]")
+        if matches!(section, "[appearance]" | "[file-view]" | "[sidebar]" | "[behavior]" | "[keys]")
             && let Some((key, _)) = trimmed.split_once('=')
         {
             let key = key.trim();
@@ -598,7 +627,7 @@ mod tests {
         writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("the config should save");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
-        assert!(contents.contains("[theme]"));
+        assert!(contents.contains("[appearance]"));
         assert!(contents.contains("mode = \"light\""));
     }
 
@@ -608,7 +637,7 @@ mod tests {
         let path = directory.path().join("config.toml");
         fs::write(
             &path,
-            "[theme]\nname = \"github\"\nmode = \"dark\"\nbg = \"#010203\"\nnotAKey = true\n[browser]\nanything = 42\n",
+            "[appearance]\nname = \"github\"\nmode = \"dark\"\nbg = \"#010203\"\nnotAKey = true\n[file-view]\nanything = 42\n",
         )
         .expect("the config should be written");
         let writer = writer(path.clone());
@@ -622,7 +651,7 @@ mod tests {
         assert!(contents.contains("mode = \"dark\""));
         assert!(contents.contains("bg = \"#010203\""));
         assert!(contents.contains("notAKey = true"));
-        assert!(contents.contains("[browser]"));
+        assert!(contents.contains("[file-view]"));
         assert!(contents.contains("anything = 42"));
     }
 
@@ -630,7 +659,7 @@ mod tests {
     fn saving_a_theme_removes_a_materialized_builtin_palette() {
         let directory = TestDirectory::new("materialized-preset");
         let path = directory.path().join("config.toml");
-        let mut contents = String::from("[theme]\nname = \"tokyonight\"\n");
+        let mut contents = String::from("[appearance]\nname = \"tokyonight\"\n");
         append_overrides(&mut contents, &tokyonight_overrides());
         fs::write(&path, contents).expect("the config should be written");
         let writer = writer(path.clone());
@@ -641,9 +670,9 @@ mod tests {
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
-        assert_eq!(table["theme"]["name"].as_str(), Some("aura"));
+        assert_eq!(table["appearance"]["name"].as_str(), Some("aura"));
         assert!(
-            ThemeOverrides::keys().all(|key| table["theme"].get(key).is_none()),
+            ThemeOverrides::keys().all(|key| table["appearance"].get(key).is_none()),
             "the materialized palette should be removed"
         );
     }
@@ -654,7 +683,7 @@ mod tests {
         let path = directory.path().join("config.toml");
         let mut overrides = tokyonight_overrides();
         overrides.set("bg", Color::from_rgb(0x01, 0x02, 0x03)).expect("the background override should be known");
-        let mut contents = String::from("[theme]\nname = \"tokyonight\"\n");
+        let mut contents = String::from("[appearance]\nname = \"tokyonight\"\n");
         append_overrides(&mut contents, &overrides);
         fs::write(&path, contents).expect("the config should be written");
         let writer = writer(path.clone());
@@ -663,10 +692,10 @@ mod tests {
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
-        assert_eq!(table["theme"]["mode"].as_str(), Some("light"));
-        assert_eq!(table["theme"]["bg"].as_str(), Some("#010203"), "the custom palette should remain intact");
+        assert_eq!(table["appearance"]["mode"].as_str(), Some("light"));
+        assert_eq!(table["appearance"]["bg"].as_str(), Some("#010203"), "the custom palette should remain intact");
         assert!(
-            ThemeOverrides::keys().filter(|key| *key != "bg").all(|key| table["theme"].get(key).is_some()),
+            ThemeOverrides::keys().filter(|key| *key != "bg").all(|key| table["appearance"].get(key).is_some()),
             "the complete custom palette should remain intact"
         );
     }
@@ -675,15 +704,15 @@ mod tests {
     fn the_ui_style_saves_under_the_ui_section() {
         let directory = TestDirectory::new("ui-style");
         let path = directory.path().join("config.toml");
-        fs::write(&path, "[ui]\nnotAKey = true\n").expect("the config should be written");
+        fs::write(&path, "[appearance]\nnotAKey = true\n").expect("the config should be written");
         let writer = writer(path.clone());
 
         writer.save(&ConfigChange::UiStyle(UiStyle::Outline)).expect("the config should save");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
-        assert_eq!(table["ui"]["ui-style"].as_str(), Some("outline"));
-        assert_eq!(table["ui"]["notAKey"].as_bool(), Some(true));
+        assert_eq!(table["appearance"]["ui-style"].as_str(), Some("outline"));
+        assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
         assert!(contents.contains("# Choose solid or outlined surfaces."));
     }
 
@@ -691,7 +720,7 @@ mod tests {
     fn icon_settings_save_under_the_ui_section() {
         let directory = TestDirectory::new("icon-settings");
         let path = directory.path().join("config.toml");
-        fs::write(&path, "[ui]\nicon-transparency = \"alpha-except-floating\"\nnotAKey = true\n")
+        fs::write(&path, "[appearance]\nicon-transparency = \"alpha-except-floating\"\nnotAKey = true\n")
             .expect("the config should be written");
         let writer = writer(path.clone());
 
@@ -700,17 +729,36 @@ mod tests {
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
-        assert_eq!(table["ui"]["icon-style"].as_str(), Some("outline"));
-        assert_eq!(table["ui"]["icon-transparency"].as_str(), Some("alpha-except-floating"));
-        assert_eq!(table["ui"]["forced-glyphs"].as_bool(), Some(true));
-        assert_eq!(table["ui"]["notAKey"].as_bool(), Some(true));
+        assert_eq!(table["appearance"]["icon-style"].as_str(), Some("outline"));
+        assert_eq!(table["appearance"]["icon-transparency"].as_str(), Some("alpha-except-floating"));
+        assert_eq!(table["appearance"]["forced-glyphs"].as_bool(), Some(true));
+        assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn saving_normalizes_legacy_sections_and_keeps_unknown_keys() {
+        let directory = TestDirectory::new("normalize");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[browser]\ntile-gap = 2\ndouble-click-ms = 150\nnotAKey = true\n[ui]\nsidebar-width = 32\n")
+            .expect("the legacy config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::WheelStep(3)).expect("the save should succeed");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["file-view"]["tile-gap"].as_integer(), Some(2));
+        assert_eq!(table["behavior"]["double-click-ms"].as_integer(), Some(150));
+        assert_eq!(table["behavior"]["wheel-step"].as_integer(), Some(3));
+        assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(32));
+        assert_eq!(table["browser"]["notAKey"].as_bool(), Some(true), "unknown keys stay where they were");
+        assert!(table.get("ui").is_none(), "the emptied legacy section is gone");
     }
 
     #[test]
     fn a_non_table_ui_section_reports_a_typed_save_error() {
         let directory = TestDirectory::new("invalid-ui-section");
         let path = directory.path().join("config.toml");
-        fs::write(&path, "ui = true\n").expect("the config should be written");
+        fs::write(&path, "appearance = true\n").expect("the config should be written");
         let writer = writer(path);
 
         let error =
@@ -768,7 +816,7 @@ mod tests {
 
         let directory = TestDirectory::new("failed-write");
         let path = directory.path().join("config.toml");
-        let original = "[theme]\nname = \"github\"\n";
+        let original = "[appearance]\nname = \"github\"\n";
         fs::write(&path, original).expect("the config should be written");
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500))
             .expect("the directory permissions should change");
@@ -793,6 +841,6 @@ mod tests {
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
-        assert_eq!(table["theme"]["mode"].as_str(), Some("light"));
+        assert_eq!(table["appearance"]["mode"].as_str(), Some("light"));
     }
 }
