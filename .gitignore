@@ -1,4 +1,5 @@
 /target
+/scripts/listing-benchmark/target
 *.cast
 *.mp4
 /AGENTS.local.md
