@@ -876,7 +876,7 @@ mod tests {
         let path = TestPath::new("browser-config");
         let loaded = load_text(
             &path,
-            "[browser]\nview = \"list\"\nshow-hidden = true\nsort = \"size\"\nsort-direction = \"descending\"\nzoom = 2\nwrap = \"word\"\ntile-width = 20\ntile-height = 6\nicon-size = 3\nlist-row-height = 2\ntruncate-position = \"left\"\n",
+            "[browser]\nview = \"list\"\nshow-hidden = true\nsort = \"size\"\nsort-direction = \"descending\"\nzoom = 2\nwrap = \"word\"\ntile-width = 20\ntile-height = 6\nicon-size = 3\nlist-row-height = 2\ntruncate-position = \"left\"\ndouble-click-ms = 100\n[ui]\nsidebar-width = 32\n",
         )
         .expect("the browser config should load");
         assert_eq!(loaded.warnings, Vec::new());
@@ -885,6 +885,8 @@ mod tests {
         assert_eq!(loaded.config.browser.sort(), crate::browser::SortMode::Size);
         assert_eq!(loaded.config.browser.direction(), crate::browser::SortDirection::Descending);
         assert_eq!(loaded.config.browser.zoom(), 2);
+        assert_eq!(loaded.config.browser.double_click_ms(), 100);
+        assert_eq!(loaded.config.ui.sidebar_width(), 32);
         let layout = loaded.config.browser.layout();
         assert_eq!(layout.wrap(), crate::browser::geometry::WrapMode::Word);
         assert_eq!(layout.tile_width(), 20);
