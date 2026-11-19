@@ -29,6 +29,8 @@ pub struct Config {
     pub browser: super::browser::BrowserSettings,
     /// The validated interaction thresholds.
     pub behavior: super::behavior::BehaviorSettings,
+    /// The validated preview pane settings.
+    pub preview: super::preview::PreviewSettings,
     /// The validated keybinding configuration.
     pub keys: crate::keys::config::KeyConfig,
 }
@@ -186,6 +188,7 @@ struct EntryBuckets {
     sidebar: Vec<(ConfigKey, String, Value)>,
     file_view: Vec<(ConfigKey, String, Value)>,
     behavior: Vec<(ConfigKey, String, Value)>,
+    preview: Vec<(ConfigKey, String, Value)>,
     keys: Vec<(ConfigKey, String, Value)>,
 }
 
@@ -199,6 +202,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::SidebarWidth => &mut buckets.sidebar,
         ConfigKey::FileView(_) => &mut buckets.file_view,
         ConfigKey::Behavior(_) => &mut buckets.behavior,
+        ConfigKey::Preview(_) => &mut buckets.preview,
         ConfigKey::KeymapPreset | ConfigKey::Binding(_) => &mut buckets.keys,
     }
 }
@@ -211,7 +215,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
 /// collected current-section entry: the surface section wins duplicates.
 fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, warnings: &mut Vec<ConfigWarning>) {
     let legacy = matches!(section, "theme" | "ui" | "browser");
-    let current = matches!(section, "appearance" | "file-view" | "sidebar" | "behavior" | "keys");
+    let current = matches!(section, "appearance" | "file-view" | "sidebar" | "preview" | "behavior" | "keys");
     if !legacy && !current {
         if value.is_table() {
             warnings.push(ConfigWarning::UnsupportedSection { section: section.to_owned() });
@@ -270,6 +274,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut sidebar_width = None;
     let mut browser = BrowserLoading::default();
     let mut behavior = BehaviorLoading::default();
+    let mut preview = PreviewLoading::default();
     let mut key_preset = None;
     let mut key_overrides = Vec::new();
     let mut warnings = Vec::new();
@@ -294,6 +299,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     apply_sidebar(&buckets.sidebar, &mut sidebar_width, &mut warnings);
     apply_browser(&buckets.file_view, &mut browser, &mut warnings);
     apply_behavior(&buckets.behavior, &mut behavior, &mut warnings);
+    apply_preview(&buckets.preview, &mut preview, &mut warnings);
     apply_keys(&buckets.keys, &mut key_preset, &mut key_overrides, &mut warnings);
 
     let preset = key_preset.unwrap_or_default();
@@ -323,6 +329,10 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
                 behavior.wheel_step.unwrap_or(crate::config::WHEEL_STEP_DEFAULT),
             ),
+            preview: super::preview::PreviewSettings::new(
+                preview.width.unwrap_or(crate::config::PREVIEW_WIDTH_DEFAULT),
+                preview.enabled.unwrap_or_default(),
+            ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
         },
         warnings,
@@ -334,6 +344,13 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
 struct BehaviorLoading {
     double_click_ms: Option<u16>,
     wheel_step: Option<u16>,
+}
+
+/// The preview settings still being loaded from `[preview]`.
+#[derive(Default)]
+struct PreviewLoading {
+    width: Option<u16>,
+    enabled: Option<bool>,
 }
 
 fn apply_theme(
@@ -376,6 +393,7 @@ fn apply_theme(
                     | ConfigKey::SidebarWidth
                     | ConfigKey::FileView(_)
                     | ConfigKey::Behavior(_)
+                    | ConfigKey::Preview(_)
                     | ConfigKey::KeymapPreset
                     | ConfigKey::Binding(_) => {}
                 }
@@ -435,6 +453,7 @@ fn apply_ui(
                     | ConfigKey::SidebarWidth
                     | ConfigKey::FileView(_)
                     | ConfigKey::Behavior(_)
+                    | ConfigKey::Preview(_)
                     | ConfigKey::KeymapPreset
                     | ConfigKey::Binding(_) => {}
                 }
@@ -541,6 +560,31 @@ fn apply_behavior(
                     }
                 }
             }
+            Ok(_) => {}
+            Err(error) => warnings.push(ConfigWarning::InvalidValue {
+                setting,
+                value: display_value(value),
+                expected: error.expected.to_owned(),
+                fallback: error.fallback.to_owned(),
+            }),
+        }
+    }
+}
+
+fn apply_preview(
+    entries: &[(ConfigKey, String, Value)],
+    preview: &mut PreviewLoading,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
+        match validate(*config_key, value) {
+            Ok(SettingValue::Integer(number)) => {
+                if let Ok(size) = u16::try_from(number) {
+                    preview.width = Some(size);
+                }
+            }
+            Ok(SettingValue::Boolean(enabled)) => preview.enabled = Some(enabled),
             Ok(_) => {}
             Err(error) => warnings.push(ConfigWarning::InvalidValue {
                 setting,

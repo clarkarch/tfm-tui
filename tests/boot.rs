@@ -48,6 +48,7 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
     let _shell = tfm::shell::build(&app, &tree.target());
+    app.press("f3");
 
     let frame = app.render();
     let text = frame.text();
@@ -94,6 +95,7 @@ fn a_resize_updates_the_visible_regions() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
     let _shell = tfm::shell::build(&app, &tree.target());
+    app.press("f3");
     assert!(app.render().text().contains("Preview"));
 
     app.resize(50, 20);
@@ -138,6 +140,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     let tree = TempTree::new().expect("the temporary directory should be created");
     let shell = tfm::shell::build(&app, &tree.target());
 
+    app.press("f3");
     let initial = app.render();
     let initial_brand = initial.cell(1, 0).expect("the brand starts in the second column");
     assert_eq!(initial_brand.symbol, "t");
@@ -206,6 +209,7 @@ fn changing_the_mode_recolors_existing_widgets() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
     let shell = tfm::shell::build(&app, &tree.target());
+    app.press("f3");
 
     let settings = ThemeSettings::new(
         ThemeName::parse("tokyonight").expect("the built-in theme should parse"),

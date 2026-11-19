@@ -279,6 +279,8 @@ pub(crate) enum ShellEvent {
     FocusTerminal,
     /// Open and focus the terminal drawer, or close it.
     ToggleTerminal,
+    /// Show or hide the preview pane.
+    TogglePreview,
     /// Apply a new terminal size.
     ViewportResized {
         /// The new terminal width in cells.
@@ -380,6 +382,8 @@ pub(crate) struct ShellState {
     sidebar_width: u16,
     double_click_ms: u16,
     wheel_step: u16,
+    preview_open: bool,
+    preview_width: u16,
     file_view: crate::config::BrowserView,
     key_config: crate::keys::config::KeyConfig,
 }
@@ -393,6 +397,7 @@ impl ShellState {
         icons: IconSettings,
         browser: crate::config::browser::BrowserSettings,
         behavior: crate::config::BehaviorSettings,
+        preview: crate::config::PreviewSettings,
         keys: crate::keys::config::KeyConfig,
     ) -> Self {
         Self {
@@ -405,6 +410,8 @@ impl ShellState {
             sidebar_width: ui.sidebar_width(),
             double_click_ms: behavior.double_click_ms(),
             wheel_step: behavior.wheel_step(),
+            preview_open: preview.enabled(),
+            preview_width: preview.width(),
             file_view: browser.preferences().view,
             key_config: keys,
         }
@@ -418,6 +425,7 @@ impl ShellState {
             ShellEvent::FocusRegion(region) => self.focus_region(region),
             ShellEvent::FocusTerminal => self.focus_terminal(),
             ShellEvent::ToggleTerminal => self.toggle_terminal(),
+            ShellEvent::TogglePreview => self.toggle_preview(),
             ShellEvent::ViewportResized { width, height } => self.resize(width, height),
             ShellEvent::NoticeChanged(notice) => {
                 if self.notice == notice {
@@ -515,6 +523,18 @@ impl ShellState {
         self.wheel_step
     }
 
+    /// Whether the preview pane is open.
+    #[must_use]
+    pub(crate) const fn preview_open(&self) -> bool {
+        self.preview_open
+    }
+
+    /// The preview pane width in cells.
+    #[must_use]
+    pub(crate) const fn preview_width(&self) -> u16 {
+        self.preview_width
+    }
+
     /// Track the live file view so view-gated Settings rows follow it.
     pub(crate) const fn set_file_view(&mut self, view: crate::config::BrowserView) {
         self.file_view = view;
@@ -556,6 +576,8 @@ impl ShellState {
             self.double_click_ms,
             self.wheel_step,
             self.file_view,
+            self.preview_width,
+            self.preview_open,
             self.key_config.clone(),
         )
     }
@@ -613,7 +635,7 @@ impl ShellState {
         let ShellMode::Workspace { focus, terminal } = self.mode else {
             return Vec::new();
         };
-        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width);
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width, self.preview_open, self.preview_width);
         let regions = [WorkspaceRegion::Sidebar, WorkspaceRegion::Files, WorkspaceRegion::Preview];
         let visible: Vec<_> = regions.into_iter().filter(|region| region_is_visible(*region, layout)).collect();
         let current = visible.iter().position(|region| *region == focus);
@@ -637,7 +659,7 @@ impl ShellState {
     }
 
     fn focus_region(&mut self, region: WorkspaceRegion) -> Vec<ShellEffect> {
-        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width);
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width, self.preview_open, self.preview_width);
         if !region_is_visible(region, layout) {
             return Vec::new();
         }
@@ -665,6 +687,19 @@ impl ShellState {
             | ShellMode::Terminal { .. }
             | ShellMode::Menu { .. } => Vec::new(),
         }
+    }
+
+    fn toggle_preview(&mut self) -> Vec<ShellEffect> {
+        self.preview_open = !self.preview_open;
+        let mut effects = vec![ShellEffect::Layout];
+        if !self.preview_open
+            && let ShellMode::Workspace { focus, .. } = &mut self.mode
+            && *focus == WorkspaceRegion::Preview
+        {
+            *focus = WorkspaceRegion::Files;
+            effects.push(ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files)));
+        }
+        effects
     }
 
     fn toggle_terminal(&mut self) -> Vec<ShellEffect> {
@@ -1044,6 +1079,8 @@ impl ShellState {
             self.sidebar_width = crate::config::SIDEBAR_WIDTH_DEFAULT;
             self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
             self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
+            self.preview_open = false;
+            self.preview_width = crate::config::PREVIEW_WIDTH_DEFAULT;
             self.key_config = crate::keys::config::KeyConfig::default();
             if let Some(capture) = self.capture_mut() {
                 *capture = crate::keys::capture::CaptureState::Idle;
@@ -1066,6 +1103,8 @@ impl ShellState {
             ConfigChange::SidebarWidth(width) => self.sidebar_width = *width,
             ConfigChange::DoubleClickMs(ms) => self.double_click_ms = *ms,
             ConfigChange::WheelStep(step) => self.wheel_step = *step,
+            ConfigChange::PreviewWidth(width) => self.preview_width = *width,
+            ConfigChange::PreviewEnabled(enabled) => self.preview_open = *enabled,
             ConfigChange::KeymapPreset(preset) => {
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
             }
@@ -1203,7 +1242,7 @@ impl ShellState {
         }
         self.viewport = viewport;
 
-        let layout = ShellLayout::calculate(viewport, self.sidebar_width);
+        let layout = ShellLayout::calculate(viewport, self.sidebar_width, self.preview_open, self.preview_width);
         let mut effects = vec![ShellEffect::Layout];
         match &mut self.mode {
             ShellMode::Workspace { focus, terminal } => {
@@ -1336,6 +1375,18 @@ mod tests {
     }
 
     #[test]
+    fn toggling_the_preview_closed_moves_preview_focus_to_files() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+        let effects = state.transition(ShellEvent::TogglePreview);
+        assert!(!state.preview_open());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::Layout));
+    }
+
+    #[test]
     fn the_file_view_mirror_follows_set_file_view() {
         let mut state = state(120, 24);
         assert_eq!(state.settings_context().view(), crate::config::BrowserView::Grid);
@@ -1358,6 +1409,7 @@ mod tests {
             IconSettings::default(),
             crate::config::browser::BrowserSettings::default(),
             crate::config::BehaviorSettings::default(),
+            crate::config::PreviewSettings::default(),
             crate::keys::config::KeyConfig::default(),
         )
     }
@@ -1382,6 +1434,7 @@ mod tests {
     #[test]
     fn focus_next_and_previous_visit_visible_workspace_regions() {
         let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
 
         state.transition(ShellEvent::FocusNext);
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
@@ -1406,6 +1459,7 @@ mod tests {
     #[test]
     fn a_resize_that_hides_the_focused_preview_moves_focus_to_the_files() {
         let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
         state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
 
         let effects = state.transition(ShellEvent::ViewportResized { width: 80, height: 24 });
@@ -1472,6 +1526,7 @@ mod tests {
     #[test]
     fn a_resize_keeps_the_terminal_open_when_it_moves_hidden_workspace_focus_to_the_files() {
         let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
         state.transition(ShellEvent::ToggleTerminal);
         state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
 
@@ -1580,6 +1635,7 @@ mod tests {
     #[test]
     fn closing_the_menu_restores_the_prior_workspace_focus() {
         let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
         state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
         open_menu(&mut state);
 

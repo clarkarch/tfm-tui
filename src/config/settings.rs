@@ -1,13 +1,13 @@
 //! The pure Settings model used by the floating Settings panel.
 
-use super::schema::{BehaviorKey, ConfigKey, FileViewKey, SettingSpec, SettingsCategory, visible_specs};
+use super::schema::{BehaviorKey, ConfigKey, FileViewKey, PreviewKey, SettingSpec, SettingsCategory, visible_specs};
 use super::ui::UiStyle;
 use super::writer::ConfigChange;
 use crate::browser::geometry::{
     BrowserLayout, ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_GAP_RANGE, TILE_HEIGHT_RANGE,
     TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
 };
-use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE, WHEEL_STEP_RANGE};
+use crate::config::{DOUBLE_CLICK_MS_RANGE, PREVIEW_WIDTH_RANGE, SIDEBAR_WIDTH_RANGE, WHEEL_STEP_RANGE};
 use crate::icons::{IconSettings, IconStyle};
 use crate::keys::action::Action;
 use crate::keys::config::KeyConfig;
@@ -56,6 +56,10 @@ pub(crate) enum SettingsRowId {
     DoubleClickMs,
     /// The wheel step in rows per notch.
     WheelStep,
+    /// The preview pane width.
+    PreviewWidth,
+    /// Whether the preview starts open.
+    PreviewEnabled,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The keymap preset row.
@@ -91,6 +95,8 @@ pub(crate) struct SettingsContext {
     double_click_ms: u16,
     wheel_step: u16,
     view: crate::config::BrowserView,
+    preview_width: u16,
+    preview_enabled: bool,
     keys: KeyConfig,
 }
 
@@ -109,9 +115,22 @@ impl SettingsContext {
         double_click_ms: u16,
         wheel_step: u16,
         view: crate::config::BrowserView,
+        preview_width: u16,
+        preview_enabled: bool,
         keys: KeyConfig,
     ) -> Self {
-        Self { ui_style, icons, layout, sidebar_width, double_click_ms, wheel_step, view, keys }
+        Self {
+            ui_style,
+            icons,
+            layout,
+            sidebar_width,
+            double_click_ms,
+            wheel_step,
+            view,
+            preview_width,
+            preview_enabled,
+            keys,
+        }
     }
 
     /// The running keybinding configuration.
@@ -141,6 +160,18 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn view(&self) -> crate::config::BrowserView {
         self.view
+    }
+
+    /// The preview pane width in cells.
+    #[must_use]
+    pub(crate) const fn preview_width(&self) -> u16 {
+        self.preview_width
+    }
+
+    /// Whether the preview pane is open.
+    #[must_use]
+    pub(crate) const fn preview_enabled(&self) -> bool {
+        self.preview_enabled
     }
 
     /// The current icon presentation settings.
@@ -318,6 +349,8 @@ impl SettingsModel {
             | SettingsRowId::SidebarWidth
             | SettingsRowId::DoubleClickMs
             | SettingsRowId::WheelStep
+            | SettingsRowId::PreviewWidth
+            | SettingsRowId::PreviewEnabled
             | SettingsRowId::Wrap
             | SettingsRowId::TruncatePosition => self.adjust_layout(id, direction, context),
             SettingsRowId::KeymapPreset => {
@@ -403,6 +436,21 @@ impl SettingsModel {
                 direction,
                 ConfigChange::WheelStep,
             )),
+            SettingsRowId::PreviewWidth => Some(size_adjustment(
+                self,
+                context.preview_width(),
+                PREVIEW_WIDTH_RANGE,
+                5,
+                direction,
+                ConfigChange::PreviewWidth,
+            )),
+            SettingsRowId::PreviewEnabled => {
+                let enabled = !context.preview_enabled();
+                Some(SettingsAdjustment {
+                    settings: self.settings.clone(),
+                    change: ConfigChange::PreviewEnabled(enabled),
+                })
+            }
             SettingsRowId::TruncatePosition => {
                 let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
                 let current_index = choices.iter().position(|choice| *choice == context.layout().truncate())?;
@@ -445,6 +493,10 @@ impl SettingsModel {
                 BehaviorKey::DoubleClickMs => SettingsRowId::DoubleClickMs,
                 BehaviorKey::WheelStep => SettingsRowId::WheelStep,
             },
+            ConfigKey::Preview(preview_key) => match preview_key {
+                PreviewKey::Width => SettingsRowId::PreviewWidth,
+                PreviewKey::Enabled => SettingsRowId::PreviewEnabled,
+            },
         };
         let value = match id {
             SettingsRowId::ThemeName => theme_label(self.settings.name()),
@@ -468,6 +520,14 @@ impl SettingsModel {
             SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
             SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
             SettingsRowId::WheelStep => format!("{} rows", context.wheel_step()),
+            SettingsRowId::PreviewWidth => format!("{} cells", context.preview_width()),
+            SettingsRowId::PreviewEnabled => {
+                if context.preview_enabled() {
+                    "On".to_owned()
+                } else {
+                    "Off".to_owned()
+                }
+            }
             // Reset and binding rows are built inline in rows(); this arm
             // only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
@@ -585,6 +645,8 @@ mod tests {
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
             KeyConfig::default(),
         )
     }
@@ -593,7 +655,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 82);
+        assert_eq!(rows.len(), 84);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -606,11 +668,13 @@ mod tests {
         assert_eq!(rows[9].id, SettingsRowId::Gap);
         assert_eq!(rows[10].id, SettingsRowId::IconSize);
         assert_eq!(rows[11].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[12].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[13].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[14].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[15].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[81].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[12].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[13].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[14].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[15].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[16].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[17].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[83].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 67);
@@ -641,6 +705,8 @@ mod tests {
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::List,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
             KeyConfig::default(),
         );
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
@@ -658,6 +724,8 @@ mod tests {
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
             KeyConfig::default(),
         );
         let rows = model().rows("", &wrapped, None);
@@ -683,6 +751,8 @@ mod tests {
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
             KeyConfig::default(),
         );
         let adjustment =
@@ -831,6 +901,8 @@ mod tests {
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
             KeyConfig::default(),
         );
         let adjustment = model

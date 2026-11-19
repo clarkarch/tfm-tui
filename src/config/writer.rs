@@ -47,6 +47,10 @@ pub(crate) enum ConfigChange {
     DoubleClickMs(u16),
     /// Change the wheel step in rows per notch.
     WheelStep(u16),
+    /// Change the preview width.
+    PreviewWidth(u16),
+    /// Change whether the preview starts open.
+    PreviewEnabled(bool),
 }
 
 impl ConfigChange {
@@ -63,6 +67,8 @@ impl ConfigChange {
             Self::SidebarWidth(_) => ConfigKey::SidebarWidth,
             Self::DoubleClickMs(_) => ConfigKey::Behavior(super::schema::BehaviorKey::DoubleClickMs),
             Self::WheelStep(_) => ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep),
+            Self::PreviewWidth(_) => ConfigKey::Preview(super::schema::PreviewKey::Width),
+            Self::PreviewEnabled(_) => ConfigKey::Preview(super::schema::PreviewKey::Enabled),
         }
     }
 
@@ -72,11 +78,11 @@ impl ConfigChange {
             Self::ThemeMode(mode) => Value::String(mode.as_str().to_owned()),
             Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
-            Self::ForcedGlyphs(enabled) => Value::Boolean(*enabled),
+            Self::ForcedGlyphs(enabled) | Self::PreviewEnabled(enabled) => Value::Boolean(*enabled),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
             Self::BrowserLayout(change) => layout_value(*change),
-            Self::SidebarWidth(width) => Value::Integer(i64::from(*width)),
+            Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
             Self::DoubleClickMs(ms) => Value::Integer(i64::from(*ms)),
             Self::WheelStep(step) => Value::Integer(i64::from(*step)),
         }
@@ -407,7 +413,7 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
             }
             appearance.insert(spec.toml_key.to_owned(), change.toml_value());
         }
-        "sidebar" | "file-view" | "behavior" | "keys" => {
+        "sidebar" | "file-view" | "behavior" | "preview" | "keys" => {
             let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
             let Some(section) = section.as_table_mut() else {
                 return Err(ConfigSaveError::InvalidSection {
@@ -536,12 +542,13 @@ fn add_setting_comments(rendered: &str) -> String {
                 "[file-view]" => output.push_str("# File view settings.\n"),
                 "[sidebar]" => output.push_str("# Places sidebar settings.\n"),
                 "[behavior]" => output.push_str("# Interaction threshold settings.\n"),
+                "[preview]" => output.push_str("# Preview pane settings.\n"),
                 "[keys]" => output.push_str("# Keybinding settings.\n"),
                 _ => {}
             }
         }
 
-        if matches!(section, "[appearance]" | "[file-view]" | "[sidebar]" | "[behavior]" | "[keys]")
+        if matches!(section, "[appearance]" | "[file-view]" | "[sidebar]" | "[behavior]" | "[preview]" | "[keys]")
             && let Some((key, _)) = trimmed.split_once('=')
         {
             let key = key.trim();

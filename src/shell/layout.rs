@@ -19,8 +19,6 @@ pub(crate) struct ShellViewport {
 const SIDEBAR_BREAKPOINT: u16 = 60;
 /// The width at which the preview appears.
 const PREVIEW_BREAKPOINT: u16 = 100;
-/// The width of the preview when it is visible.
-const PREVIEW_WIDTH: u16 = 40;
 /// The largest terminal drawer height in cells.
 const MAX_TERMINAL_HEIGHT: u16 = 12;
 /// The optional notice row reserved outside the workspace.
@@ -48,7 +46,12 @@ pub(crate) struct ShellLayout {
 impl ShellLayout {
     /// Derive the shell layout for a terminal size and sidebar width.
     #[must_use]
-    pub(crate) fn calculate(viewport: ShellViewport, sidebar_width: u16) -> Self {
+    pub(crate) fn calculate(
+        viewport: ShellViewport,
+        sidebar_width: u16,
+        preview_open: bool,
+        preview_width: u16,
+    ) -> Self {
         let available_height = viewport.height.saturating_sub(GLOBAL_CHROME_ROWS);
         let terminal_height = if available_height < 3 {
             0
@@ -62,13 +65,13 @@ impl ShellLayout {
             } else {
                 RegionVisibility::Hidden
             },
-            preview: if viewport.width >= PREVIEW_BREAKPOINT {
+            preview: if preview_open && viewport.width >= PREVIEW_BREAKPOINT {
                 RegionVisibility::Visible
             } else {
                 RegionVisibility::Hidden
             },
             sidebar_width,
-            preview_width: PREVIEW_WIDTH,
+            preview_width,
             terminal_height,
         }
     }
@@ -315,8 +318,12 @@ mod tests {
 
     #[test]
     fn the_file_area_stays_visible_at_narrow_widths() {
-        let layout =
-            ShellLayout::calculate(ShellViewport { width: 20, height: 8 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let layout = ShellLayout::calculate(
+            ShellViewport { width: 20, height: 8 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
 
         assert!(!layout.shows_sidebar());
         assert!(!layout.shows_preview());
@@ -324,21 +331,48 @@ mod tests {
 
     #[test]
     fn the_sidebar_appears_at_its_breakpoint() {
-        let narrow =
-            ShellLayout::calculate(ShellViewport { width: 59, height: 24 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
-        let visible =
-            ShellLayout::calculate(ShellViewport { width: 60, height: 24 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let narrow = ShellLayout::calculate(
+            ShellViewport { width: 59, height: 24 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
+        let visible = ShellLayout::calculate(
+            ShellViewport { width: 60, height: 24 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
 
         assert!(!narrow.shows_sidebar());
         assert!(visible.shows_sidebar());
     }
 
     #[test]
+    fn a_closed_preview_stays_hidden_at_wide_widths() {
+        let layout = ShellLayout::calculate(
+            ShellViewport { width: 120, height: 24 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            false,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
+        assert!(!layout.shows_preview(), "the preview starts closed");
+    }
+
+    #[test]
     fn the_preview_appears_at_its_breakpoint() {
-        let narrow =
-            ShellLayout::calculate(ShellViewport { width: 99, height: 24 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
-        let visible =
-            ShellLayout::calculate(ShellViewport { width: 100, height: 24 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let narrow = ShellLayout::calculate(
+            ShellViewport { width: 99, height: 24 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
+        let visible = ShellLayout::calculate(
+            ShellViewport { width: 100, height: 24 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
 
         assert!(!narrow.shows_preview());
         assert!(visible.shows_preview());
@@ -346,8 +380,12 @@ mod tests {
 
     #[test]
     fn the_terminal_drawer_never_takes_more_than_forty_percent() {
-        let layout =
-            ShellLayout::calculate(ShellViewport { width: 80, height: 24 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let layout = ShellLayout::calculate(
+            ShellViewport { width: 80, height: 24 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
         let available_height = 23;
 
         assert_eq!(layout.terminal_height(), 9);
@@ -356,16 +394,24 @@ mod tests {
 
     #[test]
     fn the_terminal_drawer_has_a_small_height_cap() {
-        let layout =
-            ShellLayout::calculate(ShellViewport { width: 80, height: 100 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let layout = ShellLayout::calculate(
+            ShellViewport { width: 80, height: 100 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
 
         assert_eq!(layout.terminal_height(), 12);
     }
 
     #[test]
     fn the_terminal_drawer_stays_within_forty_percent_at_very_small_heights() {
-        let layout =
-            ShellLayout::calculate(ShellViewport { width: 80, height: 5 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let layout = ShellLayout::calculate(
+            ShellViewport { width: 80, height: 5 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
         let available_height = 4;
 
         assert_eq!(layout.terminal_height(), 1);
@@ -374,16 +420,24 @@ mod tests {
 
     #[test]
     fn the_terminal_drawer_uses_the_space_after_the_notice_row() {
-        let layout =
-            ShellLayout::calculate(ShellViewport { width: 80, height: 8 }, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let layout = ShellLayout::calculate(
+            ShellViewport { width: 80, height: 8 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
 
         assert_eq!(layout.terminal_height(), 2);
     }
 
     #[test]
     fn the_terminal_drawer_height_calculation_does_not_overflow() {
-        let layout =
-            ShellLayout::calculate(ShellViewport { width: 80, height: u16::MAX }, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let layout = ShellLayout::calculate(
+            ShellViewport { width: 80, height: u16::MAX },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
 
         assert_eq!(layout.terminal_height(), 12);
     }
@@ -391,7 +445,12 @@ mod tests {
     #[test]
     fn file_content_subtracts_regions_bars_and_chrome() {
         let viewport = ShellViewport { width: 120, height: 24 };
-        let layout = ShellLayout::calculate(viewport, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
 
         let (width, height) = layout.file_content_size(viewport, false, UiStyle::Solid);
         assert_eq!(width, 120 - 24 - 40 - 2);
@@ -408,7 +467,12 @@ mod tests {
     #[test]
     fn file_content_stays_safe_at_tiny_sizes() {
         let viewport = ShellViewport { width: 10, height: 3 };
-        let layout = ShellLayout::calculate(viewport, crate::config::SIDEBAR_WIDTH_DEFAULT);
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
 
         let (width, height) = layout.file_content_size(viewport, true, UiStyle::Outline);
         assert_eq!(width, 10 - 4);

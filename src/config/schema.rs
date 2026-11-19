@@ -7,7 +7,7 @@ use crate::browser::geometry::{
     WrapMode,
 };
 use crate::browser::{SortDirection, SortMode};
-use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE, WHEEL_STEP_RANGE};
+use crate::config::{DOUBLE_CLICK_MS_RANGE, PREVIEW_WIDTH_RANGE, SIDEBAR_WIDTH_RANGE, WHEEL_STEP_RANGE};
 use crate::icons::{IconStyle, IconTransparency};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
@@ -37,6 +37,8 @@ pub enum ConfigKey {
     FileView(FileViewKey),
     /// One interaction threshold from `[behavior]`.
     Behavior(BehaviorKey),
+    /// One preview pane setting from `[preview]`.
+    Preview(PreviewKey),
     /// The selected keymap preset.
     KeymapPreset,
     /// One action binding from `[keys]`.
@@ -72,6 +74,15 @@ pub enum FileViewKey {
     TruncatePosition,
 }
 
+/// One preview pane setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewKey {
+    /// The preview width in cells.
+    Width,
+    /// Whether the preview starts open.
+    Enabled,
+}
+
 /// One cross-surface interaction threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BehaviorKey {
@@ -90,6 +101,8 @@ pub enum SettingsCategory {
     FileView,
     /// The places sidebar.
     Sidebar,
+    /// The preview pane.
+    Preview,
     /// Interaction thresholds and behavior.
     Behavior,
     /// Keybindings and presets.
@@ -106,6 +119,7 @@ impl SettingsCategory {
             Self::Appearance => "Appearance",
             Self::FileView => "File view",
             Self::Sidebar => "Sidebar",
+            Self::Preview => "Preview",
             Self::Behavior => "Behavior",
             Self::Keys => "Keys",
             Self::Advanced => "Advanced",
@@ -459,6 +473,34 @@ const SIDEBAR_WIDTH_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const PREVIEW_WIDTH_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Preview(PreviewKey::Width),
+    section: "preview",
+    toml_key: "preview-width",
+    kind: SettingKind::Integer,
+    label: "Preview width",
+    category: SettingsCategory::Preview,
+    default_text: "40",
+    help: "Preview pane width in cells, from 20 to 80.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const PREVIEW_ENABLED_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Preview(PreviewKey::Enabled),
+    section: "preview",
+    toml_key: "preview-enabled",
+    kind: SettingKind::Boolean,
+    label: "Preview on by default",
+    category: SettingsCategory::Preview,
+    default_text: "false",
+    help: "Start with the preview pane open. F3 toggles it any time.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 const DOUBLE_CLICK_MS_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Behavior(BehaviorKey::DoubleClickMs),
     section: "behavior",
@@ -539,6 +581,8 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         FILE_VIEW_ICON_SIZE_SPEC,
         FILE_VIEW_LIST_ROW_HEIGHT_SPEC,
         SIDEBAR_WIDTH_SPEC,
+        PREVIEW_WIDTH_SPEC,
+        PREVIEW_ENABLED_SPEC,
         DOUBLE_CLICK_MS_SPEC,
         WHEEL_STEP_SPEC,
         KEYMAP_PRESET_SPEC,
@@ -639,6 +683,15 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
         ConfigKey::SidebarWidth => validate_size(value, SIDEBAR_WIDTH_RANGE, ValidationError::sidebar_width),
         ConfigKey::FileView(browser_key) => validate_browser(browser_key, value),
         ConfigKey::Behavior(behavior_key) => validate_behavior(behavior_key, value),
+        ConfigKey::Preview(PreviewKey::Width) => {
+            validate_size(value, PREVIEW_WIDTH_RANGE, ValidationError::preview_width)
+        }
+        ConfigKey::Preview(PreviewKey::Enabled) => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::preview_enabled());
+            };
+            Ok(SettingValue::Boolean(enabled))
+        }
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
     }
@@ -782,6 +835,8 @@ pub enum SettingValue {
     Wrap(WrapMode),
     /// A validated ellipsis position.
     TruncatePosition(TruncatePosition),
+    /// A validated boolean.
+    Boolean(bool),
     /// A validated integer size.
     Integer(i64),
     /// A validated keymap preset.
@@ -872,6 +927,14 @@ impl ValidationError {
         Self { expected: "an integer from 1 to 8", fallback: "2" }
     }
 
+    fn preview_width() -> Self {
+        Self { expected: "an integer from 20 to 80", fallback: "40" }
+    }
+
+    fn preview_enabled() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
     fn wheel_step() -> Self {
         Self { expected: "an integer from 1 to 5", fallback: "1" }
     }
@@ -927,7 +990,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 120);
+        assert_eq!(rows.len(), 122);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -948,7 +1011,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 16);
+        assert_eq!(rows.len(), 18);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -962,14 +1025,17 @@ mod tests {
         assert_eq!(rows[10].label, "Icon size");
         assert_eq!(rows[11].label, "List row height");
         assert_eq!(rows[12].label, "Sidebar width");
-        assert_eq!(rows[13].label, "Double-click window");
-        assert_eq!(rows[14].label, "Wheel step");
-        assert_eq!(rows[15].label, "Keymap preset");
+        assert_eq!(rows[13].label, "Preview width");
+        assert_eq!(rows[14].label, "Preview on by default");
+        assert_eq!(rows[15].label, "Double-click window");
+        assert_eq!(rows[16].label, "Wheel step");
+        assert_eq!(rows[17].label, "Keymap preset");
         assert!(rows[..5].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[5..12].iter().all(|row| row.category == SettingsCategory::FileView));
         assert_eq!(rows[12].category, SettingsCategory::Sidebar);
-        assert!(rows[13..15].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[15].category, SettingsCategory::Keys);
+        assert!(rows[13..15].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[15..17].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[17].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");

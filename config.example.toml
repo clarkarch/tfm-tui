@@ -70,6 +70,11 @@ list-row-height = 1                    # List row height in cells, from 1 to 4.
 # Places sidebar settings.
 sidebar-width = 24                     # Places sidebar width in cells, from 12 to 48.
 
+[preview]
+# Preview pane settings.
+preview-width = 40                     # Preview pane width in cells, from 20 to 80.
+preview-enabled = false                # Start with the preview pane open. F3 toggles it any time.
+
 [behavior]
 # Interaction threshold settings.
 double-click-ms = 300                  # Milliseconds between two clicks that open an entry, from 100 to 2000.

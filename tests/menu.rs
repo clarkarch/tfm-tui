@@ -79,6 +79,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
         config: Config {
             browser: BrowserSettings::default(),
             behavior: tfm::config::BehaviorSettings::default(),
+            preview: tfm::config::PreviewSettings::default(),
             keys: KeyConfig::default(),
             theme: ThemeSettings::default(),
             ui: UiSettings::new(ui_style, tfm::config::SIDEBAR_WIDTH_DEFAULT),
@@ -1297,7 +1298,7 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     assert!(!text.contains("or wheel to scroll"), "five Appearance rows fit without a hint:\n{text}");
 
     app.press("tab");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     app.press("enter");
@@ -1329,7 +1330,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     app.press("enter");
@@ -1389,7 +1390,7 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     app.press("enter");

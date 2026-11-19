@@ -211,6 +211,7 @@ struct ShellStartup<'a> {
     icons: IconSettings,
     browser: BrowserSettings,
     behavior: crate::config::BehaviorSettings,
+    preview: crate::config::PreviewSettings,
     keys: KeyConfig,
     startup_notice: Option<&'a str>,
     config_location: Option<ConfigLocation>,
@@ -237,13 +238,15 @@ struct ShellRuntime {
 
 impl ShellRuntime {
     fn new(app: &App, target: &Target, proxy: &AppProxy, startup: ShellStartup<'_>) -> Self {
-        let ShellStartup { settings, ui, icons, browser, behavior, keys, startup_notice, config_location } = startup;
+        let ShellStartup { settings, ui, icons, browser, behavior, preview, keys, startup_notice, config_location } =
+            startup;
         let state = ShellState::new_with_settings(
             ShellViewport { width: app.size().0, height: app.size().1 },
             ui,
             icons,
             browser,
             behavior,
+            preview,
             keys.clone(),
         );
         let palette = app.palette();
@@ -256,7 +259,12 @@ impl ShellRuntime {
 
         let mut view = ShellView::new(app, target, proxy, &resolved, ui.style());
         view.apply_theme(open_theme, &resolved);
-        view.apply_layout(ShellLayout::calculate(state.viewport(), state.sidebar_width()));
+        view.apply_layout(ShellLayout::calculate(
+            state.viewport(),
+            state.sidebar_width(),
+            state.preview_open(),
+            state.preview_width(),
+        ));
         view.set_terminal_visible(state.terminal_open());
         view.set_notice(state.notice());
         view.set_focus(state.focus_target());
@@ -406,6 +414,7 @@ impl ShellRuntime {
                 self.apply_state_event(cx, ShellEvent::OpenMenu { source, settings });
             }
             Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
+            Action::TogglePreview => self.apply_state_event(cx, ShellEvent::TogglePreview),
             Action::MoveUp => self.dispatch_move(app, MoveDirection::Up, false),
             Action::MoveDown => self.dispatch_move(app, MoveDirection::Down, false),
             Action::MoveLeft => self.dispatch_move(app, MoveDirection::Left, false),
@@ -486,7 +495,12 @@ impl ShellRuntime {
     /// One page of entries in the active view, from the real content geometry.
     fn page_size(&self) -> usize {
         let viewport = self.state.viewport();
-        let shell_layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
+        let shell_layout = ShellLayout::calculate(
+            viewport,
+            self.state.sidebar_width(),
+            self.state.preview_open(),
+            self.state.preview_width(),
+        );
         let (width, height) =
             shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
         let layout = self.state.browser_layout();
@@ -597,7 +611,12 @@ impl ShellRuntime {
     /// The grid column count from the real content geometry.
     fn grid_columns(&self) -> usize {
         let viewport = self.state.viewport();
-        let shell_layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
+        let shell_layout = ShellLayout::calculate(
+            viewport,
+            self.state.sidebar_width(),
+            self.state.preview_open(),
+            self.state.preview_width(),
+        );
         let (width, height) =
             shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
         let layout = self.state.browser_layout();
@@ -654,7 +673,12 @@ impl ShellRuntime {
                 let icons = self.state.icons();
                 let layout = self.state.browser_layout();
                 let viewport = self.state.viewport();
-                let shell_layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
+                let shell_layout = ShellLayout::calculate(
+                    viewport,
+                    self.state.sidebar_width(),
+                    self.state.preview_open(),
+                    self.state.preview_width(),
+                );
                 let (content_width, content_height) =
                     shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
                 self.grid.set_viewport_height(content_height);
@@ -768,7 +792,7 @@ impl ShellRuntime {
                 self.sync_menu();
             }
             ConfigChange::DoubleClickMs(_) => self.sync_menu(),
-            ConfigChange::WheelStep(_) => {
+            ConfigChange::WheelStep(_) | ConfigChange::PreviewWidth(_) | ConfigChange::PreviewEnabled(_) => {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
@@ -940,7 +964,12 @@ impl ShellRuntime {
                 }
             }
             ShellEffect::Layout => {
-                let layout = ShellLayout::calculate(self.state.viewport(), self.state.sidebar_width());
+                let layout = ShellLayout::calculate(
+                    self.state.viewport(),
+                    self.state.sidebar_width(),
+                    self.state.preview_open(),
+                    self.state.preview_width(),
+                );
                 self.view.apply_layout(layout);
                 self.menu.apply_layout(self.state.viewport(), menu_panel_kind(self.state.menu_view()));
             }
@@ -994,6 +1023,8 @@ pub(super) struct ShellInstall<'a> {
     pub(super) browser: BrowserSettings,
     /// The validated interaction thresholds.
     pub(super) behavior: crate::config::BehaviorSettings,
+    /// The validated preview settings.
+    pub(super) preview: crate::config::PreviewSettings,
     /// The validated keybinding settings.
     pub(super) keys: KeyConfig,
     /// The startup warnings.
@@ -1004,14 +1035,15 @@ pub(super) struct ShellInstall<'a> {
 
 /// Install the app shell and return a handle for later runtime changes.
 pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> ShellHandle {
-    let ShellInstall { settings, ui, icons, browser, behavior, keys, startup_warnings, config_location } = options;
+    let ShellInstall { settings, ui, icons, browser, behavior, preview, keys, startup_warnings, config_location } =
+        options;
     let proxy = app.proxy();
     let startup_notice = startup_warnings.first().map(String::as_str);
     let mut runtime = ShellRuntime::new(
         app,
         target,
         &proxy,
-        ShellStartup { settings, ui, icons, browser, behavior, keys, startup_notice, config_location },
+        ShellStartup { settings, ui, icons, browser, behavior, preview, keys, startup_notice, config_location },
     );
     let menu_input = runtime.menu.input_adapter();
     let focus = runtime.view.focus_adapter();
@@ -1229,6 +1261,7 @@ mod tests {
                 icons: IconSettings::default(),
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1262,6 +1295,7 @@ mod tests {
                 icons: IconSettings::default(),
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1296,6 +1330,7 @@ mod tests {
                 icons,
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1328,6 +1363,7 @@ mod tests {
                 icons,
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1374,6 +1410,7 @@ mod tests {
                 icons,
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,

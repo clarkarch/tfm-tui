@@ -171,7 +171,7 @@ fn up_and_down_move_by_grid_rows() -> TestResult {
 
     app.press("down");
     let frame = app.render();
-    assert_eq!(background(&frame, "d.txt")?, selected, "down moved one full row:\n{}", frame.text());
+    assert_eq!(background(&frame, "f.txt")?, selected, "down moved one full row:\n{}", frame.text());
     assert!(frame.text().contains("1 selected of 6"));
 
     app.press("up");
@@ -180,7 +180,7 @@ fn up_and_down_move_by_grid_rows() -> TestResult {
 
     app.press("shift+down");
     let frame = app.render();
-    assert!(frame.text().contains("4 selected of 6"), "shift+down extended a full row:\n{}", frame.text());
+    assert!(frame.text().contains("6 selected of 6"), "shift+down extended a full row:\n{}", frame.text());
     Ok(())
 }
 
@@ -390,8 +390,8 @@ fn zoom_rebuilds_the_tile_layout() -> TestResult {
     }
     let frame = app.render();
     let row = find(&frame, "a.txt")?.1;
-    assert!(!frame.row(u32::from(row)).contains("c.txt"), "wider tiles wrap the third entry:\n{}", frame.text());
-    assert!(frame.text().contains("c.txt"), "the entry is still mounted");
+    assert!(!frame.row(u32::from(row)).contains("d.txt"), "wider tiles wrap the fourth entry:\n{}", frame.text());
+    assert!(frame.text().contains("d.txt"), "the entry is still mounted");
     Ok(())
 }
 
@@ -426,15 +426,15 @@ fn page_down_moves_one_geometry_page() -> TestResult {
 
     let frame = app.render();
     let text = frame.text();
-    // 120x24 fits three columns of 16x4 tiles, five rows deep: a 15-entry page.
-    assert!(text.contains("f016.txt"), "the focus moved one page:\n{text}");
+    // 120x24 with the preview closed fits five columns of 16x4 tiles, five rows: a 25-entry page.
+    assert!(text.contains("f026.txt"), "the focus moved one page:\n{text}");
     assert!(text.contains("1 selected of 60"));
-    let focused = background(&frame, "f016.txt")?;
-    assert_ne!(focused, background(&frame, "f015.txt")?, "the focus landed exactly on entry 16");
+    let focused = background(&frame, "f026.txt")?;
+    assert_ne!(focused, background(&frame, "f025.txt")?, "the focus landed exactly on entry 26");
 
     app.press("pagedown");
     let text = app.render().text();
-    assert!(text.contains("f031.txt"), "the second page advanced:\n{text}");
+    assert!(text.contains("f051.txt"), "the second page advanced:\n{text}");
     assert!(!text.contains("f000.txt"), "the first row scrolled out:\n{text}");
     Ok(())
 }
@@ -699,15 +699,15 @@ fn configured_tile_sizes_drive_the_layout() -> TestResult {
 
     let frame = app.render();
     let row = find(&frame, "a.txt")?.1;
-    assert!(frame.row(u32::from(row)).contains("b.txt"), "two 24-cell tiles fit");
-    assert!(!frame.row(u32::from(row)).contains("c.txt"), "the third wraps:\n{}", frame.text());
+    assert!(frame.row(u32::from(row)).contains("c.txt"), "three 24-cell tiles fit");
+    assert!(!frame.row(u32::from(row)).contains("d.txt"), "the fourth wraps:\n{}", frame.text());
     Ok(())
 }
 
 #[test]
 fn the_truncate_position_config_keeps_the_configured_end() -> TestResult {
     let tree = TempTree::new("truncate")?;
-    tree.file("abcdefghijklmnop.txt", b"x")?;
+    tree.file("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.txt", b"x")?;
     let (_cfg, config) = config_file("truncate-cfg", "[file-view]\ntruncate-position = \"left\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
@@ -879,7 +879,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("right");
     assert!(app.render().text().contains("OpenCode"), "the theme changed first");
     app.press("shift+tab");
-    for _ in 0..5 {
+    for _ in 0..6 {
         app.press("down");
     }
     app.press("enter");
@@ -908,7 +908,7 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    for _ in 0..5 {
+    for _ in 0..6 {
         app.press("down");
     }
     app.press("enter");
@@ -955,7 +955,7 @@ fn one_wheel_notch_scrolls_the_grid_one_row() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("f000.txt"), "one notch moved a full row:\n{text}");
-    assert!(text.contains("f003.txt"), "the second row is in view:\n{text}");
+    assert!(text.contains("f005.txt"), "the second row is in view:\n{text}");
     Ok(())
 }
 
@@ -968,7 +968,7 @@ fn the_wheel_scrolls_settings_rows() -> TestResult {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     app.press("enter");
@@ -991,7 +991,7 @@ fn open_keys_rows(app: &TestApp) {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     app.press("enter");
@@ -1259,7 +1259,7 @@ fn clicking_a_category_row_filters_the_settings_rows() -> TestResult {
 #[test]
 fn clicking_the_reset_row_restores_the_live_workspace() -> TestResult {
     let tree = three_entries("resetlive")?;
-    let (_cfg, config) = config_file("resetlive-cfg", "[file-view]\ntile-width = 24\n")?;
+    let (_cfg, config) = config_file("resetlive-cfg", "[file-view]\ntile-width = 32\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -1299,8 +1299,8 @@ fn the_tile_gap_config_spreads_the_rows() -> TestResult {
     let _shell = tfm::shell::build(&app, &tree.target());
     let frame = app.render();
     let a = find(&frame, "a.txt")?;
-    let d = find(&frame, "d.txt")?;
-    assert_eq!(d.1 - a.1, 4, "gap 0 packs rows at the tile height:\n{}", frame.text());
+    let f = find(&frame, "f.txt")?;
+    assert_eq!(f.1 - a.1, 4, "gap 0 packs rows at the tile height:\n{}", frame.text());
 
     let (_cfg, config) = config_file("tilegap-cfg", "[file-view]\ntile-gap = 2\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
@@ -1308,8 +1308,8 @@ fn the_tile_gap_config_spreads_the_rows() -> TestResult {
     let _shell2 = tfm::shell::build_with_loaded_config(&app2, &tree.target(), &loaded);
     let frame = app2.render();
     let a = find(&frame, "a.txt")?;
-    let d = find(&frame, "d.txt")?;
-    assert_eq!(d.1 - a.1, 6, "gap 2 adds two cells between rows:\n{}", frame.text());
+    let f = find(&frame, "f.txt")?;
+    assert_eq!(f.1 - a.1, 6, "gap 2 adds two cells between rows:\n{}", frame.text());
     Ok(())
 }
 
@@ -1326,8 +1326,8 @@ fn the_tile_gap_config_counts_toward_columns() -> TestResult {
 
     let frame = app.render();
     let row = find(&frame, "a.txt")?.1;
-    assert!(frame.row(u32::from(row)).contains("b.txt"), "two 16-cell tiles plus a 4-cell gap fit");
-    assert!(!frame.row(u32::from(row)).contains("c.txt"), "the third wraps:\n{}", frame.text());
+    assert!(frame.row(u32::from(row)).contains("d.txt"), "four 16-cell tiles plus 4-cell gaps fit");
+    assert!(!frame.row(u32::from(row)).contains("e.txt"), "the fifth wraps:\n{}", frame.text());
     Ok(())
 }
 
@@ -1375,7 +1375,7 @@ fn the_wheel_step_config_scrolls_multiple_rows() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("f003.txt"), "one notch moved two rows:\n{text}");
-    assert!(text.contains("f006.txt"), "the third row is in view:\n{text}");
+    assert!(text.contains("f010.txt"), "the third row is in view:\n{text}");
     Ok(())
 }
 
@@ -1414,7 +1414,7 @@ fn a_live_wheel_step_adjustment_scrolls_two_rows() -> TestResult {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    for _ in 0..3 {
+    for _ in 0..4 {
         app.press("down");
     }
     app.press("enter");
@@ -1427,8 +1427,39 @@ fn a_live_wheel_step_adjustment_scrolls_two_rows() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("f003.txt"), "one notch moved two rows:\n{text}");
-    assert!(text.contains("f006.txt"), "the third row is in view:\n{text}");
+    assert!(text.contains("f010.txt"), "the third row is in view:\n{text}");
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("wheel-step = 2"), "the step was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn the_preview_starts_closed_and_f3_opens_it() -> TestResult {
+    let tree = three_entries("previewtoggle")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    assert!(!app.render().text().contains("No preview."), "the preview starts closed");
+
+    app.press("f3");
+    let frame = app.render();
+    assert!(frame.text().contains("No preview."), "f3 opens the preview");
+    assert_eq!(find(&frame, "Preview")?.0, 80, "the default width is 40 cells");
+
+    app.press("f3");
+    assert!(!app.render().text().contains("No preview."), "f3 closes it again");
+    Ok(())
+}
+
+#[test]
+fn the_preview_width_config_moves_the_pane() -> TestResult {
+    let tree = three_entries("previewwidth")?;
+    let (_cfg, config) = config_file("previewwidth-cfg", "[preview]\npreview-width = 60\npreview-enabled = true\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    let frame = app.render();
+    assert!(frame.text().contains("No preview."), "the enabled setting starts it open");
+    assert_eq!(find(&frame, "Preview")?.0, 60, "the configured width applies");
     Ok(())
 }

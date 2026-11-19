@@ -31,6 +31,7 @@ pub mod behavior;
 pub mod browser;
 mod loader;
 mod path;
+pub mod preview;
 pub mod schema;
 pub(crate) mod settings;
 mod ui;
@@ -43,5 +44,6 @@ pub use behavior::{
 pub use browser::{BrowserSettings, BrowserView};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
+pub use preview::{PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings};
 pub use ui::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, UiSettings, UiStyle, UnknownUiStyle};
 pub use warning::ConfigWarning;
