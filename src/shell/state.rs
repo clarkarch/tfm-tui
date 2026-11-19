@@ -139,8 +139,6 @@ pub(crate) enum SettingsPane {
     },
     /// The category column owns focus.
     Category {
-        /// The selected category.
-        category: SettingsCategory,
         /// The selected visible row.
         selected: SettingsRowId,
     },
@@ -167,6 +165,8 @@ pub(crate) enum MenuView {
         pane: SettingsPane,
         /// The current search text.
         query: String,
+        /// The category whose rows are shown when the search is empty.
+        category: SettingsCategory,
     },
     /// The compact Help view.
     Help,
@@ -305,6 +305,8 @@ pub(crate) enum ShellEvent {
     FocusRow,
     /// Select a Settings category.
     SelectCategory(SettingsCategory),
+    /// Move the category column selection.
+    MoveCategory(SettingDirection),
     /// Select a visible Settings row.
     SelectRow(SettingsRowId),
     /// Activate one Settings row: adjust it, or run its purpose-built action.
@@ -363,6 +365,8 @@ pub(crate) struct ShellState {
     browser_layout: crate::browser::geometry::BrowserLayout,
     sidebar_width: u16,
     double_click_ms: u16,
+    key_config: crate::keys::config::KeyConfig,
+    capture: crate::keys::capture::CaptureState,
 }
 
 impl ShellState {
@@ -373,6 +377,7 @@ impl ShellState {
         ui: crate::config::UiSettings,
         icons: IconSettings,
         browser: crate::config::browser::BrowserSettings,
+        keys: crate::keys::config::KeyConfig,
     ) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
@@ -383,6 +388,8 @@ impl ShellState {
             browser_layout: browser.layout(),
             sidebar_width: ui.sidebar_width(),
             double_click_ms: browser.double_click_ms(),
+            key_config: keys,
+            capture: crate::keys::capture::CaptureState::Idle,
         }
     }
 
@@ -415,6 +422,7 @@ impl ShellState {
             ShellEvent::FocusCategory => self.focus_category(),
             ShellEvent::FocusRow => self.focus_row(),
             ShellEvent::SelectCategory(category) => self.select_category(category),
+            ShellEvent::MoveCategory(direction) => self.move_category(direction),
             ShellEvent::SelectRow(row) => self.select_row(row),
             ShellEvent::ActivateRow(row) => self.activate_row(row),
             ShellEvent::HoverRow(row) => self.hover_row(row),
@@ -484,8 +492,25 @@ impl ShellState {
         self.double_click_ms
     }
 
+    /// The running keybinding configuration.
+    pub(crate) const fn key_config(&self) -> &crate::keys::config::KeyConfig {
+        &self.key_config
+    }
+
+    /// The current key-capture state.
+    pub(crate) const fn capture(&self) -> &crate::keys::capture::CaptureState {
+        &self.capture
+    }
+
     pub(crate) fn settings_context(&self) -> SettingsContext {
-        SettingsContext::new(self.ui_style, self.icons, self.browser_layout, self.sidebar_width, self.double_click_ms)
+        SettingsContext::new(
+            self.ui_style,
+            self.icons,
+            self.browser_layout,
+            self.sidebar_width,
+            self.double_click_ms,
+            self.key_config.clone(),
+        )
     }
 
     /// The current floating menu view.
@@ -696,7 +721,7 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, context);
+        let rows = settings.rows(&query, &context, settings_row_filter(view));
         if rows.is_empty() {
             return Vec::new();
         }
@@ -710,7 +735,8 @@ impl ShellState {
         let Some(row) = rows.get(next) else {
             return Vec::new();
         };
-        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row.id }, query };
+        let category = settings_category_of(view);
+        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row.id }, query, category };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -721,8 +747,15 @@ impl ShellState {
         };
         match item {
             RootMenuItem::Settings => {
-                let selected = settings.rows("", context).first().map_or(SettingsRowId::ThemeName, |row| row.id);
-                *view = MenuView::Settings { pane: SettingsPane::Search { selected }, query: String::new() };
+                let selected = settings
+                    .rows("", &context, Some(SettingsCategory::Appearance))
+                    .first()
+                    .map_or(SettingsRowId::ThemeName, |row| row.id);
+                *view = MenuView::Settings {
+                    pane: SettingsPane::Search { selected },
+                    query: String::new(),
+                    category: SettingsCategory::Appearance,
+                };
                 vec![ShellEffect::MenuChanged]
             }
             RootMenuItem::Help => {
@@ -771,7 +804,7 @@ impl ShellState {
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, context);
+        let rows = settings.rows(&query, &context, settings_row_filter(view));
         let pane = match rows.first() {
             Some(row) => {
                 let selected = selected_settings_row(view)
@@ -781,7 +814,8 @@ impl ShellState {
             }
             None => SettingsPane::NoResults,
         };
-        *view = MenuView::Settings { pane, query };
+        let category = settings_category_of(view);
+        *view = MenuView::Settings { pane, query, category };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -805,7 +839,7 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, context);
+        let rows = settings.rows(&query, &context, settings_row_filter(view));
         let Some(first) = rows.first() else {
             return Vec::new();
         };
@@ -814,13 +848,11 @@ impl ShellState {
             .unwrap_or(first.id);
         let pane = match focus {
             SettingsPaneFocus::Search => SettingsPane::Search { selected },
-            SettingsPaneFocus::Category => {
-                let category = SettingsModel::categories().first().copied().unwrap_or(SettingsCategory::Appearance);
-                SettingsPane::Category { category, selected }
-            }
+            SettingsPaneFocus::Category => SettingsPane::Category { selected },
             SettingsPaneFocus::Row => SettingsPane::Row { selected },
         };
-        *view = MenuView::Settings { pane, query: query.clone() };
+        let category = settings_category_of(view);
+        *view = MenuView::Settings { pane, query: query.clone(), category };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -835,14 +867,42 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, context);
+        let rows = settings.rows(&query, &context, settings_row_filter(view));
         let Some(first) = rows.first() else {
             return Vec::new();
         };
         let selected = selected_settings_row(view)
             .filter(|selected| rows.iter().any(|row| row.id == *selected))
             .unwrap_or(first.id);
-        *view = MenuView::Settings { pane: SettingsPane::Category { category, selected }, query: query.clone() };
+        *view = MenuView::Settings { pane: SettingsPane::Category { selected }, query: query.clone(), category };
+        vec![ShellEffect::MenuChanged]
+    }
+
+    /// Move the category column selection and show that category's rows.
+    fn move_category(&mut self, direction: SettingDirection) -> Vec<ShellEffect> {
+        let context = self.settings_context();
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let MenuView::Settings { query, category, .. } = view else {
+            return Vec::new();
+        };
+        let categories = SettingsModel::categories();
+        let current = categories.iter().position(|candidate| candidate == category).unwrap_or(0);
+        let next = match direction {
+            SettingDirection::Previous => current.checked_sub(1).unwrap_or(categories.len() - 1),
+            SettingDirection::Next => (current + 1) % categories.len(),
+        };
+        let Some(wanted) = categories.get(next).copied() else {
+            return Vec::new();
+        };
+        let rows = settings.rows(query, &context, Some(wanted));
+        let selected = rows.first().map(|row| row.id);
+        let Some(selected) = selected else {
+            return Vec::new();
+        };
+        *view =
+            MenuView::Settings { pane: SettingsPane::Category { selected }, query: query.clone(), category: wanted };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -854,10 +914,11 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        if !settings.rows(&query, context).iter().any(|candidate| candidate.id == row) {
+        if !settings.rows(&query, &context, settings_row_filter(view)).iter().any(|candidate| candidate.id == row) {
             return Vec::new();
         }
-        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query };
+        let category = settings_category_of(view);
+        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query, category };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -869,7 +930,8 @@ impl ShellState {
         let MenuView::Settings { query, .. } = view else {
             return Vec::new();
         };
-        if !settings.rows(query, context).iter().any(|candidate| candidate.id == row) {
+        let query = query.clone();
+        if !settings.rows(&query, &context, settings_row_filter(view)).iter().any(|candidate| candidate.id == row) {
             return Vec::new();
         }
         set_selected_settings_row(view, row);
@@ -884,13 +946,44 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return Vec::new();
         };
-        if !settings.rows(&query, context).iter().any(|candidate| candidate.id == row) {
+        if !settings.rows(&query, &context, settings_row_filter(view)).iter().any(|candidate| candidate.id == row) {
             return Vec::new();
         }
-        let Some(adjustment) = settings.adjust(row, direction, context) else {
+        let Some(adjustment) = settings.adjust(row, direction, &context) else {
             return Vec::new();
         };
-        match &adjustment.change {
+        settings.replace_theme_settings(adjustment.settings.clone());
+        let category = settings_category_of(view);
+        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query, category };
+        let mut effects = self.apply_config_change(adjustment.change);
+        effects.push(ShellEffect::MenuChanged);
+        effects
+    }
+
+    /// Activate one Settings row. The reset row restores defaults; every
+    /// other row advances its value once, like clicking the centered value.
+    fn activate_row(&mut self, row: SettingsRowId) -> Vec<ShellEffect> {
+        if let SettingsRowId::Binding(action) = row {
+            let _ =
+                crate::keys::capture::transition(&mut self.capture, crate::keys::capture::CaptureEvent::Begin(action));
+            return vec![ShellEffect::MenuChanged];
+        }
+        if row == SettingsRowId::ResetDefaults {
+            self.ui_style = UiStyle::default();
+            self.icons = IconSettings::default();
+            self.browser_layout = crate::browser::geometry::BrowserLayout::default();
+            self.sidebar_width = crate::config::SIDEBAR_WIDTH_DEFAULT;
+            self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
+            self.key_config = crate::keys::config::KeyConfig::default();
+            self.capture = crate::keys::capture::CaptureState::Idle;
+            return vec![ShellEffect::Layout, ShellEffect::MenuChanged, ShellEffect::ResetSettings];
+        }
+        self.adjust_setting(row, SettingDirection::Next)
+    }
+
+    /// Apply one validated config change to the running state and report it.
+    pub(crate) fn apply_config_change(&mut self, change: ConfigChange) -> Vec<ShellEffect> {
+        match &change {
             ConfigChange::UiStyle(style) => self.ui_style = *style,
             ConfigChange::IconStyle(style) => self.icons = self.icons.with_style(*style),
             ConfigChange::ForcedGlyphs(enabled) => {
@@ -900,28 +993,81 @@ impl ShellState {
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
             ConfigChange::SidebarWidth(width) => self.sidebar_width = *width,
             ConfigChange::DoubleClickMs(ms) => self.double_click_ms = *ms,
-            ConfigChange::ThemeName(_)
-            | ConfigChange::ThemeMode(_)
-            | ConfigChange::KeymapPreset(_)
-            | ConfigChange::Binding { .. } => {}
+            ConfigChange::KeymapPreset(preset) => {
+                self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
+            }
+            ConfigChange::Binding { action, shortcuts } => {
+                self.key_config.set_binding(*action, shortcuts.clone());
+            }
+            ConfigChange::ThemeName(_) | ConfigChange::ThemeMode(_) => {}
         }
-        settings.replace_theme_settings(adjustment.settings.clone());
-        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query };
-        vec![ShellEffect::SettingChanged { settings: adjustment.settings, change: adjustment.change }]
+        let ShellMode::Menu { settings, .. } = &self.mode else {
+            return vec![ShellEffect::SettingChanged { settings: ThemeSettings::default(), change }];
+        };
+        vec![
+            ShellEffect::MenuChanged,
+            ShellEffect::SettingChanged { settings: settings.theme_settings().clone(), change },
+        ]
     }
 
-    /// Activate one Settings row. The reset row restores defaults; every
-    /// other row advances its value once, like clicking the centered value.
-    fn activate_row(&mut self, row: SettingsRowId) -> Vec<ShellEffect> {
-        if row == SettingsRowId::ResetDefaults {
-            self.ui_style = UiStyle::default();
-            self.icons = IconSettings::default();
-            self.browser_layout = crate::browser::geometry::BrowserLayout::default();
-            self.sidebar_width = crate::config::SIDEBAR_WIDTH_DEFAULT;
-            self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
-            return vec![ShellEffect::Layout, ShellEffect::MenuChanged, ShellEffect::ResetSettings];
+    /// Record one pressed key for the active capture.
+    pub(crate) fn capture_press(&mut self, shortcut: String) -> Vec<ShellEffect> {
+        let occupant = self.key_config.binding_table().owner_of(&shortcut);
+        let effect = crate::keys::capture::transition(
+            &mut self.capture,
+            crate::keys::capture::CaptureEvent::Pressed { shortcut, occupant },
+        );
+        self.apply_capture_effect(effect)
+    }
+
+    /// Resolve a capture conflict or cancel the capture.
+    pub(crate) fn capture_resolve(&mut self, event: crate::keys::capture::CaptureEvent) -> Vec<ShellEffect> {
+        let effect = crate::keys::capture::transition(&mut self.capture, event);
+        self.apply_capture_effect(effect)
+    }
+
+    fn apply_capture_effect(&mut self, effect: crate::keys::capture::CaptureEffect) -> Vec<ShellEffect> {
+        use crate::keys::capture::CaptureEffect;
+        let ShellMode::Menu { settings, .. } = &self.mode else {
+            return vec![ShellEffect::MenuChanged];
+        };
+        let theme_settings = settings.theme_settings().clone();
+        match effect {
+            CaptureEffect::None => vec![ShellEffect::MenuChanged],
+            CaptureEffect::Binding { action, shortcuts } => {
+                self.key_config.set_binding(action, shortcuts.clone());
+                vec![
+                    ShellEffect::MenuChanged,
+                    ShellEffect::SettingChanged {
+                        settings: theme_settings,
+                        change: ConfigChange::Binding { action, shortcuts },
+                    },
+                ]
+            }
+            CaptureEffect::Swap { occupant, shortcut, action } => {
+                let remaining: Vec<String> = self
+                    .key_config
+                    .binding_table()
+                    .get(occupant)
+                    .iter()
+                    .filter(|candidate| **candidate != shortcut)
+                    .cloned()
+                    .collect();
+                self.key_config.set_binding(occupant, remaining.clone());
+                self.key_config.set_binding(action, vec![shortcut.clone()]);
+                vec![
+                    ShellEffect::MenuChanged,
+                    ShellEffect::SettingChanged {
+                        settings: theme_settings.clone(),
+                        change: ConfigChange::Binding { action: occupant, shortcuts: remaining },
+                    },
+                    ShellEffect::SettingChanged {
+                        settings: theme_settings,
+                        change: ConfigChange::Binding { action, shortcuts: vec![shortcut] },
+                    },
+                ]
+            }
         }
-        self.adjust_setting(row, SettingDirection::Next)
     }
 
     fn save_succeeded(&mut self) -> Vec<ShellEffect> {
@@ -955,14 +1101,15 @@ impl ShellState {
         let Some(query) = settings_query(view).map(str::to_owned) else {
             return vec![ShellEffect::MenuChanged];
         };
-        let rows = model.rows(&query, context);
+        let rows = model.rows(&query, &context, settings_row_filter(view));
         if let Some(first) = rows.first() {
             let selected = selected_settings_row(view)
                 .filter(|selected| rows.iter().any(|row| row.id == *selected))
                 .unwrap_or(first.id);
             set_selected_settings_row(view, selected);
         } else {
-            *view = MenuView::Settings { pane: SettingsPane::NoResults, query };
+            let category = settings_category_of(view);
+            *view = MenuView::Settings { pane: SettingsPane::NoResults, query, category };
         }
         vec![ShellEffect::MenuChanged]
     }
@@ -1038,6 +1185,21 @@ fn selected_settings_row(view: &MenuView) -> Option<SettingsRowId> {
     }
 }
 
+/// The category filter for the current Settings view: none while searching.
+fn settings_row_filter(view: &MenuView) -> Option<SettingsCategory> {
+    let MenuView::Settings { query, category, .. } = view else {
+        return None;
+    };
+    if query.trim().is_empty() { Some(*category) } else { None }
+}
+
+fn settings_category_of(view: &MenuView) -> SettingsCategory {
+    match view {
+        MenuView::Settings { category, .. } => *category,
+        _ => SettingsCategory::Appearance,
+    }
+}
+
 fn settings_query(view: &MenuView) -> Option<&str> {
     match view {
         MenuView::Settings { query, .. } => Some(query),
@@ -1051,7 +1213,7 @@ fn set_selected_settings_row(view: &mut MenuView, selected: SettingsRowId) {
     };
     *pane = match pane {
         SettingsPane::Search { .. } => SettingsPane::Search { selected },
-        SettingsPane::Category { category, .. } => SettingsPane::Category { category: *category, selected },
+        SettingsPane::Category { .. } => SettingsPane::Category { selected },
         SettingsPane::Row { .. } => SettingsPane::Row { selected },
         SettingsPane::NoResults => SettingsPane::NoResults,
     };
@@ -1083,6 +1245,7 @@ mod tests {
             crate::config::UiSettings::default(),
             IconSettings::default(),
             crate::config::browser::BrowserSettings::default(),
+            crate::keys::config::KeyConfig::default(),
         )
     }
 
@@ -1473,7 +1636,8 @@ mod tests {
 
         state.transition(ShellEvent::SaveFailed("config not saved".to_owned()));
         let settings = state.menu_settings().expect("the Settings model should remain open");
-        let rows = settings.rows("", state.settings_context());
+        let rows =
+            settings.rows("", &state.settings_context(), Some(crate::config::schema::SettingsCategory::Appearance));
         let ui_style = rows.iter().find(|row| row.id == SettingsRowId::UiStyle).expect("the UI style row should exist");
         assert_eq!(ui_style.value, "Outline");
     }
@@ -1492,7 +1656,8 @@ mod tests {
                 if *change == crate::config::writer::ConfigChange::IconStyle(IconStyle::Outline)
         )));
         let settings = state.menu_settings().expect("the Settings model should remain open");
-        let rows = settings.rows("", state.settings_context());
+        let rows =
+            settings.rows("", &state.settings_context(), Some(crate::config::schema::SettingsCategory::Appearance));
         let icon_style =
             rows.iter().find(|row| row.id == SettingsRowId::IconStyle).expect("the icon style row should exist");
         assert_eq!(icon_style.value, "Outline");
@@ -1556,8 +1721,10 @@ mod tests {
             state.menu_view(),
             Some(MenuView::Settings { pane: SettingsPane::Search { selected: SettingsRowId::ThemeName }, .. })
         ));
-        let rows =
-            state.menu_settings().map(|settings| settings.rows("", state.settings_context())).unwrap_or_default();
+        let rows = state
+            .menu_settings()
+            .map(|settings| settings.rows("", &state.settings_context(), None))
+            .unwrap_or_default();
         let row = rows.first().expect("the theme row should exist");
         assert_eq!(row.value, "GitHub");
     }

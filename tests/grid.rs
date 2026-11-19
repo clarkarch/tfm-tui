@@ -875,9 +875,11 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("enter");
     app.press("right");
     assert!(app.render().text().contains("OpenCode"), "the theme changed first");
-    for _ in 0..13 {
+    app.press("shift+tab");
+    for _ in 0..4 {
         app.press("down");
     }
+    app.press("enter");
     app.press("enter");
     app.press("escape");
 
@@ -901,15 +903,14 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    let frame = app.render();
-    assert!(!frame.text().contains("Reset settings"), "the reset row starts below the clipped viewport");
-
-    for _ in 0..13 {
+    app.press("tab");
+    for _ in 0..4 {
         app.press("down");
     }
+    app.press("enter");
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("Reset settings"), "selection scrolling brought the reset row into view:\n{text}");
+    assert!(text.contains("Reset settings"), "the Advanced category shows the reset row:\n{text}");
     let row = find(&frame, "Reset settings")?.1;
     assert!(!frame.row(u32::from(row)).contains('‹'), "the reset row has no previous chevron");
     assert!(!frame.row(u32::from(row)).contains('›'), "the reset row has no next chevron");
@@ -961,12 +962,139 @@ fn the_wheel_scrolls_settings_rows() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    let _ = app.render();
+    app.press("tab");
+    for _ in 0..3 {
+        app.press("down");
+    }
+    app.press("enter");
+    let frame = app.render();
+    assert!(frame.text().contains("Keymap preset"), "the Keys category starts at the preset row");
 
     for _ in 0..8 {
         app.scroll(45, 7, true);
     }
 
-    assert!(app.render().text().contains("Reset settings"), "the wheel reached the reset row");
+    let text = app.render().text();
+    assert!(!text.contains("Keymap preset"), "the wheel scrolled past the preset row:\n{text}");
+    assert!(text.contains("Paste"), "binding rows scrolled into view:\n{text}");
+    Ok(())
+}
+
+/// Open Settings and land on the Keys category row list.
+fn open_keys_rows(app: &TestApp) {
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    for _ in 0..3 {
+        app.press("down");
+    }
+    app.press("enter");
+}
+
+#[test]
+fn the_keys_category_lists_the_preset_and_every_binding() -> TestResult {
+    let tree = three_entries("keyscat")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+
+    open_keys_rows(&app);
+
+    let text = app.render().text();
+    assert!(text.contains("Keymap preset"), "the preset row leads the Keys category:\n{text}");
+    assert!(text.contains("ctrl+q"), "bindings show their current keys:\n{text}");
+    assert!(text.contains("Copy"), "action rows are present:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn capturing_a_free_key_rebinds_and_saves() -> TestResult {
+    let tree = three_entries("capture")?;
+    let (_cfg, config) = config_file("capture-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    open_keys_rows(&app);
+    for _ in 0..6 {
+        app.press("down");
+    }
+    app.press("enter");
+    assert!(app.render().text().contains("Press a key for Copy"), "the footer asks for a key");
+
+    app.press("ctrl+shift+c");
+
+    let text = app.render().text();
+    assert!(text.contains("ctrl+shift+c"), "the row shows the new binding:\n{text}");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("ctrl+shift+c"), "the binding was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn a_capture_conflict_offers_swap_and_keep_both() -> TestResult {
+    let tree = three_entries("conflict")?;
+    let (_cfg, config) = config_file("conflict-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    open_keys_rows(&app);
+    for _ in 0..8 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.press("ctrl+c");
+    let text = app.render().text();
+    assert!(text.contains("belongs to Copy"), "the conflict names the occupant:\n{text}");
+
+    app.press("s");
+
+    let text = app.render().text();
+    assert!(text.contains("unbound"), "Copy lost the swapped key:\n{text}");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("file.paste"), "the paste binding was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_capture_keeps_every_binding() -> TestResult {
+    let tree = three_entries("cancel")?;
+    let (_cfg, config) = config_file("cancel-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    open_keys_rows(&app);
+    app.press("down");
+    app.press("enter");
+    app.press("ctrl+c");
+    app.press("escape");
+
+    let text = app.render().text();
+    assert!(text.contains("ctrl+q"), "Quit keeps its binding:\n{text}");
+    assert!(text.contains("ctrl+c"), "Copy keeps its binding:\n{text}");
+    let saved = fs::read_to_string(&config)?;
+    assert!(!saved.contains("file.quit"), "nothing was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn the_preset_row_switches_to_yazi_live() -> TestResult {
+    let tree = three_entries("preset")?;
+    let (_cfg, config) = config_file("preset-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    open_keys_rows(&app);
+    app.press("right");
+    assert!(app.render().text().contains("Yazi"), "the preset row shows Yazi");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("preset = \"yazi\""), "the preset was saved:\n{saved}");
+
+    app.press("escape");
+    app.press("j");
+    assert!(app.render().text().contains("1 selected of 3"), "yazi keys are live immediately");
     Ok(())
 }

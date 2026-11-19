@@ -111,6 +111,8 @@ struct AboutWidgets {
 /// The mounted floating menu widgets.
 #[derive(Debug)]
 pub(crate) struct MenuView {
+    app: App,
+    proxy: AppProxy,
     scrim: View,
     panel: View,
     panel_header_row: View,
@@ -121,9 +123,8 @@ pub(crate) struct MenuView {
     settings_content: View,
     search_input: Input,
     search_label: Text,
-    category_root: View,
-    category_text: Text,
-    settings_rows: [SettingsRowWidgets; 14],
+    category_rows: Vec<CategoryRowWidgets>,
+    settings_rows: Vec<SettingsRowWidgets>,
     settings_scroll: ScrollBox,
     settings_columns: View,
     footer: SettingsFooterWidgets,
@@ -165,8 +166,7 @@ impl MenuView {
         let settings = build_settings_content(app, proxy, theme);
         let search_input = settings.search_input;
         let search_label = settings.search_label;
-        let category_root = settings.category_root;
-        let category_text = settings.category_text;
+        let category_rows = settings.category_rows;
         let settings_rows = settings.rows;
         let settings_scroll = settings.scroll;
         let settings_columns = settings.columns;
@@ -212,6 +212,8 @@ impl MenuView {
         root.add(&panel);
 
         let mut view = Self {
+            app: app.clone(),
+            proxy: proxy.clone(),
             scrim,
             panel,
             panel_header_row,
@@ -222,8 +224,7 @@ impl MenuView {
             settings_content,
             search_input,
             search_label,
-            category_root,
-            category_text,
+            category_rows,
             settings_rows,
             settings_scroll,
             settings_columns,
@@ -309,9 +310,10 @@ impl MenuView {
         &mut self,
         state: Option<&MenuState>,
         settings: Option<&SettingsModel>,
-        context: SettingsContext,
+        context: &SettingsContext,
         save_error: Option<&str>,
         close_button: CloseButtonState,
+        capture: &crate::keys::capture::CaptureState,
     ) {
         let Some(state) = state else {
             self.set_visible(false);
@@ -325,15 +327,16 @@ impl MenuView {
                 self.set_root_selection(*selected);
                 self.set_search_focus(false);
             }
-            MenuState::Settings { pane, query } => {
+            MenuState::Settings { pane, query, category } => {
                 self.set_view(MenuPanelKind::Settings, "Settings");
                 self.set_search_value(query);
-                let rows = settings.map(|model| model.rows(query, context)).unwrap_or_default();
+                let filter = if query.trim().is_empty() { Some(*category) } else { None };
+                let rows = settings.map(|model| model.rows(query, context, filter)).unwrap_or_default();
                 let selected = selected_settings_row(state);
                 self.set_settings_rows(&rows, selected);
-                self.set_category_focus(matches!(pane, SettingsPane::Category { .. }));
+                self.set_category_state(*category, matches!(pane, SettingsPane::Category { .. }));
                 self.set_search_focus(matches!(pane, SettingsPane::Search { .. }));
-                self.set_footer(rows.iter().find(|row| Some(row.id) == selected));
+                self.set_footer(rows.iter().find(|row| Some(row.id) == selected), capture);
             }
             MenuState::Help => {
                 self.set_view(MenuPanelKind::Help, "Help");
@@ -360,7 +363,9 @@ impl MenuView {
         self.about.rewrite.fg(theme.muted);
         self.about.link.fg(theme.accent);
         self.search_label.fg(theme.muted);
-        self.category_text.fg(theme.foreground);
+        for row in &self.category_rows {
+            row.text.fg(theme.foreground);
+        }
         self.footer.text.fg(theme.muted);
         self.save_error.fg(theme.error);
         self.search_input
@@ -400,7 +405,9 @@ impl MenuView {
         self.footer.root.bg(surface);
         self.help.root.bg(surface);
         self.about.root.bg(surface);
-        self.category_root.bg(surface);
+        for row in &self.category_rows {
+            row.root.bg(surface);
+        }
         for row in &self.root_rows {
             row.root.bg(surface);
         }
@@ -465,8 +472,21 @@ impl MenuView {
         }
     }
 
-    fn set_settings_rows(&self, rows: &[SettingsRow], selected: Option<SettingsRowId>) {
+    fn set_settings_rows(&mut self, rows: &[SettingsRow], selected: Option<SettingsRowId>) {
         self.scroll_selected_row(rows, selected);
+        for row in rows {
+            if !self.settings_rows.iter().any(|widgets| widgets.id == row.id) {
+                let widgets = build_settings_row(&self.app, &self.proxy, &self.theme, row.id);
+                self.settings_rows.push(widgets);
+            }
+        }
+        self.settings_scroll.clear();
+        for row in rows {
+            if let Some(widgets) = self.settings_rows.iter().find(|widgets| widgets.id == row.id) {
+                widgets.root.visible(true);
+                self.settings_scroll.add(&widgets.root);
+            }
+        }
         for widgets in &self.settings_rows {
             let row = rows.iter().find(|row| row.id == widgets.id);
             widgets.root.visible(row.is_some());
@@ -482,6 +502,22 @@ impl MenuView {
                 widgets.previous_chevron.fg(if is_selected { self.theme.selection_fg } else { self.theme.muted });
                 widgets.next_chevron.fg(if is_selected { self.theme.selection_fg } else { self.theme.muted });
             }
+        }
+    }
+
+    /// Paint the category column: the active category, and which pane owns focus.
+    fn set_category_state(&self, active: SettingsCategory, category_focused: bool) {
+        for row in &self.category_rows {
+            let is_active = row.category == active;
+            let bg = if is_active && category_focused { self.theme.selection_bg } else { self.resting_surface() };
+            row.root.bg(bg);
+            row.text.fg(if is_active && category_focused {
+                self.theme.selection_fg
+            } else if is_active {
+                self.theme.accent
+            } else {
+                self.theme.foreground
+            });
         }
     }
 
@@ -509,11 +545,6 @@ impl MenuView {
         self.settings_scroll.scroll_to(0.0, target.max(0.0));
     }
 
-    fn set_category_focus(&self, focused: bool) {
-        self.category_root.bg(if focused { self.theme.selection_bg } else { self.resting_surface() });
-        self.category_text.fg(if focused { self.theme.selection_fg } else { self.theme.foreground });
-    }
-
     fn set_search_value(&self, value: &str) {
         if self.search_input.value() != value {
             self.search_input.set_value(value);
@@ -528,17 +559,28 @@ impl MenuView {
         }
     }
 
-    fn set_footer(&mut self, row: Option<&SettingsRow>) {
-        let text = row.map_or_else(String::new, |row| {
-            let mut text = row.help.to_owned();
-            if let Some(tradeoff) = row.tradeoff {
-                text.push_str("  ");
-                text.push_str(tradeoff);
+    fn set_footer(&mut self, row: Option<&SettingsRow>, capture: &crate::keys::capture::CaptureState) {
+        use crate::keys::capture::CaptureState;
+        let text = match capture {
+            CaptureState::Capturing { action } => {
+                format!("Press a key for {}. Esc cancels.", action.label())
             }
-            text
-        });
+            CaptureState::Conflict { action, shortcut, occupant } => format!(
+                "{shortcut} belongs to {}. S swaps it to {}, K keeps both, Esc cancels.",
+                occupant.label(),
+                action.label()
+            ),
+            CaptureState::Idle => row.map_or_else(String::new, |row| {
+                let mut text = row.help.to_owned();
+                if let Some(tradeoff) = row.tradeoff {
+                    text.push_str("  ");
+                    text.push_str(tradeoff);
+                }
+                text
+            }),
+        };
         self.footer.text.set_text(text);
-        self.footer.icon_slot.visible(row.is_some());
+        self.footer.icon_slot.visible(row.is_some() && matches!(capture, CaptureState::Idle));
     }
 
     fn resting_surface(&self) -> Color {
@@ -636,9 +678,8 @@ struct SettingsWidgets {
     content: View,
     search_input: Input,
     search_label: Text,
-    category_root: View,
-    category_text: Text,
-    rows: [SettingsRowWidgets; 14],
+    category_rows: Vec<CategoryRowWidgets>,
+    rows: Vec<SettingsRowWidgets>,
     scroll: ScrollBox,
     columns: View,
     footer: SettingsFooterWidgets,
@@ -651,16 +692,18 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
     let search_label = Text::new(app, "Search").fg(theme.muted).selectable(false);
     let search_row = View::new(app).row().height(1).gap(1).padding_x(1).child(&search_label).child(&search_input);
 
-    let category_text = Text::new(app, SettingsCategory::Appearance.label()).fg(theme.foreground).selectable(false);
-    let category_root =
-        View::new(app).column().width(20).height(1).bg(theme.surface).padding_x(1).child(&category_text);
-    attach_category_handler(&category_root, proxy);
-
-    let settings_rows = build_settings_rows(app, proxy, theme);
-    let settings_scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false).grow(1.0);
-    for row in &settings_rows {
-        settings_scroll.add(&row.root);
+    let category_rows = SettingsModel::categories()
+        .into_iter()
+        .map(|category| build_category_row(app, proxy, theme, category))
+        .collect::<Vec<_>>();
+    let category_root = View::new(app).column().width(20);
+    for row in &category_rows {
+        category_root.child(&row.root);
     }
+
+    let settings_rows = Vec::new();
+    let settings_scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false).grow(1.0);
+    super::grid::attach_wheel(&settings_scroll, Rc::new(Cell::new(1)));
     let columns = View::new(app).row().gap(2).child(&category_root).child(&settings_scroll);
     let footer = build_settings_footer(app, theme);
     let save_error = Text::new(app, "").fg(theme.error).selectable(false).truncate(true).visible(false);
@@ -678,8 +721,7 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
         content,
         search_input,
         search_label,
-        category_root,
-        category_text,
+        category_rows,
         rows: settings_rows,
         scroll: settings_scroll,
         columns,
@@ -688,24 +730,28 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
     }
 }
 
-fn build_settings_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SettingsRowWidgets; 14] {
-    [
-        SettingsRowId::ThemeName,
-        SettingsRowId::ThemeMode,
-        SettingsRowId::UiStyle,
-        SettingsRowId::IconStyle,
-        SettingsRowId::ForcedGlyphs,
-        SettingsRowId::Wrap,
-        SettingsRowId::TruncatePosition,
-        SettingsRowId::TileWidth,
-        SettingsRowId::TileHeight,
-        SettingsRowId::IconSize,
-        SettingsRowId::ListRowHeight,
-        SettingsRowId::SidebarWidth,
-        SettingsRowId::DoubleClickMs,
-        SettingsRowId::ResetDefaults,
-    ]
-    .map(|id| build_settings_row(app, proxy, theme, id))
+/// One clickable category row in the Settings category column.
+#[derive(Debug)]
+struct CategoryRowWidgets {
+    category: SettingsCategory,
+    root: View,
+    text: Text,
+}
+
+fn build_category_row(
+    app: &App,
+    proxy: &AppProxy,
+    theme: &OpenTheme,
+    category: SettingsCategory,
+) -> CategoryRowWidgets {
+    let text = Text::new(app, category.label()).fg(theme.foreground).selectable(false);
+    let root = View::new(app).row().height(1).padding_x(1).child(&text);
+    let click_proxy = proxy.clone();
+    root.on_click(move |cx, _| {
+        cx.stop_propagation();
+        let _ = click_proxy.send(RuntimeEvent::State(super::state::ShellEvent::SelectCategory(category)));
+    });
+    CategoryRowWidgets { category, root, text }
 }
 
 fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: SettingsRowId) -> SettingsRowWidgets {
@@ -752,8 +798,8 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
         .justify(Justify::Center)
         .child(&value)
         .mouse_pointer(MousePointer::POINTER);
-    if id == SettingsRowId::ResetDefaults {
-        // The reset row is one action, not a cycled value.
+    if matches!(id, SettingsRowId::ResetDefaults | SettingsRowId::Binding(_)) {
+        // These rows are single actions, not cycled values.
         previous_root.visible(false);
         next_root.visible(false);
     }
@@ -835,15 +881,6 @@ fn attach_search_handlers(input: &Input, proxy: &AppProxy) {
         cx.stop_propagation();
         focus_input.focus();
         let _ = focus_proxy.send(RuntimeEvent::State(super::state::ShellEvent::FocusSearch));
-    });
-}
-
-fn attach_category_handler(category: &View, proxy: &AppProxy) {
-    let category_proxy = proxy.clone();
-    category.on_click(move |cx, _| {
-        cx.stop_propagation();
-        let _ = category_proxy
-            .send(RuntimeEvent::State(super::state::ShellEvent::SelectCategory(SettingsCategory::Appearance)));
     });
 }
 

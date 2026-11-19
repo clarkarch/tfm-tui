@@ -22,6 +22,7 @@ use crate::icons::catalog::{CLOSE_ROLE, INFORMATION_ROLE};
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, graphics_support_for_session};
 use crate::icons::state::ColorChange;
 use crate::keys::action::Action;
+use crate::keys::capture::{CaptureEvent, CaptureState};
 use crate::keys::config::KeyConfig;
 use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
@@ -29,7 +30,9 @@ use crate::theme::{ResolvedMode, ResolvedTheme, ThemeController, ThemeEffect, Th
 use opentui::app::ProxyError;
 use opentui::keymap::Keymap;
 use opentui::prelude::{App, AppProxy, Cx, Modifiers, MouseButton, MouseEventKind, ThemeMode as OpenThemeMode};
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// A menu key handled by the floating menu.
@@ -42,6 +45,40 @@ pub(crate) enum MenuKey {
     Enter,
     Tab,
     BackTab,
+}
+
+/// The capture mode projected for the key-capture closure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureMode {
+    Off,
+    Capturing,
+    Conflict,
+}
+
+/// Framework-boundary gate so the key closure knows a capture is active.
+#[derive(Debug, Clone)]
+struct CaptureGate(Rc<Cell<CaptureMode>>);
+
+impl CaptureGate {
+    fn new() -> Self {
+        Self(Rc::new(Cell::new(CaptureMode::Off)))
+    }
+
+    fn mode(&self) -> CaptureMode {
+        self.0.get()
+    }
+
+    fn set(&self, mode: CaptureMode) {
+        self.0.set(mode);
+    }
+
+    fn sync(&self, capture: &CaptureState) {
+        self.set(match capture {
+            CaptureState::Idle => CaptureMode::Off,
+            CaptureState::Capturing { .. } => CaptureMode::Capturing,
+            CaptureState::Conflict { .. } => CaptureMode::Conflict,
+        });
+    }
 }
 
 /// One directional movement key.
@@ -76,6 +113,10 @@ pub(crate) enum RuntimeEvent {
     Action(Action),
     /// Persist one keybinding change.
     KeyChange(ConfigChange),
+    /// One pressed key while a binding capture is active.
+    CapturePress(String),
+    /// Resolve or cancel an active binding capture.
+    Capture(CaptureEvent),
     /// A file tile or row was clicked.
     FileClick {
         /// The index of the entry in the visible listing.
@@ -196,8 +237,8 @@ struct ShellRuntime {
     grid: GridView,
     list: ListView,
     keybindings: KeyBindings,
-    key_config: KeyConfig,
     click_state: ClickState,
+    capture_gate: CaptureGate,
     hovered: Option<usize>,
     published_location: PathBuf,
 }
@@ -210,6 +251,7 @@ impl ShellRuntime {
             ui,
             icons,
             browser,
+            keys.clone(),
         );
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
@@ -256,8 +298,8 @@ impl ShellRuntime {
             grid,
             list,
             keybindings: KeyBindings::new(proxy, &keys.binding_table()),
-            key_config: keys,
             click_state: ClickState::None,
+            capture_gate: CaptureGate::new(),
             hovered: None,
             published_location: target.directory.clone(),
         };
@@ -278,8 +320,16 @@ impl ShellRuntime {
             RuntimeEvent::State(event) => self.apply_state_event(cx, event.clone()),
             RuntimeEvent::Action(action) => self.dispatch_action(cx, *action),
             RuntimeEvent::KeyChange(change) => {
-                let settings = self.theme.request().settings();
-                self.apply_setting_change(cx, settings, change);
+                let effects = self.state.apply_config_change(change.clone());
+                self.apply_shell_effects(cx, effects);
+            }
+            RuntimeEvent::CapturePress(shortcut) => {
+                let effects = self.state.capture_press(shortcut.clone());
+                self.apply_shell_effects(cx, effects);
+            }
+            RuntimeEvent::Capture(event) => {
+                let effects = self.state.capture_resolve(event.clone());
+                self.apply_shell_effects(cx, effects);
             }
             RuntimeEvent::FileClick { index, modifiers } => {
                 self.handle_file_click(cx.app(), *index, *modifiers);
@@ -310,7 +360,12 @@ impl ShellRuntime {
     }
 
     fn apply_state_event(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {
-        for effect in self.state.transition(event) {
+        let effects = self.state.transition(event);
+        self.apply_shell_effects(cx, effects);
+    }
+
+    fn apply_shell_effects(&mut self, cx: &mut Cx<'_>, effects: Vec<ShellEffect>) {
+        for effect in effects {
             match effect {
                 ShellEffect::Quit => cx.quit(),
                 ShellEffect::SettingChanged { settings, change } => {
@@ -320,6 +375,7 @@ impl ShellRuntime {
                 other => self.apply_effect(other),
             }
         }
+        self.capture_gate.sync(self.state.capture());
     }
 
     fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
@@ -389,8 +445,7 @@ impl ShellRuntime {
         }
         let preset = crate::keys::presets::KeymapPreset::default();
         self.browser.transition(BrowserEvent::ResetPreferences(preset.default_preferences()));
-        self.key_config = KeyConfig::default();
-        self.keybindings.reload(&cx.app().proxy(), &self.key_config.binding_table());
+        self.keybindings.reload(&cx.app().proxy(), &self.state.key_config().binding_table());
         let saved = match &self.writer {
             Some(writer) => writer.reset().map_err(|error| error.to_string()),
             None => Err("no config path was selected".to_owned()),
@@ -670,13 +725,8 @@ impl ShellRuntime {
                 self.sync_menu();
             }
             ConfigChange::DoubleClickMs(_) => self.sync_menu(),
-            ConfigChange::KeymapPreset(preset) => {
-                self.key_config = KeyConfig::new(*preset, self.key_config.overrides().to_vec());
-                self.keybindings.reload(&cx.app().proxy(), &self.key_config.binding_table());
-            }
-            ConfigChange::Binding { action, shortcuts } => {
-                self.key_config.set_binding(*action, shortcuts.clone());
-                self.keybindings.reload(&cx.app().proxy(), &self.key_config.binding_table());
+            ConfigChange::KeymapPreset(_) | ConfigChange::Binding { .. } => {
+                self.keybindings.reload(&cx.app().proxy(), &self.state.key_config().binding_table());
             }
         }
 
@@ -703,7 +753,14 @@ impl ShellRuntime {
         let context = self.state.settings_context();
         let save_error = self.state.save_error().map(str::to_owned);
         let close_button = self.state.close_button_state();
-        self.menu.sync(state.as_ref(), settings.as_ref(), context, save_error.as_deref(), close_button);
+        self.menu.sync(
+            state.as_ref(),
+            settings.as_ref(),
+            &context,
+            save_error.as_deref(),
+            close_button,
+            self.state.capture(),
+        );
 
         let selected = match state.as_ref() {
             Some(MenuState::Root { selected }) => *selected,
@@ -778,25 +835,32 @@ impl ShellRuntime {
                 MenuKey::Enter => selected.map(ShellEvent::ActivateRoot),
                 MenuKey::Left | MenuKey::Right | MenuKey::Tab | MenuKey::BackTab => None,
             },
-            MenuState::Settings { pane, .. } => match key {
-                MenuKey::Up => Some(ShellEvent::MoveSettingsRow(SettingDirection::Previous)),
-                MenuKey::Down => Some(ShellEvent::MoveSettingsRow(SettingDirection::Next)),
-                MenuKey::Left => selected_settings_row(view)
+            MenuState::Settings { pane, .. } => match (pane, key) {
+                (SettingsPane::Category { .. }, MenuKey::Up) => {
+                    Some(ShellEvent::MoveCategory(SettingDirection::Previous))
+                }
+                (SettingsPane::Category { .. }, MenuKey::Down) => {
+                    Some(ShellEvent::MoveCategory(SettingDirection::Next))
+                }
+                (SettingsPane::Category { .. }, MenuKey::Enter | MenuKey::Right) => Some(ShellEvent::FocusRow),
+                (SettingsPane::Category { .. }, _) => None,
+                (_, MenuKey::Up) => Some(ShellEvent::MoveSettingsRow(SettingDirection::Previous)),
+                (_, MenuKey::Down) => Some(ShellEvent::MoveSettingsRow(SettingDirection::Next)),
+                (_, MenuKey::Left) => selected_settings_row(view)
                     .map(|row| ShellEvent::AdjustSetting { row, direction: SettingDirection::Previous }),
-                MenuKey::Right => selected_settings_row(view)
+                (_, MenuKey::Right) => selected_settings_row(view)
                     .map(|row| ShellEvent::AdjustSetting { row, direction: SettingDirection::Next }),
-                MenuKey::Enter => match pane {
+                (_, MenuKey::Enter) => match pane {
                     SettingsPane::Search { .. } => Some(ShellEvent::FocusCategory),
-                    SettingsPane::Category { .. } => Some(ShellEvent::FocusRow),
                     SettingsPane::Row { .. } => selected_settings_row(view).map(ShellEvent::ActivateRow),
-                    SettingsPane::NoResults => None,
+                    SettingsPane::Category { .. } | SettingsPane::NoResults => None,
                 },
-                MenuKey::Tab => Some(match pane {
+                (_, MenuKey::Tab) => Some(match pane {
                     SettingsPane::Search { .. } => ShellEvent::FocusCategory,
                     SettingsPane::Category { .. } => ShellEvent::FocusRow,
                     SettingsPane::Row { .. } | SettingsPane::NoResults => ShellEvent::FocusSearch,
                 }),
-                MenuKey::BackTab => Some(match pane {
+                (_, MenuKey::BackTab) => Some(match pane {
                     SettingsPane::Search { .. } => ShellEvent::FocusRow,
                     SettingsPane::Category { .. } => ShellEvent::FocusSearch,
                     SettingsPane::Row { .. } | SettingsPane::NoResults => ShellEvent::FocusCategory,
@@ -888,7 +952,8 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
     );
     let menu_input = runtime.menu.input_adapter();
     let focus = runtime.view.focus_adapter();
-    install_input_handlers(app, &proxy, &menu_input, focus, runtime.keybindings.keymap());
+    let gate = runtime.capture_gate.clone();
+    install_input_handlers(app, &proxy, &menu_input, focus, runtime.keybindings.keymap(), gate);
 
     let mouse_proxy = proxy.clone();
     app.on_mouse(move |_, event| {
@@ -936,10 +1001,46 @@ fn install_input_handlers(
     menu_input: &MenuInputAdapter,
     focus: ShellFocusAdapter,
     keymap: Keymap<()>,
+    gate: CaptureGate,
 ) {
     let key_proxy = proxy.clone();
     let key_menu_input = menu_input.clone();
     app.on_key_capture(move |cx, key| {
+        match gate.mode() {
+            CaptureMode::Capturing => {
+                cx.prevent_default();
+                if key.matches("escape") {
+                    let _ = key_proxy.send(RuntimeEvent::Capture(CaptureEvent::Cancel));
+                } else if !matches!(
+                    key.code,
+                    opentui::prelude::KeyCode::Other(_)
+                        | opentui::prelude::KeyCode::CapsLock
+                        | opentui::prelude::KeyCode::ScrollLock
+                        | opentui::prelude::KeyCode::NumLock
+                ) {
+                    let shortcut = opentui::keymap::Stroke::from_event(key).to_string();
+                    let _ = key_proxy.send(RuntimeEvent::CapturePress(shortcut));
+                }
+                return;
+            }
+            CaptureMode::Conflict => {
+                cx.prevent_default();
+                let event = if key.matches("escape") {
+                    Some(CaptureEvent::Cancel)
+                } else if key.matches("s") {
+                    Some(CaptureEvent::Swap)
+                } else if key.matches("k") {
+                    Some(CaptureEvent::KeepBoth)
+                } else {
+                    None
+                };
+                if let Some(event) = event {
+                    let _ = key_proxy.send(RuntimeEvent::Capture(event));
+                }
+                return;
+            }
+            CaptureMode::Off => {}
+        }
         if key.matches("ctrl+q") {
             cx.prevent_default();
             cx.quit();
@@ -991,7 +1092,10 @@ fn install_input_handlers(
             return;
         }
         let result = keymap.handle_key(key);
-        eprintln!("[key-diag] code={:?} mods={:?} handled={} prevent={}", key.code, key.modifiers, result.handled, result.prevent_default);
+        eprintln!(
+            "[key-diag] code={:?} mods={:?} handled={} prevent={}",
+            key.code, key.modifiers, result.handled, result.prevent_default
+        );
         if result.prevent_default {
             cx.prevent_default();
         }

@@ -999,7 +999,7 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     assert_eq!(text_foreground(&settings_panel, "Settings")?, OpenColor::rgb(0x58, 0xa6, 0xff));
     assert_eq!(text_foreground(&settings_panel, "Search")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_foreground(&settings_panel, "Search settings")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
-    assert_eq!(text_foreground(&settings_panel, "Appearance")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_foreground(&settings_panel, "Appearance")?, OpenColor::rgb(0x58, 0xa6, 0xff));
     assert_eq!(text_background(&settings_panel, "Appearance")?, OpenColor::rgb(0x01, 0x04, 0x09));
     assert_eq!(text_foreground(&settings_panel, "Theme")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
     assert_eq!(text_background(&settings_panel, "Theme")?, OpenColor::rgb(0x16, 0x1b, 0x22));
@@ -1137,7 +1137,6 @@ fn the_ellipsis_row_follows_the_wrap_mode() -> TestResult {
     app.press("enter");
     let text = app.render().text();
     assert!(text.contains("Ellipsis position"), "the row shows while wrap is none:\n{text}");
-    assert!(text.contains("Tile width"), "the layout rows are present:\n{text}");
 
     // Theme, Theme mode, UI style, Icon style, Forced glyphs, then Name wrap.
     for _ in 0..5 {

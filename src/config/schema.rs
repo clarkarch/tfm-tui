@@ -79,6 +79,8 @@ pub enum SettingsCategory {
     Layout,
     /// Interaction thresholds and behavior.
     Behavior,
+    /// Keybindings and presets.
+    Keys,
     /// App-level maintenance actions.
     Advanced,
 }
@@ -91,6 +93,7 @@ impl SettingsCategory {
             Self::Appearance => "Appearance",
             Self::Layout => "Layout",
             Self::Behavior => "Behavior",
+            Self::Keys => "Keys",
             Self::Advanced => "Advanced",
         }
     }
@@ -448,11 +451,11 @@ const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
     toml_key: "preset",
     kind: SettingKind::KeymapPreset,
     label: "Keymap preset",
-    category: SettingsCategory::Appearance,
+    category: SettingsCategory::Keys,
     default_text: "tfm",
     help: "Choose the TfM or Yazi key bindings.",
-    tradeoff: None,
-    presentation: SettingsPresentation::Hidden,
+    tradeoff: Some("Switching presets replaces every binding that was not remapped."),
+    presentation: SettingsPresentation::Choice,
     gate: None,
 };
 
@@ -860,7 +863,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 13);
+        assert_eq!(rows.len(), 14);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -874,9 +877,11 @@ mod tests {
         assert_eq!(rows[10].label, "List row height");
         assert_eq!(rows[11].label, "Sidebar width");
         assert_eq!(rows[12].label, "Double-click window");
+        assert_eq!(rows[13].label, "Keymap preset");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..12].iter().all(|row| row.category == SettingsCategory::Layout));
         assert_eq!(rows[12].category, SettingsCategory::Behavior);
+        assert_eq!(rows[13].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");

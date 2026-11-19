@@ -9,6 +9,9 @@ use crate::browser::geometry::{
 };
 use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE};
 use crate::icons::{IconSettings, IconStyle};
+use crate::keys::action::Action;
+use crate::keys::config::KeyConfig;
+use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 
 /// The direction of a value adjustment.
@@ -51,6 +54,10 @@ pub(crate) enum SettingsRowId {
     DoubleClickMs,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
+    /// The keymap preset row.
+    KeymapPreset,
+    /// One action's binding row.
+    Binding(Action),
 }
 
 /// One visible Settings row and its current value.
@@ -71,49 +78,56 @@ pub(crate) struct SettingsRow {
 }
 
 /// The live values that Settings rows read without owning them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SettingsContext {
     ui_style: UiStyle,
     icons: IconSettings,
     layout: BrowserLayout,
     sidebar_width: u16,
     double_click_ms: u16,
+    keys: KeyConfig,
 }
 
 impl SettingsContext {
     /// Create a Settings context from the shell's authoritative values.
     #[must_use]
-    pub(crate) const fn new(
+    pub(crate) fn new(
         ui_style: UiStyle,
         icons: IconSettings,
         layout: BrowserLayout,
         sidebar_width: u16,
         double_click_ms: u16,
+        keys: KeyConfig,
     ) -> Self {
-        Self { ui_style, icons, layout, sidebar_width, double_click_ms }
+        Self { ui_style, icons, layout, sidebar_width, double_click_ms, keys }
+    }
+
+    /// The running keybinding configuration.
+    pub(crate) fn keys(&self) -> &KeyConfig {
+        &self.keys
     }
 
     /// The places sidebar width in cells.
     #[must_use]
-    pub(crate) const fn sidebar_width(self) -> u16 {
+    pub(crate) fn sidebar_width(&self) -> u16 {
         self.sidebar_width
     }
 
     /// The double-click window in milliseconds.
     #[must_use]
-    pub(crate) const fn double_click_ms(self) -> u16 {
+    pub(crate) fn double_click_ms(&self) -> u16 {
         self.double_click_ms
     }
 
     /// The current icon presentation settings.
     #[must_use]
-    pub(crate) const fn icons(self) -> IconSettings {
+    pub(crate) fn icons(&self) -> IconSettings {
         self.icons
     }
 
     /// The current file-view layout.
     #[must_use]
-    pub(crate) const fn layout(self) -> BrowserLayout {
+    pub(crate) fn layout(&self) -> BrowserLayout {
         self.layout
     }
 }
@@ -144,6 +158,11 @@ impl SettingsModel {
     }
 
     /// Replace the current validated theme settings.
+    /// The current validated theme settings.
+    pub(crate) const fn theme_settings(&self) -> &ThemeSettings {
+        &self.settings
+    }
+
     pub(crate) fn replace_theme_settings(&mut self, settings: ThemeSettings) {
         self.settings = settings;
     }
@@ -161,25 +180,54 @@ impl SettingsModel {
         categories
     }
 
-    /// The visible rows that match a search query.
+    /// The visible rows that match a search query and category filter.
+    ///
+    /// A non-empty query searches every category; an empty query shows the
+    /// selected category only.
     #[must_use]
-    pub(crate) fn rows(&self, query: &str, context: SettingsContext) -> Vec<SettingsRow> {
+    pub(crate) fn rows(
+        &self,
+        query: &str,
+        context: &SettingsContext,
+        category: Option<SettingsCategory>,
+    ) -> Vec<SettingsRow> {
         let query = query.trim().to_lowercase();
         let mut rows: Vec<SettingsRow> = visible_specs()
+            .filter(|spec| category.is_none_or(|wanted| spec.category == wanted))
             .filter(|spec| gate_open(spec, context))
             .filter_map(|spec| self.row_for(spec, context))
             .filter(|row| row_matches(row, &query))
             .collect();
-        let reset = SettingsRow {
-            id: SettingsRowId::ResetDefaults,
-            category: SettingsCategory::Advanced,
-            label: "Reset settings",
-            help: "Restore every setting to its default and save the config.",
-            tradeoff: Some("Your current settings are overwritten."),
-            value: "Reset".to_owned(),
-        };
-        if row_matches(&reset, &query) {
-            rows.push(reset);
+        if category.is_none_or(|wanted| wanted == SettingsCategory::Keys) {
+            let table = context.keys().binding_table();
+            for action in Action::all() {
+                let shortcuts = table.get(action);
+                let value = if shortcuts.is_empty() { "unbound".to_owned() } else { shortcuts.join(", ") };
+                let row = SettingsRow {
+                    id: SettingsRowId::Binding(action),
+                    category: SettingsCategory::Keys,
+                    label: action.label(),
+                    help: action.help(),
+                    tradeoff: None,
+                    value,
+                };
+                if row_matches(&row, &query) {
+                    rows.push(row);
+                }
+            }
+        }
+        if category.is_none_or(|wanted| wanted == SettingsCategory::Advanced) {
+            let reset = SettingsRow {
+                id: SettingsRowId::ResetDefaults,
+                category: SettingsCategory::Advanced,
+                label: "Reset settings",
+                help: "Restore every setting to its default and save the config.",
+                tradeoff: Some("Your current settings are overwritten."),
+                value: "Reset".to_owned(),
+            };
+            if row_matches(&reset, &query) {
+                rows.push(reset);
+            }
         }
         rows
     }
@@ -190,7 +238,7 @@ impl SettingsModel {
         &self,
         id: SettingsRowId,
         direction: SettingDirection,
-        context: SettingsContext,
+        context: &SettingsContext,
     ) -> Option<SettingsAdjustment> {
         match id {
             SettingsRowId::ThemeName => {
@@ -246,7 +294,16 @@ impl SettingsModel {
             | SettingsRowId::DoubleClickMs
             | SettingsRowId::Wrap
             | SettingsRowId::TruncatePosition => self.adjust_layout(id, direction, context),
-            SettingsRowId::ResetDefaults => None,
+            SettingsRowId::KeymapPreset => {
+                let choices = [KeymapPreset::Tfm, KeymapPreset::Yazi];
+                let current_index = choices.iter().position(|choice| *choice == context.keys().preset())?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let preset = *choices.get(next_index)?;
+                Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::KeymapPreset(preset) })
+            }
+            // Reset runs through activation; binding rows are remapped
+            // through key capture, not cycled.
+            SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => None,
         }
     }
 
@@ -255,7 +312,7 @@ impl SettingsModel {
         &self,
         id: SettingsRowId,
         direction: SettingDirection,
-        context: SettingsContext,
+        context: &SettingsContext,
     ) -> Option<SettingsAdjustment> {
         match id {
             SettingsRowId::TileWidth => {
@@ -321,18 +378,16 @@ impl SettingsModel {
         }
     }
 
-    fn row_for(&self, spec: SettingSpec, context: SettingsContext) -> Option<SettingsRow> {
+    fn row_for(&self, spec: SettingSpec, context: &SettingsContext) -> Option<SettingsRow> {
         let id = match spec.key {
             ConfigKey::ThemeName => SettingsRowId::ThemeName,
             ConfigKey::ThemeMode => SettingsRowId::ThemeMode,
             ConfigKey::UiStyle => SettingsRowId::UiStyle,
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
-            ConfigKey::IconTransparency
-            | ConfigKey::ThemeOverride(_)
-            | ConfigKey::KeymapPreset
-            | ConfigKey::Binding(_) => return None,
+            ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => return None,
             ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
             ConfigKey::SidebarWidth => SettingsRowId::SidebarWidth,
+            ConfigKey::KeymapPreset => SettingsRowId::KeymapPreset,
             ConfigKey::Browser(browser_key) => match browser_key {
                 BrowserKey::TileWidth => SettingsRowId::TileWidth,
                 BrowserKey::TileHeight => SettingsRowId::TileHeight,
@@ -369,6 +424,11 @@ impl SettingsModel {
             SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
             SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
             SettingsRowId::ResetDefaults => "Reset".to_owned(),
+            SettingsRowId::KeymapPreset => match context.keys().preset() {
+                KeymapPreset::Tfm => "Tfm".to_owned(),
+                KeymapPreset::Yazi => "Yazi".to_owned(),
+            },
+            SettingsRowId::Binding(_) => String::new(),
         };
         Some(SettingsRow {
             id,
@@ -382,7 +442,7 @@ impl SettingsModel {
 }
 
 /// Whether a schema-declared gate is open for the live context.
-fn gate_open(spec: &SettingSpec, context: SettingsContext) -> bool {
+fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
     let Some(gate) = spec.gate else {
         return true;
     };
@@ -461,6 +521,7 @@ mod tests {
     };
     use crate::config::ui::UiStyle;
     use crate::icons::{IconMode, IconSettings, IconStyle};
+    use crate::keys::config::KeyConfig;
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
     fn model() -> SettingsModel {
@@ -474,14 +535,15 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            KeyConfig::default(),
         )
     }
 
     #[test]
     fn only_the_implemented_rows_are_visible() {
-        let rows = model().rows("", context(UiStyle::Solid));
+        let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 14);
+        assert_eq!(rows.len(), 81);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -495,8 +557,13 @@ mod tests {
         assert_eq!(rows[10].id, SettingsRowId::ListRowHeight);
         assert_eq!(rows[11].id, SettingsRowId::SidebarWidth);
         assert_eq!(rows[12].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[13].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[13].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[14].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[80].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
+        let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
+        assert_eq!(keys.len(), 67);
+        assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
     }
 
     #[test]
@@ -507,19 +574,20 @@ mod tests {
             BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            KeyConfig::default(),
         );
-        let rows = model().rows("", wrapped);
+        let rows = model().rows("", &wrapped, None);
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::TruncatePosition));
 
         let none = context(UiStyle::Solid);
-        assert!(model().rows("", none).iter().any(|row| row.id == SettingsRowId::TruncatePosition));
+        assert!(model().rows("", &none, None).iter().any(|row| row.id == SettingsRowId::TruncatePosition));
     }
 
     #[test]
     fn size_rows_step_and_wrap_within_their_ranges() {
         let model = model();
         let adjustment = model
-            .adjust(SettingsRowId::TileWidth, SettingDirection::Next, context(UiStyle::Solid))
+            .adjust(SettingsRowId::TileWidth, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the tile width should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::TileWidth(17)));
 
@@ -529,13 +597,14 @@ mod tests {
             BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            KeyConfig::default(),
         );
         let adjustment =
-            model.adjust(SettingsRowId::TileWidth, SettingDirection::Next, max).expect("the tile width should wrap");
+            model.adjust(SettingsRowId::TileWidth, SettingDirection::Next, &max).expect("the tile width should wrap");
         assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::TileWidth(TILE_WIDTH_RANGE.0)));
 
         let adjustment = model
-            .adjust(SettingsRowId::ListRowHeight, SettingDirection::Previous, context(UiStyle::Solid))
+            .adjust(SettingsRowId::ListRowHeight, SettingDirection::Previous, &context(UiStyle::Solid))
             .expect("the row height should wrap down");
         assert_eq!(
             adjustment.change,
@@ -547,33 +616,33 @@ mod tests {
     fn sidebar_and_double_click_rows_step_their_ranges() {
         let model = model();
         let adjustment = model
-            .adjust(SettingsRowId::SidebarWidth, SettingDirection::Next, context(UiStyle::Solid))
+            .adjust(SettingsRowId::SidebarWidth, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the sidebar width should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::SidebarWidth(25));
 
         let adjustment = model
-            .adjust(SettingsRowId::DoubleClickMs, SettingDirection::Next, context(UiStyle::Solid))
+            .adjust(SettingsRowId::DoubleClickMs, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the double-click window should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::DoubleClickMs(350));
 
         let adjustment = model
-            .adjust(SettingsRowId::DoubleClickMs, SettingDirection::Previous, context(UiStyle::Solid))
+            .adjust(SettingsRowId::DoubleClickMs, SettingDirection::Previous, &context(UiStyle::Solid))
             .expect("the window should step down");
         assert_eq!(adjustment.change, super::ConfigChange::DoubleClickMs(250));
 
-        assert!(model.adjust(SettingsRowId::ResetDefaults, SettingDirection::Next, context(UiStyle::Solid)).is_none());
+        assert!(model.adjust(SettingsRowId::ResetDefaults, SettingDirection::Next, &context(UiStyle::Solid)).is_none());
     }
 
     #[test]
     fn wrap_and_ellipsis_rows_cycle_their_choices() {
         let model = model();
         let adjustment = model
-            .adjust(SettingsRowId::Wrap, SettingDirection::Next, context(UiStyle::Solid))
+            .adjust(SettingsRowId::Wrap, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the wrap mode should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::Wrap(WrapMode::Char)));
 
         let adjustment = model
-            .adjust(SettingsRowId::TruncatePosition, SettingDirection::Previous, context(UiStyle::Solid))
+            .adjust(SettingsRowId::TruncatePosition, SettingDirection::Previous, &context(UiStyle::Solid))
             .expect("the ellipsis position should adjust");
         assert_eq!(
             adjustment.change,
@@ -585,11 +654,11 @@ mod tests {
     fn rows_filter_by_label_help_and_current_value() {
         let model = model();
 
-        assert_eq!(model.rows("theme", context(UiStyle::Solid)).len(), 2);
-        assert_eq!(model.rows("terminal", context(UiStyle::Solid)).len(), 2);
-        assert_eq!(model.rows("tokyo night", context(UiStyle::Solid)).len(), 1);
-        assert_eq!(model.rows("transparency", context(UiStyle::Solid)).len(), 0);
-        assert_eq!(model.rows("not a setting", context(UiStyle::Solid)).len(), 0);
+        assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 2);
+        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 4);
+        assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
+        assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
+        assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);
     }
 
     #[test]
@@ -597,7 +666,7 @@ mod tests {
         let model = model();
 
         let adjustment = model
-            .adjust(SettingsRowId::ThemeName, SettingDirection::Previous, context(UiStyle::Solid))
+            .adjust(SettingsRowId::ThemeName, SettingDirection::Previous, &context(UiStyle::Solid))
             .expect("the theme should adjust");
         assert_eq!(adjustment.settings.name().as_str(), "system");
         assert!(matches!(
@@ -606,7 +675,7 @@ mod tests {
         ));
 
         let adjustment = model
-            .adjust(SettingsRowId::ThemeName, SettingDirection::Next, context(UiStyle::Solid))
+            .adjust(SettingsRowId::ThemeName, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the theme should adjust");
         assert_eq!(adjustment.settings.name().as_str(), "opencode");
     }
@@ -616,12 +685,12 @@ mod tests {
         let model = model();
 
         let adjustment = model
-            .adjust(SettingsRowId::ThemeMode, SettingDirection::Previous, context(UiStyle::Solid))
+            .adjust(SettingsRowId::ThemeMode, SettingDirection::Previous, &context(UiStyle::Solid))
             .expect("the mode should adjust");
         assert_eq!(adjustment.settings.mode(), ThemeMode::System);
 
         let adjustment = model
-            .adjust(SettingsRowId::ThemeMode, SettingDirection::Next, context(UiStyle::Solid))
+            .adjust(SettingsRowId::ThemeMode, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the mode should adjust");
         assert_eq!(adjustment.settings.mode(), ThemeMode::Light);
     }
@@ -636,7 +705,7 @@ mod tests {
         let model = SettingsModel::new(settings);
 
         let adjustment = model
-            .adjust(SettingsRowId::ThemeName, SettingDirection::Next, context(UiStyle::Solid))
+            .adjust(SettingsRowId::ThemeName, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the theme should adjust");
 
         assert_eq!(adjustment.settings.name().as_str(), "gruvbox");
@@ -648,13 +717,13 @@ mod tests {
         let model = model();
 
         let adjustment = model
-            .adjust(SettingsRowId::UiStyle, SettingDirection::Next, context(UiStyle::Solid))
+            .adjust(SettingsRowId::UiStyle, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the UI style should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::UiStyle(UiStyle::Outline));
 
         let outline = SettingsModel::new(ThemeSettings::default());
         let adjustment = outline
-            .adjust(SettingsRowId::UiStyle, SettingDirection::Next, context(UiStyle::Outline))
+            .adjust(SettingsRowId::UiStyle, SettingDirection::Next, &context(UiStyle::Outline))
             .expect("the UI style should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::UiStyle(UiStyle::Solid));
     }
@@ -664,7 +733,7 @@ mod tests {
         let model = model();
 
         let adjustment = model
-            .adjust(SettingsRowId::IconStyle, SettingDirection::Next, context(UiStyle::Solid))
+            .adjust(SettingsRowId::IconStyle, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the icon style should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::IconStyle(IconStyle::Outline));
 
@@ -674,9 +743,10 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            KeyConfig::default(),
         );
         let adjustment = model
-            .adjust(SettingsRowId::ForcedGlyphs, SettingDirection::Next, forced)
+            .adjust(SettingsRowId::ForcedGlyphs, SettingDirection::Next, &forced)
             .expect("forced glyphs should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::ForcedGlyphs(false));
     }
