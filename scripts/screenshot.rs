@@ -109,6 +109,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.press("enter");
     save(&app, "/tmp/opencode/shot-settings.ppm")?;
 
+    let keys = TestApp::new(120, 24);
+    let _keys_shell = tfm::shell::build(&keys, &target);
+    keys.press("escape");
+    keys.press("down");
+    keys.press("enter");
+    keys.press("tab");
+    for _ in 0..3 {
+        keys.press("down");
+    }
+    keys.press("enter");
+    keys.press("down");
+    keys.press("down");
+    keys.press("enter");
+    save(&keys, "/tmp/opencode/shot-keys-capture.ppm")?;
+
     let short = TestApp::new(120, 16);
     let _short_shell = tfm::shell::build(&short, &target);
     short.press("escape");
