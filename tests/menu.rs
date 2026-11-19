@@ -1224,3 +1224,60 @@ fn tab_cycles_through_every_settings_pane() -> TestResult {
     assert!(!text.contains("Tile height"), "Search pane types again:\n{text}");
     Ok(())
 }
+
+#[test]
+fn ctrl_q_quits_from_the_root_menu() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("menuquit")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    assert!(app.render().text().contains("Settings"), "the root menu is open");
+    app.press("ctrl+q");
+    assert!(app.is_quitting(), "quit works from the root menu");
+    Ok(())
+}
+
+#[test]
+fn ctrl_q_quits_from_settings_without_breaking_type_to_search() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("settingsquit")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.type_text("q");
+    assert!(!app.is_quitting(), "typing q searches, it does not quit");
+    app.press("ctrl+q");
+    assert!(app.is_quitting(), "quit works while the search field owns focus");
+    Ok(())
+}
+
+#[test]
+fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
+    let tree = TempTree::new()?;
+    let config = TempConfig::new("menuremap")?;
+    fs::write(&config.path, "[keys]\n\"app.quit\" = [\"ctrl+x\"]\n")?;
+    let loaded = tfm::config::load_startup(Some(&config.path))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    app.press("escape");
+    app.press("ctrl+q");
+    assert!(!app.is_quitting(), "the old quit key is gone in the menu");
+    app.press("ctrl+x");
+    assert!(app.is_quitting(), "the remapped quit key works in the menu");
+
+    let tree2 = TempTree::new()?;
+    let config2 = TempConfig::new("menuunbind")?;
+    fs::write(&config2.path, "[keys]\n\"app.quit\" = []\n")?;
+    let loaded2 = tfm::config::load_startup(Some(&config2.path))?;
+    let app2 = TestApp::new(120, 24);
+    let _shell2 = tfm::shell::build_with_loaded_config(&app2, &tree2.target(), &loaded2);
+
+    app2.press("escape");
+    app2.press("ctrl+q");
+    assert!(!app2.is_quitting(), "unbound quit stays inert in the menu");
+    Ok(())
+}

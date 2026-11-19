@@ -18,6 +18,23 @@ macro_rules! define_actions {
                 vec![$(Self::$variant),*].into_iter()
             }
 
+            /// Whether the action runs regardless of which region owns focus.
+            ///
+            /// App-level keys stay live while the floating menu owns input.
+            #[must_use]
+            pub const fn is_app_level(self) -> bool {
+                matches!(
+                    self,
+                    Self::Quit
+                        | Self::Restart
+                        | Self::Menu
+                        | Self::Help
+                        | Self::Palette
+                        | Self::ToggleTerminal
+                        | Self::TogglePreview
+                )
+            }
+
             /// The stable command name used in TOML and the keymap engine.
             #[must_use]
             pub fn command_name(self) -> &'static str {

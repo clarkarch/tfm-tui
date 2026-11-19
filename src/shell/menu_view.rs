@@ -8,11 +8,12 @@ use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRow, SettingsRowId};
 use crate::icons::runtime::IconSlotSize;
 use crate::icons::view::IconView;
+use crate::keys::action::Action;
 use opentui::prelude::{
     Align, App, AppProxy, BorderStyle, Color, Container, Edge, FlexDirection, Input, Justify, MousePointer, ScrollBox,
     Sides, Text, Theme as OpenTheme, View, Widget, WrapMode,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The fixed opacity for the shared floating-panel scrim.
@@ -42,11 +43,12 @@ pub(super) const SETTINGS_FOOTER_ICON_SLOT: IconSlotSize = MENU_ICON_SLOT;
 #[derive(Debug, Clone)]
 pub(crate) struct MenuInputAdapter {
     active: Rc<Cell<bool>>,
+    app_keys: Rc<RefCell<Vec<(String, Action)>>>,
 }
 
 impl MenuInputAdapter {
     fn new() -> Self {
-        Self { active: Rc::new(Cell::new(false)) }
+        Self { active: Rc::new(Cell::new(false)), app_keys: Rc::new(RefCell::new(Vec::new())) }
     }
 
     /// Whether the floating menu currently owns input.
@@ -56,6 +58,16 @@ impl MenuInputAdapter {
 
     fn set_active(&self, active: bool) {
         self.active.set(active);
+    }
+
+    /// Replace the live app-level shortcuts, as canonical stroke/action pairs.
+    pub(crate) fn set_app_keys(&self, keys: Vec<(String, Action)>) {
+        self.app_keys.replace(keys);
+    }
+
+    /// The app-level action one canonical stroke currently owns, if any.
+    pub(crate) fn app_action(&self, stroke: &str) -> Option<Action> {
+        self.app_keys.borrow().iter().find(|(candidate, _)| candidate == stroke).map(|(_, action)| *action)
     }
 }
 
@@ -257,6 +269,11 @@ impl MenuView {
     /// The adapter used by the global key router.
     pub(crate) fn input_adapter(&self) -> MenuInputAdapter {
         self.input.clone()
+    }
+
+    /// Publish the live app-level shortcuts to the key router.
+    pub(crate) fn set_app_keys(&self, keys: Vec<(String, Action)>) {
+        self.input.set_app_keys(keys);
     }
 
     /// Show or hide the complete floating layer.
@@ -944,15 +961,15 @@ fn attach_search_handlers(input: &Input, proxy: &AppProxy) {
 }
 
 /// The actions the Help cheat sheet lists, with their live bindings.
-const HELP_ACTIONS: [crate::keys::action::Action; 8] = [
-    crate::keys::action::Action::Quit,
-    crate::keys::action::Action::Help,
-    crate::keys::action::Action::ToggleTerminal,
-    crate::keys::action::Action::Parent,
-    crate::keys::action::Action::Open,
-    crate::keys::action::Action::MoveDown,
-    crate::keys::action::Action::ToggleSelection,
-    crate::keys::action::Action::SwitchView,
+const HELP_ACTIONS: [Action; 8] = [
+    Action::Quit,
+    Action::Help,
+    Action::ToggleTerminal,
+    Action::Parent,
+    Action::Open,
+    Action::MoveDown,
+    Action::ToggleSelection,
+    Action::SwitchView,
 ];
 
 fn build_help_content(app: &App, theme: &OpenTheme) -> HelpWidgets {

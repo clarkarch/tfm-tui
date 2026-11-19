@@ -365,7 +365,7 @@ impl ShellRuntime {
                 ShellEffect::ResetSettings => self.reset_settings(cx),
                 ShellEffect::ConfigChanged(change) => {
                     if matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_)) {
-                        self.keybindings.reload(&cx.app().proxy(), &self.state.key_config().binding_table());
+                        self.reload_bindings(cx.app());
                     }
                     self.save_config(cx, &change);
                 }
@@ -375,19 +375,25 @@ impl ShellRuntime {
         self.capture_gate.sync(self.state.capture());
     }
 
+    /// Reload the keymap layer and publish the live app-level shortcuts.
+    fn reload_bindings(&mut self, app: &App) {
+        let table = self.state.key_config().binding_table();
+        self.keybindings.reload(&app.proxy(), &table);
+        let app_keys = table
+            .entries()
+            .filter(|(action, _)| action.is_app_level())
+            .flat_map(|(action, shortcuts)| {
+                shortcuts
+                    .iter()
+                    .filter_map(move |shortcut| crate::keys::presets::canonical_shortcut(shortcut).map(|s| (s, action)))
+            })
+            .collect();
+        self.menu.set_app_keys(app_keys);
+    }
+
     fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
         let app = cx.app();
-        let app_level = matches!(
-            action,
-            Action::Quit
-                | Action::Restart
-                | Action::Menu
-                | Action::Help
-                | Action::Palette
-                | Action::ToggleTerminal
-                | Action::TogglePreview
-        );
-        if !app_level && self.state.focus_target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
+        if !action.is_app_level() && self.state.focus_target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
             return;
         }
         match action {
@@ -454,7 +460,7 @@ impl ShellRuntime {
         }
         let preset = crate::keys::presets::KeymapPreset::default();
         self.browser.transition(BrowserEvent::ResetPreferences(preset.default_preferences()));
-        self.keybindings.reload(&cx.app().proxy(), &self.state.key_config().binding_table());
+        self.reload_bindings(cx.app());
         let saved = match &self.writer {
             Some(writer) => writer.reset().map_err(|error| error.to_string()),
             None => Err("no config path was selected".to_owned()),
@@ -752,13 +758,11 @@ impl ShellRuntime {
             }
             ConfigChange::DoubleClickMs(_) => self.sync_menu(),
             ConfigChange::KeymapPreset(preset) => {
-                self.keybindings.reload(&cx.app().proxy(), &self.state.key_config().binding_table());
+                self.reload_bindings(cx.app());
                 self.browser.transition(BrowserEvent::SetView(preset.browser_view()));
                 self.sync_file_area(cx.app());
             }
-            ConfigChange::Binding { .. } => {
-                self.keybindings.reload(&cx.app().proxy(), &self.state.key_config().binding_table());
-            }
+            ConfigChange::Binding { .. } => self.reload_bindings(cx.app()),
         }
 
         self.save_config(cx, change);
@@ -995,6 +999,7 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
     let focus = runtime.view.focus_adapter();
     let gate = runtime.capture_gate.clone();
     install_input_handlers(app, &proxy, &menu_input, focus, runtime.keybindings.keymap(), gate);
+    runtime.reload_bindings(app);
 
     let mouse_proxy = proxy.clone();
     app.on_mouse(move |_, event| {
@@ -1089,6 +1094,11 @@ fn install_input_handlers(
             } else if let Some(menu_key) = menu_key(key) {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::MenuKey(menu_key));
+            } else if let Some(action) =
+                key_menu_input.app_action(&opentui::keymap::Stroke::from_event(key).to_string())
+            {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::Action(action));
             }
             return;
         }
