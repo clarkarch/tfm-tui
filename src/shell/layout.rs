@@ -190,7 +190,7 @@ impl FloatingPanelSpec {
     fn for_kind(kind: FloatingPanelKind) -> Self {
         match kind {
             FloatingPanelKind::Root => Self::Portrait { preferred_width: 36, content_height: 6 },
-            FloatingPanelKind::Settings => Self::Landscape { preferred_height: 18, min_width: 64, max_width: 80 },
+            FloatingPanelKind::Settings => Self::Landscape { preferred_height: 22, min_width: 64, max_width: 80 },
             FloatingPanelKind::Help => Self::Portrait { preferred_width: 52, content_height: 13 },
             FloatingPanelKind::About => Self::Portrait { preferred_width: 40, content_height: 9 },
         }
@@ -289,14 +289,14 @@ mod tests {
         );
 
         assert_eq!(wide.profile, FloatingLayoutProfile::Landscape);
-        assert_eq!(wide.height, 18);
+        assert_eq!(wide.height, 22);
         assert_eq!(wide.width, 80);
         assert_eq!(wide.content_width, 80);
-        assert_eq!(wide.content_height, 16);
+        assert_eq!(wide.content_height, 20);
         assert_eq!(medium.width, 66);
         assert_eq!(outline.width, 80);
         assert_eq!(outline.content_width, 78);
-        assert_eq!(outline.content_height, 14);
+        assert_eq!(outline.content_height, 18);
     }
 
     #[test]

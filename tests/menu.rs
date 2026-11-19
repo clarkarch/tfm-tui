@@ -376,10 +376,10 @@ fn the_root_uses_portrait_geometry_and_settings_uses_landscape_geometry() -> Tes
     app.press("down");
     app.press("enter");
     let settings = app.render();
-    assert_eq!(cell_at(&settings, 20, 3)?.symbol, "╭", "the landscape panel should start at 20,3");
-    assert_eq!(cell_at(&settings, 99, 3)?.symbol, "╮", "the landscape panel should be 80 cells wide");
-    assert_eq!(cell_at(&settings, 20, 20)?.symbol, "╰", "the landscape panel should be 18 cells tall");
-    assert_eq!(cell_at(&settings, 99, 20)?.symbol, "╯", "the landscape panel should end at 99,20");
+    assert_eq!(cell_at(&settings, 20, 1)?.symbol, "╭", "the landscape panel should start at 20,1");
+    assert_eq!(cell_at(&settings, 99, 1)?.symbol, "╮", "the landscape panel should be 80 cells wide");
+    assert_eq!(cell_at(&settings, 20, 22)?.symbol, "╰", "the landscape panel should be 22 cells tall");
+    assert_eq!(cell_at(&settings, 99, 22)?.symbol, "╯", "the landscape panel should end at 99,22");
     Ok(())
 }
 
@@ -400,7 +400,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
         app.press("enter");
         let settings = app.render();
         for label in ["Theme", "Theme mode", "UI style", "Appearance"] {
-            assert_text_inside(&settings, label, 20, 3, 99, 20)?;
+            assert_text_inside(&settings, label, 20, 1, 99, 22)?;
         }
         assert_eq!(
             settings.text().matches("Choose a built-in theme.").count(),
@@ -533,7 +533,7 @@ fn changing_the_ui_style_updates_the_open_panel_and_saves_it() -> TestResult {
     let frame = app.render();
     let text = frame.text();
     assert!(text.contains("Outline"), "the live UI style should change:\n{text}");
-    assert_eq!(cell_at(&frame, 20, 3)?.symbol, "╭", "the open Settings panel should become outlined");
+    assert_eq!(cell_at(&frame, 20, 1)?.symbol, "╭", "the open Settings panel should become outlined");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("ui-style = \"outline\""), "the UI style should be saved:\n{saved}");
     Ok(())
@@ -555,7 +555,7 @@ fn the_ui_style_can_switch_back_to_solid_live() -> TestResult {
 
     let frame = app.render();
     assert!(frame.text().contains("Solid"), "the live UI style should return to Solid:\n{}", frame.text());
-    assert_ne!(cell_at(&frame, 20, 3)?.symbol, "╭", "the open Settings panel should lose its border");
+    assert_ne!(cell_at(&frame, 20, 1)?.symbol, "╭", "the open Settings panel should lose its border");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("ui-style = \"solid\""), "the UI style should be saved:\n{saved}");
     Ok(())
@@ -1089,7 +1089,7 @@ fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestRe
     assert!(text.contains("config not saved"), "the panel should show the failure:\n{text}");
     assert_eq!(last_text_foreground(&frame, "config not saved")?, OpenColor::rgb(0xf8, 0x51, 0x49));
     assert!(text.contains("Outline"), "the live UI style should remain changed:\n{text}");
-    assert_eq!(cell_at(&frame, 20, 3)?.symbol, "╭", "the live panel should remain outlined");
+    assert_eq!(cell_at(&frame, 20, 1)?.symbol, "╭", "the live panel should remain outlined");
     fs::remove_dir(directory)?;
     Ok(())
 }
@@ -1123,5 +1123,31 @@ fn f1_opens_help() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("Controls"), "Help should open:\n{text}");
     assert!(text.contains("Ctrl+Q"), "Help should list current controls:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn the_ellipsis_row_follows_the_wrap_mode() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("wrap-gate")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let text = app.render().text();
+    assert!(text.contains("Ellipsis position"), "the row shows while wrap is none:\n{text}");
+    assert!(text.contains("Tile width"), "the layout rows are present:\n{text}");
+
+    // Theme, Theme mode, UI style, Icon style, Forced glyphs, then Name wrap.
+    for _ in 0..5 {
+        app.press("down");
+    }
+    app.press("right");
+
+    let text = app.render().text();
+    assert!(!text.contains("Ellipsis position"), "the row hides once wrap is not none:\n{text}");
+    let saved = fs::read_to_string(&config.path)?;
+    assert!(saved.contains("wrap = \"char\""), "the wrap change was saved:\n{saved}");
     Ok(())
 }

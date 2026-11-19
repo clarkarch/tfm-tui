@@ -19,6 +19,10 @@ rustix = { version = "1.1.6", features = ["fs"] }
 name = "icon-benchmark"
 path = "scripts/icon-benchmark.rs"
 
+[[example]]
+name = "screenshot"
+path = "scripts/screenshot.rs"
+
 [lints.rust]
 warnings = "deny"
 unsafe_code = "forbid"

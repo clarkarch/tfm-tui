@@ -39,6 +39,15 @@ use opentui::prelude::{
     View, Widget, Wrap, WrapMode as TextWrap,
 };
 
+/// The label rows available in wrap modes: everything below the icon.
+///
+/// Truncated labels keep a spacer row; wrapped labels use the full remainder
+/// so the default tile still shows two lines.
+fn wrapped_label_height(metrics: TileMetrics) -> u16 {
+    let rows = metrics.height().saturating_sub(metrics.icon_height());
+    if rows == 0 { 1 } else { rows }
+}
+
 /// The visual emphasis of one tile. Selection wins over focus, focus over hover.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Emphasis {
@@ -305,15 +314,8 @@ impl GridView {
                 false,
             );
             if context.icon_runtime.present_semantic(&mut tile.icon, request).is_ok() {
-                tile.mounted = Some(Mounted {
-                    role,
-                    label,
-                    background,
-                    flatten,
-                    tint,
-                    label_fg,
-                    generation: context.generation,
-                });
+                tile.mounted =
+                    Some(Mounted { role, label, background, flatten, tint, label_fg, generation: context.generation });
             } else {
                 // Leave the descriptor unset so the next sync retries.
                 tile.mounted = None;
@@ -331,8 +333,8 @@ impl GridView {
             let icon = IconView::new(app, metrics.icon_width(), metrics.icon_height());
             let (text_wrap, label_height) = match layout.wrap() {
                 WrapMode::None => (TextWrap::None, 1),
-                WrapMode::Char => (TextWrap::Char, metrics.label_height()),
-                WrapMode::Word => (TextWrap::Word, metrics.label_height()),
+                WrapMode::Char => (TextWrap::Char, wrapped_label_height(metrics)),
+                WrapMode::Word => (TextWrap::Word, wrapped_label_height(metrics)),
             };
             let label = Text::new(app, "")
                 .width(metrics.label_width())

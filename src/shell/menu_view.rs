@@ -9,7 +9,7 @@ use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, 
 use crate::icons::runtime::IconSlotSize;
 use crate::icons::view::IconView;
 use opentui::prelude::{
-    Align, App, AppProxy, BorderStyle, Color, Container, Edge, Input, Justify, MousePointer, Sides, Text,
+    Align, App, AppProxy, BorderStyle, Color, Container, Edge, Input, Justify, MousePointer, Overflow, Sides, Text,
     Theme as OpenTheme, View, Widget, WrapMode,
 };
 use std::cell::Cell;
@@ -123,7 +123,7 @@ pub(crate) struct MenuView {
     search_label: Text,
     category_root: View,
     category_text: Text,
-    settings_rows: [SettingsRowWidgets; 5],
+    settings_rows: [SettingsRowWidgets; 11],
     footer: SettingsFooterWidgets,
     save_error: Text,
     help: HelpWidgets,
@@ -171,7 +171,7 @@ impl MenuView {
         attach_category_handler(&category_root, proxy);
 
         let settings_rows = build_settings_rows(app, proxy, theme);
-        let rows_column = View::new(app).column().grow(1.0);
+        let rows_column = View::new(app).column().grow(1.0).overflow(Overflow::Hidden);
         for row in &settings_rows {
             rows_column.child(&row.root);
         }
@@ -614,13 +614,19 @@ fn build_settings_footer(app: &App, theme: &OpenTheme) -> SettingsFooterWidgets 
     SettingsFooterWidgets { root, icon_slot, icon, text }
 }
 
-fn build_settings_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SettingsRowWidgets; 5] {
+fn build_settings_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SettingsRowWidgets; 11] {
     [
         SettingsRowId::ThemeName,
         SettingsRowId::ThemeMode,
         SettingsRowId::UiStyle,
         SettingsRowId::IconStyle,
         SettingsRowId::ForcedGlyphs,
+        SettingsRowId::Wrap,
+        SettingsRowId::TruncatePosition,
+        SettingsRowId::TileWidth,
+        SettingsRowId::TileHeight,
+        SettingsRowId::IconSize,
+        SettingsRowId::ListRowHeight,
     ]
     .map(|id| build_settings_row(app, proxy, theme, id))
 }
@@ -679,7 +685,8 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
         .child(&previous_root)
         .child(&value_area)
         .child(&next_root);
-    let root = View::new(app).row().height(1).bg(theme.surface).padding_x(1).child(&label).child(&value_root);
+    let root =
+        View::new(app).row().height(1).shrink(0.0).bg(theme.surface).padding_x(1).child(&label).child(&value_root);
 
     let row_proxy = proxy.clone();
     root.on_click(move |cx, _| {

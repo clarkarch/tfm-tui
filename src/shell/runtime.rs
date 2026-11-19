@@ -483,7 +483,13 @@ impl ShellRuntime {
                             icons,
                             resolved: &resolved,
                         };
-                        self.grid.sync(&self.browser, layout, self.hovered, (content_width, content_height), &mut paint);
+                        self.grid.sync(
+                            &self.browser,
+                            layout,
+                            self.hovered,
+                            (content_width, content_height),
+                            &mut paint,
+                        );
                     }
                     ViewMode::List => {
                         let mut paint = super::list::ListPaint {

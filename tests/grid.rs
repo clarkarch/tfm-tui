@@ -576,3 +576,183 @@ fn open_failure_with_no_path() -> TestResult {
     assert!(!text.contains("Opened"), "no false success is claimed:\n{text}");
     Ok(())
 }
+
+#[test]
+fn an_empty_area_click_clears_the_selection() -> TestResult {
+    let tree = three_entries("emptyclick")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    app.press("ctrl+a");
+    assert!(app.render().text().contains("3 selected of 3"));
+
+    // Below the three tiles, inside the file body background.
+    app.click(60, 20);
+
+    let text = app.render().text();
+    assert!(text.contains("0 selected of 3"), "the empty click cleared the selection:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_tile_click_does_not_clear_the_selection() -> TestResult {
+    let tree = three_entries("tileclick")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let (x, y) = find(&frame, "alpha.txt")?;
+
+    app.click(x, y);
+
+    assert!(app.render().text().contains("1 selected of 3"), "the tile click selected, not cleared");
+    Ok(())
+}
+
+#[test]
+fn hover_focus_and_selection_use_distinct_surfaces() -> TestResult {
+    let tree = three_entries("surfaces")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let resting = background(&frame, "alpha.txt")?;
+    let focused = background(&frame, "folder")?;
+    let (beta_x, beta_y) = find(&frame, "beta.rs")?;
+
+    app.hover(beta_x, beta_y);
+    let hovered = background(&app.render(), "beta.rs")?;
+
+    app.press("space");
+    let frame = app.render();
+    let (folder_x, folder_y) = find(&frame, "folder")?;
+    app.click(folder_x, folder_y);
+    let selected = background(&app.render(), "folder")?;
+
+    assert_ne!(resting, focused);
+    assert_ne!(hovered, resting, "hover paints a surface");
+    assert_ne!(hovered, focused, "hover is not the focus surface");
+    assert_ne!(selected, hovered, "selection is stronger than hover");
+    assert_ne!(selected, focused, "selection is not the focus surface");
+    Ok(())
+}
+
+#[test]
+fn configured_tile_sizes_drive_the_layout() -> TestResult {
+    let tree = TempTree::new("tilesizes")?;
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"] {
+        tree.file(name, b"x")?;
+    }
+    let (_cfg, config) = config_file("tilesizes-cfg", "[browser]\ntile-width = 24\ntile-height = 6\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    let frame = app.render();
+    let row = find(&frame, "a.txt")?.1;
+    assert!(frame.row(u32::from(row)).contains("b.txt"), "two 24-cell tiles fit");
+    assert!(!frame.row(u32::from(row)).contains("c.txt"), "the third wraps:\n{}", frame.text());
+    Ok(())
+}
+
+#[test]
+fn the_truncate_position_config_keeps_the_configured_end() -> TestResult {
+    let tree = TempTree::new("truncate")?;
+    tree.file("abcdefghijklmnop.txt", b"x")?;
+    let (_cfg, config) = config_file("truncate-cfg", "[browser]\ntruncate-position = \"left\"\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    let text = app.render().text();
+    assert!(text.contains("…"), "the name is truncated:\n{text}");
+    assert!(text.contains(".txt"), "left truncation keeps the tail:\n{text}");
+    assert!(!text.contains("abcdef"), "the head is cut:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn word_wrap_shows_multiple_label_lines() -> TestResult {
+    let tree = TempTree::new("wrap")?;
+    tree.file("a very long file name.txt", b"x")?;
+    let (_cfg, config) = config_file("wrap-cfg", "[browser]\nwrap = \"word\"\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    let frame = app.render();
+    let (x, y) = find(&frame, "very")?;
+    let text = frame.text();
+    assert!(!text.contains("…"), "word wrap does not truncate:\n{text}");
+    let below = frame.row(u32::from(y) + 1);
+    assert!(
+        below.contains("long") || below.contains("file") || below.contains("name"),
+        "the label wraps to a second line:\n{text}"
+    );
+    let _ = x;
+    Ok(())
+}
+
+#[test]
+fn the_list_row_height_config_spreads_the_rows() -> TestResult {
+    let tree = three_entries("rowheight")?;
+    let (_cfg, config) = config_file("rowheight-cfg", "[browser]\nview = \"list\"\nlist-row-height = 2\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    let frame = app.render();
+    let folder_row = find(&frame, "folder")?.1;
+    let alpha_row = find(&frame, "alpha.txt")?.1;
+    assert_eq!(alpha_row, folder_row + 2, "rows are two cells apart");
+    Ok(())
+}
+
+#[test]
+fn a_live_wrap_adjustment_relayouts_and_saves() -> TestResult {
+    let tree = TempTree::new("livewrap")?;
+    tree.file("a very long file name.txt", b"x")?;
+    let (_cfg, config) = config_file("livewrap-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+    assert!(app.render().text().contains("…"), "starts truncated");
+
+    // Escape menu -> Settings -> Name wrap row -> Word.
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    for _ in 0..5 {
+        app.press("down");
+    }
+    app.press("right");
+    app.press("right");
+    app.press("escape");
+    app.press("escape");
+
+    let text = app.render().text();
+    assert!(!text.contains("…"), "the live wrap change reached the grid:\n{text}");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("wrap = \"word\""), "the wrap change was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn menu_icons_stay_full_strength_under_the_scrim() -> TestResult {
+    let tree = three_entries("menudim")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+
+    app.press("escape");
+    let frame = app.render();
+    let (text_x, row) = find(&frame, "Settings")?;
+    // The row icon is two cells wide, one gap before the label.
+    let tint = OpenColor::rgb(192, 202, 245);
+    let mut full_strength = false;
+    for offset in [3_u16, 2] {
+        let cell =
+            frame.cell(u32::from(text_x - offset), u32::from(row)).ok_or_else(|| io::Error::other("menu icon cell"))?;
+        if cell.fg == tint || cell.bg == tint {
+            full_strength = true;
+        }
+    }
+    assert!(full_strength, "the menu icon keeps its full tint under the scrim:\n{}", frame.text());
+    Ok(())
+}
