@@ -137,20 +137,77 @@ fn arrow_keys_move_focus_and_selection_together() -> TestResult {
     app.press("space");
     assert_ne!(selected, resting, "selection has its own surface");
 
-    app.press("down");
+    app.press("right");
     let frame = app.render();
     assert!(frame.text().contains("1 selected of 3"), "arrow navigation selects:\n{}", frame.text());
     assert_eq!(background(&frame, "alpha.txt")?, selected, "focus and selection moved to alpha");
     assert_eq!(background(&frame, "folder")?, resting, "the folder lost focus and selection");
 
-    app.press("down");
+    app.press("right");
     let frame = app.render();
     assert_eq!(background(&frame, "beta.rs")?, selected, "focus moved to beta");
     assert!(frame.text().contains("1 selected of 3"), "selection follows, it does not grow");
 
-    app.press("up");
+    app.press("left");
     let frame = app.render();
     assert_eq!(background(&frame, "alpha.txt")?, selected, "focus moved back");
+    Ok(())
+}
+
+#[test]
+fn up_and_down_move_by_grid_rows() -> TestResult {
+    let tree = TempTree::new("rows")?;
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"] {
+        tree.file(name, b"x")?;
+    }
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let selected = {
+        app.press("space");
+        let bg = background(&app.render(), "a.txt")?;
+        app.press("space");
+        bg
+    };
+
+    app.press("down");
+    let frame = app.render();
+    assert_eq!(background(&frame, "d.txt")?, selected, "down moved one full row:\n{}", frame.text());
+    assert!(frame.text().contains("1 selected of 6"));
+
+    app.press("up");
+    let frame = app.render();
+    assert_eq!(background(&frame, "a.txt")?, selected, "up moved back one row");
+
+    app.press("shift+down");
+    let frame = app.render();
+    assert!(frame.text().contains("4 selected of 6"), "shift+down extended a full row:\n{}", frame.text());
+    Ok(())
+}
+
+#[test]
+fn left_at_the_left_edge_hands_focus_to_the_sidebar_and_right_returns() -> TestResult {
+    let tree = three_entries("edge")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let (places_x, places_y) = find(&frame, "Places")?;
+    let resting_title = frame.cell(u32::from(places_x), u32::from(places_y))
+        .ok_or_else(|| io::Error::other("places title"))?.fg;
+
+    app.press("left");
+    let frame = app.render();
+    let focused_title = frame.cell(u32::from(places_x), u32::from(places_y))
+        .ok_or_else(|| io::Error::other("places title"))?.fg;
+    assert_ne!(focused_title, resting_title, "the sidebar took focus at the left edge");
+
+    app.press("right");
+    let frame = app.render();
+    let returned_title = frame.cell(u32::from(places_x), u32::from(places_y))
+        .ok_or_else(|| io::Error::other("places title"))?.fg;
+    assert_eq!(returned_title, resting_title, "right returned focus to the grid");
+
+    app.press("right");
+    assert!(app.render().text().contains("1 selected of 3"), "the next right moves inside the grid");
     Ok(())
 }
 
@@ -160,8 +217,8 @@ fn shift_arrows_extend_the_range_from_the_anchor() -> TestResult {
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build(&app, &tree.target());
 
-    app.press("shift+down");
-    app.press("shift+down");
+    app.press("shift+right");
+    app.press("shift+right");
     let text = app.render().text();
     assert!(text.contains("3 selected of 3"), "the range covers anchor to focus:\n{text}");
     Ok(())
@@ -172,7 +229,7 @@ fn space_toggles_without_moving() -> TestResult {
     let tree = three_entries("space")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build(&app, &tree.target());
-    app.press("down");
+    app.press("right");
 
     app.press("space");
     let frame = app.render();
@@ -495,7 +552,7 @@ fn an_explicit_list_view_config_starts_in_list() -> TestResult {
 #[test]
 fn a_custom_binding_moves_and_an_empty_list_unbinds() -> TestResult {
     let tree = three_entries("custom")?;
-    let (_cfg, config) = config_file("custom-cfg", "[keys]\n\"move.next\" = [\"n\"]\n")?;
+    let (_cfg, config) = config_file("custom-cfg", "[keys]\n\"move.down\" = [\"n\"]\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -510,7 +567,7 @@ fn a_custom_binding_moves_and_an_empty_list_unbinds() -> TestResult {
 #[test]
 fn an_empty_binding_list_really_unbinds() -> TestResult {
     let tree = three_entries("unbind")?;
-    let (_cfg, config) = config_file("unbind-cfg", "[keys]\n\"move.next\" = []\n")?;
+    let (_cfg, config) = config_file("unbind-cfg", "[keys]\n\"move.down\" = []\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
@@ -526,19 +583,18 @@ fn a_live_remap_replaces_the_old_binding() -> TestResult {
     let tree = three_entries("remap")?;
     let app = TestApp::new(120, 24);
     let shell = tfm::shell::build(&app, &tree.target());
-    shell.set_binding(Action::MoveNext, vec!["n".to_owned()])?;
+    shell.set_binding(Action::MoveDown, vec!["n".to_owned()])?;
     // Drain the queued remap before the next key, as the event loop would.
     app.event(Event::Wake);
 
     app.press("n");
     let frame = app.render();
     assert!(frame.text().contains("1 selected of 3"), "the remapped key works");
-    let focused = background(&frame, "alpha.txt")?;
+    let focused = background(&frame, "beta.rs")?;
 
     app.press("down");
     let frame = app.render();
-    assert_eq!(background(&frame, "alpha.txt")?, focused, "the old key no longer moves focus");
-    assert_ne!(background(&frame, "beta.rs")?, focused, "beta did not take focus");
+    assert_eq!(background(&frame, "beta.rs")?, focused, "the old key no longer moves focus");
     Ok(())
 }
 

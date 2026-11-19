@@ -72,14 +72,18 @@ define_actions! {
     (HistoryForward, "Go forward in history.", "nav.forward", "Forward", "Move to the next location.", &["alt+right"]),
     (Home, "Open the home directory.", "nav.home", "Home", "Jump to the home directory.", &["alt+home"]),
     (PathEditor, "Edit the current path.", "nav.path-editor", "Edit path", "Edit the path directly.", &["ctrl+l"]),
-    (MovePrevious, "Focus the previous entry.", "move.previous", "Previous", "Move focus up.", &["up"]),
-    (MoveNext, "Focus the next entry.", "move.next", "Next", "Move focus down.", &["down"]),
+    (MoveUp, "Focus one grid row up.", "move.up", "Up", "Move focus up one grid row, or one entry in list.", &["up"]),
+    (MoveDown, "Focus one grid row down.", "move.down", "Down", "Move focus down one grid row, or one entry in list.", &["down"]),
+    (MoveLeft, "Focus the previous entry.", "move.left", "Left", "Move focus left, or hand focus to the sidebar at the left edge.", &["left"]),
+    (MoveRight, "Focus the next entry.", "move.right", "Right", "Move focus right.", &["right"]),
     (MoveFirst, "Focus the first entry.", "move.first", "First", "Move focus to the first entry.", &["home"]),
     (MoveLast, "Focus the last entry.", "move.last", "Last", "Move focus to the last entry.", &["end"]),
     (PageUp, "Focus one page up.", "move.page-up", "Page up", "Move focus up one page.", &["pageup"]),
     (PageDown, "Focus one page down.", "move.page-down", "Page down", "Move focus down one page.", &["pagedown"]),
-    (RangePrevious, "Extend the selection one entry up.", "select.range-previous", "Range up", "Extend the selection upward.", &["shift+up"]),
-    (RangeNext, "Extend the selection one entry down.", "select.range-next", "Range down", "Extend the selection downward.", &["shift+down"]),
+    (RangeUp, "Extend the selection one grid row up.", "select.range-up", "Range up", "Extend the selection upward.", &["shift+up"]),
+    (RangeDown, "Extend the selection one grid row down.", "select.range-down", "Range down", "Extend the selection downward.", &["shift+down"]),
+    (RangeLeft, "Extend the selection one entry left.", "select.range-left", "Range left", "Extend the selection leftward.", &["shift+left"]),
+    (RangeRight, "Extend the selection one entry right.", "select.range-right", "Range right", "Extend the selection rightward.", &["shift+right"]),
     (RangeFirst, "Extend the selection to the first entry.", "select.range-first", "Range to first", "Extend the selection to the first entry.", &["shift+home"]),
     (RangeLast, "Extend the selection to the last entry.", "select.range-last", "Range to last", "Extend the selection to the last entry.", &["shift+end"]),
     (Open, "Open the focused entry.", "move.open", "Open", "Open or run the focused entry.", &["enter"]),
@@ -123,7 +127,7 @@ mod tests {
     #[test]
     fn every_action_has_a_stable_unique_name() {
         let names: Vec<_> = Action::all().map(Action::command_name).collect();
-        assert_eq!(names.len(), 62);
+        assert_eq!(names.len(), 66);
         for name in &names {
             assert_eq!(names.iter().filter(|candidate| **candidate == *name).count(), 1);
             assert_eq!(Action::from_name(name).map(Action::command_name), Some(*name));

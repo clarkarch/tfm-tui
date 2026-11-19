@@ -326,8 +326,10 @@ impl ShellRuntime {
                 self.apply_state_event(cx, ShellEvent::OpenMenu { source, settings });
             }
             Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
-            Action::MovePrevious => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::Previous)),
-            Action::MoveNext => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::Next)),
+            Action::MoveUp => self.dispatch_move(app, true, true, false),
+            Action::MoveDown => self.dispatch_move(app, true, false, false),
+            Action::MoveLeft => self.dispatch_move(app, false, true, false),
+            Action::MoveRight => self.dispatch_move(app, false, false, false),
             Action::MoveFirst => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::First)),
             Action::MoveLast => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::Last)),
             Action::PageUp => {
@@ -338,8 +340,10 @@ impl ShellRuntime {
                 let count = self.page_size();
                 self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::ByCount { count, backwards: false }));
             }
-            Action::RangePrevious => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Previous)),
-            Action::RangeNext => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Next)),
+            Action::RangeUp => self.dispatch_move(app, true, true, true),
+            Action::RangeDown => self.dispatch_move(app, true, false, true),
+            Action::RangeLeft => self.dispatch_move(app, false, true, true),
+            Action::RangeRight => self.dispatch_move(app, false, false, true),
             Action::RangeFirst => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::First)),
             Action::RangeLast => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Last)),
             Action::Open => self.apply_browser_event(app, BrowserEvent::OpenFocused),
@@ -457,6 +461,61 @@ impl ShellRuntime {
         } else {
             self.click_state = ClickState::Armed { path, at: now };
         }
+    }
+
+    /// The grid column count from the real content geometry.
+    fn grid_columns(&self) -> usize {
+        let viewport = self.state.viewport();
+        let shell_layout = ShellLayout::calculate(viewport);
+        let (width, height) =
+            shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        let metrics = tile_metrics(self.state.browser_layout(), self.browser.preferences().zoom);
+        usize::from(GridGeometry::new(width.saturating_sub(1), height, metrics.width(), metrics.height(), 1).columns())
+            .max(1)
+    }
+
+    /// Whether the focused entry sits at the grid's left edge.
+    fn at_left_edge(&self) -> bool {
+        let columns = self.grid_columns();
+        match self.browser.focus() {
+            crate::browser::Focus::Entry { path, .. } => self
+                .browser
+                .visible_entries()
+                .iter()
+                .position(|entry| entry.path == *path)
+                .is_none_or(|index| index % columns == 0),
+            crate::browser::Focus::None => true,
+        }
+    }
+
+    /// Directional movement: rows in the grid, entries in the list.
+    ///
+    /// Left at the grid's left edge hands focus to the sidebar, as the old
+    /// tfm did; the sidebar returns focus with left or right.
+    fn dispatch_move(&mut self, app: &App, vertical: bool, backwards: bool, extend: bool) {
+        let step = match self.browser.preferences().view {
+            ViewMode::Grid => {
+                if vertical {
+                    FocusMove::ByCount { count: self.grid_columns(), backwards }
+                } else {
+                    if backwards && self.at_left_edge() {
+                        for effect in self.state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar)) {
+                            self.apply_effect(effect);
+                        }
+                        return;
+                    }
+                    if backwards { FocusMove::Previous } else { FocusMove::Next }
+                }
+            }
+            ViewMode::List => {
+                if !vertical {
+                    return;
+                }
+                if backwards { FocusMove::Previous } else { FocusMove::Next }
+            }
+        };
+        let event = if extend { BrowserEvent::ExtendFocus(step) } else { BrowserEvent::MoveFocus(step) };
+        self.apply_browser_event(app, event);
     }
 
     /// Sync the active file view, the directory bar, and the status bar.
@@ -887,6 +946,14 @@ fn install_input_handlers(
         if let Some(event) = event {
             cx.prevent_default();
             let _ = key_proxy.send(RuntimeEvent::State(event));
+            return;
+        }
+
+        if focus.target() == FocusTarget::Workspace(WorkspaceRegion::Sidebar)
+            && (key.matches("left") || key.matches("right"))
+        {
+            cx.prevent_default();
+            let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Files)));
             return;
         }
 

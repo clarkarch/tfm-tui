@@ -89,8 +89,8 @@ impl BindingTable {
             (Action::Rename, &["r"]),
             (Action::ToggleSelection, &["s"]),
             (Action::Trash, &["d"]),
-            (Action::MovePrevious, &["k"]),
-            (Action::MoveNext, &["j"]),
+            (Action::MoveUp, &["k"]),
+            (Action::MoveDown, &["j"]),
             (Action::HistoryBack, &["h"]),
             (Action::Open, &["l"]),
         ];
@@ -158,7 +158,7 @@ mod tests {
     fn the_yazi_preset_uses_its_keys_and_list_view() {
         let table = KeymapPreset::Yazi.bindings();
         assert_eq!(table.get(Action::Quit), ["q"]);
-        assert_eq!(table.get(Action::MoveNext), ["j"]);
+        assert_eq!(table.get(Action::MoveDown), ["j"]);
         assert_eq!(KeymapPreset::Yazi.browser_view(), BrowserView::List);
         assert!(KeymapPreset::Yazi.disables_type_to_search());
     }

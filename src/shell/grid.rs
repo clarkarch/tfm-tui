@@ -180,8 +180,8 @@ impl GridView {
         };
         let selection = browser.selection();
         let generation = icon_runtime.generation();
-        let selected_surface = resolved.surface_base.blend(resolved.accent, 22);
-        let selected_text = resolved.text_base.readable_on(selected_surface);
+        let selected_surface = resolved.surface_base.blend(resolved.accent, 30);
+        let selected_text = resolved.accent.readable_on(selected_surface);
         let mut context =
             TileContext { app, layout, icon_runtime, icons, resolved, generation, selected_surface, selected_text };
         let mut focused_index = None;
