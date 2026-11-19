@@ -119,6 +119,7 @@ pub(crate) struct ListView {
     name_width: u16,
     wrap: WrapMode,
     focused_index: Option<usize>,
+    wheel_stride: std::rc::Rc<std::cell::Cell<u16>>,
 }
 
 impl ListView {
@@ -130,6 +131,8 @@ impl ListView {
             let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
         });
         let catalog = Catalog::embedded().ok();
+        let wheel_stride = std::rc::Rc::new(std::cell::Cell::new(1));
+        super::grid::attach_wheel(&scroll, wheel_stride.clone());
         Self {
             scroll,
             rows: Vec::new(),
@@ -139,6 +142,7 @@ impl ListView {
             name_width: 0,
             wrap: WrapMode::None,
             focused_index: None,
+            wheel_stride,
         }
     }
 
@@ -150,6 +154,11 @@ impl ListView {
     /// Recolor the scrollbar after a theme change. Row colors follow `sync`.
     pub(crate) fn apply_theme(&self, theme: &Theme) {
         self.scroll.scrollbar_colors(theme.thumb, theme.track);
+    }
+
+    /// Fix the viewport height so scroll limits stay stable across layouts.
+    pub(crate) fn set_viewport_height(&self, height: u16) {
+        self.scroll.height(height);
     }
 
     /// Return the scroll position to the top after a navigation.
@@ -174,6 +183,7 @@ impl ListView {
         let icons = paint.icons;
         let resolved = paint.resolved;
         let name_width = content_width.saturating_sub(NAME_CHROME).max(1);
+        self.wheel_stride.set(layout.list_row_height());
         if layout.list_row_height() != self.row_height || name_width != self.name_width || layout.wrap() != self.wrap {
             self.scroll.clear();
             self.rows.clear();

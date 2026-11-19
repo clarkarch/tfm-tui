@@ -39,6 +39,24 @@ use opentui::prelude::{
     View, Widget, Wrap, WrapMode as TextWrap,
 };
 
+/// Translate wheel events into vertical scroll steps.
+///
+/// The adapter owns wheel handling so every scroll surface behaves the same,
+/// independent of how the framework routes wheel hits through wrapped rows.
+pub(crate) fn attach_wheel(scroll: &ScrollBox, stride: std::rc::Rc<std::cell::Cell<u16>>) {
+    let owned = scroll.clone();
+    scroll.on_mouse(move |cx, event| {
+        let direction = match event.kind {
+            opentui::prelude::MouseEventKind::ScrollUp => -1.0,
+            opentui::prelude::MouseEventKind::ScrollDown => 1.0,
+            _ => return,
+        };
+        cx.stop_propagation();
+        // One wheel notch moves one row, not one cell.
+        owned.scroll_by(0.0, direction * f64::from(stride.get()));
+    });
+}
+
 /// The label rows available in wrap modes: everything below the icon.
 ///
 /// Truncated labels keep a spacer row; wrapped labels use the full remainder
@@ -110,6 +128,7 @@ pub(crate) struct GridView {
     metrics: TileMetrics,
     wrap: WrapMode,
     focused_index: Option<usize>,
+    wheel_stride: std::rc::Rc<std::cell::Cell<u16>>,
 }
 
 impl GridView {
@@ -121,6 +140,8 @@ impl GridView {
             let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
         });
         let catalog = Catalog::embedded().ok();
+        let wheel_stride = std::rc::Rc::new(std::cell::Cell::new(5));
+        attach_wheel(&scroll, wheel_stride.clone());
         Self {
             scroll,
             tiles: Vec::new(),
@@ -129,6 +150,7 @@ impl GridView {
             metrics: tile_metrics(BrowserLayout::default(), 0),
             wrap: WrapMode::None,
             focused_index: None,
+            wheel_stride,
         }
     }
 
@@ -140,6 +162,11 @@ impl GridView {
     /// Recolor the scrollbar after a theme change. Tile colors follow `sync`.
     pub(crate) fn apply_theme(&self, theme: &Theme) {
         self.scroll.scrollbar_colors(theme.thumb, theme.track);
+    }
+
+    /// Fix the viewport height so scroll limits stay stable across layouts.
+    pub(crate) fn set_viewport_height(&self, height: u16) {
+        self.scroll.height(height);
     }
 
     /// Return the scroll position to the top after a navigation.
@@ -163,6 +190,7 @@ impl GridView {
         let icons = paint.icons;
         let resolved = paint.resolved;
         let metrics = tile_metrics(layout, browser.preferences().zoom);
+        self.wheel_stride.set(metrics.height().saturating_add(1));
         if metrics != self.metrics || layout.wrap() != self.wrap {
             self.scroll.clear();
             self.tiles.clear();

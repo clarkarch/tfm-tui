@@ -20,8 +20,8 @@
 
 use super::presets::BindingTable;
 use crate::shell::runtime::RuntimeEvent;
-use opentui::keymap::{Binding, Command, Disposer, Keymap, Layer};
-use opentui::prelude::AppProxy;
+use opentui::keymap::{Binding, Command, Disposer, Key, Keymap, Layer, Stroke};
+use opentui::prelude::{AppProxy, KeyEvent};
 
 /// A live keymap built from a validated binding table.
 pub(crate) struct KeyBindings {
@@ -62,7 +62,11 @@ fn register_layer(keymap: &Keymap<()>, proxy: &AppProxy, table: &BindingTable) -
             let _ = action_proxy.send(RuntimeEvent::Action(action));
         }));
         for shortcut in shortcuts {
-            bindings.push(Binding::new(shortcut.as_str()).cmd(name.clone()));
+            // Bind through the parsed stroke: the engine's token table names
+            // Enter "return", so raw text like "enter" would silently drop.
+            if let Some(event) = KeyEvent::from_shortcut(shortcut) {
+                bindings.push(Binding::new(Key::Stroke(Stroke::from_event(&event))).cmd(name.clone()));
+            }
         }
     }
     let layer = Layer::new().commands(commands).bindings(bindings);

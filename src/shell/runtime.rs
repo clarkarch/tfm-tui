@@ -323,6 +323,7 @@ impl ShellRuntime {
     }
 
     fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
+        eprintln!("[action-diag] {action:?}");
         let app = cx.app();
         match action {
             Action::Quit => cx.quit(),
@@ -560,6 +561,8 @@ impl ShellRuntime {
                 let shell_layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
                 let (content_width, content_height) =
                     shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+                self.grid.set_viewport_height(content_height);
+                self.list.set_viewport_height(content_height);
                 match mode {
                     ViewMode::Grid => {
                         let mut paint = super::grid::GridPaint {
@@ -988,6 +991,7 @@ fn install_input_handlers(
             return;
         }
         let result = keymap.handle_key(key);
+        eprintln!("[key-diag] code={:?} mods={:?} handled={} prevent={}", key.code, key.modifiers, result.handled, result.prevent_default);
         if result.prevent_default {
             cx.prevent_default();
         }

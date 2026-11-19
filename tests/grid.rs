@@ -919,3 +919,54 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     assert!(app.render().text().contains("settings reset to defaults"), "the scrolled reset row activates");
     Ok(())
 }
+
+#[test]
+fn enter_opens_the_focused_directory() -> TestResult {
+    let tree = three_entries("enteropen")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let _ = app.render();
+
+    app.press("enter");
+
+    let folder = tree.root.join("folder");
+    let text = app.render().text();
+    assert!(text.contains(&folder.to_string_lossy().to_string()), "enter opened the focused folder:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn one_wheel_notch_scrolls_the_grid_one_row() -> TestResult {
+    let tree = TempTree::new("wheelgrid")?;
+    for index in 0..60 {
+        tree.file(&format!("f{index:03}.txt"), b"x")?;
+    }
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let _ = app.render();
+
+    app.scroll(40, 10, true);
+
+    let text = app.render().text();
+    assert!(!text.contains("f000.txt"), "one notch moved a full row:\n{text}");
+    assert!(text.contains("f003.txt"), "the second row is in view:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn the_wheel_scrolls_settings_rows() -> TestResult {
+    let tree = three_entries("wheelsettings")?;
+    let app = TestApp::new(120, 16);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let _ = app.render();
+
+    for _ in 0..8 {
+        app.scroll(45, 7, true);
+    }
+
+    assert!(app.render().text().contains("Reset settings"), "the wheel reached the reset row");
+    Ok(())
+}
