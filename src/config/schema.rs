@@ -465,7 +465,7 @@ fn binding_spec(action: Action) -> SettingSpec {
         toml_key: action.command_name(),
         kind: SettingKind::ShortcutList,
         label: action.label(),
-        category: SettingsCategory::Appearance,
+        category: SettingsCategory::Keys,
         default_text: "the selected preset",
         help: action.help(),
         tradeoff: None,

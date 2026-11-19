@@ -256,11 +256,6 @@ pub enum Event {
     MoveFocus(FocusMove),
     /// Move the focused entry and extend the selection from the anchor.
     ExtendFocus(FocusMove),
-    /// Focus one entry without changing the selection.
-    FocusPath {
-        /// The entry to focus.
-        path: PathBuf,
-    },
     /// Focus one entry and select only it.
     Click {
         /// The clicked entry.
@@ -280,8 +275,6 @@ pub enum Event {
     ToggleSelection,
     /// Select every visible entry.
     SelectAll,
-    /// Clear the selection.
-    ClearSelection,
     /// Click on empty area: clear the selection and the focus highlight.
     EmptyAreaClick,
     /// Open the focused entry.
@@ -384,13 +377,11 @@ impl Browser {
             Event::ListingFailed { generation, error } => self.listing_failed(generation, error),
             Event::MoveFocus(move_) => self.move_focus(move_, false),
             Event::ExtendFocus(move_) => self.move_focus(move_, true),
-            Event::FocusPath { path } => self.focus_path(path),
             Event::Click { path } => self.click(path),
             Event::ToggleAt { path } => self.toggle_at(path),
             Event::RangeTo { path } => self.range_to(path),
             Event::ToggleSelection => self.toggle_selection(),
             Event::SelectAll => self.select_all(),
-            Event::ClearSelection => self.clear_selection(),
             Event::EmptyAreaClick => self.empty_area_click(),
             Event::OpenFocused => self.open_focused(),
             Event::GoToParent => self.go_to_parent(),
@@ -520,11 +511,6 @@ impl Browser {
         Effect::None
     }
 
-    fn focus_path(&mut self, path: PathBuf) -> Effect {
-        self.focus = Focus::Entry { path: path.clone(), anchor: Some(path) };
-        Effect::None
-    }
-
     fn click(&mut self, path: PathBuf) -> Effect {
         self.focus = Focus::Entry { path: path.clone(), anchor: Some(path.clone()) };
         self.selection.clear();
@@ -574,11 +560,6 @@ impl Browser {
         for path in self.visible_paths() {
             self.selection.insert(path);
         }
-        Effect::None
-    }
-
-    fn clear_selection(&mut self) -> Effect {
-        self.selection.clear();
         Effect::None
     }
 
@@ -737,7 +718,11 @@ fn sort_entries(entries: &mut [Entry], preferences: Preferences) {
             SortMode::Name => left.name.as_bytes().cmp(right.name.as_bytes()),
             SortMode::Size => left.size.cmp(&right.size),
             SortMode::Modified => left.modified.cmp(&right.modified),
-            SortMode::Type => left_dir.cmp(&right_dir),
+            SortMode::Type => left
+                .path
+                .extension()
+                .map(|ext| ext.to_ascii_lowercase())
+                .cmp(&right.path.extension().map(|ext| ext.to_ascii_lowercase())),
         };
         let secondary = if descending { secondary.reverse() } else { secondary };
         if secondary != Ordering::Equal {
@@ -1022,7 +1007,7 @@ mod tests {
 
         browser.transition(Event::SelectAll);
         assert_eq!(browser.selection().len(), 2);
-        browser.transition(Event::ClearSelection);
+        browser.transition(Event::EmptyAreaClick);
         assert!(browser.selection().is_empty());
     }
 

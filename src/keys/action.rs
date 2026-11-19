@@ -74,7 +74,7 @@ define_actions! {
     (PathEditor, "Edit the current path.", "nav.path-editor", "Edit path", "Edit the path directly.", &["ctrl+l"]),
     (MoveUp, "Focus one grid row up.", "move.up", "Up", "Move focus up one grid row, or one entry in list.", &["up"]),
     (MoveDown, "Focus one grid row down.", "move.down", "Down", "Move focus down one grid row, or one entry in list.", &["down"]),
-    (MoveLeft, "Focus the previous entry.", "move.left", "Left", "Move focus left, or hand focus to the sidebar at the left edge.", &["left"]),
+    (MoveLeft, "Focus the previous entry.", "move.left", "Left", "Move focus left one entry.", &["left"]),
     (MoveRight, "Focus the next entry.", "move.right", "Right", "Move focus right.", &["right"]),
     (MoveFirst, "Focus the first entry.", "move.first", "First", "Move focus to the first entry.", &["home"]),
     (MoveLast, "Focus the last entry.", "move.last", "Last", "Move focus to the last entry.", &["end"]),

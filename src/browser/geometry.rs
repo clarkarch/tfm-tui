@@ -273,10 +273,13 @@ impl TileMetrics {
         self.width.saturating_sub(2)
     }
 
-    /// The label height in rows: the tile minus the icon and one spacer row.
+    /// The label height in rows: everything below the icon, at least one.
+    ///
+    /// Truncated labels use a single row of this space; wrapped labels use
+    /// all of it.
     #[must_use]
     pub const fn label_height(self) -> u16 {
-        let rows = self.height.saturating_sub(self.icon_height).saturating_sub(1);
+        let rows = self.height.saturating_sub(self.icon_height());
         if rows == 0 { 1 } else { rows }
     }
 }
@@ -405,7 +408,7 @@ mod tests {
         // A tall icon configured into a short tile still leaves a label row.
         let layout = BrowserLayout::new(16, 3, 8, 1, WrapMode::None, TruncatePosition::Right);
         let metrics = tile_metrics(layout, 0);
-        assert!(metrics.icon_height() + metrics.label_height() < metrics.height());
+        assert!(metrics.icon_height() + metrics.label_height() <= metrics.height());
     }
 
     #[test]

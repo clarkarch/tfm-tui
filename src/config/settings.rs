@@ -448,7 +448,8 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
     };
     match gate.key {
         ConfigKey::Browser(BrowserKey::Wrap) => context.layout().wrap().as_str() == gate.equals,
-        _ => true,
+        // An unknown gate key stays closed so a new gate cannot be forgotten.
+        _ => false,
     }
 }
 

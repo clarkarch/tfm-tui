@@ -26,8 +26,6 @@ marks = []
 
 def mark(s):
     marks.append((time.time() - start, s))
-    # write a unique OSC comment into the output stream so offsets can be aligned
-    os.write(fd, b"")  # no-op; alignment via log position below
 
 def reply(data):
     os.write(fd, data)

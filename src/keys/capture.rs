@@ -1,4 +1,23 @@
 //! Pure key-capture state machine.
+//!
+//! ## States
+//!
+//! - `Idle` waits for a capture to begin.
+//! - `Capturing` waits for one key press for one action.
+//! - `Conflict` holds a pressed key already owned by another action.
+//!
+//! ## Events
+//!
+//! `Begin` starts a capture, `Pressed` records a validated key with its
+//! current occupant, `KeepBoth` and `Swap` resolve a conflict, and `Cancel`
+//! abandons the capture without changes.
+//!
+//! ## Invariants
+//!
+//! - One capture is active at a time; `Begin` replaces any previous one.
+//! - A key owned by the captured action itself binds without a conflict.
+//! - Only a conflict can produce `Swap` or `KeepBoth` effects.
+//! - `Cancel` and a completed bind return to `Idle` without side effects.
 
 use super::action::Action;
 
