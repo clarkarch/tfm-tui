@@ -3,7 +3,8 @@
 use super::browser::BrowserView;
 use super::ui::UiStyle;
 use crate::browser::geometry::{
-    ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
+    ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, TILE_GAP_RANGE, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE, TruncatePosition,
+    WrapMode,
 };
 use crate::browser::{SortDirection, SortMode};
 use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE};
@@ -57,6 +58,8 @@ pub enum BrowserKey {
     Wrap,
     /// The grid tile width in cells.
     TileWidth,
+    /// The gap between grid tiles.
+    Gap,
     /// The grid tile height in cells.
     TileHeight,
     /// The grid icon slot height in cells.
@@ -388,6 +391,20 @@ const BROWSER_TILE_HEIGHT_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const BROWSER_GAP_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::Gap),
+    section: "browser",
+    toml_key: "tile-gap",
+    kind: SettingKind::Integer,
+    label: "Tile gap",
+    category: SettingsCategory::Layout,
+    default_text: "0",
+    help: "Space between grid tiles in cells, from 0 to 4.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 const BROWSER_ICON_SIZE_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Browser(BrowserKey::IconSize),
     section: "browser",
@@ -492,6 +509,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         BROWSER_TRUNCATE_SPEC,
         BROWSER_TILE_WIDTH_SPEC,
         BROWSER_TILE_HEIGHT_SPEC,
+        BROWSER_GAP_SPEC,
         BROWSER_ICON_SIZE_SPEC,
         BROWSER_LIST_ROW_HEIGHT_SPEC,
         SIDEBAR_WIDTH_SPEC,
@@ -626,6 +644,7 @@ fn validate_browser(key: BrowserKey, value: &Value) -> Result<SettingValue, Vali
         }
         BrowserKey::TileWidth => validate_size(value, TILE_WIDTH_RANGE, ValidationError::browser_tile_width),
         BrowserKey::TileHeight => validate_size(value, TILE_HEIGHT_RANGE, ValidationError::browser_tile_height),
+        BrowserKey::Gap => validate_size(value, TILE_GAP_RANGE, ValidationError::browser_gap),
         BrowserKey::IconSize => validate_size(value, ICON_SIZE_RANGE, ValidationError::browser_icon_size),
         BrowserKey::ListRowHeight => {
             validate_size(value, LIST_ROW_HEIGHT_RANGE, ValidationError::browser_list_row_height)
@@ -786,6 +805,10 @@ impl ValidationError {
         Self { expected: "an integer from 3 to 16", fallback: "4" }
     }
 
+    fn browser_gap() -> Self {
+        Self { expected: "an integer from 0 to 4", fallback: "0" }
+    }
+
     fn browser_icon_size() -> Self {
         Self { expected: "an integer from 1 to 8", fallback: "2" }
     }
@@ -841,7 +864,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 118);
+        assert_eq!(rows.len(), 119);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -862,7 +885,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 14);
+        assert_eq!(rows.len(), 15);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -872,15 +895,16 @@ mod tests {
         assert_eq!(rows[6].label, "Ellipsis position");
         assert_eq!(rows[7].label, "Tile width");
         assert_eq!(rows[8].label, "Tile height");
-        assert_eq!(rows[9].label, "Icon size");
-        assert_eq!(rows[10].label, "List row height");
-        assert_eq!(rows[11].label, "Sidebar width");
-        assert_eq!(rows[12].label, "Double-click window");
-        assert_eq!(rows[13].label, "Keymap preset");
+        assert_eq!(rows[9].label, "Tile gap");
+        assert_eq!(rows[10].label, "Icon size");
+        assert_eq!(rows[11].label, "List row height");
+        assert_eq!(rows[12].label, "Sidebar width");
+        assert_eq!(rows[13].label, "Double-click window");
+        assert_eq!(rows[14].label, "Keymap preset");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
-        assert!(rows[7..12].iter().all(|row| row.category == SettingsCategory::Layout));
-        assert_eq!(rows[12].category, SettingsCategory::Behavior);
-        assert_eq!(rows[13].category, SettingsCategory::Keys);
+        assert!(rows[7..13].iter().all(|row| row.category == SettingsCategory::Layout));
+        assert_eq!(rows[13].category, SettingsCategory::Behavior);
+        assert_eq!(rows[14].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");

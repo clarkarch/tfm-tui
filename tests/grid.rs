@@ -426,15 +426,15 @@ fn page_down_moves_one_geometry_page() -> TestResult {
 
     let frame = app.render();
     let text = frame.text();
-    // 120x24 fits three columns of 16x4 tiles, four rows deep: a 12-entry page.
-    assert!(text.contains("f012.txt"), "the focus moved one page:\n{text}");
+    // 120x24 fits three columns of 16x4 tiles, five rows deep: a 15-entry page.
+    assert!(text.contains("f016.txt"), "the focus moved one page:\n{text}");
     assert!(text.contains("1 selected of 60"));
-    let focused = background(&frame, "f012.txt")?;
-    assert_ne!(focused, background(&frame, "f011.txt")?, "the focus landed exactly on entry 12");
+    let focused = background(&frame, "f016.txt")?;
+    assert_ne!(focused, background(&frame, "f015.txt")?, "the focus landed exactly on entry 16");
 
     app.press("pagedown");
     let text = app.render().text();
-    assert!(text.contains("f024.txt"), "the second page advanced:\n{text}");
+    assert!(text.contains("f031.txt"), "the second page advanced:\n{text}");
     assert!(!text.contains("f000.txt"), "the first row scrolled out:\n{text}");
     Ok(())
 }
@@ -892,6 +892,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     assert!(saved.contains("name = \"tokyonight\""), "the default theme is saved:\n{saved}");
     assert!(saved.contains("tile-width = 16"), "the default layout is saved:\n{saved}");
     assert!(saved.contains("double-click-ms = 300"), "the default window is saved:\n{saved}");
+    assert!(saved.contains("tile-gap = 0"), "the default gap is saved:\n{saved}");
     Ok(())
 }
 
@@ -1274,5 +1275,74 @@ fn clicking_the_reset_row_restores_the_live_workspace() -> TestResult {
     let alpha = find(&frame, "alpha.txt")?;
     let beta = find(&frame, "beta.rs")?;
     assert_eq!(alpha.1, beta.1, "default tiles fit all three entries on one row");
+    Ok(())
+}
+
+#[test]
+fn the_tile_gap_config_spreads_the_rows() -> TestResult {
+    let tree = TempTree::new("tilegap")?;
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"] {
+        tree.file(name, b"x")?;
+    }
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let a = find(&frame, "a.txt")?;
+    let d = find(&frame, "d.txt")?;
+    assert_eq!(d.1 - a.1, 4, "gap 0 packs rows at the tile height:\n{}", frame.text());
+
+    let (_cfg, config) = config_file("tilegap-cfg", "[browser]\ntile-gap = 2\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app2 = TestApp::new(120, 24);
+    let _shell2 = tfm::shell::build_with_loaded_config(&app2, &tree.target(), &loaded);
+    let frame = app2.render();
+    let a = find(&frame, "a.txt")?;
+    let d = find(&frame, "d.txt")?;
+    assert_eq!(d.1 - a.1, 6, "gap 2 adds two cells between rows:\n{}", frame.text());
+    Ok(())
+}
+
+#[test]
+fn the_tile_gap_config_counts_toward_columns() -> TestResult {
+    let tree = TempTree::new("tilegapcols")?;
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"] {
+        tree.file(name, b"x")?;
+    }
+    let (_cfg, config) = config_file("tilegapcols-cfg", "[browser]\ntile-gap = 4\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    let frame = app.render();
+    let row = find(&frame, "a.txt")?.1;
+    assert!(frame.row(u32::from(row)).contains("b.txt"), "two 16-cell tiles plus a 4-cell gap fit");
+    assert!(!frame.row(u32::from(row)).contains("c.txt"), "the third wraps:\n{}", frame.text());
+    Ok(())
+}
+
+#[test]
+fn the_tile_gap_row_adjusts_from_settings() -> TestResult {
+    let tree = three_entries("gaprow")?;
+    let (_cfg, config) = config_file("gaprow-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let frame = app.render();
+    let (x, y) = find(&frame, "Layout")?;
+    app.click(x, y);
+    app.press("right");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+
+    let frame = app.render();
+    let (_, row) = find(&frame, "Tile gap")?;
+    assert!(frame.row(u32::from(row)).contains("1 cells"), "the gap advanced to 1:\n{}", frame.text());
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("tile-gap = 1"), "the gap was saved:\n{saved}");
     Ok(())
 }

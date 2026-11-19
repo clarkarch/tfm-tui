@@ -105,6 +105,7 @@ impl TruncatePosition {
 pub struct BrowserLayout {
     tile_width: u16,
     tile_height: u16,
+    gap: u16,
     icon_size: u16,
     list_row_height: u16,
     wrap: WrapMode,
@@ -119,12 +120,15 @@ pub const TILE_HEIGHT_RANGE: (u16, u16) = (3, 16);
 pub const ICON_SIZE_RANGE: (u16, u16) = (1, 8);
 /// The inclusive list row height range.
 pub const LIST_ROW_HEIGHT_RANGE: (u16, u16) = (1, 4);
+/// The inclusive gap between grid tiles, in cells.
+pub const TILE_GAP_RANGE: (u16, u16) = (0, 4);
 
 impl Default for BrowserLayout {
     fn default() -> Self {
         Self {
             tile_width: 16,
             tile_height: 4,
+            gap: 0,
             icon_size: 2,
             list_row_height: 1,
             wrap: WrapMode::None,
@@ -139,6 +143,7 @@ impl BrowserLayout {
     pub fn new(
         tile_width: u16,
         tile_height: u16,
+        gap: u16,
         icon_size: u16,
         list_row_height: u16,
         wrap: WrapMode,
@@ -147,6 +152,7 @@ impl BrowserLayout {
         Self {
             tile_width: tile_width.clamp(TILE_WIDTH_RANGE.0, TILE_WIDTH_RANGE.1),
             tile_height: tile_height.clamp(TILE_HEIGHT_RANGE.0, TILE_HEIGHT_RANGE.1),
+            gap: gap.clamp(TILE_GAP_RANGE.0, TILE_GAP_RANGE.1),
             icon_size: icon_size.clamp(ICON_SIZE_RANGE.0, ICON_SIZE_RANGE.1),
             list_row_height: list_row_height.clamp(LIST_ROW_HEIGHT_RANGE.0, LIST_ROW_HEIGHT_RANGE.1),
             wrap,
@@ -164,6 +170,12 @@ impl BrowserLayout {
     #[must_use]
     pub const fn tile_height(self) -> u16 {
         self.tile_height
+    }
+
+    /// The configured gap between grid tiles in cells.
+    #[must_use]
+    pub const fn gap(self) -> u16 {
+        self.gap
     }
 
     /// The configured icon slot height in cells.
@@ -194,24 +206,63 @@ impl BrowserLayout {
     #[must_use]
     pub fn apply(self, change: LayoutChange) -> Self {
         match change {
-            LayoutChange::TileWidth(value) => {
-                Self::new(value, self.tile_height, self.icon_size, self.list_row_height, self.wrap, self.truncate)
-            }
-            LayoutChange::TileHeight(value) => {
-                Self::new(self.tile_width, value, self.icon_size, self.list_row_height, self.wrap, self.truncate)
-            }
-            LayoutChange::IconSize(value) => {
-                Self::new(self.tile_width, self.tile_height, value, self.list_row_height, self.wrap, self.truncate)
-            }
+            LayoutChange::TileWidth(value) => Self::new(
+                value,
+                self.tile_height,
+                self.gap,
+                self.icon_size,
+                self.list_row_height,
+                self.wrap,
+                self.truncate,
+            ),
+            LayoutChange::TileHeight(value) => Self::new(
+                self.tile_width,
+                value,
+                self.gap,
+                self.icon_size,
+                self.list_row_height,
+                self.wrap,
+                self.truncate,
+            ),
+            LayoutChange::Gap(value) => Self::new(
+                self.tile_width,
+                self.tile_height,
+                value,
+                self.icon_size,
+                self.list_row_height,
+                self.wrap,
+                self.truncate,
+            ),
+            LayoutChange::IconSize(value) => Self::new(
+                self.tile_width,
+                self.tile_height,
+                self.gap,
+                value,
+                self.list_row_height,
+                self.wrap,
+                self.truncate,
+            ),
             LayoutChange::ListRowHeight(value) => {
-                Self::new(self.tile_width, self.tile_height, self.icon_size, value, self.wrap, self.truncate)
+                Self::new(self.tile_width, self.tile_height, self.gap, self.icon_size, value, self.wrap, self.truncate)
             }
-            LayoutChange::Wrap(value) => {
-                Self::new(self.tile_width, self.tile_height, self.icon_size, self.list_row_height, value, self.truncate)
-            }
-            LayoutChange::Truncate(value) => {
-                Self::new(self.tile_width, self.tile_height, self.icon_size, self.list_row_height, self.wrap, value)
-            }
+            LayoutChange::Wrap(value) => Self::new(
+                self.tile_width,
+                self.tile_height,
+                self.gap,
+                self.icon_size,
+                self.list_row_height,
+                value,
+                self.truncate,
+            ),
+            LayoutChange::Truncate(value) => Self::new(
+                self.tile_width,
+                self.tile_height,
+                self.gap,
+                self.icon_size,
+                self.list_row_height,
+                self.wrap,
+                value,
+            ),
         }
     }
 }
@@ -223,6 +274,8 @@ pub enum LayoutChange {
     TileWidth(u16),
     /// Replace the tile height.
     TileHeight(u16),
+    /// Replace the gap between grid tiles.
+    Gap(u16),
     /// Replace the icon slot height.
     IconSize(u16),
     /// Replace the list row height.
@@ -406,7 +459,7 @@ mod tests {
     #[test]
     fn the_icon_always_fits_inside_the_tile() {
         // A tall icon configured into a short tile still leaves a label row.
-        let layout = BrowserLayout::new(16, 3, 8, 1, WrapMode::None, TruncatePosition::Right);
+        let layout = BrowserLayout::new(16, 3, 1, 8, 1, WrapMode::None, TruncatePosition::Right);
         let metrics = tile_metrics(layout, 0);
         assert!(metrics.icon_height() + metrics.label_height() <= metrics.height());
     }
@@ -425,7 +478,7 @@ mod tests {
 
     #[test]
     fn configured_sizes_drive_the_metrics() {
-        let layout = BrowserLayout::new(20, 6, 3, 2, WrapMode::Word, TruncatePosition::Left);
+        let layout = BrowserLayout::new(20, 6, 1, 3, 2, WrapMode::Word, TruncatePosition::Left);
         let metrics = tile_metrics(layout, 0);
         assert_eq!(metrics.width(), 20);
         assert_eq!(metrics.height(), 6);
@@ -447,6 +500,15 @@ mod tests {
         assert_eq!(layout.list_row_height(), 3);
         let layout = layout.apply(LayoutChange::TileHeight(7));
         assert_eq!(layout.tile_height(), 7);
+    }
+
+    #[test]
+    fn the_tile_gap_clamps_and_defaults_to_zero() {
+        assert_eq!(BrowserLayout::default().gap(), 0);
+        let layout = BrowserLayout::new(16, 4, 9, 2, 1, WrapMode::None, TruncatePosition::Right);
+        assert_eq!(layout.gap(), super::TILE_GAP_RANGE.1);
+        assert_eq!(layout.apply(LayoutChange::Gap(0)).gap(), 0);
+        assert_eq!(layout.apply(LayoutChange::Gap(2)).tile_width(), layout.tile_width());
     }
 
     #[test]

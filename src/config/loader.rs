@@ -430,6 +430,9 @@ fn apply_browser(value: &Value, browser: &mut BrowserLoading, warnings: &mut Vec
                         ConfigKey::Browser(super::schema::BrowserKey::TileHeight) => {
                             Some(crate::browser::geometry::LayoutChange::TileHeight(size))
                         }
+                        ConfigKey::Browser(super::schema::BrowserKey::Gap) => {
+                            Some(crate::browser::geometry::LayoutChange::Gap(size))
+                        }
                         ConfigKey::Browser(super::schema::BrowserKey::IconSize) => {
                             Some(crate::browser::geometry::LayoutChange::IconSize(size))
                         }

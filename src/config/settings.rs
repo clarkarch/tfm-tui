@@ -4,8 +4,8 @@ use super::schema::{BrowserKey, ConfigKey, SettingSpec, SettingsCategory, visibl
 use super::ui::UiStyle;
 use super::writer::ConfigChange;
 use crate::browser::geometry::{
-    BrowserLayout, ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE,
-    TruncatePosition, WrapMode,
+    BrowserLayout, ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_GAP_RANGE, TILE_HEIGHT_RANGE,
+    TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
 };
 use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE};
 use crate::icons::{IconSettings, IconStyle};
@@ -38,6 +38,8 @@ pub(crate) enum SettingsRowId {
     ForcedGlyphs,
     /// The grid tile width row.
     TileWidth,
+    /// The gap between grid tiles.
+    Gap,
     /// The grid tile height row.
     TileHeight,
     /// The grid icon size row.
@@ -288,6 +290,7 @@ impl SettingsModel {
             }
             SettingsRowId::TileWidth
             | SettingsRowId::TileHeight
+            | SettingsRowId::Gap
             | SettingsRowId::IconSize
             | SettingsRowId::ListRowHeight
             | SettingsRowId::SidebarWidth
@@ -323,6 +326,11 @@ impl SettingsModel {
             SettingsRowId::TileHeight => {
                 Some(size_adjustment(self, context.layout().tile_height(), TILE_HEIGHT_RANGE, 1, direction, |value| {
                     ConfigChange::BrowserLayout(LayoutChange::TileHeight(value))
+                }))
+            }
+            SettingsRowId::Gap => {
+                Some(size_adjustment(self, context.layout().gap(), TILE_GAP_RANGE, 1, direction, |value| {
+                    ConfigChange::BrowserLayout(LayoutChange::Gap(value))
                 }))
             }
             SettingsRowId::IconSize => {
@@ -391,6 +399,7 @@ impl SettingsModel {
             ConfigKey::Browser(browser_key) => match browser_key {
                 BrowserKey::TileWidth => SettingsRowId::TileWidth,
                 BrowserKey::TileHeight => SettingsRowId::TileHeight,
+                BrowserKey::Gap => SettingsRowId::Gap,
                 BrowserKey::IconSize => SettingsRowId::IconSize,
                 BrowserKey::ListRowHeight => SettingsRowId::ListRowHeight,
                 BrowserKey::Wrap => SettingsRowId::Wrap,
@@ -416,6 +425,7 @@ impl SettingsModel {
                 }
             }
             SettingsRowId::TileWidth => format!("{} cells", context.layout().tile_width()),
+            SettingsRowId::Gap => format!("{} cells", context.layout().gap()),
             SettingsRowId::TileHeight => format!("{} cells", context.layout().tile_height()),
             SettingsRowId::IconSize => format!("{} cells", context.layout().icon_size()),
             SettingsRowId::ListRowHeight => format!("{} cells", context.layout().list_row_height()),
@@ -544,7 +554,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 81);
+        assert_eq!(rows.len(), 82);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -554,13 +564,14 @@ mod tests {
         assert_eq!(rows[6].id, SettingsRowId::TruncatePosition);
         assert_eq!(rows[7].id, SettingsRowId::TileWidth);
         assert_eq!(rows[8].id, SettingsRowId::TileHeight);
-        assert_eq!(rows[9].id, SettingsRowId::IconSize);
-        assert_eq!(rows[10].id, SettingsRowId::ListRowHeight);
-        assert_eq!(rows[11].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[12].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[13].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[14].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[80].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[9].id, SettingsRowId::Gap);
+        assert_eq!(rows[10].id, SettingsRowId::IconSize);
+        assert_eq!(rows[11].id, SettingsRowId::ListRowHeight);
+        assert_eq!(rows[12].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[13].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[14].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[15].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[81].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 67);

@@ -484,13 +484,15 @@ impl ShellRuntime {
     /// One page of entries in the active view, from the real content geometry.
     fn page_size(&self) -> usize {
         let viewport = self.state.viewport();
-        let layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
-        let (width, height) = layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        let shell_layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
+        let (width, height) =
+            shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
         let layout = self.state.browser_layout();
         let page = match self.browser.preferences().view {
             ViewMode::Grid => {
                 let metrics = tile_metrics(layout, self.browser.preferences().zoom);
-                GridGeometry::new(width.saturating_sub(1), height, metrics.width(), metrics.height(), 1).page()
+                GridGeometry::new(width.saturating_sub(1), height, metrics.width(), metrics.height(), layout.gap())
+                    .page()
             }
             ViewMode::List => usize::from(height / layout.list_row_height().max(1)),
         };
@@ -596,9 +598,13 @@ impl ShellRuntime {
         let shell_layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
         let (width, height) =
             shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
-        let metrics = tile_metrics(self.state.browser_layout(), self.browser.preferences().zoom);
-        usize::from(GridGeometry::new(width.saturating_sub(1), height, metrics.width(), metrics.height(), 1).columns())
-            .max(1)
+        let layout = self.state.browser_layout();
+        let metrics = tile_metrics(layout, self.browser.preferences().zoom);
+        usize::from(
+            GridGeometry::new(width.saturating_sub(1), height, metrics.width(), metrics.height(), layout.gap())
+                .columns(),
+        )
+        .max(1)
     }
 
     /// Directional movement: rows in the grid, entries in the list.

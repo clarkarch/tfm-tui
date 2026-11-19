@@ -112,12 +112,13 @@ pub(crate) struct GridView {
     focused_index: Option<usize>,
     wheel_stride: std::rc::Rc<std::cell::Cell<u16>>,
     cache: EntryCache,
+    gap: u16,
 }
 
 impl GridView {
     /// Build the scrollable grid container.
     pub(crate) fn new(app: &App, proxy: &AppProxy) -> Self {
-        let scroll = ScrollBox::new(app).direction(FlexDirection::Row).flex_wrap(Wrap::Wrap).gap(1).focusable(false);
+        let scroll = ScrollBox::new(app).direction(FlexDirection::Row).flex_wrap(Wrap::Wrap).gap(0).focusable(false);
         let empty_proxy = proxy.clone();
         scroll.on_click(move |_, _| {
             let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
@@ -135,6 +136,7 @@ impl GridView {
             focused_index: None,
             wheel_stride,
             cache: EntryCache::default(),
+            gap: 0,
         }
     }
 
@@ -175,7 +177,11 @@ impl GridView {
         let icons = paint.icons;
         let resolved = paint.resolved;
         let metrics = tile_metrics(layout, browser.preferences().zoom);
-        self.wheel_stride.set(metrics.height().saturating_add(1));
+        if layout.gap() != self.gap {
+            self.scroll.gap(f64::from(layout.gap()));
+            self.gap = layout.gap();
+        }
+        self.wheel_stride.set(metrics.height().saturating_add(layout.gap()));
         if metrics != self.metrics || layout.wrap() != self.wrap {
             self.scroll.clear();
             self.tiles.clear();
@@ -234,11 +240,16 @@ impl GridView {
                     content_height,
                     metrics.width(),
                     metrics.height(),
-                    1,
+                    layout.gap(),
                 );
                 let columns = usize::from(geometry.columns()).max(1);
                 let row = index / columns;
-                surfaces::scroll_row_into_view(&self.scroll, row, metrics.height().saturating_add(1), content_height);
+                surfaces::scroll_row_into_view(
+                    &self.scroll,
+                    row,
+                    metrics.height().saturating_add(layout.gap()),
+                    content_height,
+                );
             }
             self.focused_index = focused_index;
         }

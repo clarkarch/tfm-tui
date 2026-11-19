@@ -85,6 +85,7 @@ fn layout_key(change: crate::browser::geometry::LayoutChange) -> super::schema::
     match change {
         LayoutChange::TileWidth(_) => super::schema::BrowserKey::TileWidth,
         LayoutChange::TileHeight(_) => super::schema::BrowserKey::TileHeight,
+        LayoutChange::Gap(_) => super::schema::BrowserKey::Gap,
         LayoutChange::IconSize(_) => super::schema::BrowserKey::IconSize,
         LayoutChange::ListRowHeight(_) => super::schema::BrowserKey::ListRowHeight,
         LayoutChange::Wrap(_) => super::schema::BrowserKey::Wrap,
@@ -98,6 +99,7 @@ fn layout_value(change: crate::browser::geometry::LayoutChange) -> Value {
     match change {
         LayoutChange::TileWidth(size)
         | LayoutChange::TileHeight(size)
+        | LayoutChange::Gap(size)
         | LayoutChange::IconSize(size)
         | LayoutChange::ListRowHeight(size) => Value::Integer(i64::from(size)),
         LayoutChange::Wrap(mode) => Value::String(mode.as_str().to_owned()),
