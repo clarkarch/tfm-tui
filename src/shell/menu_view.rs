@@ -21,6 +21,8 @@ const SCRIM_ALPHA: u8 = 89;
 const SETTINGS_CHEVRON_WIDTH: usize = 2;
 /// The width of the centered Settings value between the chevrons.
 const SETTINGS_VALUE_WIDTH: usize = 16;
+/// The Settings category column width in cells.
+const CATEGORY_WIDTH: u16 = 20;
 /// The height reserved for the wrapped Settings description.
 const SETTINGS_FOOTER_HEIGHT: u16 = 3;
 /// The horizontal padding on each side of the Settings description footer.
@@ -69,6 +71,8 @@ struct RootRowWidgets {
 #[derive(Debug)]
 struct SettingsRowWidgets {
     id: SettingsRowId,
+    label_source: String,
+    value_source: String,
     root: View,
     label: Text,
     value_root: View,
@@ -517,20 +521,29 @@ impl MenuView {
             }
             self.settings_order = order;
         }
-        for widgets in &self.settings_rows {
+        let resting = self.resting_surface();
+        let app = &self.app;
+        let theme = &self.theme;
+        for widgets in &mut self.settings_rows {
             let row = rows.iter().find(|row| row.id == widgets.id);
             widgets.root.visible(row.is_some());
             if let Some(row) = row {
-                widgets.label.set_text(row.label);
-                widgets.value.set_text(centered_value(&row.value, SETTINGS_VALUE_WIDTH));
+                if widgets.label_source != row.label {
+                    widgets.label.set_text(row.label);
+                    widgets.label_source = row.label.to_owned();
+                }
+                if widgets.value_source != row.value {
+                    widgets.value.set_text(centered_value(app, &row.value, SETTINGS_VALUE_WIDTH));
+                    widgets.value_source = row.value.clone();
+                }
                 let is_selected = selected == Some(row.id);
-                widgets.root.bg(if is_selected { self.theme.selection_bg } else { self.resting_surface() });
-                widgets.label.fg(if is_selected { self.theme.selection_fg } else { self.theme.foreground });
-                widgets.value_root.bg(if is_selected { self.theme.selection_bg } else { self.resting_surface() });
-                widgets.value_area.bg(if is_selected { self.theme.selection_bg } else { self.resting_surface() });
-                widgets.value.fg(if is_selected { self.theme.selection_fg } else { self.theme.muted });
-                widgets.previous_chevron.fg(if is_selected { self.theme.selection_fg } else { self.theme.muted });
-                widgets.next_chevron.fg(if is_selected { self.theme.selection_fg } else { self.theme.muted });
+                widgets.root.bg(if is_selected { theme.selection_bg } else { resting });
+                widgets.label.fg(if is_selected { theme.selection_fg } else { theme.foreground });
+                widgets.value_root.bg(if is_selected { theme.selection_bg } else { resting });
+                widgets.value_area.bg(if is_selected { theme.selection_bg } else { resting });
+                widgets.value.fg(if is_selected { theme.selection_fg } else { theme.muted });
+                widgets.previous_chevron.fg(if is_selected { theme.selection_fg } else { theme.muted });
+                widgets.next_chevron.fg(if is_selected { theme.selection_fg } else { theme.muted });
             }
         }
     }
@@ -726,7 +739,7 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
         .into_iter()
         .map(|category| build_category_row(app, proxy, theme, category))
         .collect::<Vec<_>>();
-    let category_root = View::new(app).column().width(20);
+    let category_root = View::new(app).column().width(CATEGORY_WIDTH);
     for row in &category_rows {
         category_root.child(&row.root);
     }
@@ -867,11 +880,22 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
         cx.stop_propagation();
         let _ = value_proxy.send(RuntimeEvent::State(super::state::ShellEvent::ActivateRow(id)));
     });
-    SettingsRowWidgets { id, root, label, value_root, value_area, value, previous_chevron, next_chevron }
+    SettingsRowWidgets {
+        id,
+        label_source: String::new(),
+        value_source: String::new(),
+        root,
+        label,
+        value_root,
+        value_area,
+        value,
+        previous_chevron,
+        next_chevron,
+    }
 }
 
-fn centered_value(value: &str, width: usize) -> String {
-    let length = value.chars().count();
+fn centered_value(app: &App, value: &str, width: usize) -> String {
+    let length = usize::try_from(super::label::width_of(app, value)).unwrap_or(usize::MAX);
     if length >= width {
         return value.chars().take(width).collect();
     }
@@ -937,7 +961,7 @@ fn build_help_content(app: &App, theme: &OpenTheme) -> HelpWidgets {
     let table = crate::keys::config::KeyConfig::default().binding_table();
     let controls = HELP_ACTIONS.map(|action| {
         let keys = table.get(action).join(", ");
-        Text::new(app, &format!("{:<14}{keys}", action.label())).shrink(0.0).fg(theme.foreground).selectable(false)
+        Text::new(app, format!("{:<14}{keys}", action.label())).shrink(0.0).fg(theme.foreground).selectable(false)
     });
     let root = View::new(app).column().padding_x(2).child(&title).child(&structural);
     for control in &controls {

@@ -5,6 +5,7 @@ use opentui::testing::{Capture, TestApp};
 use std::error::Error;
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tfm::config::{BrowserSettings, Config, ConfigLocation, ConfigOrigin, LoadedConfig, UiSettings, UiStyle};
@@ -1148,5 +1149,78 @@ fn the_ellipsis_row_follows_the_wrap_mode() -> TestResult {
     assert!(!text.contains("Ellipsis position"), "the row hides once wrap is not none:\n{text}");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("wrap = \"char\""), "the wrap change was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
+    let id = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tfm-menu-readonly-{}-{id}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("config.toml");
+    fs::write(&path, "")?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+
+    let app = TestApp::new(120, 24);
+    let tree = TempTree::new()?;
+    let location = ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default };
+    let _shell = tfm::shell::build_with_settings_and_warnings_and_location(
+        &app,
+        &tree.target(),
+        &ThemeSettings::default(),
+        Vec::new(),
+        location,
+    );
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    app.press("tab");
+    app.press("right");
+
+    // The save failed; restore write access so cleanup can remove the tree.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("config not saved"), "the failed save is visible:\n{text}");
+    // The global notice row may repeat the message at the top of the screen;
+    // the panel's own error row must sit inside the panel with the footer.
+    let error_inside = (1..=22).any(|y| {
+        let row = frame.row(y);
+        row.find("config not saved").is_some_and(|x| x >= 20 && x + 16 <= 99)
+    });
+    assert!(error_inside, "the panel error row stays inside the panel:\n{text}");
+    assert_text_inside(&frame, "Theme mode", 20, 1, 99, 22)?;
+    assert_text_inside(&frame, "Choose a built-in theme.", 20, 1, 99, 22)?;
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_dir(&dir);
+    Ok(())
+}
+
+#[test]
+fn tab_cycles_through_every_settings_pane() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("tabcycle")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    app.press("down");
+    let text = app.render().text();
+    assert!(text.contains("Tile width"), "Category pane moved to Layout:\n{text}");
+
+    app.press("tab");
+    app.press("down");
+    let text = app.render().text();
+    assert!(text.contains("from 3 to 16"), "Row pane moves rows, not categories:\n{text}");
+
+    app.press("tab");
+    app.type_text("zzz");
+    let text = app.render().text();
+    assert!(!text.contains("Tile height"), "Search pane types again:\n{text}");
     Ok(())
 }

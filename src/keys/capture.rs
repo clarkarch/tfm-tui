@@ -142,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn a_free_shortcut_binds_immediately() {
+    fn a_key_owned_by_the_captured_action_binds_without_conflict() {
         let mut state = CaptureState::Idle;
         let _ = transition(&mut state, CaptureEvent::Begin(Action::Copy));
         let effect = transition(
@@ -151,6 +151,39 @@ mod tests {
         );
         assert_eq!(effect, CaptureEffect::Binding { action: Action::Copy, shortcuts: vec!["ctrl+c".to_owned()] });
         assert_eq!(state, CaptureState::Idle);
+    }
+
+    #[test]
+    fn an_unowned_shortcut_binds_immediately() {
+        let mut state = CaptureState::Idle;
+        let _ = transition(&mut state, CaptureEvent::Begin(Action::Copy));
+        let effect =
+            transition(&mut state, CaptureEvent::Pressed { shortcut: "ctrl+alt+c".to_owned(), occupant: None });
+        assert_eq!(effect, CaptureEffect::Binding { action: Action::Copy, shortcuts: vec!["ctrl+alt+c".to_owned()] });
+        assert_eq!(state, CaptureState::Idle);
+    }
+
+    #[test]
+    fn keep_both_binds_only_the_captured_action() {
+        let mut state = CaptureState::Idle;
+        let _ = transition(&mut state, CaptureEvent::Begin(Action::Paste));
+        let _ = transition(
+            &mut state,
+            CaptureEvent::Pressed { shortcut: "ctrl+c".to_owned(), occupant: Some(Action::Copy) },
+        );
+        let effect = transition(&mut state, CaptureEvent::KeepBoth);
+        assert_eq!(effect, CaptureEffect::Binding { action: Action::Paste, shortcuts: vec!["ctrl+c".to_owned()] });
+        assert_eq!(state, CaptureState::Idle);
+    }
+
+    #[test]
+    fn keep_both_and_swap_do_nothing_outside_a_conflict() {
+        let mut state = CaptureState::Idle;
+        assert_eq!(transition(&mut state, CaptureEvent::KeepBoth), CaptureEffect::None);
+        assert_eq!(transition(&mut state, CaptureEvent::Swap), CaptureEffect::None);
+        let _ = transition(&mut state, CaptureEvent::Begin(Action::Copy));
+        assert_eq!(transition(&mut state, CaptureEvent::KeepBoth), CaptureEffect::None);
+        assert_eq!(state, CaptureState::Capturing { action: Action::Copy });
     }
 
     #[test]

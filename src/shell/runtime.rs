@@ -636,7 +636,7 @@ impl ShellRuntime {
                 self.view.set_file_message(None);
                 self.view.set_active_view(mode);
                 let resolved = self.published_theme;
-                let icons = self.state.settings_context().icons();
+                let icons = self.state.icons();
                 let layout = self.state.browser_layout();
                 let viewport = self.state.viewport();
                 let shell_layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
@@ -879,6 +879,17 @@ impl ShellRuntime {
                     Some(ShellEvent::MoveCategory(SettingDirection::Next))
                 }
                 (SettingsPane::Category { .. }, MenuKey::Enter | MenuKey::Right) => Some(ShellEvent::FocusRow),
+                // Tab cycling must stay reachable from every pane, including
+                // Category, so it is matched before the Category catch-all.
+                (_, MenuKey::Tab) => Some(match pane {
+                    SettingsPane::Search { .. } => ShellEvent::FocusCategory,
+                    SettingsPane::Category { .. } => ShellEvent::FocusRow,
+                    SettingsPane::Row { .. } | SettingsPane::NoResults => ShellEvent::FocusSearch,
+                }),
+                (_, MenuKey::BackTab) => Some(match pane {
+                    SettingsPane::Row { .. } => ShellEvent::FocusCategory,
+                    _ => ShellEvent::FocusSearch,
+                }),
                 (SettingsPane::Category { .. }, _) => None,
                 (_, MenuKey::Up) => Some(ShellEvent::MoveSettingsRow(SettingDirection::Previous)),
                 (_, MenuKey::Down) => Some(ShellEvent::MoveSettingsRow(SettingDirection::Next)),
@@ -892,16 +903,6 @@ impl ShellRuntime {
                     SettingsPane::NoResults => Some(ShellEvent::FocusSearch),
                     SettingsPane::Category { .. } => None,
                 },
-                (_, MenuKey::Tab) => Some(match pane {
-                    SettingsPane::Search { .. } => ShellEvent::FocusCategory,
-                    SettingsPane::Category { .. } => ShellEvent::FocusRow,
-                    SettingsPane::Row { .. } | SettingsPane::NoResults => ShellEvent::FocusSearch,
-                }),
-                (_, MenuKey::BackTab) => Some(match pane {
-                    SettingsPane::Search { .. } | SettingsPane::NoResults => ShellEvent::FocusSearch,
-                    SettingsPane::Category { .. } => ShellEvent::FocusSearch,
-                    SettingsPane::Row { .. } => ShellEvent::FocusCategory,
-                }),
             },
             MenuState::Help | MenuState::About => None,
         };

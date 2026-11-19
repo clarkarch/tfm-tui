@@ -20,7 +20,7 @@ const SIDEBAR_BREAKPOINT: u16 = 60;
 /// The width at which the preview appears.
 const PREVIEW_BREAKPOINT: u16 = 100;
 /// The width of the preview when it is visible.
-const PREVIEW_WIDTH: u16 = 32;
+const PREVIEW_WIDTH: u16 = 40;
 /// The largest terminal drawer height in cells.
 const MAX_TERMINAL_HEIGHT: u16 = 12;
 /// The optional notice row reserved outside the workspace.
@@ -394,7 +394,7 @@ mod tests {
         let layout = ShellLayout::calculate(viewport, crate::config::SIDEBAR_WIDTH_DEFAULT);
 
         let (width, height) = layout.file_content_size(viewport, false, UiStyle::Solid);
-        assert_eq!(width, 120 - 24 - 32 - 2);
+        assert_eq!(width, 120 - 24 - 40 - 2);
         assert_eq!(height, 24 - 1 - 2);
 
         let (outline_width, outline_height) = layout.file_content_size(viewport, false, UiStyle::Outline);

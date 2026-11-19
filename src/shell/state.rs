@@ -199,6 +199,9 @@ pub(crate) enum TerminalDrawer {
 
 /// The mutually exclusive focus and terminal states.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// The menu payload owns the widget handles and Settings model; boxing it
+// would churn every transition for a stack-size win the shell does not need.
+#[allow(clippy::large_enum_variant, reason = "menu payload owns widget handles; one shell mode at a time")]
 enum ShellMode {
     /// A workspace region has focus. The terminal drawer may still be visible.
     Workspace {
@@ -494,6 +497,11 @@ impl ShellState {
     #[must_use]
     pub(crate) const fn double_click_ms(&self) -> u16 {
         self.double_click_ms
+    }
+
+    /// The running icon presentation settings.
+    pub(crate) const fn icons(&self) -> IconSettings {
+        self.icons
     }
 
     /// The running keybinding configuration.

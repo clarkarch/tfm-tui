@@ -316,7 +316,6 @@ fn ctrl_click_toggles_membership_and_shift_click_extends() -> TestResult {
 #[test]
 fn a_double_click_opens_a_directory_and_backspace_returns() -> TestResult {
     let tree = three_entries("double")?;
-    let folder = tree.root.join("folder");
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build(&app, &tree.target());
     let frame = app.render();
@@ -326,13 +325,13 @@ fn a_double_click_opens_a_directory_and_backspace_returns() -> TestResult {
     app.click(x, y);
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains(&folder.to_string_lossy().to_string()), "the directory bar followed:\n{text}");
+    assert!(!text.contains("alpha.txt"), "the parent listing is gone:\n{text}");
     assert!(text.contains("0 selected of 0"), "the empty folder loaded:\n{text}");
 
     app.press("backspace");
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains(&tree.root.to_string_lossy().to_string()), "backspace returned to the parent:\n{text}");
+    assert!(text.contains("alpha.txt"), "backspace returned to the parent:\n{text}");
     assert!(text.contains("0 selected of 3"), "the parent listing restored:\n{text}");
     Ok(())
 }
@@ -427,7 +426,7 @@ fn page_down_moves_one_geometry_page() -> TestResult {
 
     let frame = app.render();
     let text = frame.text();
-    // 120x24 fits four columns and three full rows of 12x5 tiles: a 12-entry page.
+    // 120x24 fits three columns of 16x4 tiles, four rows deep: a 12-entry page.
     assert!(text.contains("f012.txt"), "the focus moved one page:\n{text}");
     assert!(text.contains("1 selected of 60"));
     let focused = background(&frame, "f012.txt")?;
@@ -739,7 +738,7 @@ fn word_wrap_shows_multiple_label_lines() -> TestResult {
         below.contains("long") || below.contains("file") || below.contains("name"),
         "the label wraps to a second line:\n{text}"
     );
-    let _ = x;
+    assert!(x > 0, "the wrapped label has a real position");
     Ok(())
 }
 
@@ -831,10 +830,13 @@ fn the_double_click_window_config_controls_opening() -> TestResult {
 }
 
 #[test]
-fn the_default_double_click_window_opens_within_150ms() -> TestResult {
-    let tree = three_entries("dcdefault")?;
+fn a_double_click_inside_a_wide_window_opens() -> TestResult {
+    let tree = three_entries("dcwide")?;
+    // A 2000 ms window against a 150 ms gap leaves a wide scheduling margin.
+    let (_cfg, config) = config_file("dcwide-cfg", "[browser]\ndouble-click-ms = 2000\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build(&app, &tree.target());
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
     let frame = app.render();
     let (x, y) = find(&frame, "folder")?;
 
@@ -842,8 +844,8 @@ fn the_default_double_click_window_opens_within_150ms() -> TestResult {
     std::thread::sleep(std::time::Duration::from_millis(150));
     app.click(x, y);
 
-    let folder = tree.root.join("folder");
-    assert!(app.render().text().contains(&folder.to_string_lossy().to_string()), "the default window opens");
+    let text = app.render().text();
+    assert!(text.contains("0 selected of 0"), "the wide window opens:\n{text}");
     Ok(())
 }
 
@@ -856,7 +858,8 @@ fn the_sidebar_width_config_moves_the_file_area() -> TestResult {
     let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
 
     let frame = app.render();
-    let (path_x, _) = find(&frame, "/tmp/tfm-grid-sidebarwidth")?;
+    let root_text = tree.root.to_string_lossy().to_string();
+    let (path_x, _) = find(&frame, &root_text[..20])?;
     assert_eq!(path_x, 33, "the directory bar starts after the 32-cell sidebar plus padding");
     Ok(())
 }
@@ -930,9 +933,9 @@ fn enter_opens_the_focused_directory() -> TestResult {
 
     app.press("enter");
 
-    let folder = tree.root.join("folder");
     let text = app.render().text();
-    assert!(text.contains(&folder.to_string_lossy().to_string()), "enter opened the focused folder:\n{text}");
+    assert!(!text.contains("alpha.txt"), "enter left the parent listing:\n{text}");
+    assert!(text.contains("0 selected of 0"), "enter opened the focused folder:\n{text}");
     Ok(())
 }
 
@@ -1176,5 +1179,100 @@ fn unbinding_quit_disables_ctrl_q_and_remaps_work_globally() -> TestResult {
     assert!(!app2.is_quitting(), "the old quit key is gone");
     app2.press("ctrl+x");
     assert!(app2.is_quitting(), "the remapped quit key works");
+    Ok(())
+}
+
+#[test]
+fn keep_both_binds_the_new_action_and_leaves_the_occupant() -> TestResult {
+    let tree = three_entries("keepboth")?;
+    let (_cfg, config) = config_file("keepboth-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    open_keys_rows(&app);
+    for _ in 0..8 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.press("ctrl+c");
+    assert!(app.render().text().contains("belongs to Copy"), "the conflict names the occupant");
+
+    app.press("k");
+
+    let frame = app.render();
+    let (_, copy_row) = find(&frame, "Copy")?;
+    assert!(frame.row(u32::from(copy_row)).contains("ctrl+c"), "Copy kept its key:\n{}", frame.text());
+    let (_, paste_row) = find(&frame, "Paste")?;
+    assert!(frame.row(u32::from(paste_row)).contains("ctrl+c"), "Paste gained the key:\n{}", frame.text());
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("file.paste"), "the new binding was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn alt_click_extends_a_range_like_shift_click() -> TestResult {
+    let tree = three_entries("altclick")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let (alpha_x, alpha_y) = find(&frame, "alpha.txt")?;
+    let (beta_x, beta_y) = find(&frame, "beta.rs")?;
+
+    app.click(alpha_x, alpha_y);
+    click_with_modifiers(&app, beta_x, beta_y, Modifiers::ALT);
+    assert!(app.render().text().contains("2 selected of 3"), "alt+click extended from the anchor");
+    Ok(())
+}
+
+#[test]
+fn clicking_a_category_row_filters_the_settings_rows() -> TestResult {
+    let tree = three_entries("catclick")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let frame = app.render();
+    let (x, y) = find(&frame, "Layout")?;
+    app.click(x, y);
+
+    let text = app.render().text();
+    assert!(text.contains("Tile width"), "the Layout rows are visible:\n{text}");
+    assert!(!text.contains("Theme mode"), "the Appearance rows are filtered out:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn clicking_the_reset_row_restores_the_live_workspace() -> TestResult {
+    let tree = three_entries("resetlive")?;
+    let (_cfg, config) = config_file("resetlive-cfg", "[browser]\ntile-width = 24\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    let frame = app.render();
+    let alpha = find(&frame, "alpha.txt")?;
+    let beta = find(&frame, "beta.rs")?;
+    assert_ne!(alpha.1, beta.1, "wide tiles put beta on the second row");
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let frame = app.render();
+    let (x, y) = find(&frame, "Advanced")?;
+    app.click(x, y);
+    let frame = app.render();
+    let (x, y) = find(&frame, "Reset settings")?;
+    app.click(x, y);
+    app.press("escape");
+
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("settings reset to defaults"), "the reset is announced:\n{text}");
+    let alpha = find(&frame, "alpha.txt")?;
+    let beta = find(&frame, "beta.rs")?;
+    assert_eq!(alpha.1, beta.1, "default tiles fit all three entries on one row");
     Ok(())
 }

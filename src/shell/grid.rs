@@ -24,9 +24,9 @@
 //! - The focused tile is scrolled into view when the focus index changes.
 //! - Tile clicks stop propagation; only empty-area clicks clear the selection.
 
-use super::label;
+use super::entry_cache::EntryCache;
 use super::runtime::RuntimeEvent;
-use super::theme_adapter::to_open_color;
+use super::surfaces::{self, Emphasis};
 use crate::browser::geometry::{BrowserLayout, TileMetrics, WrapMode, tile_metrics};
 use crate::browser::{Browser, Focus};
 use crate::icons::IconSettings;
@@ -55,15 +55,6 @@ pub(crate) fn attach_wheel(scroll: &ScrollBox, stride: std::rc::Rc<std::cell::Ce
         // One wheel notch moves one row, not one cell.
         owned.scroll_by(0.0, direction * f64::from(stride.get()));
     });
-}
-
-/// The visual emphasis of one tile. Selection wins over focus, focus over hover.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Emphasis {
-    Resting,
-    Hovered,
-    Focused,
-    Selected,
 }
 
 /// The framework inputs for one grid sync pass.
@@ -120,6 +111,7 @@ pub(crate) struct GridView {
     wrap: WrapMode,
     focused_index: Option<usize>,
     wheel_stride: std::rc::Rc<std::cell::Cell<u16>>,
+    cache: EntryCache,
 }
 
 impl GridView {
@@ -142,6 +134,7 @@ impl GridView {
             wrap: WrapMode::None,
             focused_index: None,
             wheel_stride,
+            cache: EntryCache::default(),
         }
     }
 
@@ -164,6 +157,7 @@ impl GridView {
     pub(crate) fn reset_scroll(&mut self) {
         self.scroll.scroll_to(0.0, 0.0);
         self.focused_index = None;
+        self.cache.clear();
     }
 
     /// Sync tiles with the browser state and the running layout.
@@ -188,6 +182,7 @@ impl GridView {
             self.metrics = metrics;
             self.wrap = layout.wrap();
             self.focused_index = None;
+            self.cache.clear();
         }
 
         let entries = browser.visible_entries();
@@ -243,27 +238,10 @@ impl GridView {
                 );
                 let columns = usize::from(geometry.columns()).max(1);
                 let row = index / columns;
-                self.scroll_to_row(row, metrics.height(), content_height);
+                surfaces::scroll_row_into_view(&self.scroll, row, metrics.height().saturating_add(1), content_height);
             }
             self.focused_index = focused_index;
         }
-    }
-
-    /// Scroll the least distance that keeps one tile row fully in view.
-    fn scroll_to_row(&self, row: usize, tile_height: u16, viewport_height: u16) {
-        let stride = f64::from(tile_height) + 1.0;
-        let row_top = f64::from(u16::try_from(row).unwrap_or(u16::MAX)) * stride;
-        let row_bottom = row_top + f64::from(tile_height);
-        let viewport = f64::from(viewport_height);
-        let current = self.scroll.scroll_position().1;
-        let target = if row_top < current {
-            row_top
-        } else if row_bottom > current + viewport {
-            row_bottom - viewport
-        } else {
-            current
-        };
-        self.scroll.scroll_to(0.0, target.max(0.0));
     }
 
     /// Diff one tile against its mounted descriptor.
@@ -282,33 +260,13 @@ impl GridView {
             tile.visible = true;
         }
 
-        let role =
-            self.catalog.as_ref().map_or_else(|| "generic-file".to_owned(), |catalog| catalog.role_id_for_entry(entry));
-        let label = label::render(context.app, &entry.name, self.metrics.label_width(), context.layout);
-        let resolved = context.resolved;
-        let (background, flatten, tint, label_fg) = match emphasis {
-            Emphasis::Selected => (
-                to_open_color(context.selected_surface),
-                context.selected_surface,
-                context.selected_text,
-                to_open_color(context.selected_text),
-            ),
-            Emphasis::Focused => (
-                to_open_color(resolved.surface_high),
-                resolved.surface_high,
-                resolved.text_base,
-                to_open_color(resolved.text_base),
-            ),
-            Emphasis::Hovered => (
-                to_open_color(resolved.surface_selected),
-                resolved.surface_selected,
-                resolved.text_base,
-                to_open_color(resolved.text_base),
-            ),
-            Emphasis::Resting => {
-                (OpenColor::TRANSPARENT, resolved.surface_base, resolved.text_base, to_open_color(resolved.text_base))
-            }
-        };
+        let (role, label) =
+            self.cache.get(context.app, entry, self.metrics.label_width(), context.layout, self.catalog.as_ref());
+        let paint = surfaces::surfaces(emphasis, context.resolved, context.selected_surface, context.selected_text);
+        let background = paint.background;
+        let flatten = paint.flatten;
+        let tint = paint.tint;
+        let label_fg = paint.text_fg;
 
         let mounted = tile.mounted.as_ref();
         if mounted.is_none_or(|m| m.label != label) {

@@ -23,9 +23,9 @@
 //! - The focused row is scrolled into view when the focus index changes.
 //! - Row clicks stop propagation; only empty-area clicks clear the selection.
 
-use super::label;
+use super::entry_cache::EntryCache;
 use super::runtime::RuntimeEvent;
-use super::theme_adapter::to_open_color;
+use super::surfaces::{self, Emphasis};
 use crate::browser::geometry::{BrowserLayout, WrapMode};
 use crate::browser::{Browser, Focus};
 use crate::fs::listing::{Entry, EntryKind};
@@ -48,15 +48,6 @@ const SIZE_WIDTH: u16 = 9;
 const MODIFIED_WIDTH: u16 = 16;
 /// The non-name columns and gaps: icon 2 + size 9 + modified 16 + three gaps.
 const NAME_CHROME: u16 = 30;
-
-/// The visual emphasis of one row. Selection wins over focus, focus over hover.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Emphasis {
-    Resting,
-    Hovered,
-    Focused,
-    Selected,
-}
 
 /// The framework inputs for one list sync pass.
 pub(crate) struct ListPaint<'a> {
@@ -120,6 +111,7 @@ pub(crate) struct ListView {
     wrap: WrapMode,
     focused_index: Option<usize>,
     wheel_stride: std::rc::Rc<std::cell::Cell<u16>>,
+    cache: EntryCache,
 }
 
 impl ListView {
@@ -143,6 +135,7 @@ impl ListView {
             wrap: WrapMode::None,
             focused_index: None,
             wheel_stride,
+            cache: EntryCache::default(),
         }
     }
 
@@ -165,6 +158,7 @@ impl ListView {
     pub(crate) fn reset_scroll(&mut self) {
         self.scroll.scroll_to(0.0, 0.0);
         self.focused_index = None;
+        self.cache.clear();
     }
 
     /// Sync rows with the browser state and the running layout.
@@ -191,6 +185,7 @@ impl ListView {
             self.name_width = name_width;
             self.wrap = layout.wrap();
             self.focused_index = None;
+            self.cache.clear();
         }
 
         let entries = browser.visible_entries();
@@ -245,19 +240,7 @@ impl ListView {
 
         if focused_index != self.focused_index {
             if let Some(index) = focused_index {
-                let stride = f64::from(self.row_height);
-                let row_top = f64::from(u16::try_from(index).unwrap_or(u16::MAX)) * stride;
-                let row_bottom = row_top + stride;
-                let viewport = f64::from(content_height);
-                let current = self.scroll.scroll_position().1;
-                let target = if row_top < current {
-                    row_top
-                } else if row_bottom > current + viewport {
-                    row_bottom - viewport
-                } else {
-                    current
-                };
-                self.scroll.scroll_to(0.0, target.max(0.0));
+                surfaces::scroll_row_into_view(&self.scroll, index, self.row_height, content_height);
             }
             self.focused_index = focused_index;
         }
@@ -273,42 +256,16 @@ impl ListView {
             row.visible = true;
         }
 
-        let role =
-            self.catalog.as_ref().map_or_else(|| "generic-file".to_owned(), |catalog| catalog.role_id_for_entry(entry));
-        let name = label::render(context.app, &entry.name, context.name_width, context.layout);
+        let (role, name) =
+            self.cache.get(context.app, entry, context.name_width, context.layout, self.catalog.as_ref());
         let size = format_size(entry);
         let modified = format_modified(entry.modified, context.now);
-        let resolved = context.resolved;
-        let (background, flatten, tint, name_fg, meta_fg) = match emphasis {
-            Emphasis::Selected => (
-                to_open_color(context.selected_surface),
-                context.selected_surface,
-                context.selected_text,
-                to_open_color(context.selected_text),
-                to_open_color(context.selected_text),
-            ),
-            Emphasis::Focused => (
-                to_open_color(resolved.surface_high),
-                resolved.surface_high,
-                resolved.text_base,
-                to_open_color(resolved.text_base),
-                to_open_color(resolved.text_muted),
-            ),
-            Emphasis::Hovered => (
-                to_open_color(resolved.surface_selected),
-                resolved.surface_selected,
-                resolved.text_base,
-                to_open_color(resolved.text_base),
-                to_open_color(resolved.text_muted),
-            ),
-            Emphasis::Resting => (
-                OpenColor::TRANSPARENT,
-                resolved.surface_base,
-                resolved.text_base,
-                to_open_color(resolved.text_base),
-                to_open_color(resolved.text_muted),
-            ),
-        };
+        let paint = surfaces::surfaces(emphasis, context.resolved, context.selected_surface, context.selected_text);
+        let background = paint.background;
+        let flatten = paint.flatten;
+        let tint = paint.tint;
+        let name_fg = paint.text_fg;
+        let meta_fg = paint.meta_fg;
 
         let mounted = row.mounted.as_ref();
         if mounted.is_none_or(|m| m.name != name) {

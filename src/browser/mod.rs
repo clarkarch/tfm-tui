@@ -727,8 +727,8 @@ fn sort_entries(entries: &mut [Entry], preferences: Preferences) {
             SortMode::Type => left
                 .path
                 .extension()
-                .map(|ext| ext.to_ascii_lowercase())
-                .cmp(&right.path.extension().map(|ext| ext.to_ascii_lowercase())),
+                .map(std::ffi::OsStr::to_ascii_lowercase)
+                .cmp(&right.path.extension().map(std::ffi::OsStr::to_ascii_lowercase)),
         };
         let secondary = if descending { secondary.reverse() } else { secondary };
         if secondary != Ordering::Equal {

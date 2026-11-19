@@ -130,6 +130,8 @@ mod tests {
         assert_eq!(settings.direction(), SortDirection::Ascending);
         assert_eq!(settings.zoom(), 0);
         assert_eq!(settings.view(), BrowserView::Grid);
+        assert_eq!(settings.double_click_ms(), super::DOUBLE_CLICK_MS_DEFAULT);
+        assert_eq!(super::DOUBLE_CLICK_MS_DEFAULT, 300);
         assert_eq!(settings.layout().wrap(), WrapMode::None);
         assert_eq!(settings.layout().truncate(), TruncatePosition::Right);
         assert_eq!(settings.layout().tile_width(), 16);

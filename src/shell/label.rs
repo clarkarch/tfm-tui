@@ -37,7 +37,8 @@ fn char_width(text: &str) -> u32 {
     u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
 }
 
-fn width_of(app: &App, text: &str) -> u32 {
+/// The display width of one line, for callers outside label rendering.
+pub(crate) fn width_of(app: &App, text: &str) -> u32 {
     measure(app, text).unwrap_or_else(|| char_width(text))
 }
 
