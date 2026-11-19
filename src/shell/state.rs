@@ -1072,7 +1072,10 @@ impl ShellState {
                     .binding_table()
                     .get(occupant)
                     .iter()
-                    .filter(|candidate| **candidate != shortcut)
+                    .filter(|candidate| {
+                        crate::keys::presets::canonical_shortcut(candidate).as_deref()
+                            != crate::keys::presets::canonical_shortcut(&shortcut).as_deref()
+                    })
                     .cloned()
                     .collect();
                 self.key_config.set_binding(occupant, remaining.clone());

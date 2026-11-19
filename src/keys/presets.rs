@@ -2,6 +2,8 @@
 
 use super::action::Action;
 use crate::config::BrowserView;
+use opentui::keymap::Stroke;
+use opentui::prelude::KeyEvent;
 
 /// The named keymap preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -68,6 +70,17 @@ impl KeymapPreset {
             Self::Yazi => BindingTable::yazi(),
         }
     }
+}
+
+/// The canonical display form of one shortcut string.
+///
+/// The fork accepts aliases (`enter`/`return`, `esc`/`escape`,
+/// `control`/`ctrl`); comparing canonical forms keeps conflict detection
+/// from missing two bindings on the same physical key.
+#[must_use]
+pub fn canonical_shortcut(text: &str) -> Option<String> {
+    let event = KeyEvent::from_shortcut(text)?;
+    Some(Stroke::from_event(&event).to_string())
 }
 
 /// A pure table of action to shortcut list.
@@ -138,9 +151,12 @@ impl BindingTable {
     /// Find the action that owns one shortcut.
     #[must_use]
     pub fn owner_of(&self, shortcut: &str) -> Option<Action> {
+        let wanted = canonical_shortcut(shortcut)?;
         self.entries
             .iter()
-            .find(|(_, shortcuts)| shortcuts.iter().any(|candidate| candidate == shortcut))
+            .find(|(_, shortcuts)| {
+                shortcuts.iter().any(|candidate| canonical_shortcut(candidate).as_deref() == Some(wanted.as_str()))
+            })
             .map(|(action, _)| *action)
     }
 }

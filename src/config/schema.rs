@@ -11,7 +11,6 @@ use crate::icons::{IconStyle, IconTransparency};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
 use crate::theme::{Color, ThemeMode, ThemeName, ThemeOverrides};
-use opentui::input::Shortcut;
 use toml::Value;
 
 /// One supported config setting.
@@ -666,10 +665,10 @@ fn validate_shortcut_list(value: &Value) -> Result<SettingValue, ValidationError
         let Some(text) = item.as_str() else {
             return Err(ValidationError::shortcut_list());
         };
-        if Shortcut::parse(text).is_none() {
+        let Some(canonical) = crate::keys::presets::canonical_shortcut(text) else {
             return Err(ValidationError::shortcut_list());
-        }
-        shortcuts.push(text.to_owned());
+        };
+        shortcuts.push(canonical);
     }
     Ok(SettingValue::ShortcutList(shortcuts))
 }

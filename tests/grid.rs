@@ -1098,3 +1098,83 @@ fn the_preset_row_switches_to_yazi_live() -> TestResult {
     assert!(app.render().text().contains("1 selected of 3"), "yazi keys are live immediately");
     Ok(())
 }
+
+#[test]
+fn closing_the_menu_mid_capture_releases_workspace_input() -> TestResult {
+    let tree = three_entries("captureclose")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+
+    open_keys_rows(&app);
+    app.press("down");
+    app.press("enter");
+    assert!(app.render().text().contains("Press a key for"), "capture started");
+
+    // Click the scrim outside the panel.
+    app.click(5, 5);
+    assert!(!app.render().text().contains("Search settings"), "the menu closed");
+
+    app.press("down");
+    assert!(app.render().text().contains("1 selected of 3"), "workspace input is live again");
+    Ok(())
+}
+
+#[test]
+fn a_no_match_search_stays_editable() -> TestResult {
+    let tree = three_entries("noresults")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.type_text("zzz");
+    assert!(!app.render().text().contains("Theme mode"), "no rows match");
+
+    app.press("backspace");
+    app.press("backspace");
+    app.press("backspace");
+    assert!(app.render().text().contains("Theme mode"), "clearing the query restores rows");
+    Ok(())
+}
+
+#[test]
+fn conflict_detection_sees_enter_and_return_aliases() -> TestResult {
+    let tree = three_entries("alias")?;
+    let (_cfg, config) = config_file("alias-cfg", "[keys]\n\"file.copy\" = [\"return\"]\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    open_keys_rows(&app);
+    for _ in 0..8 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.press("enter");
+
+    assert!(app.render().text().contains("belongs to Copy"), "return and enter are the same key");
+    Ok(())
+}
+
+#[test]
+fn unbinding_quit_disables_ctrl_q_and_remaps_work_globally() -> TestResult {
+    let tree = three_entries("unbindquit")?;
+    let (_cfg, config) = config_file("unbindquit-cfg", "[keys]\n\"app.quit\" = []\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    app.press("ctrl+q");
+    assert!(!app.is_quitting(), "the unbound quit key does nothing");
+
+    let (_cfg2, config2) = config_file("remapquit-cfg", "[keys]\n\"app.quit\" = [\"ctrl+x\"]\n")?;
+    let loaded2 = tfm::config::load_startup(Some(&config2))?;
+    let app2 = TestApp::new(120, 24);
+    let _shell2 = tfm::shell::build_with_loaded_config(&app2, &tree.target(), &loaded2);
+    app2.press("ctrl+q");
+    assert!(!app2.is_quitting(), "the old quit key is gone");
+    app2.press("ctrl+x");
+    assert!(app2.is_quitting(), "the remapped quit key works");
+    Ok(())
+}

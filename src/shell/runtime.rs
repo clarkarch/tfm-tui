@@ -380,6 +380,19 @@ impl ShellRuntime {
 
     fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
         let app = cx.app();
+        let app_level = matches!(
+            action,
+            Action::Quit
+                | Action::Restart
+                | Action::Menu
+                | Action::Help
+                | Action::Palette
+                | Action::ToggleTerminal
+                | Action::TogglePreview
+        );
+        if !app_level && self.state.focus_target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
+            return;
+        }
         match action {
             Action::Quit => cx.quit(),
             Action::Menu | Action::Help => {
@@ -1041,12 +1054,6 @@ fn install_input_handlers(
             }
             CaptureMode::Off => {}
         }
-        if key.matches("ctrl+q") {
-            cx.prevent_default();
-            cx.quit();
-            return;
-        }
-
         if key_menu_input.is_active() {
             if key.matches("escape") {
                 cx.prevent_default();
@@ -1066,31 +1073,21 @@ fn install_input_handlers(
             return;
         }
 
-        if key.matches("f1") {
-            cx.prevent_default();
-            let _ = key_proxy.send(RuntimeEvent::OpenMenu(MenuOpenSource::Help));
-            return;
-        }
-
-        let event = if key.matches("f4") {
-            Some(ShellEvent::ToggleTerminal)
-        } else if key.matches("shift+tab") {
+        // Region cycling stays structural; every other key, including quit,
+        // help, and terminal, resolves through the live binding table.
+        let event = if key.matches("shift+tab") {
             Some(ShellEvent::FocusPrevious)
         } else if key.matches("tab") {
             Some(ShellEvent::FocusNext)
         } else {
             None
         };
-
         if let Some(event) = event {
             cx.prevent_default();
             let _ = key_proxy.send(RuntimeEvent::State(event));
             return;
         }
 
-        if focus.target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
-            return;
-        }
         let result = keymap.handle_key(key);
         if result.prevent_default {
             cx.prevent_default();
