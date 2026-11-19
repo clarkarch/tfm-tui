@@ -918,6 +918,7 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     let row = find(&frame, "Reset settings")?.1;
     assert!(!frame.row(u32::from(row)).contains('‹'), "the reset row has no previous chevron");
     assert!(!frame.row(u32::from(row)).contains('›'), "the reset row has no next chevron");
+    assert!(frame.row(u32::from(row)).trim_end().ends_with("Reset settings"), "the reset row is label-only");
 
     app.press("enter");
     app.press("escape");

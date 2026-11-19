@@ -147,7 +147,9 @@ pub(crate) struct MenuView {
     settings_wheel_stride: Rc<Cell<u16>>,
     settings_columns: View,
     settings_content_height: u16,
-    save_error_visible: bool,
+    extra_rows: SettingsExtraRows,
+    scroll_hint_row: View,
+    scroll_hint: Text,
     footer: SettingsFooterWidgets,
     save_error: Text,
     help: HelpWidgets,
@@ -191,6 +193,8 @@ impl MenuView {
         let settings_rows = settings.rows;
         let settings_scroll = settings.scroll;
         let settings_wheel_stride = settings.wheel_stride;
+        let scroll_hint_row = settings.hint_row;
+        let scroll_hint = settings.hint;
         let settings_columns = settings.columns;
         let footer = settings.footer;
         let save_error = settings.save_error;
@@ -253,7 +257,9 @@ impl MenuView {
             settings_wheel_stride,
             settings_columns,
             settings_content_height: 0,
-            save_error_visible: false,
+            extra_rows: SettingsExtraRows::None,
+            scroll_hint_row,
+            scroll_hint,
             footer,
             save_error,
             help,
@@ -362,10 +368,18 @@ impl MenuView {
             MenuState::Settings { pane, query, category } => {
                 self.set_view(MenuPanelKind::Settings, "Settings");
                 self.set_search_value(query);
-                self.save_error_visible = save_error.is_some();
-                self.apply_rows_height();
                 let filter = if query.trim().is_empty() { Some(*category) } else { None };
                 let rows = settings.map(|model| model.rows(query, context, filter)).unwrap_or_default();
+                let base = self.settings_content_height.saturating_sub(6 + save_error.map_or(0, |_| 2));
+                let overflow = rows.len() > usize::from(base);
+                self.extra_rows = match (save_error.is_some(), overflow) {
+                    (false, false) => SettingsExtraRows::None,
+                    (false, true) => SettingsExtraRows::Hint,
+                    (true, false) => SettingsExtraRows::SaveError,
+                    (true, true) => SettingsExtraRows::HintAndSaveError,
+                };
+                self.scroll_hint_row.visible(overflow);
+                self.apply_rows_height();
                 let selected = selected_settings_row(state);
                 self.set_settings_rows(&rows, selected);
                 self.set_category_state(*category, matches!(pane, SettingsPane::Category { .. }));
@@ -399,9 +413,7 @@ impl MenuView {
         for control in &self.help.controls {
             control.fg(theme.foreground);
         }
-        for control in &self.help.controls {
-            control.fg(theme.foreground);
-        }
+        self.scroll_hint.fg(theme.muted);
         self.about.title.fg(theme.accent);
         self.about.version.fg(theme.foreground);
         self.about.rewrite.fg(theme.muted);
@@ -490,8 +502,7 @@ impl MenuView {
     /// Search row, two gaps, and the three-row footer leave the rest for rows;
     /// a visible save error reserves one more row plus its gap.
     fn apply_rows_height(&self) {
-        let extra = if self.save_error_visible { 2 } else { 0 };
-        let rows_height = self.settings_content_height.saturating_sub(6 + extra);
+        let rows_height = self.settings_content_height.saturating_sub(6 + self.extra_rows.height());
         self.settings_columns.height(rows_height);
         self.settings_scroll.height(rows_height);
     }
@@ -746,6 +757,8 @@ struct SettingsWidgets {
     rows: Vec<SettingsRowWidgets>,
     scroll: ScrollBox,
     wheel_stride: Rc<Cell<u16>>,
+    hint_row: View,
+    hint: Text,
     columns: View,
     footer: SettingsFooterWidgets,
     save_error: Text,
@@ -771,6 +784,8 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
     let settings_wheel_stride = Rc::new(Cell::new(1));
     super::grid::attach_wheel(&settings_scroll, settings_wheel_stride.clone());
     let columns = View::new(app).row().gap(2).child(&category_root).child(&settings_scroll);
+    let scroll_hint = Text::new(app, "↑/↓ or wheel to scroll").fg(theme.muted).selectable(false);
+    let scroll_hint_row = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&scroll_hint);
     let footer = build_settings_footer(app, theme);
     let save_error = Text::new(app, "").fg(theme.error).selectable(false).truncate(true).visible(false);
     let content = View::new(app)
@@ -780,6 +795,7 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
         .visible(false)
         .child(&search_row)
         .child(&columns)
+        .child(&scroll_hint_row)
         .child(&footer.root)
         .child(&save_error);
 
@@ -791,9 +807,38 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
         rows: settings_rows,
         scroll: settings_scroll,
         wheel_stride: settings_wheel_stride,
+        hint_row: scroll_hint_row,
+        hint: scroll_hint,
         columns,
         footer,
         save_error,
+    }
+}
+
+/// Which extra chrome rows the Settings column reserves below the rows.
+///
+/// One fact, one owner: the sync pass derives it from the save error and the
+/// row overflow, and the height math reads only this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsExtraRows {
+    /// Neither the save error nor the scroll hint is visible.
+    None,
+    /// Only the scroll hint row.
+    Hint,
+    /// Only the save error row.
+    SaveError,
+    /// Both extra rows.
+    HintAndSaveError,
+}
+
+impl SettingsExtraRows {
+    /// The rows plus gaps these chrome rows reserve.
+    const fn height(self) -> u16 {
+        match self {
+            Self::None => 0,
+            Self::Hint | Self::SaveError => 2,
+            Self::HintAndSaveError => 4,
+        }
     }
 }
 
@@ -880,6 +925,10 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
         .child(&previous_root)
         .child(&value_area)
         .child(&next_root);
+    if id == SettingsRowId::ResetDefaults {
+        // The whole row is the button; a value cell would just be noise.
+        value_root.visible(false);
+    }
     let root =
         View::new(app).row().height(1).shrink(0.0).bg(theme.surface).padding_x(1).child(&label).child(&value_root);
 

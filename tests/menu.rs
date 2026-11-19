@@ -1283,3 +1283,32 @@ fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
     assert!(!app2.is_quitting(), "unbound quit stays inert in the menu");
     Ok(())
 }
+
+#[test]
+fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("scrollhint")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let text = app.render().text();
+    assert!(!text.contains("or wheel to scroll"), "five Appearance rows fit without a hint:\n{text}");
+
+    app.press("tab");
+    for _ in 0..4 {
+        app.press("down");
+    }
+    app.press("enter");
+    let frame = app.render();
+    let mut hint = None;
+    for y in 0..24_u32 {
+        if let Some(x) = frame.row(y).find("or wheel to scroll") {
+            hint = Some(x);
+        }
+    }
+    let x = hint.ok_or_else(|| io::Error::other("the scroll hint should be visible"))?;
+    assert!(x > 60, "the hint sits at the bottom right:\n{}", frame.text());
+    Ok(())
+}
