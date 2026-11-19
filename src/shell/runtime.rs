@@ -2,6 +2,7 @@
 
 use super::grid::GridView;
 use super::layout::{ShellLayout, ShellViewport};
+use super::list::{ListView, human_bytes};
 use super::menu_view::{MENU_ICON_SLOT, MenuInputAdapter, MenuPanelKind, MenuView, SETTINGS_FOOTER_ICON_SLOT};
 use super::state::{
     CloseButtonState, FocusTarget, MenuDirection, MenuOpenSource, MenuView as MenuState, RootMenuItem, SettingsPane,
@@ -9,7 +10,8 @@ use super::state::{
 };
 use super::theme_adapter;
 use super::view::{ShellFocusAdapter, ShellView};
-use crate::browser::{Browser, Effect as BrowserEffect, Event as BrowserEvent, Focus as BrowserFocus};
+use crate::browser::geometry::{GridGeometry, tile_metrics};
+use crate::browser::{Browser, Effect as BrowserEffect, Event as BrowserEvent, FocusMove, Phase, ViewMode};
 use crate::config::ConfigLocation;
 use crate::config::UiStyle;
 use crate::config::browser::BrowserSettings;
@@ -26,10 +28,12 @@ use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
 use crate::theme::{ResolvedMode, ResolvedTheme, ThemeController, ThemeEffect, ThemeEvent, ThemeSettings};
 use opentui::app::ProxyError;
+use opentui::keymap::Keymap;
 use opentui::prelude::{App, AppProxy, Cx, Modifiers, MouseButton, MouseEventKind, ThemeMode as OpenThemeMode};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
 
-/// The window in which a second click opens the focused entry.
+/// The window in which a second plain click opens the clicked entry.
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(300);
 
 /// A menu key handled by the floating menu.
@@ -44,15 +48,17 @@ pub(crate) enum MenuKey {
     BackTab,
 }
 
-/// A grid tile was clicked.
-#[derive(Debug, Clone)]
-pub(crate) enum GridEvent {
-    /// A tile at a visible index was clicked.
-    Click {
-        /// The index of the tile in the visible listing.
-        index: usize,
-        /// The modifiers held during the click.
-        modifiers: Modifiers,
+/// The double-click detector state. Only plain clicks arm or compare it.
+#[derive(Debug)]
+enum ClickState {
+    /// No plain click is waiting for a follow-up.
+    None,
+    /// A plain click waits for a second click on the same entry.
+    Armed {
+        /// The clicked path.
+        path: PathBuf,
+        /// When the click landed.
+        at: Instant,
     },
 }
 
@@ -65,8 +71,13 @@ pub(crate) enum RuntimeEvent {
     Action(Action),
     /// Persist one keybinding change.
     KeyChange(ConfigChange),
-    /// A grid tile event.
-    Grid(GridEvent),
+    /// A file tile or row was clicked.
+    FileClick {
+        /// The index of the entry in the visible listing.
+        index: usize,
+        /// The modifiers held during the click.
+        modifiers: Modifiers,
+    },
     /// A theme state event.
     Theme(ThemeEvent),
     /// Open the floating menu with the current theme settings.
@@ -174,9 +185,11 @@ struct ShellRuntime {
     writer: Option<ConfigWriter>,
     browser: Browser,
     grid: GridView,
+    list: ListView,
     keybindings: KeyBindings,
     key_config: KeyConfig,
-    last_click: Option<(std::path::PathBuf, Instant)>,
+    click_state: ClickState,
+    published_location: PathBuf,
 }
 
 impl ShellRuntime {
@@ -211,7 +224,8 @@ impl ShellRuntime {
         icon_runtime.set_terminal_metrics(app.size().0, app.size().1, pixel_resolution);
 
         let grid = GridView::new(app, proxy, browser.wrap());
-        view.mount_grid(grid.container());
+        let list = ListView::new(app, proxy);
+        view.mount_file_area(grid.widget(), list.widget());
         let (browser_state, effect) =
             Browser::start_with_selection(target.directory.clone(), browser.preferences(), target.selected.clone());
 
@@ -226,11 +240,13 @@ impl ShellRuntime {
             writer,
             browser: browser_state,
             grid,
+            list,
             keybindings: KeyBindings::new(proxy, &keys.binding_table()),
             key_config: keys,
-            last_click: None,
+            click_state: ClickState::None,
+            published_location: target.directory.clone(),
         };
-        runtime.sync_grid(app);
+        runtime.sync_file_area(app);
         runtime.apply_browser_effect(app, effect);
         if let Some(message) = startup_notice {
             let notice = ShellNotice { message: message.to_owned(), kind: ShellNoticeKind::Startup };
@@ -250,8 +266,8 @@ impl ShellRuntime {
                 let settings = self.theme.request().settings();
                 self.apply_setting_change(cx, settings, change);
             }
-            RuntimeEvent::Grid(GridEvent::Click { index, modifiers }) => {
-                self.handle_grid_click(cx.app(), *index, *modifiers);
+            RuntimeEvent::FileClick { index, modifiers } => {
+                self.handle_file_click(cx.app(), *index, *modifiers);
             }
             RuntimeEvent::OpenMenu(source) => {
                 let settings = self.theme.request().settings();
@@ -260,13 +276,13 @@ impl ShellRuntime {
             RuntimeEvent::MenuKey(key) => self.handle_menu_key(cx, *key),
             RuntimeEvent::TerminalResized { width, height } => {
                 self.apply_state_event(cx, ShellEvent::ViewportResized { width: *width, height: *height });
-                self.icon_runtime.set_terminal_metrics(*width, *height, None);
-                self.sync_menu();
+                self.icon_runtime.set_terminal_cells(*width, *height);
+                self.repaint_icon_surfaces(cx.app());
             }
             RuntimeEvent::PixelResolution { width, height } => {
                 let metrics = self.icon_runtime.metrics();
                 self.icon_runtime.set_terminal_metrics(metrics.columns(), metrics.rows(), Some((*width, *height)));
-                self.sync_menu();
+                self.repaint_icon_surfaces(cx.app());
             }
         }
     }
@@ -293,51 +309,70 @@ impl ShellRuntime {
                 self.apply_state_event(cx, ShellEvent::OpenMenu { source, settings });
             }
             Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
-            Action::MovePrevious => {
-                self.apply_browser_event(app, BrowserEvent::MoveFocus(crate::browser::FocusMove::Previous));
-            }
-            Action::MoveNext => {
-                self.apply_browser_event(app, BrowserEvent::MoveFocus(crate::browser::FocusMove::Next));
-            }
-            Action::MoveFirst => {
-                self.apply_browser_event(app, BrowserEvent::MoveFocus(crate::browser::FocusMove::First));
-            }
-            Action::MoveLast => {
-                self.apply_browser_event(app, BrowserEvent::MoveFocus(crate::browser::FocusMove::Last));
-            }
+            Action::MovePrevious => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::Previous)),
+            Action::MoveNext => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::Next)),
+            Action::MoveFirst => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::First)),
+            Action::MoveLast => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::Last)),
             Action::PageUp => {
-                self.apply_browser_event(
-                    app,
-                    BrowserEvent::MoveFocus(crate::browser::FocusMove::ByCount { count: 10, backwards: true }),
-                );
+                let count = self.page_size();
+                self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::ByCount { count, backwards: true }));
             }
             Action::PageDown => {
-                self.apply_browser_event(
-                    app,
-                    BrowserEvent::MoveFocus(crate::browser::FocusMove::ByCount { count: 10, backwards: false }),
-                );
+                let count = self.page_size();
+                self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::ByCount { count, backwards: false }));
             }
+            Action::RangePrevious => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Previous)),
+            Action::RangeNext => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Next)),
+            Action::RangeFirst => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::First)),
+            Action::RangeLast => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Last)),
             Action::Open => self.apply_browser_event(app, BrowserEvent::OpenFocused),
             Action::ToggleSelection => self.apply_browser_event(app, BrowserEvent::ToggleSelection),
             Action::SelectAll => self.apply_browser_event(app, BrowserEvent::SelectAll),
             Action::Parent => self.apply_browser_event(app, BrowserEvent::GoToParent),
+            Action::Home => match std::env::var("HOME") {
+                Ok(home) if !home.is_empty() => {
+                    self.apply_browser_event(
+                        app,
+                        BrowserEvent::Navigate { location: PathBuf::from(home), selected: None },
+                    );
+                }
+                _ => self.show_notice("the home directory is not set".to_owned()),
+            },
             Action::ToggleHidden => self.apply_browser_event(app, BrowserEvent::ToggleHiddenFiles),
+            Action::SwitchView => self.apply_browser_event(app, BrowserEvent::ToggleView),
+            Action::RefreshListing => self.apply_browser_event(app, BrowserEvent::Refresh),
             Action::ZoomIn => self.apply_browser_event(app, BrowserEvent::ZoomIn),
             Action::ZoomOut => self.apply_browser_event(app, BrowserEvent::ZoomOut),
             Action::ReverseSort => self.apply_browser_event(app, BrowserEvent::ReverseSort),
-            other => {
-                let message = format!("{} is not available yet", other.label());
-                let notice = ShellNotice { message, kind: ShellNoticeKind::Startup };
-                for effect in self.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
-                    self.apply_effect(effect);
-                }
-            }
+            other => self.show_notice(format!("{} is not available yet", other.label())),
         }
+    }
+
+    fn show_notice(&mut self, message: String) {
+        let notice = ShellNotice { message, kind: ShellNoticeKind::Startup };
+        for effect in self.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
+            self.apply_effect(effect);
+        }
+    }
+
+    /// One page of entries in the active view, from the real content geometry.
+    fn page_size(&self) -> usize {
+        let viewport = self.state.viewport();
+        let layout = ShellLayout::calculate(viewport);
+        let (width, height) = layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        let page = match self.browser.preferences().view {
+            ViewMode::Grid => {
+                let metrics = tile_metrics(self.browser.preferences().zoom);
+                GridGeometry::new(width, height, metrics.width(), metrics.height(), 1).page()
+            }
+            ViewMode::List => usize::from(height),
+        };
+        page.max(1)
     }
 
     fn apply_browser_event(&mut self, app: &App, event: BrowserEvent) {
         let effect = self.browser.transition(event);
-        self.sync_grid(app);
+        self.sync_file_area(app);
         self.apply_browser_effect(app, effect);
     }
 
@@ -348,58 +383,113 @@ impl ShellRuntime {
                 Err(error) => self.apply_browser_event(app, BrowserEvent::ListingFailed { generation, error }),
             },
             BrowserEffect::Navigate { location, selected } => {
+                self.grid.reset_scroll();
+                self.list.reset_scroll();
+                self.click_state = ClickState::None;
                 self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
             }
-            BrowserEffect::OpenFile { path } => {
-                let message = format!("Opened {}", path.display());
-                let notice = ShellNotice { message, kind: ShellNoticeKind::Startup };
-                for effect in self.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
-                    self.apply_effect(effect);
+            BrowserEffect::OpenFile { path } => match std::process::Command::new("xdg-open")
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(child) => {
+                    // The desktop handler is the visible outcome. Reap the
+                    // child on a detached thread so it cannot become a zombie.
+                    let _ = std::thread::Builder::new().name("tfm-open".to_owned()).spawn(move || {
+                        let mut child = child;
+                        let _ = child.wait();
+                    });
                 }
+                Err(error) => self.show_notice(format!("could not open {}: {error}", path.display())),
+            },
+            BrowserEffect::CannotOpen { path } => {
+                self.show_notice(format!("cannot open {}: not a file or directory", path.display()));
             }
-            BrowserEffect::ZoomChanged { .. } => self.sync_grid(app),
             BrowserEffect::None => {}
         }
     }
 
-    fn handle_grid_click(&mut self, app: &App, index: usize, modifiers: Modifiers) {
+    fn handle_file_click(&mut self, app: &App, index: usize, modifiers: Modifiers) {
         let Some(path) = self.browser.visible_entries().get(index).map(|entry| entry.path.clone()) else {
             return;
         };
-        let now = Instant::now();
-        let double_click = self
-            .last_click
-            .as_ref()
-            .is_some_and(|(previous, at)| *previous == path && now.duration_since(*at) <= DOUBLE_CLICK_WINDOW);
-        self.last_click = Some((path.clone(), now));
-
         if modifiers.contains(Modifiers::CTRL) {
-            self.apply_browser_event(app, BrowserEvent::FocusPath { path });
-            self.apply_browser_event(app, BrowserEvent::ToggleSelection);
+            self.click_state = ClickState::None;
+            self.apply_browser_event(app, BrowserEvent::ToggleAt { path });
             return;
         }
-        if modifiers.contains(Modifiers::SHIFT | Modifiers::ALT) {
-            self.apply_browser_event(app, BrowserEvent::FocusPath { path: path.clone() });
-            self.apply_browser_event(app, BrowserEvent::ExtendRange { path });
+        if modifiers.contains(Modifiers::SHIFT) || modifiers.contains(Modifiers::ALT) {
+            self.click_state = ClickState::None;
+            self.apply_browser_event(app, BrowserEvent::RangeTo { path });
             return;
         }
+        let now = Instant::now();
+        let double_click = matches!(
+            &self.click_state,
+            ClickState::Armed { path: previous, at }
+                if *previous == path && now.duration_since(*at) <= DOUBLE_CLICK_WINDOW
+        );
         self.apply_browser_event(app, BrowserEvent::Click { path: path.clone() });
         if double_click {
+            self.click_state = ClickState::None;
             self.apply_browser_event(app, BrowserEvent::OpenFocused);
+        } else {
+            self.click_state = ClickState::Armed { path, at: now };
         }
     }
 
-    fn sync_grid(&mut self, app: &App) {
-        let resolved = self.published_theme;
-        let icons = self.state.settings_context().icons();
-        self.grid.sync(app, &self.browser, &mut self.icon_runtime, icons, &resolved);
+    /// Sync the active file view, the directory bar, and the status bar.
+    fn sync_file_area(&mut self, app: &App) {
+        let mode = self.browser.preferences().view;
+        match self.browser.phase() {
+            Phase::Loading { .. } => self.view.set_file_message(Some("Loading…")),
+            Phase::Failed { error } => self.view.set_file_message(Some(&error.to_string())),
+            Phase::Ready { .. } => {
+                self.view.set_file_message(None);
+                self.view.set_active_view(mode);
+                let resolved = self.published_theme;
+                let icons = self.state.settings_context().icons();
+                match mode {
+                    ViewMode::Grid => {
+                        self.grid.sync(app, &self.browser, &mut self.icon_runtime, icons, &resolved);
+                    }
+                    ViewMode::List => {
+                        self.list.sync(app, &self.browser, &mut self.icon_runtime, icons, &resolved, SystemTime::now());
+                    }
+                }
+            }
+        }
+
+        if self.browser.location() != self.published_location {
+            self.view.set_path(self.browser.location().to_string_lossy().into_owned());
+            self.published_location = self.browser.location().to_owned();
+        }
+
         let selected = self.browser.selection().len();
         let total = self.browser.visible_entries().len();
-        let label = match &self.browser.focus() {
-            BrowserFocus::Entry { path, .. } => format!("{selected} selected of {total}  {}", path.display()),
-            BrowserFocus::None => format!("{selected} selected of {total}"),
-        };
+        let mut label = format!("{selected} selected of {total}");
+        if selected > 0 {
+            let bytes: u64 = self
+                .browser
+                .visible_entries()
+                .iter()
+                .filter(|entry| self.browser.selection().contains(&entry.path))
+                .filter_map(|entry| entry.size)
+                .sum();
+            label.push_str(" (");
+            label.push_str(&human_bytes(bytes));
+            label.push(')');
+        }
         self.view.set_status(label);
+    }
+
+    /// Re-present every icon surface after a metrics, theme, or setting change.
+    fn repaint_icon_surfaces(&mut self, app: &App) {
+        self.sync_menu();
+        self.sync_file_area(app);
     }
 
     fn handle_theme(&mut self, cx: &mut Cx<'_>, event: &ThemeEvent) {
@@ -430,7 +520,7 @@ impl ShellRuntime {
             }
             ConfigChange::IconStyle(_) | ConfigChange::ForcedGlyphs(_) => {
                 self.icon_runtime.invalidate();
-                self.sync_menu();
+                self.repaint_icon_surfaces(cx.app());
             }
             ConfigChange::KeymapPreset(preset) => {
                 self.key_config = KeyConfig::new(*preset, self.key_config.overrides().to_vec());
@@ -523,9 +613,10 @@ impl ShellRuntime {
         cx.app().set_theme(open_theme);
         self.view.apply_theme(open_theme, resolved);
         self.menu.apply_theme(open_theme);
-        self.grid.apply_theme(resolved);
+        self.grid.apply_theme(&open_theme);
+        self.list.apply_theme(&open_theme);
         self.published_theme = *resolved;
-        self.sync_menu();
+        self.repaint_icon_surfaces(cx.app());
     }
 
     fn handle_menu_key(&mut self, cx: &mut Cx<'_>, key: MenuKey) {
@@ -646,7 +737,7 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
     );
     let menu_input = runtime.menu.input_adapter();
     let focus = runtime.view.focus_adapter();
-    install_input_handlers(app, &proxy, &menu_input, focus, runtime.keybindings.clone());
+    install_input_handlers(app, &proxy, &menu_input, focus, runtime.keybindings.keymap());
 
     let mouse_proxy = proxy.clone();
     app.on_mouse(move |_, event| {
@@ -693,7 +784,7 @@ fn install_input_handlers(
     proxy: &AppProxy,
     menu_input: &MenuInputAdapter,
     focus: ShellFocusAdapter,
-    keybindings: KeyBindings,
+    keymap: Keymap<()>,
 ) {
     let key_proxy = proxy.clone();
     let key_menu_input = menu_input.clone();
@@ -748,7 +839,7 @@ fn install_input_handlers(
         if focus.target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
             return;
         }
-        let result = keybindings.handle(key);
+        let result = keymap.handle_key(key);
         if result.prevent_default {
             cx.prevent_default();
         }

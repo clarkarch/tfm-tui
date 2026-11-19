@@ -63,6 +63,12 @@ impl TerminalMetrics {
         Self { columns, rows, cell, physical_resolution: physical_cell.is_some() }
     }
 
+    /// Create terminal metrics that keep an already-known cell size.
+    #[must_use]
+    pub const fn from_cell(columns: u16, rows: u16, cell: CellPixelSize, physical_resolution: bool) -> Self {
+        Self { columns, rows, cell, physical_resolution }
+    }
+
     /// The terminal width in cells.
     #[must_use]
     pub const fn columns(self) -> u16 {
@@ -417,6 +423,21 @@ impl IconRuntime {
     /// Returns whether mounted rasters need to be replaced.
     pub fn set_terminal_metrics(&mut self, columns: u16, rows: u16, physical_size: Option<(u32, u32)>) -> bool {
         let metrics = TerminalMetrics::new(columns, rows, physical_size);
+        self.apply_metrics(metrics)
+    }
+
+    /// Update the cell count while keeping the last known physical cell size.
+    ///
+    /// A resize forgets the terminal's pixel resolution, but the cell size it
+    /// described is still the best estimate until the next report. Dropping to
+    /// nominal cells here would re-raster every icon at the wrong size.
+    pub fn set_terminal_cells(&mut self, columns: u16, rows: u16) {
+        let metrics =
+            TerminalMetrics::from_cell(columns, rows, self.metrics.cell(), self.metrics.has_physical_resolution());
+        self.apply_metrics(metrics);
+    }
+
+    fn apply_metrics(&mut self, metrics: TerminalMetrics) -> bool {
         let changed = metrics.cell() != self.metrics.cell();
         self.metrics = metrics;
         if changed && let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
@@ -818,6 +839,64 @@ mod tests {
         assert!(runtime.set_terminal_metrics(100, 50, Some((1000, 800))));
 
         assert_ne!(before, runtime.generation());
+    }
+
+    #[test]
+    fn a_cell_count_update_keeps_the_last_known_cell_size() {
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let generation = runtime.generation();
+
+        runtime.set_terminal_cells(80, 40);
+
+        assert_eq!(runtime.metrics().cell(), CellPixelSize::new(10, 16));
+        assert_eq!(runtime.metrics().columns(), 80);
+        assert_eq!(runtime.generation(), generation, "no re-raster when the cell size did not change");
+    }
+
+    #[test]
+    fn a_cell_count_update_before_any_report_keeps_nominal_cells() {
+        let mut runtime = IconRuntime::new();
+        let generation = runtime.generation();
+
+        runtime.set_terminal_cells(120, 30);
+
+        assert_eq!(runtime.metrics().cell(), CellPixelSize::new(8, 16));
+        assert!(!runtime.metrics().has_physical_resolution());
+        assert_eq!(runtime.generation(), generation);
+    }
+
+    #[test]
+    fn a_report_after_a_resize_uses_the_new_cell_count() {
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        runtime.set_terminal_cells(80, 40);
+
+        assert!(runtime.set_terminal_metrics(80, 40, Some((960, 800))));
+
+        assert_eq!(runtime.metrics().cell(), CellPixelSize::new(12, 20));
+    }
+
+    #[test]
+    fn an_unchanged_cell_size_does_not_advance_the_generation() {
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let generation = runtime.generation();
+
+        assert!(!runtime.set_terminal_metrics(120, 60, Some((1200, 960))));
+
+        assert_eq!(runtime.generation(), generation);
+    }
+
+    #[test]
+    fn a_square_cell_slot_rasters_a_square_pixel_box() {
+        let mut runtime = IconRuntime::new();
+        // 100x50 cells at 1000x1000 pixels is a 10x20 cell, the 1:2 aspect.
+        runtime.set_terminal_metrics(100, 50, Some((1000, 1000)));
+
+        let pixel_box = runtime.physical_pixel_box(IconSlotSize::new(4, 2)).expect("the slot should be valid");
+
+        assert_eq!(pixel_box.width(), pixel_box.height());
     }
 
     #[test]

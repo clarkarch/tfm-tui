@@ -3,36 +3,9 @@
 use crate::browser::geometry::WrapMode;
 use crate::browser::{Preferences, SortDirection, SortMode};
 
-/// The file view shown at startup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BrowserView {
-    /// The icon-tile grid.
-    #[default]
-    Grid,
-    /// Compact rows.
-    List,
-}
-
-impl BrowserView {
-    /// Parse a view name.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "grid" => Some(Self::Grid),
-            "list" => Some(Self::List),
-            _ => None,
-        }
-    }
-
-    /// The config name of this view.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Grid => "grid",
-            Self::List => "list",
-        }
-    }
-}
+/// The file view shown at startup. The domain owns the type; config re-exports
+/// it so schema rows and presets share one definition.
+pub use crate::browser::ViewMode as BrowserView;
 
 /// The validated browser preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +48,13 @@ impl BrowserSettings {
     /// Project into the pure browser preferences.
     #[must_use]
     pub const fn preferences(self) -> Preferences {
-        Preferences { show_hidden: self.show_hidden, sort: self.sort, direction: self.direction, zoom: self.zoom }
+        Preferences {
+            show_hidden: self.show_hidden,
+            sort: self.sort,
+            direction: self.direction,
+            zoom: self.zoom,
+            view: self.view,
+        }
     }
 
     /// Whether dotfiles are visible.
@@ -136,5 +115,12 @@ mod tests {
     fn parse_rejects_unknown_names() {
         assert!(BrowserView::parse("cards").is_none());
         assert!(BrowserView::parse("grid").is_some());
+    }
+
+    #[test]
+    fn the_view_projects_into_the_browser_preferences() {
+        let settings =
+            BrowserSettings::new(false, SortMode::Name, SortDirection::Ascending, 0, BrowserView::List, WrapMode::Word);
+        assert_eq!(settings.preferences().view, BrowserView::List);
     }
 }

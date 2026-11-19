@@ -1,4 +1,10 @@
-//! Pure tile geometry and label wrapping for the grid view.
+//! Pure tile geometry for the grid view.
+//!
+//! One zoom level drives tile width, tile height, and the icon slot together.
+//! The icon slot is two cells wide per cell tall, which is a physically square
+//! box at the nominal 1:2 terminal cell aspect. The rasterizer aspect-fits the
+//! artwork into the exact physical box, so the artwork stays square even when
+//! reported cells deviate from 1:2.
 
 use std::ffi::OsStr;
 
@@ -37,46 +43,81 @@ impl WrapMode {
     }
 }
 
-/// The three sizes that move together when the grid zooms.
+/// The sizes that move together when the grid zooms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileMetrics {
-    /// Tile width in cells.
-    pub width: u16,
-    /// Tile height in cells.
-    pub height: u16,
-    /// Icon cell size.
-    pub icon_size: u16,
+    width: u16,
+    height: u16,
+    icon_width: u16,
+    icon_height: u16,
 }
 
-const BASE_WIDTH: u16 = 12;
-const BASE_HEIGHT: u16 = 7;
-const BASE_ICON: u16 = 3;
+impl TileMetrics {
+    /// The tile width in cells.
+    #[must_use]
+    pub const fn width(self) -> u16 {
+        self.width
+    }
+
+    /// The tile height in cells.
+    #[must_use]
+    pub const fn height(self) -> u16 {
+        self.height
+    }
+
+    /// The icon slot width in cells.
+    #[must_use]
+    pub const fn icon_width(self) -> u16 {
+        self.icon_width
+    }
+
+    /// The icon slot height in cells.
+    #[must_use]
+    pub const fn icon_height(self) -> u16 {
+        self.icon_height
+    }
+
+    /// The label width in cells, with one cell of side padding.
+    #[must_use]
+    pub const fn label_width(self) -> u16 {
+        self.width.saturating_sub(2)
+    }
+
+    /// The label height in rows: the tile minus the icon and one spacer row.
+    #[must_use]
+    pub const fn label_height(self) -> u16 {
+        self.height.saturating_sub(self.icon_height).saturating_sub(1)
+    }
+}
+
 const MIN_ZOOM: i8 = -2;
 const MAX_ZOOM: i8 = 4;
 
-/// Derive tile width, height, and icon size from one zoom level.
+/// Derive tile width, tile height, and the icon slot from one zoom level.
 ///
-/// All three values scale together, so a zoom step keeps the tile shape
-/// coherent. The level is clamped to the supported zoom range.
+/// All values scale together, so a zoom step keeps the tile shape coherent.
+/// The level is clamped to the supported zoom range. The icon slot keeps a 2:1
+/// cell ratio so its physical pixel box is square at nominal cell geometry.
 #[must_use]
 pub fn tile_metrics(zoom: i8) -> TileMetrics {
-    let level = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-    let step = i32::from(level);
+    let level = i32::from(zoom.clamp(MIN_ZOOM, MAX_ZOOM));
+    let icon_height = (2 + level).clamp(1, 6);
     TileMetrics {
-        width: widen(i32::from(BASE_WIDTH) + step * 2, 1, 64),
-        height: widen(i32::from(BASE_HEIGHT) + step, 3, 32),
-        icon_size: widen(i32::from(BASE_ICON) + step, 1, 16),
+        width: bounded(12 + level * 2, 8, 22),
+        height: bounded(icon_height + 3, 4, 10),
+        icon_width: bounded(icon_height * 2, 2, 12),
+        icon_height: bounded(icon_height, 1, 6),
     }
 }
 
-fn widen(value: i32, minimum: u16, maximum: u16) -> u16 {
-    match u16::try_from(value.clamp(i32::from(minimum), i32::from(maximum))) {
-        Ok(value) => value,
-        Err(_) => maximum,
-    }
+fn bounded(value: i32, minimum: u16, maximum: u16) -> u16 {
+    let clamped = value.clamp(i32::from(minimum), i32::from(maximum));
+    // The clamp keeps the value inside u16 bounds; the fallback is the maximum
+    // valid size, not a sentinel.
+    u16::try_from(clamped).unwrap_or(maximum)
 }
 
-/// The number of columns and rows that fit in a content area.
+/// The number of columns and rows that fit in a content area, gap included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridGeometry {
     columns: u16,
@@ -84,16 +125,13 @@ pub struct GridGeometry {
 }
 
 impl GridGeometry {
-    /// Build a geometry from content and tile dimensions.
+    /// Build a geometry from content and tile dimensions with a cell gap.
     ///
     /// A zero tile dimension produces a zero count instead of dividing by
     /// zero, so a narrow or short terminal stays safe.
     #[must_use]
-    pub fn new(content_width: u16, content_height: u16, tile_width: u16, tile_height: u16) -> Self {
-        Self {
-            columns: u16::checked_div(content_width, tile_width).unwrap_or(0),
-            rows: u16::checked_div(content_height, tile_height).unwrap_or(0),
-        }
+    pub fn new(content_width: u16, content_height: u16, tile_width: u16, tile_height: u16, gap: u16) -> Self {
+        Self { columns: fit_count(content_width, tile_width, gap), rows: fit_count(content_height, tile_height, gap) }
     }
 
     /// The number of columns that fit.
@@ -108,83 +146,54 @@ impl GridGeometry {
         self.rows
     }
 
-    /// The total number of visible slots.
+    /// The number of entries on one full page.
     #[must_use]
-    pub fn slots(self) -> u32 {
-        u32::from(self.columns) * u32::from(self.rows)
+    pub fn page(self) -> usize {
+        usize::from(self.columns) * usize::from(self.rows)
     }
 }
 
-/// Wrap one label into display lines.
+fn fit_count(content: u16, tile: u16, gap: u16) -> u16 {
+    if tile == 0 {
+        return 0;
+    }
+    let stride = u32::from(tile) + u32::from(gap);
+    let span = u32::from(content) + u32::from(gap);
+    u16::try_from(span / stride).unwrap_or(u16::MAX)
+}
+
+/// The display text of one entry name.
+///
+/// Non-UTF-8 bytes become replacement characters here; the domain keeps the
+/// original bytes. A distinct safe display policy is tracked as TD-005.
 #[must_use]
-pub fn wrap_label(name: &OsStr, label_width: usize, mode: WrapMode) -> Vec<String> {
-    let text = name.to_string_lossy();
-    let width = label_width.max(1);
-    match mode {
-        WrapMode::Truncate => truncate(&text, width),
-        WrapMode::Char => wrap_chars(&text, width),
-        WrapMode::Word => wrap_words(&text, width),
-    }
-}
-
-fn truncate(text: &str, width: usize) -> Vec<String> {
-    let mut characters = text.chars();
-    let head: String = characters.by_ref().take(width.saturating_sub(1)).collect();
-    if characters.next().is_some() { vec![format!("{head}…")] } else { vec![head] }
-}
-
-fn wrap_chars(text: &str, width: usize) -> Vec<String> {
-    let characters: Vec<char> = text.chars().collect();
-    if characters.is_empty() {
-        return vec![String::new()];
-    }
-    characters.chunks(width).map(|chunk| chunk.iter().collect()).collect()
-}
-
-fn wrap_words(text: &str, width: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
-            lines.push(std::mem::take(&mut line));
-        }
-        if word.chars().count() > width {
-            if !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-            }
-            let characters: Vec<char> = word.chars().collect();
-            for chunk in characters.chunks(width) {
-                lines.push(chunk.iter().collect());
-            }
-            continue;
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
+pub fn display_name(name: &OsStr) -> String {
+    name.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GridGeometry, WrapMode, tile_metrics, wrap_label};
-    use std::ffi::OsStr;
+    use super::{GridGeometry, WrapMode, tile_metrics};
 
     #[test]
-    fn zoom_scales_all_three_tile_dimensions_together() {
+    fn zoom_scales_all_tile_dimensions_together() {
         let base = tile_metrics(0);
         let up = tile_metrics(1);
 
-        assert!(up.width > base.width);
-        assert!(up.height > base.height);
-        assert!(up.icon_size > base.icon_size);
+        assert!(up.width() > base.width());
+        assert!(up.height() > base.height());
+        assert!(up.icon_width() > base.icon_width());
+        assert!(up.icon_height() > base.icon_height());
+    }
+
+    #[test]
+    fn the_icon_slot_is_two_cells_wide_per_cell_tall() {
+        for level in -2i8..=4 {
+            let metrics = tile_metrics(level);
+            assert_eq!(metrics.icon_width(), metrics.icon_height() * 2, "level {level}");
+            assert!(metrics.width() >= metrics.icon_width() + 2, "level {level} keeps label padding");
+            assert!(metrics.label_height() >= 1, "level {level} keeps one label row");
+        }
     }
 
     #[test]
@@ -199,33 +208,31 @@ mod tests {
     }
 
     #[test]
+    fn geometry_counts_the_gap_between_tiles() {
+        // 62 content cells fit four 12-cell tiles with three 1-cell gaps.
+        let geometry = GridGeometry::new(62, 22, 12, 5, 1);
+        assert_eq!(geometry.columns(), 4);
+        assert_eq!(geometry.rows(), 3);
+        assert_eq!(geometry.page(), 12);
+        // One cell short of a fifth tile.
+        assert_eq!(GridGeometry::new(63, 22, 12, 5, 1).columns(), 4);
+        assert_eq!(GridGeometry::new(64, 22, 12, 5, 1).columns(), 5);
+    }
+
+    #[test]
     fn geometry_handles_empty_and_partial_content() {
-        assert_eq!(GridGeometry::new(0, 100, 12, 7).columns(), 0);
-        assert_eq!(GridGeometry::new(100, 0, 12, 7).rows(), 0);
-        assert_eq!(GridGeometry::new(100, 100, 0, 7).columns(), 0);
-        assert_eq!(GridGeometry::new(25, 15, 12, 7).columns(), 2);
-        assert_eq!(GridGeometry::new(25, 15, 12, 7).rows(), 2);
-        assert_eq!(GridGeometry::new(25, 15, 12, 7).slots(), 4);
+        assert_eq!(GridGeometry::new(0, 100, 12, 5, 1).columns(), 0);
+        assert_eq!(GridGeometry::new(100, 0, 12, 5, 1).rows(), 0);
+        assert_eq!(GridGeometry::new(100, 100, 0, 5, 1).columns(), 0);
+        assert_eq!(GridGeometry::new(100, 100, 12, 0, 1).rows(), 0);
+        assert_eq!(GridGeometry::new(11, 22, 12, 5, 1).columns(), 0);
     }
 
     #[test]
-    fn truncate_appends_an_ellipsis() {
-        assert_eq!(wrap_label(OsStr::new("abcdef"), 4, WrapMode::Truncate), vec!["abc…"]);
-        assert_eq!(wrap_label(OsStr::new("abc"), 4, WrapMode::Truncate), vec!["abc"]);
-    }
-
-    #[test]
-    fn character_wrapping_breaks_at_any_character() {
-        assert_eq!(wrap_label(OsStr::new("abcdef"), 2, WrapMode::Char), vec!["ab", "cd", "ef"]);
-    }
-
-    #[test]
-    fn word_wrapping_never_splits_a_word() {
-        assert_eq!(wrap_label(OsStr::new("one two three"), 7, WrapMode::Word), vec!["one two", "three"]);
-    }
-
-    #[test]
-    fn word_wrapping_breaks_an_unbroken_word() {
-        assert_eq!(wrap_label(OsStr::new("abcdefgh"), 3, WrapMode::Word), vec!["abc", "def", "gh"]);
+    fn wrap_modes_round_trip_their_config_names() {
+        for mode in [WrapMode::Truncate, WrapMode::Char, WrapMode::Word] {
+            assert_eq!(WrapMode::parse(mode.as_str()), Some(mode));
+        }
+        assert!(WrapMode::parse("flow").is_none());
     }
 }

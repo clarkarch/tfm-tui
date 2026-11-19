@@ -1,6 +1,7 @@
 //! The semantic icon manifest and its validation.
 
 use super::IconStyle;
+use crate::fs::listing::{Entry, EntryKind, SymlinkKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
@@ -217,6 +218,29 @@ impl Catalog {
     #[must_use]
     pub fn role_for_filename(&self, filename: &str) -> Option<&SemanticIcon> {
         self.filenames.get(filename)
+    }
+
+    /// The semantic role ID for one directory entry.
+    ///
+    /// Directories and symlinks to directories use the folder role. Other
+    /// entries resolve by exact filename, then extension, then the generic
+    /// document role.
+    #[must_use]
+    pub fn role_id_for_entry(&self, entry: &Entry) -> String {
+        if matches!(entry.kind, EntryKind::Directory | EntryKind::Symlink(SymlinkKind::Directory)) {
+            return "folder".to_owned();
+        }
+        if let Some(name) = entry.name.to_str()
+            && let Some(role) = self.role_for_filename(name)
+        {
+            return role.as_str().to_owned();
+        }
+        if let Some(extension) = entry.path.extension().and_then(|value| value.to_str())
+            && let Some(role) = self.role_for_extension(extension)
+        {
+            return role.as_str().to_owned();
+        }
+        "generic-file".to_owned()
     }
 
     /// Resolve one role's codepoints.
@@ -598,5 +622,27 @@ mod tests {
         let source = EMBEDDED_MANIFEST.replace("[glyphs.folder]\nfilled = \"F024B\"\noutline = \"F0256\"\n", "");
 
         assert!(matches!(Catalog::parse(&source), Err(CatalogError::MissingRequiredGlyph { .. })));
+    }
+
+    #[test]
+    fn entry_roles_follow_kind_filename_and_extension() {
+        use crate::fs::listing::{Entry, EntryKind, SymlinkKind};
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+        let entry = |name: &str, kind: EntryKind| Entry {
+            path: PathBuf::from(name),
+            name: OsString::from(name),
+            kind,
+            size: None,
+            modified: None,
+        };
+
+        assert_eq!(catalog.role_id_for_entry(&entry("docs", EntryKind::Directory)), "folder");
+        assert_eq!(catalog.role_id_for_entry(&entry("link", EntryKind::Symlink(SymlinkKind::Directory))), "folder");
+        assert_eq!(catalog.role_id_for_entry(&entry("main.rs", EntryKind::File)), "language-rust");
+        assert_eq!(catalog.role_id_for_entry(&entry("link", EntryKind::Symlink(SymlinkKind::File))), "generic-file");
+        assert_eq!(catalog.role_id_for_entry(&entry("notes.unknownext", EntryKind::File)), "generic-file");
     }
 }

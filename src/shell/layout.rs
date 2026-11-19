@@ -104,6 +104,40 @@ impl ShellLayout {
     pub(crate) const fn terminal_height(self) -> u16 {
         self.terminal_height
     }
+
+    /// The usable file-browser content size for grid and list geometry.
+    ///
+    /// Subtracts the visible side regions, the directory and status bars, the
+    /// body padding, and the Outline border. The notice row stays reserved as
+    /// in [`Self::calculate`]. A visible scrollbar may take one more column;
+    /// page moves treat this size as the page estimate.
+    #[must_use]
+    pub(crate) fn file_content_size(
+        self,
+        viewport: ShellViewport,
+        terminal_open: bool,
+        ui_style: UiStyle,
+    ) -> (u16, u16) {
+        let (horizontal_chrome, vertical_chrome) = match ui_style {
+            UiStyle::Solid => (2, 0),
+            UiStyle::Outline => (4, 2),
+        };
+        let mut width = viewport.width;
+        if self.shows_sidebar() {
+            width = width.saturating_sub(self.sidebar_width);
+        }
+        if self.shows_preview() {
+            width = width.saturating_sub(self.preview_width);
+        }
+        let width = width.saturating_sub(horizontal_chrome);
+        let height = viewport
+            .height
+            .saturating_sub(GLOBAL_CHROME_ROWS)
+            .saturating_sub(if terminal_open { self.terminal_height } else { 0 })
+            .saturating_sub(2)
+            .saturating_sub(vertical_chrome);
+        (width, height)
+    }
 }
 
 /// The content shown in one floating panel.
@@ -344,5 +378,32 @@ mod tests {
         let layout = ShellLayout::calculate(ShellViewport { width: 80, height: u16::MAX });
 
         assert_eq!(layout.terminal_height(), 12);
+    }
+
+    #[test]
+    fn file_content_subtracts_regions_bars_and_chrome() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport);
+
+        let (width, height) = layout.file_content_size(viewport, false, UiStyle::Solid);
+        assert_eq!(width, 120 - 24 - 32 - 2);
+        assert_eq!(height, 24 - 1 - 2);
+
+        let (outline_width, outline_height) = layout.file_content_size(viewport, false, UiStyle::Outline);
+        assert_eq!(outline_width, width - 2);
+        assert_eq!(outline_height, height - 2);
+
+        let (_, with_terminal) = layout.file_content_size(viewport, true, UiStyle::Solid);
+        assert_eq!(with_terminal, height - layout.terminal_height());
+    }
+
+    #[test]
+    fn file_content_stays_safe_at_tiny_sizes() {
+        let viewport = ShellViewport { width: 10, height: 3 };
+        let layout = ShellLayout::calculate(viewport);
+
+        let (width, height) = layout.file_content_size(viewport, true, UiStyle::Outline);
+        assert_eq!(width, 10 - 4);
+        assert_eq!(height, 0);
     }
 }

@@ -1,27 +1,28 @@
 //! Pure browser state for one directory.
 //!
-//! The browser owns location, listing phase, focus, selection, and plain
-//! preferences. It imports no filesystem or `OpenTUI` code and returns typed
-//! effects for the runtime to apply.
+//! The browser owns location, listing phase, focus, selection, view mode, and
+//! plain preferences. It imports no filesystem or `OpenTUI` code and returns
+//! typed effects for the runtime to apply.
 //!
 //! ## States
 //!
 //! - `Loading` waits for a directory read with a focus request.
-//! - `Ready` holds the sorted, visible entries.
+//! - `Ready` holds the sorted entries, hidden ones included.
 //! - `Failed` holds a typed listing error.
 //!
 //! ## Events
 //!
 //! Workspace events navigate, refresh, move focus, change selection, open the
-//! focused entry, toggle hidden files, sort, and zoom. Listing events complete
-//! a load with a matching generation.
+//! focused entry, toggle hidden files, switch views, sort, and zoom. Listing
+//! events complete a load with a matching generation.
 //!
 //! ## Invariants
 //!
 //! - The focused path names a visible entry when the phase is `Ready`.
-//! - Every selected path names an entry in the current listing.
-//! - The generation matches the newest load request.
-//! - Stale listing results change nothing.
+//! - Every selected path names a visible entry.
+//! - Arrow moves select the focused entry and re-anchor the range origin.
+//! - Range moves keep the anchor and select the range from it to the focus.
+//! - The generation matches the newest load request; stale results change nothing.
 //! - Navigation never keeps a selection from another directory.
 //! - Hidden-file, sort, and refresh changes keep focus and selection by path.
 //! - One owner applies every transition.
@@ -34,6 +35,46 @@ use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+/// The file presentation shown in the browser area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    /// Icon tiles with centered labels.
+    #[default]
+    Grid,
+    /// Compact rows with name, size, and modified time.
+    List,
+}
+
+impl ViewMode {
+    /// Parse a view mode name.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "grid" => Some(Self::Grid),
+            "list" => Some(Self::List),
+            _ => None,
+        }
+    }
+
+    /// The config name of this mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::List => "list",
+        }
+    }
+
+    /// The other mode.
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Grid => Self::List,
+            Self::List => Self::Grid,
+        }
+    }
+}
+
 /// The current listing phase.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
@@ -44,7 +85,7 @@ pub enum Phase {
     },
     /// The listing is ready to display.
     Ready {
-        /// The sorted entries.
+        /// The sorted entries, hidden ones included.
         entries: Vec<Entry>,
     },
     /// The directory read failed.
@@ -63,6 +104,8 @@ pub enum FocusRequest {
     Preserve,
     /// Focus this path when it is visible.
     Path(PathBuf),
+    /// Focus and select this path when it is visible.
+    PathAndSelect(PathBuf),
 }
 
 /// The focused entry and the anchor used for range selection.
@@ -180,6 +223,8 @@ pub struct Preferences {
     pub direction: SortDirection,
     /// The grid zoom level.
     pub zoom: i8,
+    /// The active file view.
+    pub view: ViewMode,
 }
 
 /// An event that may change browser state.
@@ -206,8 +251,10 @@ pub enum Event {
         /// The listing error.
         error: ListingError,
     },
-    /// Move the focused entry.
+    /// Move the focused entry and select it.
     MoveFocus(FocusMove),
+    /// Move the focused entry and extend the selection from the anchor.
+    ExtendFocus(FocusMove),
     /// Focus one entry without changing the selection.
     FocusPath {
         /// The entry to focus.
@@ -218,13 +265,18 @@ pub enum Event {
         /// The clicked entry.
         path: PathBuf,
     },
-    /// Toggle the focused entry's selection.
-    ToggleSelection,
-    /// Extend selection from the anchor to one entry.
-    ExtendRange {
+    /// Focus one entry and toggle its selection membership.
+    ToggleAt {
+        /// The clicked entry.
+        path: PathBuf,
+    },
+    /// Focus one entry and select the range from the anchor to it.
+    RangeTo {
         /// The far end of the range.
         path: PathBuf,
     },
+    /// Toggle the focused entry's selection.
+    ToggleSelection,
     /// Select every visible entry.
     SelectAll,
     /// Clear the selection.
@@ -237,6 +289,8 @@ pub enum Event {
     Refresh,
     /// Show or hide dotfiles.
     ToggleHiddenFiles,
+    /// Switch grid and list view.
+    ToggleView,
     /// Choose a sort mode.
     SetSort(SortMode),
     /// Reverse the sort direction.
@@ -271,10 +325,10 @@ pub enum Effect {
         /// The file to open.
         path: PathBuf,
     },
-    /// Rebuild tiles for a new zoom level.
-    ZoomChanged {
-        /// The new zoom level.
-        level: i8,
+    /// The focused entry cannot be opened.
+    CannotOpen {
+        /// The entry that cannot be opened.
+        path: PathBuf,
     },
 }
 
@@ -296,14 +350,14 @@ impl Browser {
         Self::start_with_selection(location, preferences, None)
     }
 
-    /// Start browsing a directory and focus one selected entry.
+    /// Start browsing a directory and focus and select one entry.
     #[must_use]
     pub fn start_with_selection(
         location: PathBuf,
         preferences: Preferences,
         selected: Option<PathBuf>,
     ) -> (Self, Effect) {
-        let focus = selected.map_or(FocusRequest::None, FocusRequest::Path);
+        let focus = selected.map_or(FocusRequest::None, FocusRequest::PathAndSelect);
         let generation = 1;
         let browser = Self {
             location,
@@ -323,17 +377,20 @@ impl Browser {
             Event::Navigate { location, selected } => self.navigate(location, selected),
             Event::ListingLoaded { generation, entries } => self.listing_loaded(generation, entries),
             Event::ListingFailed { generation, error } => self.listing_failed(generation, error),
-            Event::MoveFocus(move_) => self.move_focus(move_),
+            Event::MoveFocus(move_) => self.move_focus(move_, false),
+            Event::ExtendFocus(move_) => self.move_focus(move_, true),
             Event::FocusPath { path } => self.focus_path(path),
             Event::Click { path } => self.click(path),
+            Event::ToggleAt { path } => self.toggle_at(path),
+            Event::RangeTo { path } => self.range_to(path),
             Event::ToggleSelection => self.toggle_selection(),
-            Event::ExtendRange { path } => self.extend_range(&path),
             Event::SelectAll => self.select_all(),
             Event::ClearSelection => self.clear_selection(),
             Event::OpenFocused => self.open_focused(),
             Event::GoToParent => self.go_to_parent(),
             Event::Refresh => self.refresh(),
             Event::ToggleHiddenFiles => self.toggle_hidden_files(),
+            Event::ToggleView => self.toggle_view(),
             Event::SetSort(mode) => self.set_sort(mode),
             Event::ReverseSort => self.reverse_sort(),
             Event::ZoomIn => self.zoom(1),
@@ -420,7 +477,7 @@ impl Browser {
         Effect::Load { location: self.location.clone(), generation: self.generation }
     }
 
-    fn move_focus(&mut self, move_: FocusMove) -> Effect {
+    fn move_focus(&mut self, move_: FocusMove, extend: bool) -> Effect {
         let paths = self.visible_paths();
         if paths.is_empty() {
             return Effect::None;
@@ -436,7 +493,17 @@ impl Browser {
             }
             (_, FocusMove::First) | (None, FocusMove::Previous | FocusMove::Next | FocusMove::ByCount { .. }) => 0,
         };
-        if let Some(path) = paths.get(next).cloned() {
+        let Some(path) = paths.get(next).cloned() else {
+            return Effect::None;
+        };
+        if extend {
+            let anchor =
+                self.selection_anchor().filter(|anchor| paths.contains(anchor)).unwrap_or_else(|| path.clone());
+            self.select_range(&paths, &anchor, &path);
+            self.focus = Focus::Entry { path, anchor: Some(anchor) };
+        } else {
+            self.selection.clear();
+            self.selection.insert(path.clone());
             self.focus = Focus::Entry { path: path.clone(), anchor: Some(path) };
         }
         Effect::None
@@ -454,24 +521,40 @@ impl Browser {
         Effect::None
     }
 
-    fn toggle_selection(&mut self) -> Effect {
-        if let Some(path) = self.focused_path() {
-            toggle_set(&mut self.selection, path);
-        }
+    fn toggle_at(&mut self, path: PathBuf) -> Effect {
+        self.focus = Focus::Entry { path: path.clone(), anchor: Some(path.clone()) };
+        toggle_set(&mut self.selection, path);
         Effect::None
     }
 
-    fn extend_range(&mut self, path: &Path) -> Effect {
+    fn range_to(&mut self, path: PathBuf) -> Effect {
         let paths = self.visible_paths();
-        let Some(start) = self.selection_anchor().and_then(|anchor| paths.iter().position(|p| p == &anchor)) else {
+        if !paths.contains(&path) {
             return Effect::None;
+        }
+        let anchor = self.selection_anchor().filter(|anchor| paths.contains(anchor)).unwrap_or_else(|| path.clone());
+        self.select_range(&paths, &anchor, &path);
+        self.focus = Focus::Entry { path, anchor: Some(anchor) };
+        Effect::None
+    }
+
+    fn select_range(&mut self, paths: &[PathBuf], anchor: &Path, end: &Path) {
+        let Some(start) = paths.iter().position(|candidate| candidate == anchor) else {
+            return;
         };
-        let Some(end) = paths.iter().position(|candidate| candidate.as_path() == path) else {
-            return Effect::None;
+        let Some(stop) = paths.iter().position(|candidate| candidate == end) else {
+            return;
         };
-        let (low, high) = if start <= end { (start, end) } else { (end, start) };
+        let (low, high) = if start <= stop { (start, stop) } else { (stop, start) };
+        self.selection.clear();
         for candidate in paths.iter().take(high + 1).skip(low) {
             self.selection.insert(candidate.clone());
+        }
+    }
+
+    fn toggle_selection(&mut self) -> Effect {
+        if let Some(path) = self.focused_path() {
+            toggle_set(&mut self.selection, path);
         }
         Effect::None
     }
@@ -492,12 +575,15 @@ impl Browser {
         let Some(path) = self.focused_path() else {
             return Effect::None;
         };
-        let kind = self.entries().iter().find(|entry| entry.path == path).map(|entry| entry.kind);
+        let kind = self.visible_entries().iter().find(|entry| entry.path == path).map(|entry| entry.kind);
         match kind {
-            Some(EntryKind::Directory | EntryKind::Symlink(_)) => {
+            Some(EntryKind::Directory | EntryKind::Symlink(SymlinkKind::Directory)) => {
                 Effect::Navigate { location: path.clone(), selected: None }
             }
-            Some(_) => Effect::OpenFile { path },
+            Some(EntryKind::File | EntryKind::Symlink(SymlinkKind::File)) => Effect::OpenFile { path },
+            Some(EntryKind::Symlink(SymlinkKind::Missing | SymlinkKind::Other) | EntryKind::Other) => {
+                Effect::CannotOpen { path }
+            }
             None => Effect::None,
         }
     }
@@ -517,6 +603,11 @@ impl Browser {
         Effect::None
     }
 
+    fn toggle_view(&mut self) -> Effect {
+        self.preferences.view = self.preferences.view.toggled();
+        Effect::None
+    }
+
     fn set_sort(&mut self, mode: SortMode) -> Effect {
         self.preferences.sort = mode;
         self.resort();
@@ -533,12 +624,8 @@ impl Browser {
     }
 
     fn zoom(&mut self, delta: i8) -> Effect {
-        let level = (self.preferences.zoom + delta).clamp(-2, 4);
-        if level == self.preferences.zoom {
-            return Effect::None;
-        }
-        self.preferences.zoom = level;
-        Effect::ZoomChanged { level }
+        self.preferences.zoom = (self.preferences.zoom + delta).clamp(-2, 4);
+        Effect::None
     }
 
     fn resort(&mut self) {
@@ -555,6 +642,14 @@ impl Browser {
                 self.selection_anchor().filter(|path| paths.contains(path)).or_else(|| paths.first().cloned())
             }),
             FocusRequest::Path(path) => paths.iter().find(|candidate| **candidate == path).cloned(),
+            FocusRequest::PathAndSelect(path) => {
+                let found = paths.iter().find(|candidate| **candidate == path).cloned();
+                if let Some(path) = &found {
+                    self.selection.clear();
+                    self.selection.insert(path.clone());
+                }
+                found
+            }
         };
         self.focus = selected.map_or(Focus::None, |path| Focus::Entry { path, anchor: None });
     }
@@ -562,10 +657,6 @@ impl Browser {
     fn prune_selection(&mut self) {
         let paths = self.visible_paths();
         self.selection.retain(|path| paths.contains(path));
-    }
-
-    fn entries(&self) -> Vec<&Entry> {
-        self.visible_entries()
     }
 
     fn visible_paths(&self) -> Vec<PathBuf> {
@@ -635,6 +726,7 @@ fn sort_entries(entries: &mut [Entry], preferences: Preferences) {
 mod tests {
     use super::{
         Browser, Effect, EntryKind, Event, Focus, FocusMove, FocusRequest, Phase, Preferences, SortDirection, SortMode,
+        SymlinkKind, ViewMode,
     };
     use crate::fs::listing::{Entry, ListingError};
     use rustix::io::Errno;
@@ -642,7 +734,13 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn prefs() -> Preferences {
-        Preferences { show_hidden: false, sort: SortMode::Name, direction: SortDirection::Ascending, zoom: 0 }
+        Preferences {
+            show_hidden: false,
+            sort: SortMode::Name,
+            direction: SortDirection::Ascending,
+            zoom: 0,
+            view: ViewMode::Grid,
+        }
     }
 
     fn entry(name: &str, kind: EntryKind, size: Option<u64>) -> Entry {
@@ -662,6 +760,13 @@ mod tests {
 
     fn paths(browser: &Browser) -> Vec<PathBuf> {
         browser.visible_entries().iter().map(|entry| entry.path.clone()).collect()
+    }
+
+    fn focused(browser: &Browser) -> PathBuf {
+        match browser.focus() {
+            Focus::Entry { path, .. } => path.clone(),
+            Focus::None => panic!("expected a focused entry"),
+        }
     }
 
     fn generation_of(effect: &Effect) -> u64 {
@@ -686,6 +791,23 @@ mod tests {
 
         assert!(matches!(browser.phase(), Phase::Ready { .. }));
         assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("a"), anchor: None });
+        assert!(browser.selection().is_empty(), "a plain load focuses without selecting");
+    }
+
+    #[test]
+    fn a_launch_selection_focuses_and_selects_the_file() {
+        let (mut browser, effect) =
+            Browser::start_with_selection(PathBuf::from("/dir"), prefs(), Some(PathBuf::from("b")));
+        let generation = generation_of(&effect);
+
+        browser.transition(Event::ListingLoaded {
+            generation,
+            entries: vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)],
+        });
+
+        assert_eq!(focused(&browser), PathBuf::from("b"));
+        assert_eq!(browser.selection().len(), 1);
+        assert!(browser.selection().contains(&PathBuf::from("b")));
     }
 
     #[test]
@@ -730,7 +852,6 @@ mod tests {
     fn refresh_keeps_focus_and_selection_by_path() {
         let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
         browser.transition(Event::MoveFocus(FocusMove::Next));
-        browser.transition(Event::ToggleSelection);
         let generation = generation_of(&browser.transition(Event::Refresh));
 
         browser.transition(Event::ListingLoaded {
@@ -755,16 +876,19 @@ mod tests {
     }
 
     #[test]
-    fn focus_moves_and_clamps_at_both_ends() {
+    fn arrow_moves_select_the_focused_entry_and_clamp() {
         let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
 
         browser.transition(Event::MoveFocus(FocusMove::Next));
-        assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("b"), anchor: Some(PathBuf::from("b")) });
+        assert_eq!(focused(&browser), PathBuf::from("b"));
+        assert_eq!(browser.selection().len(), 1);
+        assert!(browser.selection().contains(&PathBuf::from("b")));
         browser.transition(Event::MoveFocus(FocusMove::Next));
-        assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("b"), anchor: Some(PathBuf::from("b")) });
+        assert_eq!(focused(&browser), PathBuf::from("b"));
         browser.transition(Event::MoveFocus(FocusMove::Previous));
-        assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("a"), anchor: Some(PathBuf::from("a")) });
-        browser.transition(Event::MoveFocus(FocusMove::Previous));
+        assert_eq!(focused(&browser), PathBuf::from("a"));
+        assert_eq!(browser.selection().len(), 1);
+        assert!(browser.selection().contains(&PathBuf::from("a")));
         assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("a"), anchor: Some(PathBuf::from("a")) });
     }
 
@@ -773,32 +897,82 @@ mod tests {
         let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
 
         browser.transition(Event::MoveFocus(FocusMove::ByCount { count: 50, backwards: false }));
-        assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("b"), anchor: Some(PathBuf::from("b")) });
+        assert_eq!(focused(&browser), PathBuf::from("b"));
         browser.transition(Event::MoveFocus(FocusMove::ByCount { count: 50, backwards: true }));
-        assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("a"), anchor: Some(PathBuf::from("a")) });
+        assert_eq!(focused(&browser), PathBuf::from("a"));
     }
 
     #[test]
-    fn range_extension_uses_the_anchor() {
+    fn range_moves_keep_the_anchor_and_select_the_range() {
         let mut browser = started(vec![
             entry("a", EntryKind::File, None),
             entry("b", EntryKind::File, None),
             entry("c", EntryKind::File, None),
         ]);
-        browser.transition(Event::MoveFocus(FocusMove::Next));
-        browser.transition(Event::MoveFocus(FocusMove::Next));
+        browser.transition(Event::MoveFocus(FocusMove::Last));
 
-        browser.transition(Event::ExtendRange { path: PathBuf::from("a") });
+        browser.transition(Event::ExtendFocus(FocusMove::Previous));
+        browser.transition(Event::ExtendFocus(FocusMove::Previous));
 
+        assert_eq!(focused(&browser), PathBuf::from("a"));
         assert_eq!(browser.selection().len(), 3);
+        assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("a"), anchor: Some(PathBuf::from("c")) });
+
+        browser.transition(Event::ExtendFocus(FocusMove::Next));
+        assert_eq!(focused(&browser), PathBuf::from("b"));
+        assert_eq!(browser.selection().len(), 2, "the range shrinks back toward the anchor");
+        assert!(browser.selection().contains(&PathBuf::from("b")));
+        assert!(browser.selection().contains(&PathBuf::from("c")));
     }
 
     #[test]
-    fn toggling_and_selecting_all_work_on_visible_entries() {
+    fn range_to_uses_the_persistent_anchor() {
+        let mut browser = started(vec![
+            entry("a", EntryKind::File, None),
+            entry("b", EntryKind::File, None),
+            entry("c", EntryKind::File, None),
+        ]);
+        browser.transition(Event::Click { path: PathBuf::from("a") });
+
+        browser.transition(Event::RangeTo { path: PathBuf::from("c") });
+
+        assert_eq!(browser.selection().len(), 3);
+        assert_eq!(focused(&browser), PathBuf::from("c"));
+
+        browser.transition(Event::ToggleAt { path: PathBuf::from("b") });
+        assert_eq!(browser.selection().len(), 2, "ctrl-style toggle re-anchors and flips membership");
+        assert!(!browser.selection().contains(&PathBuf::from("b")));
+        assert_eq!(focused(&browser), PathBuf::from("b"));
+    }
+
+    #[test]
+    fn toggle_at_keeps_the_rest_of_the_selection() {
         let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
+        browser.transition(Event::Click { path: PathBuf::from("a") });
+
+        browser.transition(Event::ToggleAt { path: PathBuf::from("b") });
+        assert_eq!(browser.selection().len(), 2);
+        browser.transition(Event::ToggleAt { path: PathBuf::from("b") });
+        assert_eq!(browser.selection().len(), 1);
+        assert!(browser.selection().contains(&PathBuf::from("a")));
+    }
+
+    #[test]
+    fn space_toggles_without_moving() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
+        browser.transition(Event::MoveFocus(FocusMove::Next));
 
         browser.transition(Event::ToggleSelection);
+        assert_eq!(focused(&browser), PathBuf::from("b"));
+        assert!(browser.selection().is_empty());
+        browser.transition(Event::ToggleSelection);
         assert_eq!(browser.selection().len(), 1);
+    }
+
+    #[test]
+    fn selecting_all_and_clearing_work_on_visible_entries() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
+
         browser.transition(Event::SelectAll);
         assert_eq!(browser.selection().len(), 2);
         browser.transition(Event::ClearSelection);
@@ -806,15 +980,41 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_directory_navigates_and_opening_a_file_returns_an_effect() {
-        let mut browser = started(vec![entry("dir", EntryKind::Directory, None), entry("file", EntryKind::File, None)]);
+    fn opening_directories_files_and_symlinks_uses_the_target_kind() {
+        let mut browser = started(vec![
+            entry("dir", EntryKind::Directory, None),
+            entry("file", EntryKind::File, None),
+            entry("to-dir", EntryKind::Symlink(SymlinkKind::Directory), None),
+            entry("to-file", EntryKind::Symlink(SymlinkKind::File), None),
+            entry("broken", EntryKind::Symlink(SymlinkKind::Missing), None),
+        ]);
+        // Display order: folders and directory symlinks first, then files by name.
+        assert_eq!(
+            paths(&browser),
+            vec![
+                PathBuf::from("dir"),
+                PathBuf::from("to-dir"),
+                PathBuf::from("broken"),
+                PathBuf::from("file"),
+                PathBuf::from("to-file"),
+            ]
+        );
+
         assert_eq!(
             browser.transition(Event::OpenFocused),
             Effect::Navigate { location: PathBuf::from("dir"), selected: None }
         );
-
+        browser.transition(Event::MoveFocus(FocusMove::Next));
+        assert_eq!(
+            browser.transition(Event::OpenFocused),
+            Effect::Navigate { location: PathBuf::from("to-dir"), selected: None }
+        );
+        browser.transition(Event::MoveFocus(FocusMove::Next));
+        assert_eq!(browser.transition(Event::OpenFocused), Effect::CannotOpen { path: PathBuf::from("broken") });
         browser.transition(Event::MoveFocus(FocusMove::Next));
         assert_eq!(browser.transition(Event::OpenFocused), Effect::OpenFile { path: PathBuf::from("file") });
+        browser.transition(Event::MoveFocus(FocusMove::Next));
+        assert_eq!(browser.transition(Event::OpenFocused), Effect::OpenFile { path: PathBuf::from("to-file") });
     }
 
     #[test]
@@ -843,14 +1043,12 @@ mod tests {
         let mut browser = started(vec![entry(".hidden", EntryKind::File, None), entry("show", EntryKind::File, None)]);
         browser.transition(Event::ToggleHiddenFiles);
         browser.transition(Event::MoveFocus(FocusMove::Previous));
-        assert_eq!(
-            browser.focus(),
-            &Focus::Entry { path: PathBuf::from(".hidden"), anchor: Some(PathBuf::from(".hidden")) }
-        );
+        assert_eq!(focused(&browser), PathBuf::from(".hidden"));
 
         browser.transition(Event::ToggleHiddenFiles);
 
         assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("show"), anchor: None });
+        assert!(browser.selection().is_empty(), "the hidden entry leaves the selection");
     }
 
     #[test]
@@ -861,11 +1059,11 @@ mod tests {
             entry("a", EntryKind::File, Some(9)),
         ]);
         browser.transition(Event::MoveFocus(FocusMove::Last));
-        let focused = browser.focus().clone();
+        let focused_path = focused(&browser);
 
         browser.transition(Event::SetSort(SortMode::Name));
 
-        assert_eq!(browser.focus(), &focused);
+        assert_eq!(focused(&browser), focused_path);
         assert_eq!(paths(&browser)[0], PathBuf::from("b"));
         assert_eq!(paths(&browser)[1], PathBuf::from("a"));
     }
@@ -895,7 +1093,7 @@ mod tests {
     fn zoom_changes_one_level_and_clamps() {
         let mut browser = started(Vec::new());
 
-        assert_eq!(browser.transition(Event::ZoomIn), Effect::ZoomChanged { level: 1 });
+        assert_eq!(browser.transition(Event::ZoomIn), Effect::None);
         assert_eq!(browser.preferences().zoom, 1);
         for _ in 0..10 {
             browser.transition(Event::ZoomIn);
@@ -905,5 +1103,16 @@ mod tests {
             browser.transition(Event::ZoomOut);
         }
         assert_eq!(browser.preferences().zoom, -2);
+    }
+
+    #[test]
+    fn the_view_toggles_between_grid_and_list() {
+        let mut browser = started(Vec::new());
+        assert_eq!(browser.preferences().view, ViewMode::Grid);
+
+        browser.transition(Event::ToggleView);
+        assert_eq!(browser.preferences().view, ViewMode::List);
+        browser.transition(Event::ToggleView);
+        assert_eq!(browser.preferences().view, ViewMode::Grid);
     }
 }

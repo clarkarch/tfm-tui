@@ -176,4 +176,18 @@ mod tests {
         assert_eq!(table.owner_of("ctrl+q"), Some(Action::Quit));
         assert_eq!(table.owner_of("ctrl+shift+9"), None);
     }
+
+    #[test]
+    fn every_preset_shortcut_parses() {
+        for preset in [KeymapPreset::Tfm, KeymapPreset::Yazi] {
+            for (action, shortcuts) in preset.bindings().entries() {
+                for shortcut in shortcuts {
+                    assert!(
+                        opentui::input::Shortcut::parse(shortcut).is_some(),
+                        "{action:?} binding {shortcut:?} should parse"
+                    );
+                }
+            }
+        }
+    }
 }

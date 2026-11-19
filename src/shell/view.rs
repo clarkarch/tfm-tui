@@ -7,7 +7,7 @@ use super::theme_adapter::to_open_color;
 use crate::config::UiStyle;
 use crate::launch::Target;
 use crate::theme::ResolvedTheme;
-use opentui::prelude::{App, AppProxy, BorderStyle, Color, Container, Sides, Text, Theme, View, Widget};
+use opentui::prelude::{App, AppProxy, BorderStyle, Color, Container, ScrollBox, Sides, Text, Theme, View, Widget};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -29,6 +29,9 @@ struct FileWidgets {
     path: Text,
     title: Text,
     empty: Text,
+    message: Text,
+    grid: Option<ScrollBox>,
+    list: Option<ScrollBox>,
     status: View,
     status_text: Text,
 }
@@ -167,6 +170,7 @@ impl ShellView {
         self.notice_text.fg(theme.warning);
         self.sidebar.empty.fg(to_open_color(self.resolved.text_sidebar_muted));
         self.files.empty.fg(theme.muted);
+        self.files.message.fg(theme.muted);
         self.preview_empty.fg(theme.muted);
         self.terminal_empty.fg(theme.muted);
         self.files.status_text.fg(theme.muted);
@@ -231,10 +235,48 @@ impl ShellView {
         self.terminal.visible(visible);
     }
 
-    /// Mount the grid container in place of the file-region placeholder.
-    pub(crate) fn mount_grid(&self, grid: &View) {
+    /// Mount the grid and list containers in place of the file-region placeholder.
+    pub(crate) fn mount_file_area(&mut self, grid: &ScrollBox, list: &ScrollBox) {
         self.files.body.clear();
+        self.files.body.add(&self.files.message);
         self.files.body.add(grid);
+        self.files.body.add(list);
+        self.files.grid = Some(grid.clone());
+        self.files.list = Some(list.clone());
+    }
+
+    /// Show the active file view and hide the other.
+    pub(crate) fn set_active_view(&self, mode: crate::browser::ViewMode) {
+        if let Some(grid) = &self.files.grid {
+            grid.visible(mode == crate::browser::ViewMode::Grid);
+        }
+        if let Some(list) = &self.files.list {
+            list.visible(mode == crate::browser::ViewMode::List);
+        }
+    }
+
+    /// Show a loading or error message instead of the file views.
+    pub(crate) fn set_file_message(&self, message: Option<&str>) {
+        match message {
+            Some(text) => {
+                self.files.message.set_text(text.to_owned());
+                self.files.message.visible(true);
+                if let Some(grid) = &self.files.grid {
+                    grid.visible(false);
+                }
+                if let Some(list) = &self.files.list {
+                    list.visible(false);
+                }
+            }
+            None => {
+                self.files.message.visible(false);
+            }
+        }
+    }
+
+    /// Update the directory bar path.
+    pub(crate) fn set_path(&self, text: String) {
+        self.files.path.set_text(text);
     }
 
     /// Update the file-region status text.
@@ -313,6 +355,8 @@ fn build_files(app: &App, target: &Target, theme: &Theme) -> FileWidgets {
     let directory_bar = View::new(app).row().height(1).bg(theme.background).padding_x(1).child(&path);
     let title = Text::new(app, "Files").fg(theme.muted).selectable(false);
     let empty = Text::new(app, "File browsing is not available yet.").fg(theme.muted).selectable(false);
+    let message =
+        Text::new(app, "").fg(theme.muted).wrap(opentui::prelude::WrapMode::Word).selectable(false).visible(false);
     let body = View::new(app).column().grow(1.0).bg(theme.background).padding_x(1).gap(1).child(&title).child(&empty);
     let status_text = Text::new(app, "0 selected").fg(theme.muted).selectable(false);
     let status = View::new(app).row().height(1).bg(theme.background).padding_x(1).child(&status_text);
@@ -325,7 +369,7 @@ fn build_files(app: &App, target: &Target, theme: &Theme) -> FileWidgets {
         .child(&body)
         .child(&status);
 
-    FileWidgets { root, directory_bar, body, path, title, empty, status, status_text }
+    FileWidgets { root, directory_bar, body, path, title, empty, message, grid: None, list: None, status, status_text }
 }
 
 fn attach_click_handlers(sidebar: &View, files: &View, preview: &View, terminal: &View, proxy: &AppProxy) {

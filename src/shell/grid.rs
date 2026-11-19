@@ -1,16 +1,48 @@
 //! The `OpenTUI` adapter for the file grid.
+//!
+//! ## States
+//!
+//! The adapter owns a scroll box, a pool of mounted tiles, and the last
+//! descriptor presented in each tile. A tile descriptor records the role,
+//! label, colors, and icon generation it was mounted with.
+//!
+//! ## Events
+//!
+//! `sync` diffs the browser state against the mounted descriptors. `reset`
+//! returns the scroll position to the top after a navigation.
+//!
+//! ## Invariants
+//!
+//! - A tile is re-presented only when its descriptor or the icon generation
+//!   changed, so focus and selection moves never re-upload unchanged icons.
+//! - The icon slot keeps a 2:1 cell ratio, a physically square pixel box.
+//! - The flatten background matches the surface behind the icon.
+//! - The focused tile is scrolled into view when the focus index changes.
 
-use super::runtime::{GridEvent, RuntimeEvent};
+use super::runtime::RuntimeEvent;
 use super::theme_adapter::to_open_color;
-use crate::browser::Browser;
-use crate::browser::geometry::{TileMetrics, WrapMode, tile_metrics, wrap_label};
-use crate::fs::listing::{Entry, EntryKind};
+use crate::browser::geometry::{TileMetrics, WrapMode, display_name, tile_metrics};
+use crate::browser::{Browser, Focus};
 use crate::icons::IconSettings;
 use crate::icons::catalog::Catalog;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
-use crate::theme::ResolvedTheme;
-use opentui::prelude::{Align, Alignment, App, AppProxy, Color, Container, Justify, Text, View, Widget, Wrap};
+use crate::theme::{Color, ResolvedTheme};
+use opentui::prelude::{
+    Align, Alignment, App, AppProxy, Color as OpenColor, Container, Justify, ScrollBox, Text, Theme, View, Widget,
+    Wrap, WrapMode as TextWrap,
+};
+
+/// What one tile was last mounted with.
+struct Mounted {
+    role: String,
+    label: String,
+    background: OpenColor,
+    flatten: Color,
+    tint: Color,
+    label_fg: OpenColor,
+    generation: u64,
+}
 
 /// One mounted tile.
 struct Tile {
@@ -18,39 +50,53 @@ struct Tile {
     icon: IconView,
     label: Text,
     visible: bool,
+    mounted: Option<Mounted>,
 }
 
 /// The mounted grid and its reusable tiles.
 pub(crate) struct GridView {
-    container: View,
+    scroll: ScrollBox,
     tiles: Vec<Tile>,
     proxy: AppProxy,
     catalog: Option<Catalog>,
     wrap: WrapMode,
     metrics: TileMetrics,
+    focused_index: Option<usize>,
 }
 
 impl GridView {
-    /// Build the grid container and attach it to the app root.
+    /// Build the scrollable grid container.
     pub(crate) fn new(app: &App, proxy: &AppProxy, wrap: WrapMode) -> Self {
-        let container = View::new(app).row().flex_wrap(Wrap::Wrap).gap(1).align_items(Align::Center).visible(true);
+        let scroll = ScrollBox::new(app).flex_wrap(Wrap::Wrap).gap(1).focusable(false);
         let catalog = Catalog::embedded().ok();
-        Self { container, tiles: Vec::new(), proxy: proxy.clone(), catalog, wrap, metrics: tile_metrics(0) }
-    }
-
-    /// The container widget that belongs in the file region body.
-    pub(crate) fn container(&self) -> &View {
-        &self.container
-    }
-
-    /// Recolor mounted tiles after a theme change.
-    pub(crate) fn apply_theme(&self, resolved: &ResolvedTheme) {
-        for tile in &self.tiles {
-            tile.label.fg(to_open_color(resolved.text_base));
+        Self {
+            scroll,
+            tiles: Vec::new(),
+            proxy: proxy.clone(),
+            catalog,
+            wrap,
+            metrics: tile_metrics(0),
+            focused_index: None,
         }
     }
 
-    /// Sync tiles with the current browser state.
+    /// The widget that belongs in the file region body.
+    pub(crate) fn widget(&self) -> &ScrollBox {
+        &self.scroll
+    }
+
+    /// Recolor the scrollbar after a theme change. Tile colors follow `sync`.
+    pub(crate) fn apply_theme(&self, theme: &Theme) {
+        self.scroll.scrollbar_colors(theme.thumb, theme.track);
+    }
+
+    /// Return the scroll position to the top after a navigation.
+    pub(crate) fn reset_scroll(&mut self) {
+        self.scroll.scroll_to(0.0, 0.0);
+        self.focused_index = None;
+    }
+
+    /// Sync tiles with the current browser state, touching only what changed.
     pub(crate) fn sync(
         &mut self,
         app: &App,
@@ -61,33 +107,44 @@ impl GridView {
     ) {
         let metrics = tile_metrics(browser.preferences().zoom);
         if metrics != self.metrics {
-            self.rebuild_tiles(app, metrics);
+            self.scroll.clear();
+            self.tiles.clear();
             self.metrics = metrics;
+            self.focused_index = None;
         }
 
         let entries = browser.visible_entries();
-        let roles: Vec<String> = entries.iter().map(|entry| self.role_id(entry)).collect();
         self.ensure_tiles(app, entries.len());
 
-        let focused = focused_path(browser);
+        let focused = match browser.focus() {
+            Focus::Entry { path, .. } => Some(path.clone()),
+            Focus::None => None,
+        };
         let selection = browser.selection();
+        let generation = icon_runtime.generation();
+        let mut focused_index = None;
         for (index, tile) in self.tiles.iter_mut().enumerate() {
             let Some(entry) = entries.get(index) else {
                 if tile.visible {
                     tile.root.visible(false);
                     tile.visible = false;
                 }
+                tile.mounted = None;
                 continue;
             };
             if !tile.visible {
                 tile.root.visible(true);
                 tile.visible = true;
             }
-            let label_width = usize::from(metrics.width.saturating_sub(2));
-            let lines = wrap_label(&entry.name, label_width, self.wrap);
-            tile.label.set_text(lines.join("\n"));
-            tile.label.fg(to_open_color(resolved.text_base));
+            if focused.as_ref() == Some(&entry.path) {
+                focused_index = Some(index);
+            }
 
+            let role = self
+                .catalog
+                .as_ref()
+                .map_or_else(|| "generic-file".to_owned(), |catalog| catalog.role_id_for_entry(entry));
+            let label = display_name(&entry.name);
             let selected = selection.contains(&entry.path);
             let is_focused = focused.as_ref() == Some(&entry.path);
             let background = if selected {
@@ -95,40 +152,87 @@ impl GridView {
             } else if is_focused {
                 to_open_color(resolved.surface_high)
             } else {
-                Color::TRANSPARENT
+                OpenColor::TRANSPARENT
             };
-            tile.root.bg(background);
-
-            let role = roles.get(index).map_or("generic-file", String::as_str);
+            // Flatten onto the surface actually behind the icon. The resting
+            // area uses the workspace background in both UI styles; Outline's
+            // terminal backdrop is unknown, so the theme background is the
+            // documented best estimate.
+            let flatten = if selected {
+                resolved.surface_selected
+            } else if is_focused {
+                resolved.surface_high
+            } else {
+                resolved.surface_base
+            };
             let tint = if selected { resolved.text_selected } else { resolved.text_base };
-            let request = IconSemanticRequest::new(
-                role,
-                IconSlotSize::new(metrics.icon_size, metrics.icon_size),
-                icons,
-                tint,
-                resolved.surface_base,
-                false,
-            );
-            let _ = icon_runtime.present_semantic(&mut tile.icon, request);
-        }
-    }
+            let label_fg =
+                if selected { to_open_color(resolved.text_selected) } else { to_open_color(resolved.text_base) };
 
-    fn rebuild_tiles(&mut self, app: &App, metrics: TileMetrics) {
-        self.container.clear();
-        self.tiles.clear();
-        self.ensure_tiles(app, 0);
-        let _ = metrics;
+            let mounted = tile.mounted.as_ref();
+            if mounted.is_none_or(|m| m.label != label) {
+                tile.label.set_text(label.clone());
+            }
+            if mounted.is_none_or(|m| m.background != background) {
+                tile.root.bg(background);
+            }
+            if mounted.is_none_or(|m| m.label_fg != label_fg) {
+                tile.label.fg(label_fg);
+            }
+            let icon_stale = mounted
+                .is_none_or(|m| m.role != role || m.tint != tint || m.flatten != flatten || m.generation != generation);
+            if icon_stale {
+                let request = IconSemanticRequest::new(
+                    &role,
+                    IconSlotSize::new(metrics.icon_width(), metrics.icon_height()),
+                    icons,
+                    tint,
+                    flatten,
+                    false,
+                );
+                if icon_runtime.present_semantic(&mut tile.icon, request).is_ok() {
+                    tile.mounted = Some(Mounted { role, label, background, flatten, tint, label_fg, generation });
+                } else {
+                    // Leave the descriptor unset so the next sync retries.
+                    tile.mounted = None;
+                }
+            } else if let Some(mounted) = &mut tile.mounted {
+                mounted.label = label;
+                mounted.background = background;
+                mounted.label_fg = label_fg;
+            }
+        }
+
+        if focused_index != self.focused_index {
+            if let Some(index) = focused_index
+                && let Some(tile) = self.tiles.get(index)
+            {
+                self.scroll.scroll_into_view(&tile.root);
+            }
+            self.focused_index = focused_index;
+        }
     }
 
     fn ensure_tiles(&mut self, app: &App, needed: usize) {
         while self.tiles.len() < needed {
             let metrics = self.metrics;
-            let icon = IconView::new(app, metrics.icon_size, metrics.icon_size);
-            let label = Text::new(app, "").width(metrics.width).align(Alignment::Center).selectable(false);
+            let icon = IconView::new(app, metrics.icon_width(), metrics.icon_height());
+            let (text_wrap, truncate, label_height) = match self.wrap {
+                WrapMode::Truncate => (TextWrap::None, true, 1),
+                WrapMode::Char => (TextWrap::Char, false, metrics.label_height()),
+                WrapMode::Word => (TextWrap::Word, false, metrics.label_height()),
+            };
+            let label = Text::new(app, "")
+                .width(metrics.label_width())
+                .height(label_height)
+                .wrap(text_wrap)
+                .truncate(truncate)
+                .align(Alignment::Center)
+                .selectable(false);
             let root = View::new(app)
                 .column()
-                .width(metrics.width)
-                .height(metrics.height)
+                .width(metrics.width())
+                .height(metrics.height())
                 .justify(Justify::Center)
                 .align_items(Align::Center)
                 .child(icon.slot())
@@ -137,38 +241,11 @@ impl GridView {
             let index = self.tiles.len();
             let proxy = self.proxy.clone();
             root.on_click(move |_, event| {
-                let _ = proxy.send(RuntimeEvent::Grid(GridEvent::Click { index, modifiers: event.modifiers }));
+                let _ = proxy.send(RuntimeEvent::FileClick { index, modifiers: event.modifiers });
             });
 
-            self.container.add(&root);
-            self.tiles.push(Tile { root, icon, label, visible: true });
+            self.scroll.add(&root);
+            self.tiles.push(Tile { root, icon, label, visible: true, mounted: None });
         }
-    }
-
-    fn role_id(&self, entry: &Entry) -> String {
-        if matches!(entry.kind, EntryKind::Directory) {
-            return "folder".to_owned();
-        }
-        let Some(catalog) = &self.catalog else {
-            return "generic-file".to_owned();
-        };
-        if let Some(name) = entry.name.to_str()
-            && let Some(role) = catalog.role_for_filename(name)
-        {
-            return role.as_str().to_owned();
-        }
-        if let Some(extension) = entry.path.extension().and_then(|value| value.to_str())
-            && let Some(role) = catalog.role_for_extension(extension)
-        {
-            return role.as_str().to_owned();
-        }
-        "generic-file".to_owned()
-    }
-}
-
-fn focused_path(browser: &Browser) -> Option<std::path::PathBuf> {
-    match browser.focus() {
-        crate::browser::Focus::None => None,
-        crate::browser::Focus::Entry { path, .. } => Some(path.clone()),
     }
 }

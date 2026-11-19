@@ -78,6 +78,10 @@ define_actions! {
     (MoveLast, "Focus the last entry.", "move.last", "Last", "Move focus to the last entry.", &["end"]),
     (PageUp, "Focus one page up.", "move.page-up", "Page up", "Move focus up one page.", &["pageup"]),
     (PageDown, "Focus one page down.", "move.page-down", "Page down", "Move focus down one page.", &["pagedown"]),
+    (RangePrevious, "Extend the selection one entry up.", "select.range-previous", "Range up", "Extend the selection upward.", &["shift+up"]),
+    (RangeNext, "Extend the selection one entry down.", "select.range-next", "Range down", "Extend the selection downward.", &["shift+down"]),
+    (RangeFirst, "Extend the selection to the first entry.", "select.range-first", "Range to first", "Extend the selection to the first entry.", &["shift+home"]),
+    (RangeLast, "Extend the selection to the last entry.", "select.range-last", "Range to last", "Extend the selection to the last entry.", &["shift+end"]),
     (Open, "Open the focused entry.", "move.open", "Open", "Open or run the focused entry.", &["enter"]),
     (ToggleSelection, "Toggle the focused entry.", "select.toggle", "Toggle selection", "Toggle one entry.", &["space"]),
     (SelectAll, "Select every entry.", "select.all", "Select all", "Select all visible entries.", &["ctrl+a"]),
@@ -119,7 +123,7 @@ mod tests {
     #[test]
     fn every_action_has_a_stable_unique_name() {
         let names: Vec<_> = Action::all().map(Action::command_name).collect();
-        assert_eq!(names.len(), 58);
+        assert_eq!(names.len(), 62);
         for name in &names {
             assert_eq!(names.iter().filter(|candidate| **candidate == *name).count(), 1);
             assert_eq!(Action::from_name(name).map(Action::command_name), Some(*name));

@@ -445,7 +445,6 @@ impl ShellState {
     }
 
     /// The authoritative running interface style.
-    #[cfg(test)]
     #[must_use]
     pub(crate) const fn ui_style(&self) -> UiStyle {
         self.ui_style
