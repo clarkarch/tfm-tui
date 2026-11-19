@@ -1,0 +1,170 @@
+//! Pure key-capture state machine.
+
+use super::action::Action;
+
+/// The current capture state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureState {
+    /// No capture is active.
+    Idle,
+    /// Waiting for one key press.
+    Capturing {
+        /// The action being rebound.
+        action: Action,
+    },
+    /// The pressed key already belongs to another action.
+    Conflict {
+        /// The action being rebound.
+        action: Action,
+        /// The pressed shortcut.
+        shortcut: String,
+        /// The current owner of that shortcut.
+        occupant: Action,
+    },
+}
+
+/// An event that may change capture state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureEvent {
+    /// Start capturing for one action.
+    Begin(Action),
+    /// A validated shortcut was pressed.
+    Pressed {
+        /// The parsed shortcut text.
+        shortcut: String,
+        /// The action that currently owns it.
+        occupant: Option<Action>,
+    },
+    /// Keep both bindings.
+    KeepBoth,
+    /// Swap the shortcut away from its current owner.
+    Swap,
+    /// Cancel capture without changes.
+    Cancel,
+}
+
+/// An effect the caller applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureEffect {
+    /// Nothing to do.
+    None,
+    /// Apply one validated binding.
+    Binding {
+        /// The action to bind.
+        action: Action,
+        /// The new shortcut list.
+        shortcuts: Vec<String>,
+    },
+    /// Remove a shortcut from an action before rebinding it.
+    Swap {
+        /// The action that loses the shortcut.
+        occupant: Action,
+        /// The shortcut to remove.
+        shortcut: String,
+        /// The action that gains the shortcut.
+        action: Action,
+    },
+}
+
+/// Apply one capture event and return the effect.
+#[must_use]
+pub fn transition(state: &mut CaptureState, event: CaptureEvent) -> CaptureEffect {
+    match event {
+        CaptureEvent::Begin(action) => {
+            *state = CaptureState::Capturing { action };
+            CaptureEffect::None
+        }
+        CaptureEvent::Pressed { shortcut, occupant } => match state.clone() {
+            CaptureState::Capturing { action } => match occupant {
+                Some(owner) if owner != action => {
+                    *state = CaptureState::Conflict { action, shortcut, occupant: owner };
+                    CaptureEffect::None
+                }
+                _ => {
+                    *state = CaptureState::Idle;
+                    CaptureEffect::Binding { action, shortcuts: vec![shortcut] }
+                }
+            },
+            CaptureState::Idle | CaptureState::Conflict { .. } => CaptureEffect::None,
+        },
+        CaptureEvent::KeepBoth => match state.clone() {
+            CaptureState::Conflict { action, shortcut, .. } => {
+                *state = CaptureState::Idle;
+                CaptureEffect::Binding { action, shortcuts: vec![shortcut] }
+            }
+            _ => CaptureEffect::None,
+        },
+        CaptureEvent::Swap => match state.clone() {
+            CaptureState::Conflict { action, shortcut, occupant } => {
+                *state = CaptureState::Idle;
+                CaptureEffect::Swap { occupant, shortcut, action }
+            }
+            _ => CaptureEffect::None,
+        },
+        CaptureEvent::Cancel => {
+            *state = CaptureState::Idle;
+            CaptureEffect::None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CaptureEffect, CaptureEvent, CaptureState, transition};
+    use crate::keys::action::Action;
+
+    #[test]
+    fn one_capture_is_active_at_a_time() {
+        let mut state = CaptureState::Idle;
+        let _ = transition(&mut state, CaptureEvent::Begin(Action::Copy));
+        assert_eq!(state, CaptureState::Capturing { action: Action::Copy });
+        let _ = transition(&mut state, CaptureEvent::Begin(Action::Paste));
+        assert_eq!(state, CaptureState::Capturing { action: Action::Paste });
+    }
+
+    #[test]
+    fn a_free_shortcut_binds_immediately() {
+        let mut state = CaptureState::Idle;
+        let _ = transition(&mut state, CaptureEvent::Begin(Action::Copy));
+        let effect = transition(
+            &mut state,
+            CaptureEvent::Pressed { shortcut: "ctrl+c".to_owned(), occupant: Some(Action::Copy) },
+        );
+        assert_eq!(effect, CaptureEffect::Binding { action: Action::Copy, shortcuts: vec!["ctrl+c".to_owned()] });
+        assert_eq!(state, CaptureState::Idle);
+    }
+
+    #[test]
+    fn a_conflict_names_the_occupant() {
+        let mut state = CaptureState::Idle;
+        let _ = transition(&mut state, CaptureEvent::Begin(Action::Paste));
+        let effect = transition(
+            &mut state,
+            CaptureEvent::Pressed { shortcut: "ctrl+c".to_owned(), occupant: Some(Action::Copy) },
+        );
+        assert_eq!(effect, CaptureEffect::None);
+        assert_eq!(
+            state,
+            CaptureState::Conflict { action: Action::Paste, shortcut: "ctrl+c".to_owned(), occupant: Action::Copy }
+        );
+    }
+
+    #[test]
+    fn swap_removes_the_occupant_binding() {
+        let mut state =
+            CaptureState::Conflict { action: Action::Paste, shortcut: "ctrl+c".to_owned(), occupant: Action::Copy };
+        let effect = transition(&mut state, CaptureEvent::Swap);
+        assert_eq!(
+            effect,
+            CaptureEffect::Swap { occupant: Action::Copy, shortcut: "ctrl+c".to_owned(), action: Action::Paste }
+        );
+        assert_eq!(state, CaptureState::Idle);
+    }
+
+    #[test]
+    fn cancel_keeps_every_binding() {
+        let mut state = CaptureState::Capturing { action: Action::Copy };
+        assert_eq!(transition(&mut state, CaptureEvent::Cancel), CaptureEffect::None);
+        assert_eq!(state, CaptureState::Idle);
+    }
+}

@@ -47,17 +47,20 @@
 //! Solid regions use filled surfaces without panel borders. Outline regions use
 //! rounded borders and transparent resting surfaces.
 
+mod grid;
 mod layout;
 mod menu_view;
-mod runtime;
+pub(crate) mod runtime;
 mod state;
 mod theme_adapter;
 mod view;
 
 pub use runtime::ShellHandle;
 
+use crate::config::browser::BrowserSettings;
 use crate::config::{ConfigLocation, LoadedConfig, UiStyle};
 use crate::icons::IconSettings;
+use crate::keys::config::KeyConfig;
 use crate::launch::Target;
 use crate::theme::ThemeSettings;
 use opentui::prelude::App;
@@ -91,7 +94,19 @@ pub fn build_with_settings_and_warnings(
     settings: &ThemeSettings,
     startup_warnings: Vec<String>,
 ) -> ShellHandle {
-    runtime::install(app, target, settings, UiStyle::default(), IconSettings::default(), startup_warnings, None)
+    runtime::install(
+        app,
+        target,
+        runtime::ShellInstall {
+            settings,
+            ui_style: UiStyle::default(),
+            icons: IconSettings::default(),
+            browser: BrowserSettings::default(),
+            keys: KeyConfig::default(),
+            startup_warnings,
+            config_location: None,
+        },
+    )
 }
 
 /// Build the persistent app shell from a complete loaded config.
@@ -105,11 +120,15 @@ pub fn build_with_loaded_config(app: &App, target: &Target, loaded: &LoadedConfi
     runtime::install(
         app,
         target,
-        &loaded.config.theme,
-        loaded.config.ui.style(),
-        loaded.config.icons,
-        startup_warnings,
-        Some(loaded.location.clone()),
+        runtime::ShellInstall {
+            settings: &loaded.config.theme,
+            ui_style: loaded.config.ui.style(),
+            icons: loaded.config.icons,
+            browser: loaded.config.browser,
+            keys: loaded.config.keys.clone(),
+            startup_warnings,
+            config_location: Some(loaded.location.clone()),
+        },
     )
 }
 
@@ -128,10 +147,14 @@ pub fn build_with_settings_and_warnings_and_location(
     runtime::install(
         app,
         target,
-        settings,
-        UiStyle::default(),
-        IconSettings::default(),
-        startup_warnings,
-        Some(config_location),
+        runtime::ShellInstall {
+            settings,
+            ui_style: UiStyle::default(),
+            icons: IconSettings::default(),
+            browser: BrowserSettings::default(),
+            keys: KeyConfig::default(),
+            startup_warnings,
+            config_location: Some(config_location),
+        },
     )
 }

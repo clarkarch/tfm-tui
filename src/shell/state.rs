@@ -864,7 +864,10 @@ impl ShellState {
                 let mode = if *enabled { IconMode::ForcedGlyph } else { IconMode::Raster };
                 self.icons = self.icons.with_mode(mode);
             }
-            ConfigChange::ThemeName(_) | ConfigChange::ThemeMode(_) => {}
+            ConfigChange::ThemeName(_)
+            | ConfigChange::ThemeMode(_)
+            | ConfigChange::KeymapPreset(_)
+            | ConfigChange::Binding { .. } => {}
         }
         settings.replace_theme_settings(adjustment.settings.clone());
         *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query };

@@ -1,29 +1,40 @@
 //! The `OpenTUI` runtime that owns and updates the app shell.
 
+use super::grid::GridView;
 use super::layout::{ShellLayout, ShellViewport};
-use super::menu_view::{MENU_ICON_SLOT, MenuPanelKind, MenuView, SETTINGS_FOOTER_ICON_SLOT};
+use super::menu_view::{MENU_ICON_SLOT, MenuInputAdapter, MenuPanelKind, MenuView, SETTINGS_FOOTER_ICON_SLOT};
 use super::state::{
     CloseButtonState, FocusTarget, MenuDirection, MenuOpenSource, MenuView as MenuState, RootMenuItem, SettingsPane,
-    ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState,
+    ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState, WorkspaceRegion,
 };
 use super::theme_adapter;
-use super::view::ShellView;
+use super::view::{ShellFocusAdapter, ShellView};
+use crate::browser::{Browser, Effect as BrowserEffect, Event as BrowserEvent, Focus as BrowserFocus};
 use crate::config::ConfigLocation;
 use crate::config::UiStyle;
+use crate::config::browser::BrowserSettings;
 use crate::config::settings::{SettingDirection, SettingsRowId};
 use crate::config::writer::{ConfigChange, ConfigWriter};
+use crate::fs::listing::read_directory;
 use crate::icons::IconSettings;
 use crate::icons::catalog::{CLOSE_ROLE, INFORMATION_ROLE};
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, graphics_support_for_session};
 use crate::icons::state::ColorChange;
+use crate::keys::action::Action;
+use crate::keys::config::KeyConfig;
+use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
 use crate::theme::{ResolvedMode, ResolvedTheme, ThemeController, ThemeEffect, ThemeEvent, ThemeSettings};
 use opentui::app::ProxyError;
-use opentui::prelude::{App, AppProxy, Cx, MouseButton, MouseEventKind, ThemeMode as OpenThemeMode};
+use opentui::prelude::{App, AppProxy, Cx, Modifiers, MouseButton, MouseEventKind, ThemeMode as OpenThemeMode};
+use std::time::{Duration, Instant};
+
+/// The window in which a second click opens the focused entry.
+const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(300);
 
 /// A menu key handled by the floating menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MenuKey {
+pub(crate) enum MenuKey {
     Up,
     Down,
     Left,
@@ -33,11 +44,29 @@ pub(super) enum MenuKey {
     BackTab,
 }
 
+/// A grid tile was clicked.
+#[derive(Debug, Clone)]
+pub(crate) enum GridEvent {
+    /// A tile at a visible index was clicked.
+    Click {
+        /// The index of the tile in the visible listing.
+        index: usize,
+        /// The modifiers held during the click.
+        modifiers: Modifiers,
+    },
+}
+
 /// A message sent to the shell runtime.
 #[derive(Debug, Clone)]
-pub(super) enum RuntimeEvent {
+pub(crate) enum RuntimeEvent {
     /// A pure shell state event.
     State(ShellEvent),
+    /// A resolved core action.
+    Action(Action),
+    /// Persist one keybinding change.
+    KeyChange(ConfigChange),
+    /// A grid tile event.
+    Grid(GridEvent),
     /// A theme state event.
     Theme(ThemeEvent),
     /// Open the floating menu with the current theme settings.
@@ -104,12 +133,32 @@ impl ShellHandle {
     pub fn clear_notice(&self) -> Result<(), ProxyError> {
         self.proxy.send(RuntimeEvent::State(ShellEvent::NoticeChanged(None)))
     }
+
+    /// Rebind one action and save the change atomically.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn set_binding(&self, action: Action, shortcuts: Vec<String>) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::KeyChange(ConfigChange::Binding { action, shortcuts }))
+    }
+
+    /// Select a keymap preset and save the change atomically.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn set_keymap_preset(&self, preset: crate::keys::presets::KeymapPreset) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::KeyChange(ConfigChange::KeymapPreset(preset)))
+    }
 }
 
 struct ShellStartup<'a> {
     settings: &'a ThemeSettings,
     ui_style: UiStyle,
     icons: IconSettings,
+    browser: BrowserSettings,
+    keys: KeyConfig,
     startup_notice: Option<&'a str>,
     config_location: Option<ConfigLocation>,
 }
@@ -123,11 +172,16 @@ struct ShellRuntime {
     published_theme: ResolvedTheme,
     icon_runtime: IconRuntime,
     writer: Option<ConfigWriter>,
+    browser: Browser,
+    grid: GridView,
+    keybindings: KeyBindings,
+    key_config: KeyConfig,
+    last_click: Option<(std::path::PathBuf, Instant)>,
 }
 
 impl ShellRuntime {
     fn new(app: &App, target: &Target, proxy: &AppProxy, startup: ShellStartup<'_>) -> Self {
-        let ShellStartup { settings, ui_style, icons, startup_notice, config_location } = startup;
+        let ShellStartup { settings, ui_style, icons, browser, keys, startup_notice, config_location } = startup;
         let state =
             ShellState::new_with_settings(ShellViewport { width: app.size().0, height: app.size().1 }, ui_style, icons);
         let palette = app.palette();
@@ -156,8 +210,28 @@ impl ShellRuntime {
         let pixel_resolution = app.pixel_resolution().map(|resolution| (resolution.width, resolution.height));
         icon_runtime.set_terminal_metrics(app.size().0, app.size().1, pixel_resolution);
 
+        let grid = GridView::new(app, proxy, browser.wrap());
+        view.mount_grid(grid.container());
+        let (browser_state, effect) =
+            Browser::start_with_selection(target.directory.clone(), browser.preferences(), target.selected.clone());
+
         let writer = config_location.map(ConfigWriter::new);
-        let mut runtime = Self { state, view, menu, theme, published_theme: resolved, icon_runtime, writer };
+        let mut runtime = Self {
+            state,
+            view,
+            menu,
+            theme,
+            published_theme: resolved,
+            icon_runtime,
+            writer,
+            browser: browser_state,
+            grid,
+            keybindings: KeyBindings::new(proxy, &keys.binding_table()),
+            key_config: keys,
+            last_click: None,
+        };
+        runtime.sync_grid(app);
+        runtime.apply_browser_effect(app, effect);
         if let Some(message) = startup_notice {
             let notice = ShellNotice { message: message.to_owned(), kind: ShellNoticeKind::Startup };
             for effect in runtime.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
@@ -171,6 +245,14 @@ impl ShellRuntime {
         match event {
             RuntimeEvent::Theme(event) => self.handle_theme(cx, event),
             RuntimeEvent::State(event) => self.apply_state_event(cx, event.clone()),
+            RuntimeEvent::Action(action) => self.dispatch_action(cx, *action),
+            RuntimeEvent::KeyChange(change) => {
+                let settings = self.theme.request().settings();
+                self.apply_setting_change(cx, settings, change);
+            }
+            RuntimeEvent::Grid(GridEvent::Click { index, modifiers }) => {
+                self.handle_grid_click(cx.app(), *index, *modifiers);
+            }
             RuntimeEvent::OpenMenu(source) => {
                 let settings = self.theme.request().settings();
                 self.apply_state_event(cx, ShellEvent::OpenMenu { source: *source, settings });
@@ -199,6 +281,125 @@ impl ShellRuntime {
                 other => self.apply_effect(other),
             }
         }
+    }
+
+    fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
+        let app = cx.app();
+        match action {
+            Action::Quit => cx.quit(),
+            Action::Menu | Action::Help => {
+                let source = if action == Action::Help { MenuOpenSource::Help } else { MenuOpenSource::Escape };
+                let settings = self.theme.request().settings();
+                self.apply_state_event(cx, ShellEvent::OpenMenu { source, settings });
+            }
+            Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
+            Action::MovePrevious => {
+                self.apply_browser_event(app, BrowserEvent::MoveFocus(crate::browser::FocusMove::Previous));
+            }
+            Action::MoveNext => {
+                self.apply_browser_event(app, BrowserEvent::MoveFocus(crate::browser::FocusMove::Next));
+            }
+            Action::MoveFirst => {
+                self.apply_browser_event(app, BrowserEvent::MoveFocus(crate::browser::FocusMove::First));
+            }
+            Action::MoveLast => {
+                self.apply_browser_event(app, BrowserEvent::MoveFocus(crate::browser::FocusMove::Last));
+            }
+            Action::PageUp => {
+                self.apply_browser_event(
+                    app,
+                    BrowserEvent::MoveFocus(crate::browser::FocusMove::ByCount { count: 10, backwards: true }),
+                );
+            }
+            Action::PageDown => {
+                self.apply_browser_event(
+                    app,
+                    BrowserEvent::MoveFocus(crate::browser::FocusMove::ByCount { count: 10, backwards: false }),
+                );
+            }
+            Action::Open => self.apply_browser_event(app, BrowserEvent::OpenFocused),
+            Action::ToggleSelection => self.apply_browser_event(app, BrowserEvent::ToggleSelection),
+            Action::SelectAll => self.apply_browser_event(app, BrowserEvent::SelectAll),
+            Action::Parent => self.apply_browser_event(app, BrowserEvent::GoToParent),
+            Action::ToggleHidden => self.apply_browser_event(app, BrowserEvent::ToggleHiddenFiles),
+            Action::ZoomIn => self.apply_browser_event(app, BrowserEvent::ZoomIn),
+            Action::ZoomOut => self.apply_browser_event(app, BrowserEvent::ZoomOut),
+            Action::ReverseSort => self.apply_browser_event(app, BrowserEvent::ReverseSort),
+            other => {
+                let message = format!("{} is not available yet", other.label());
+                let notice = ShellNotice { message, kind: ShellNoticeKind::Startup };
+                for effect in self.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
+                    self.apply_effect(effect);
+                }
+            }
+        }
+    }
+
+    fn apply_browser_event(&mut self, app: &App, event: BrowserEvent) {
+        let effect = self.browser.transition(event);
+        self.sync_grid(app);
+        self.apply_browser_effect(app, effect);
+    }
+
+    fn apply_browser_effect(&mut self, app: &App, effect: BrowserEffect) {
+        match effect {
+            BrowserEffect::Load { location, generation } => match read_directory(&location) {
+                Ok(entries) => self.apply_browser_event(app, BrowserEvent::ListingLoaded { generation, entries }),
+                Err(error) => self.apply_browser_event(app, BrowserEvent::ListingFailed { generation, error }),
+            },
+            BrowserEffect::Navigate { location, selected } => {
+                self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
+            }
+            BrowserEffect::OpenFile { path } => {
+                let message = format!("Opened {}", path.display());
+                let notice = ShellNotice { message, kind: ShellNoticeKind::Startup };
+                for effect in self.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
+                    self.apply_effect(effect);
+                }
+            }
+            BrowserEffect::ZoomChanged { .. } => self.sync_grid(app),
+            BrowserEffect::None => {}
+        }
+    }
+
+    fn handle_grid_click(&mut self, app: &App, index: usize, modifiers: Modifiers) {
+        let Some(path) = self.browser.visible_entries().get(index).map(|entry| entry.path.clone()) else {
+            return;
+        };
+        let now = Instant::now();
+        let double_click = self
+            .last_click
+            .as_ref()
+            .is_some_and(|(previous, at)| *previous == path && now.duration_since(*at) <= DOUBLE_CLICK_WINDOW);
+        self.last_click = Some((path.clone(), now));
+
+        if modifiers.contains(Modifiers::CTRL) {
+            self.apply_browser_event(app, BrowserEvent::FocusPath { path });
+            self.apply_browser_event(app, BrowserEvent::ToggleSelection);
+            return;
+        }
+        if modifiers.contains(Modifiers::SHIFT | Modifiers::ALT) {
+            self.apply_browser_event(app, BrowserEvent::FocusPath { path: path.clone() });
+            self.apply_browser_event(app, BrowserEvent::ExtendRange { path });
+            return;
+        }
+        self.apply_browser_event(app, BrowserEvent::Click { path: path.clone() });
+        if double_click {
+            self.apply_browser_event(app, BrowserEvent::OpenFocused);
+        }
+    }
+
+    fn sync_grid(&mut self, app: &App) {
+        let resolved = self.published_theme;
+        let icons = self.state.settings_context().icons();
+        self.grid.sync(app, &self.browser, &mut self.icon_runtime, icons, &resolved);
+        let selected = self.browser.selection().len();
+        let total = self.browser.visible_entries().len();
+        let label = match &self.browser.focus() {
+            BrowserFocus::Entry { path, .. } => format!("{selected} selected of {total}  {}", path.display()),
+            BrowserFocus::None => format!("{selected} selected of {total}"),
+        };
+        self.view.set_status(label);
     }
 
     fn handle_theme(&mut self, cx: &mut Cx<'_>, event: &ThemeEvent) {
@@ -230,6 +431,14 @@ impl ShellRuntime {
             ConfigChange::IconStyle(_) | ConfigChange::ForcedGlyphs(_) => {
                 self.icon_runtime.invalidate();
                 self.sync_menu();
+            }
+            ConfigChange::KeymapPreset(preset) => {
+                self.key_config = KeyConfig::new(*preset, self.key_config.overrides().to_vec());
+                self.keybindings.reload(&cx.app().proxy(), &self.key_config.binding_table());
+            }
+            ConfigChange::Binding { action, shortcuts } => {
+                self.key_config.set_binding(*action, shortcuts.clone());
+                self.keybindings.reload(&cx.app().proxy(), &self.key_config.binding_table());
             }
         }
 
@@ -314,6 +523,7 @@ impl ShellRuntime {
         cx.app().set_theme(open_theme);
         self.view.apply_theme(open_theme, resolved);
         self.menu.apply_theme(open_theme);
+        self.grid.apply_theme(resolved);
         self.published_theme = *resolved;
         self.sync_menu();
     }
@@ -405,27 +615,86 @@ fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
     }
 }
 
+/// The startup inputs for installing the shell.
+pub(super) struct ShellInstall<'a> {
+    /// The validated theme settings.
+    pub(super) settings: &'a ThemeSettings,
+    /// The running interface style.
+    pub(super) ui_style: UiStyle,
+    /// The validated icon settings.
+    pub(super) icons: IconSettings,
+    /// The validated browser settings.
+    pub(super) browser: BrowserSettings,
+    /// The validated keybinding settings.
+    pub(super) keys: KeyConfig,
+    /// The startup warnings.
+    pub(super) startup_warnings: Vec<String>,
+    /// The config location for atomic saves.
+    pub(super) config_location: Option<ConfigLocation>,
+}
+
 /// Install the app shell and return a handle for later runtime changes.
-pub(super) fn install(
-    app: &App,
-    target: &Target,
-    settings: &ThemeSettings,
-    ui_style: UiStyle,
-    icons: IconSettings,
-    startup_warnings: Vec<String>,
-    config_location: Option<ConfigLocation>,
-) -> ShellHandle {
+pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> ShellHandle {
+    let ShellInstall { settings, ui_style, icons, browser, keys, startup_warnings, config_location } = options;
     let proxy = app.proxy();
     let startup_notice = startup_warnings.first().map(String::as_str);
     let mut runtime = ShellRuntime::new(
         app,
         target,
         &proxy,
-        ShellStartup { settings, ui_style, icons, startup_notice, config_location },
+        ShellStartup { settings, ui_style, icons, browser, keys, startup_notice, config_location },
     );
     let menu_input = runtime.menu.input_adapter();
     let focus = runtime.view.focus_adapter();
+    install_input_handlers(app, &proxy, &menu_input, focus, runtime.keybindings.clone());
 
+    let mouse_proxy = proxy.clone();
+    app.on_mouse(move |_, event| {
+        if menu_input.is_active() && event.kind == MouseEventKind::Up(MouseButton::Left) {
+            let _ = mouse_proxy.send(RuntimeEvent::State(ShellEvent::CloseMenu));
+        }
+    });
+
+    let resize_proxy = proxy.clone();
+    app.on_resize(move |_, width, height| {
+        let _ = resize_proxy.send(RuntimeEvent::TerminalResized { width, height });
+    });
+
+    let resolution_proxy = proxy.clone();
+    app.on_pixel_resolution(move |_, resolution| {
+        let _ =
+            resolution_proxy.send(RuntimeEvent::PixelResolution { width: resolution.width, height: resolution.height });
+    });
+
+    let mode_proxy = proxy.clone();
+    app.on_theme_mode(move |_, mode| {
+        let mode = match mode {
+            OpenThemeMode::Dark => ResolvedMode::Dark,
+            OpenThemeMode::Light => ResolvedMode::Light,
+        };
+        let _ = mode_proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalModeObserved(mode)));
+    });
+
+    let palette_proxy = proxy.clone();
+    app.on_palette(move |_, palette| {
+        let terminal = theme_adapter::terminal_input(Some(palette), None);
+        let _ = palette_proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalPaletteObserved(terminal)));
+    });
+
+    app.on_color_scheme(|cx| cx.app().refresh_palette());
+
+    app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
+
+    ShellHandle { proxy, startup_warnings }
+}
+
+fn install_input_handlers(
+    app: &App,
+    proxy: &AppProxy,
+    menu_input: &MenuInputAdapter,
+    focus: ShellFocusAdapter,
+    keybindings: KeyBindings,
+) {
     let key_proxy = proxy.clone();
     let key_menu_input = menu_input.clone();
     app.on_key_capture(move |cx, key| {
@@ -473,47 +742,17 @@ pub(super) fn install(
         if let Some(event) = event {
             cx.prevent_default();
             let _ = key_proxy.send(RuntimeEvent::State(event));
+            return;
+        }
+
+        if focus.target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
+            return;
+        }
+        let result = keybindings.handle(key);
+        if result.prevent_default {
+            cx.prevent_default();
         }
     });
-
-    let mouse_proxy = proxy.clone();
-    app.on_mouse(move |_, event| {
-        if menu_input.is_active() && event.kind == MouseEventKind::Up(MouseButton::Left) {
-            let _ = mouse_proxy.send(RuntimeEvent::State(ShellEvent::CloseMenu));
-        }
-    });
-
-    let resize_proxy = proxy.clone();
-    app.on_resize(move |_, width, height| {
-        let _ = resize_proxy.send(RuntimeEvent::TerminalResized { width, height });
-    });
-
-    let resolution_proxy = proxy.clone();
-    app.on_pixel_resolution(move |_, resolution| {
-        let _ =
-            resolution_proxy.send(RuntimeEvent::PixelResolution { width: resolution.width, height: resolution.height });
-    });
-
-    let mode_proxy = proxy.clone();
-    app.on_theme_mode(move |_, mode| {
-        let mode = match mode {
-            OpenThemeMode::Dark => ResolvedMode::Dark,
-            OpenThemeMode::Light => ResolvedMode::Light,
-        };
-        let _ = mode_proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalModeObserved(mode)));
-    });
-
-    let palette_proxy = proxy.clone();
-    app.on_palette(move |_, palette| {
-        let terminal = theme_adapter::terminal_input(Some(palette), None);
-        let _ = palette_proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalPaletteObserved(terminal)));
-    });
-
-    app.on_color_scheme(|cx| cx.app().refresh_palette());
-
-    app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
-
-    ShellHandle { proxy, startup_warnings }
 }
 
 fn menu_key(key: &opentui::prelude::KeyEvent) -> Option<MenuKey> {
@@ -539,9 +778,11 @@ fn menu_key(key: &opentui::prelude::KeyEvent) -> Option<MenuKey> {
 #[cfg(test)]
 mod tests {
     use super::{ShellRuntime, ShellStartup};
+    use crate::config::browser::BrowserSettings;
     use crate::icons::runtime::GraphicsSupport;
     use crate::icons::view::IconSlotPresentation;
     use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
+    use crate::keys::config::KeyConfig;
     use crate::launch::Target;
     use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent};
     use crate::theme::ThemeSettings;
@@ -562,6 +803,8 @@ mod tests {
                 settings: &settings,
                 ui_style: crate::config::UiStyle::default(),
                 icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
             },
@@ -591,6 +834,8 @@ mod tests {
                 settings: &settings,
                 ui_style: crate::config::UiStyle::default(),
                 icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
             },
@@ -621,6 +866,8 @@ mod tests {
                 settings: &settings,
                 ui_style: crate::config::UiStyle::default(),
                 icons,
+                browser: BrowserSettings::default(),
+                keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
             },
@@ -649,6 +896,8 @@ mod tests {
                 settings: &settings,
                 ui_style: crate::config::UiStyle::default(),
                 icons,
+                browser: BrowserSettings::default(),
+                keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
             },
@@ -691,6 +940,8 @@ mod tests {
                 settings: &settings,
                 ui_style: crate::config::UiStyle::default(),
                 icons,
+                browser: BrowserSettings::default(),
+                keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
             },

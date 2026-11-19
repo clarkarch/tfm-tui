@@ -1,8 +1,14 @@
 //! The single schema for supported config settings.
 
+use super::browser::BrowserView;
 use super::ui::UiStyle;
+use crate::browser::geometry::WrapMode;
+use crate::browser::{SortDirection, SortMode};
 use crate::icons::{IconStyle, IconTransparency};
+use crate::keys::action::Action;
+use crate::keys::presets::KeymapPreset;
 use crate::theme::{Color, ThemeMode, ThemeName, ThemeOverrides};
+use opentui::input::Shortcut;
 use toml::Value;
 
 /// One supported config setting.
@@ -22,6 +28,29 @@ pub enum ConfigKey {
     ForcedGlyphs,
     /// One flat theme color override.
     ThemeOverride(&'static str),
+    /// One browser preference from `[browser]`.
+    Browser(BrowserKey),
+    /// The selected keymap preset.
+    KeymapPreset,
+    /// One action binding from `[keys]`.
+    Binding(Action),
+}
+
+/// One browser preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserKey {
+    /// The startup view.
+    View,
+    /// Whether dotfiles are visible.
+    ShowHidden,
+    /// The sort mode.
+    Sort,
+    /// The sort direction.
+    SortDirection,
+    /// The grid zoom level.
+    Zoom,
+    /// The label wrap mode.
+    Wrap,
 }
 
 /// A category shown in the Settings panel.
@@ -58,6 +87,20 @@ pub enum SettingKind {
     Boolean,
     /// An opaque color.
     Color,
+    /// A signed integer setting.
+    Integer,
+    /// A browser view.
+    BrowserView,
+    /// A sort mode.
+    SortMode,
+    /// A sort direction.
+    SortDirection,
+    /// A label wrap mode.
+    WrapMode,
+    /// A named keymap preset.
+    KeymapPreset,
+    /// A list of shortcut strings.
+    ShortcutList,
 }
 
 /// How the Settings GUI should present a setting.
@@ -172,11 +215,132 @@ const FORCED_GLYPHS_SPEC: SettingSpec = SettingSpec {
     presentation: SettingsPresentation::Choice,
 };
 
+const BROWSER_VIEW_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::View),
+    section: "browser",
+    toml_key: "view",
+    kind: SettingKind::BrowserView,
+    label: "View",
+    category: SettingsCategory::Appearance,
+    default_text: "grid",
+    help: "Choose the startup file view.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Hidden,
+};
+
+const BROWSER_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::ShowHidden),
+    section: "browser",
+    toml_key: "show-hidden",
+    kind: SettingKind::Boolean,
+    label: "Show hidden",
+    category: SettingsCategory::Appearance,
+    default_text: "false",
+    help: "Show dotfiles in the file area.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Hidden,
+};
+
+const BROWSER_SORT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::Sort),
+    section: "browser",
+    toml_key: "sort",
+    kind: SettingKind::SortMode,
+    label: "Sort",
+    category: SettingsCategory::Appearance,
+    default_text: "name",
+    help: "Choose the file sort mode.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Hidden,
+};
+
+const BROWSER_SORT_DIRECTION_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::SortDirection),
+    section: "browser",
+    toml_key: "sort-direction",
+    kind: SettingKind::SortDirection,
+    label: "Sort direction",
+    category: SettingsCategory::Appearance,
+    default_text: "ascending",
+    help: "Reverse the natural direction of the sort mode.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Hidden,
+};
+
+const BROWSER_ZOOM_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::Zoom),
+    section: "browser",
+    toml_key: "zoom",
+    kind: SettingKind::Integer,
+    label: "Zoom",
+    category: SettingsCategory::Appearance,
+    default_text: "0",
+    help: "Scale grid tiles from -2 to 4.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Hidden,
+};
+
+const BROWSER_WRAP_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::Wrap),
+    section: "browser",
+    toml_key: "wrap",
+    kind: SettingKind::WrapMode,
+    label: "Wrap",
+    category: SettingsCategory::Appearance,
+    default_text: "truncate",
+    help: "Wrap tile labels by character or word, or truncate them.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Hidden,
+};
+
+const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::KeymapPreset,
+    section: "keys",
+    toml_key: "preset",
+    kind: SettingKind::KeymapPreset,
+    label: "Keymap preset",
+    category: SettingsCategory::Appearance,
+    default_text: "tfm",
+    help: "Choose the TfM or Yazi key bindings.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Hidden,
+};
+
+fn binding_spec(action: Action) -> SettingSpec {
+    SettingSpec {
+        key: ConfigKey::Binding(action),
+        section: "keys",
+        toml_key: action.command_name(),
+        kind: SettingKind::ShortcutList,
+        label: action.label(),
+        category: SettingsCategory::Appearance,
+        default_text: "the selected preset",
+        help: action.help(),
+        tradeoff: None,
+        presentation: SettingsPresentation::Hidden,
+    }
+}
+
 /// Visit every supported setting in schema order.
 pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
-    [THEME_NAME_SPEC, THEME_MODE_SPEC, UI_STYLE_SPEC, ICON_STYLE_SPEC, ICON_TRANSPARENCY_SPEC, FORCED_GLYPHS_SPEC]
-        .into_iter()
-        .chain(ThemeOverrides::keys().map(override_spec))
+    [
+        THEME_NAME_SPEC,
+        THEME_MODE_SPEC,
+        UI_STYLE_SPEC,
+        ICON_STYLE_SPEC,
+        ICON_TRANSPARENCY_SPEC,
+        FORCED_GLYPHS_SPEC,
+        BROWSER_VIEW_SPEC,
+        BROWSER_SHOW_HIDDEN_SPEC,
+        BROWSER_SORT_SPEC,
+        BROWSER_SORT_DIRECTION_SPEC,
+        BROWSER_ZOOM_SPEC,
+        BROWSER_WRAP_SPEC,
+        KEYMAP_PRESET_SPEC,
+    ]
+    .into_iter()
+    .chain(ThemeOverrides::keys().map(override_spec))
+    .chain(Action::all().map(binding_spec))
 }
 
 /// Visit every setting that the Settings panel can show.
@@ -242,7 +406,80 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             };
             Color::parse(text).map(SettingValue::Color).map_err(|_| ValidationError::color())
         }
+        ConfigKey::Browser(browser_key) => validate_browser(browser_key, value),
+        ConfigKey::KeymapPreset => validate_keymap_preset(value),
+        ConfigKey::Binding(_) => validate_shortcut_list(value),
     }
+}
+
+fn validate_browser(key: BrowserKey, value: &Value) -> Result<SettingValue, ValidationError> {
+    match key {
+        BrowserKey::View => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::browser_view());
+            };
+            BrowserView::parse(text).map(SettingValue::BrowserView).ok_or_else(ValidationError::browser_view)
+        }
+        BrowserKey::ShowHidden => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::browser_show_hidden());
+            };
+            Ok(SettingValue::BrowserShowHidden(enabled))
+        }
+        BrowserKey::Sort => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::browser_sort());
+            };
+            SortMode::parse(text).map(SettingValue::BrowserSort).ok_or_else(ValidationError::browser_sort)
+        }
+        BrowserKey::SortDirection => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::browser_sort_direction());
+            };
+            SortDirection::parse(text)
+                .map(SettingValue::BrowserSortDirection)
+                .ok_or_else(ValidationError::browser_sort_direction)
+        }
+        BrowserKey::Zoom => {
+            let Some(number) = value.as_integer() else {
+                return Err(ValidationError::browser_zoom());
+            };
+            match i8::try_from(number) {
+                Ok(level) if (-2..=4).contains(&level) => Ok(SettingValue::BrowserZoom(level)),
+                _ => Err(ValidationError::browser_zoom()),
+            }
+        }
+        BrowserKey::Wrap => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::browser_wrap());
+            };
+            WrapMode::parse(text).map(SettingValue::BrowserWrap).ok_or_else(ValidationError::browser_wrap)
+        }
+    }
+}
+
+fn validate_keymap_preset(value: &Value) -> Result<SettingValue, ValidationError> {
+    let Some(text) = value.as_str() else {
+        return Err(ValidationError::keymap_preset());
+    };
+    KeymapPreset::parse(text).map(SettingValue::KeymapPreset).ok_or_else(ValidationError::keymap_preset)
+}
+
+fn validate_shortcut_list(value: &Value) -> Result<SettingValue, ValidationError> {
+    let Some(array) = value.as_array() else {
+        return Err(ValidationError::shortcut_list());
+    };
+    let mut shortcuts = Vec::with_capacity(array.len());
+    for item in array {
+        let Some(text) = item.as_str() else {
+            return Err(ValidationError::shortcut_list());
+        };
+        if Shortcut::parse(text).is_none() {
+            return Err(ValidationError::shortcut_list());
+        }
+        shortcuts.push(text.to_owned());
+    }
+    Ok(SettingValue::ShortcutList(shortcuts))
 }
 
 /// A validated setting value.
@@ -262,6 +499,22 @@ pub enum SettingValue {
     ForcedGlyphs(bool),
     /// A validated opaque color.
     Color(Color),
+    /// A validated startup view.
+    BrowserView(BrowserView),
+    /// Whether dotfiles are visible.
+    BrowserShowHidden(bool),
+    /// A validated sort mode.
+    BrowserSort(SortMode),
+    /// A validated sort direction.
+    BrowserSortDirection(SortDirection),
+    /// A validated zoom level.
+    BrowserZoom(i8),
+    /// A validated wrap mode.
+    BrowserWrap(WrapMode),
+    /// A validated keymap preset.
+    KeymapPreset(KeymapPreset),
+    /// A validated list of shortcut strings.
+    ShortcutList(Vec<String>),
 }
 
 /// Explain why a value did not match its schema row.
@@ -301,6 +554,38 @@ impl ValidationError {
     fn color() -> Self {
         Self { expected: "#RRGGBB or #RGB", fallback: "the selected preset value" }
     }
+
+    fn browser_view() -> Self {
+        Self { expected: "grid or list", fallback: "'grid'" }
+    }
+
+    fn browser_show_hidden() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
+    fn browser_sort() -> Self {
+        Self { expected: "one of name, size, modified, type", fallback: "'name'" }
+    }
+
+    fn browser_sort_direction() -> Self {
+        Self { expected: "one of ascending, descending", fallback: "'ascending'" }
+    }
+
+    fn browser_zoom() -> Self {
+        Self { expected: "an integer from -2 to 4", fallback: "0" }
+    }
+
+    fn browser_wrap() -> Self {
+        Self { expected: "one of truncate, char, word", fallback: "'truncate'" }
+    }
+
+    fn keymap_preset() -> Self {
+        Self { expected: "one of tfm, yazi", fallback: "'tfm'" }
+    }
+
+    fn shortcut_list() -> Self {
+        Self { expected: "an array of shortcut strings", fallback: "the preset binding" }
+    }
 }
 
 fn override_spec(key: &'static str) -> SettingSpec {
@@ -329,7 +614,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 38);
+        assert_eq!(rows.len(), 103);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);

@@ -1,10 +1,13 @@
 //! Read TOML config and apply each supported setting independently.
 
+use super::browser::BrowserView;
 use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path};
 use super::schema::{ConfigKey, SettingValue, key, validate};
 use super::ui::{UiSettings, UiStyle};
 use super::warning::ConfigWarning;
 use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
+use crate::keys::action::Action;
+use crate::keys::presets::KeymapPreset;
 use crate::theme::{ResolvedMode, ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 use std::fmt;
 use std::fs;
@@ -22,6 +25,10 @@ pub struct Config {
     pub ui: UiSettings,
     /// The validated icon presentation settings.
     pub icons: IconSettings,
+    /// The validated browser preferences.
+    pub browser: super::browser::BrowserSettings,
+    /// The validated keybinding configuration.
+    pub keys: crate::keys::config::KeyConfig,
 }
 
 /// The loaded config, its source, and any non-fatal warnings.
@@ -159,6 +166,17 @@ pub fn load_with_environment(
     Ok(LoadedConfig { config, location, warnings })
 }
 
+#[derive(Default)]
+struct BrowserLoading {
+    view: Option<BrowserView>,
+    view_explicit: bool,
+    show_hidden: Option<bool>,
+    sort: Option<crate::browser::SortMode>,
+    direction: Option<crate::browser::SortDirection>,
+    zoom: Option<i8>,
+    wrap: Option<crate::browser::geometry::WrapMode>,
+}
+
 fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut name = None;
     let mut mode = None;
@@ -167,6 +185,9 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut icon_style = None;
     let mut icon_transparency = None;
     let mut forced_glyphs = None;
+    let mut browser = BrowserLoading::default();
+    let mut key_preset = None;
+    let mut key_overrides = Vec::new();
     let mut warnings = Vec::new();
 
     let mut sections: Vec<_> = table.iter().collect();
@@ -176,12 +197,19 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             apply_theme(value, &mut name, &mut mode, &mut overrides, &mut warnings);
         } else if section == "ui" {
             apply_ui(value, &mut ui_style, &mut icon_style, &mut icon_transparency, &mut forced_glyphs, &mut warnings);
+        } else if section == "browser" {
+            apply_browser(value, &mut browser, &mut warnings);
+        } else if section == "keys" {
+            apply_keys(value, &mut key_preset, &mut key_overrides, &mut warnings);
         } else if value.is_table() {
             warnings.push(ConfigWarning::UnsupportedSection { section: section.clone() });
         } else {
             warnings.push(ConfigWarning::UnknownSetting { setting: section.clone() });
         }
     }
+
+    let preset = key_preset.unwrap_or_default();
+    let view = if browser.view_explicit { browser.view.unwrap_or_default() } else { preset.browser_view() };
 
     (
         Config {
@@ -192,6 +220,15 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 icon_transparency.unwrap_or_default(),
                 if forced_glyphs.unwrap_or_default() { IconMode::ForcedGlyph } else { IconMode::Raster },
             ),
+            browser: super::browser::BrowserSettings::new(
+                browser.show_hidden.unwrap_or_default(),
+                browser.sort.unwrap_or_default(),
+                browser.direction.unwrap_or_default(),
+                browser.zoom.unwrap_or_default(),
+                view,
+                browser.wrap.unwrap_or_default(),
+            ),
+            keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
         },
         warnings,
     )
@@ -249,7 +286,10 @@ fn apply_theme(
                     | ConfigKey::IconStyle
                     | ConfigKey::IconTransparency
                     | ConfigKey::ForcedGlyphs
-                    | ConfigKey::ThemeOverride(_) => {}
+                    | ConfigKey::ThemeOverride(_)
+                    | ConfigKey::Browser(_)
+                    | ConfigKey::KeymapPreset
+                    | ConfigKey::Binding(_) => {}
                 }
             }
         }
@@ -316,9 +356,96 @@ fn apply_ui(
                     ConfigKey::IconStyle => *icon_style = Some(IconStyle::default()),
                     ConfigKey::IconTransparency => *icon_transparency = Some(IconTransparency::default()),
                     ConfigKey::ForcedGlyphs => *forced_glyphs = Some(false),
-                    ConfigKey::ThemeName | ConfigKey::ThemeMode | ConfigKey::ThemeOverride(_) => {}
+                    ConfigKey::ThemeName
+                    | ConfigKey::ThemeMode
+                    | ConfigKey::ThemeOverride(_)
+                    | ConfigKey::Browser(_)
+                    | ConfigKey::KeymapPreset
+                    | ConfigKey::Binding(_) => {}
                 }
             }
+        }
+    }
+}
+
+fn apply_browser(value: &Value, browser: &mut BrowserLoading, warnings: &mut Vec<ConfigWarning>) {
+    let Some(table) = value.as_table() else {
+        warnings.push(ConfigWarning::InvalidValue {
+            setting: "browser".to_owned(),
+            value: display_value(value),
+            expected: "a table".to_owned(),
+            fallback: "the default browser settings".to_owned(),
+        });
+        return;
+    };
+
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_by(|first, second| first.0.cmp(second.0));
+    for (toml_key, value) in entries {
+        let Some(config_key) = key("browser", toml_key) else {
+            warnings.push(ConfigWarning::UnknownSetting { setting: format!("browser.{toml_key}") });
+            continue;
+        };
+        match validate(config_key, value) {
+            Ok(SettingValue::BrowserView(parsed)) => {
+                browser.view = Some(parsed);
+                browser.view_explicit = true;
+            }
+            Ok(SettingValue::BrowserShowHidden(parsed)) => browser.show_hidden = Some(parsed),
+            Ok(SettingValue::BrowserSort(parsed)) => browser.sort = Some(parsed),
+            Ok(SettingValue::BrowserSortDirection(parsed)) => browser.direction = Some(parsed),
+            Ok(SettingValue::BrowserZoom(parsed)) => browser.zoom = Some(parsed),
+            Ok(SettingValue::BrowserWrap(parsed)) => browser.wrap = Some(parsed),
+            Ok(_) => {}
+            Err(error) => warnings.push(ConfigWarning::InvalidValue {
+                setting: format!("browser.{toml_key}"),
+                value: display_value(value),
+                expected: error.expected.to_owned(),
+                fallback: error.fallback.to_owned(),
+            }),
+        }
+    }
+}
+
+fn apply_keys(
+    value: &Value,
+    preset: &mut Option<KeymapPreset>,
+    overrides: &mut Vec<(Action, Vec<String>)>,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    let Some(table) = value.as_table() else {
+        warnings.push(ConfigWarning::InvalidValue {
+            setting: "keys".to_owned(),
+            value: display_value(value),
+            expected: "a table".to_owned(),
+            fallback: "the default keymap".to_owned(),
+        });
+        return;
+    };
+
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_by(|first, second| first.0.cmp(second.0));
+    for (toml_key, value) in entries {
+        let Some(config_key) = key("keys", toml_key) else {
+            warnings.push(ConfigWarning::UnknownSetting { setting: format!("keys.{toml_key}") });
+            continue;
+        };
+        match validate(config_key, value) {
+            Ok(SettingValue::KeymapPreset(parsed)) => *preset = Some(parsed),
+            Ok(SettingValue::ShortcutList(parsed)) => {
+                let ConfigKey::Binding(action) = config_key else {
+                    warnings.push(ConfigWarning::UnknownSetting { setting: format!("keys.{toml_key}") });
+                    continue;
+                };
+                overrides.push((action, parsed));
+            }
+            Ok(_) => {}
+            Err(error) => warnings.push(ConfigWarning::InvalidValue {
+                setting: format!("keys.{toml_key}"),
+                value: display_value(value),
+                expected: error.expected.to_owned(),
+                fallback: error.fallback.to_owned(),
+            }),
         }
     }
 }
@@ -353,6 +480,7 @@ fn escape_display_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Config, ConfigError, ConfigOrigin, load_with_environment};
+    use crate::config::BrowserView;
     use crate::config::path::ConfigEnvironment;
     use crate::config::ui::UiStyle;
     use crate::config::warning::ConfigWarning;
@@ -675,17 +803,44 @@ mod tests {
     }
 
     #[test]
-    fn unknown_theme_keys_and_unsupported_sections_have_exact_paths() {
+    fn unknown_theme_and_browser_keys_have_exact_paths() {
         let path = TestPath::new("unknown");
         let loaded = load_text(&path, "[theme]\nnotAKey = true\n[browser]\nanything = true\n")
             .expect("the config should load with warnings");
         assert_eq!(
             loaded.warnings,
             vec![
-                ConfigWarning::UnsupportedSection { section: "browser".to_owned() },
+                ConfigWarning::UnknownSetting { setting: "browser.anything".to_owned() },
                 ConfigWarning::UnknownSetting { setting: "theme.notAKey".to_owned() },
             ]
         );
+    }
+
+    #[test]
+    fn supported_browser_keys_load_without_warnings() {
+        let path = TestPath::new("browser-config");
+        let loaded = load_text(
+            &path,
+            "[browser]\nview = \"list\"\nshow-hidden = true\nsort = \"size\"\nsort-direction = \"descending\"\nzoom = 2\nwrap = \"word\"\n",
+        )
+        .expect("the browser config should load");
+        assert_eq!(loaded.warnings, Vec::new());
+        assert_eq!(loaded.config.browser.view(), BrowserView::List);
+        assert!(loaded.config.browser.show_hidden());
+        assert_eq!(loaded.config.browser.sort(), crate::browser::SortMode::Size);
+        assert_eq!(loaded.config.browser.direction(), crate::browser::SortDirection::Descending);
+        assert_eq!(loaded.config.browser.zoom(), 2);
+        assert_eq!(loaded.config.browser.wrap(), crate::browser::geometry::WrapMode::Word);
+    }
+
+    #[test]
+    fn an_invalid_browser_value_falls_back_and_warns() {
+        let path = TestPath::new("browser-invalid");
+        let loaded = load_text(&path, "[browser]\nsort = \"nope\"\nzoom = 99\n")
+            .expect("the browser config should load with warnings");
+        assert_eq!(loaded.warnings.len(), 2);
+        assert_eq!(loaded.config.browser.sort(), crate::browser::SortMode::Name);
+        assert_eq!(loaded.config.browser.zoom(), 0);
     }
 
     #[test]

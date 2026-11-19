@@ -231,6 +231,17 @@ impl ShellView {
         self.terminal.visible(visible);
     }
 
+    /// Mount the grid container in place of the file-region placeholder.
+    pub(crate) fn mount_grid(&self, grid: &View) {
+        self.files.body.clear();
+        self.files.body.add(grid);
+    }
+
+    /// Update the file-region status text.
+    pub(crate) fn set_status(&self, text: String) {
+        self.files.status_text.set_text(text);
+    }
+
     /// Show or clear the shell notice.
     pub(crate) fn set_notice(&self, notice: Option<&ShellNotice>) {
         match notice {

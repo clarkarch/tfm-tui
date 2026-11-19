@@ -31,7 +31,7 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
     assert!(text.contains("tfm"), "the brand is on the frame:\n{text}");
     assert!(text.contains("/tmp/tfm-launch"), "the launch directory is on the frame:\n{text}");
     assert!(text.contains("Places"), "the sidebar is on the frame:\n{text}");
-    assert!(text.contains("Files"), "the file area is on the frame:\n{text}");
+    assert!(text.contains("0 selected of 0"), "the file area is on the frame:\n{text}");
     assert!(text.contains("Preview"), "the preview is on the frame:\n{text}");
     assert!(text.contains("0 selected"), "the status is on the frame:\n{text}");
 }
@@ -59,7 +59,7 @@ fn a_narrow_shell_hides_the_sidebar_and_preview() {
     let _shell = tfm::shell::build(&app, &target());
 
     let text = app.render().text();
-    assert!(text.contains("Files"), "the file area stays visible:\n{text}");
+    assert!(text.contains("0 selected of 0"), "the file area stays visible:\n{text}");
     assert!(!text.contains("Places"), "the sidebar is hidden:\n{text}");
     assert!(!text.contains("Preview"), "the preview is hidden:\n{text}");
 }
@@ -138,10 +138,6 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     assert_eq!(updated.cell(24, 0).expect("the file canvas remains in place").bg, OpenColor::rgb(0x0d, 0x11, 0x17));
     assert_eq!(updated.cell(0, 0).expect("the sidebar surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
     assert_eq!(updated.cell(88, 0).expect("the preview surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
-    let files_column = updated.row(1).find("Files").expect("the Files title should remain visible");
-    let files_title =
-        updated.cell(u32::try_from(files_column).expect("the column fits a u32"), 1).expect("the title has a cell");
-    assert_eq!(files_title.fg, OpenColor::rgb(0x21, 0x26, 0x2d));
     let preview_column = updated.row(0).find("Preview").expect("the Preview title should remain visible");
     let preview_title =
         updated.cell(u32::try_from(preview_column).expect("the column fits a u32"), 0).expect("the title has a cell");
@@ -153,7 +149,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     let path = updated.cell(25, 0).expect("the path text starts after the sidebar");
     assert_eq!(path.fg, OpenColor::rgb(0xc9, 0xd1, 0xd9));
     assert_eq!(text_cell(&updated, "Places are not loaded")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
-    assert_eq!(text_cell(&updated, "File browsing is not available yet.")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_cell(&updated, "0 selected of 0")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_cell(&updated, "No preview.")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_cell(&updated, "0 selected")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
 
@@ -202,10 +198,6 @@ fn changing_the_mode_recolors_existing_widgets() {
         updated.cell(88, 0).expect("the preview surface starts after the file area").bg,
         OpenColor::rgb(0xd5, 0xd6, 0xdb)
     );
-    let files_column = updated.row(1).find("Files").expect("the Files title should remain visible");
-    let files_title =
-        updated.cell(u32::try_from(files_column).expect("the column fits a u32"), 1).expect("the title has a cell");
-    assert_eq!(files_title.fg, OpenColor::rgb(0x5a, 0x60, 0x7d));
     let preview_column = updated.row(0).find("Preview").expect("the Preview title should remain visible");
     let preview_title =
         updated.cell(u32::try_from(preview_column).expect("the column fits a u32"), 0).expect("the title has a cell");
@@ -221,5 +213,5 @@ fn a_startup_notice_appears_without_blocking_input() {
 
     let text = app.render().text();
     assert!(text.contains("config warning: theme.bg was ignored"), "the notice is visible:\n{text}");
-    assert!(text.contains("Files"), "the shell remains usable:\n{text}");
+    assert!(text.contains("0 selected of 0"), "the shell remains usable:\n{text}");
 }

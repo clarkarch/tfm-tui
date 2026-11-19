@@ -7,8 +7,9 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tfm::config::{Config, ConfigLocation, ConfigOrigin, LoadedConfig, UiSettings, UiStyle};
+use tfm::config::{BrowserSettings, Config, ConfigLocation, ConfigOrigin, LoadedConfig, UiSettings, UiStyle};
 use tfm::icons::IconSettings;
+use tfm::keys::config::KeyConfig;
 use tfm::launch::Target;
 use tfm::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
@@ -53,6 +54,8 @@ fn build(app: &TestApp, config: &TempConfig) -> tfm::shell::ShellHandle {
 fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> tfm::shell::ShellHandle {
     let loaded = LoadedConfig {
         config: Config {
+            browser: BrowserSettings::default(),
+            keys: KeyConfig::default(),
             theme: ThemeSettings::default(),
             ui: UiSettings::new(ui_style),
             icons: IconSettings::default(),
@@ -727,7 +730,7 @@ fn clicking_the_close_button_closes_the_menu() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("Menu"), "the close button should dismiss the menu:\n{text}");
-    assert!(text.contains("Files"), "the workspace should return:\n{text}");
+    assert!(text.contains("0 selected of 0"), "the workspace should return:\n{text}");
     Ok(())
 }
 
@@ -742,7 +745,7 @@ fn clicking_the_scrim_closes_the_menu() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("Settings"), "the menu should close:\n{text}");
-    assert!(text.contains("Files"), "the workspace should return:\n{text}");
+    assert!(text.contains("0 selected of 0"), "the workspace should return:\n{text}");
     Ok(())
 }
 

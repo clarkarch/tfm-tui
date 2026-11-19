@@ -180,7 +180,11 @@ impl SettingsModel {
             ConfigKey::ThemeMode => SettingsRowId::ThemeMode,
             ConfigKey::UiStyle => SettingsRowId::UiStyle,
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
-            ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) => return None,
+            ConfigKey::IconTransparency
+            | ConfigKey::ThemeOverride(_)
+            | ConfigKey::Browser(_)
+            | ConfigKey::KeymapPreset
+            | ConfigKey::Binding(_) => return None,
             ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
         };
         let value = match id {

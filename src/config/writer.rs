@@ -4,6 +4,8 @@ use super::path::{ConfigLocation, quoted_path};
 use super::schema::{ConfigKey, SettingSpec, SettingValue, specs, validate};
 use super::ui::UiStyle;
 use crate::icons::IconStyle;
+use crate::keys::action::Action;
+use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName, ThemeOverrides};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -28,6 +30,15 @@ pub(crate) enum ConfigChange {
     IconStyle(IconStyle),
     /// Change whether forced terminal-glyph mode is enabled.
     ForcedGlyphs(bool),
+    /// Change the keymap preset.
+    KeymapPreset(KeymapPreset),
+    /// Change one action's binding list.
+    Binding {
+        /// The action to rebind.
+        action: Action,
+        /// The new shortcut list.
+        shortcuts: Vec<String>,
+    },
 }
 
 impl ConfigChange {
@@ -38,6 +49,8 @@ impl ConfigChange {
             Self::UiStyle(_) => ConfigKey::UiStyle,
             Self::IconStyle(_) => ConfigKey::IconStyle,
             Self::ForcedGlyphs(_) => ConfigKey::ForcedGlyphs,
+            Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
+            Self::Binding { action, .. } => ConfigKey::Binding(*action),
         }
     }
 
@@ -48,6 +61,8 @@ impl ConfigChange {
             Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
             Self::ForcedGlyphs(enabled) => Value::Boolean(*enabled),
+            Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
+            Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
         }
     }
 }
@@ -332,6 +347,13 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
                 return Err(ConfigSaveError::InvalidUiSection { path: path.to_owned() });
             };
             ui.insert(spec.toml_key.to_owned(), change.toml_value());
+        }
+        "browser" | "keys" => {
+            let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
+            let Some(section) = section.as_table_mut() else {
+                return Err(ConfigSaveError::InvalidUiSection { path: path.to_owned() });
+            };
+            section.insert(spec.toml_key.to_owned(), change.toml_value());
         }
         _ => return Err(ConfigSaveError::InvalidThemeSection { path: path.to_owned() }),
     }
