@@ -19,8 +19,6 @@ pub(crate) struct ShellViewport {
 const SIDEBAR_BREAKPOINT: u16 = 60;
 /// The width at which the preview appears.
 const PREVIEW_BREAKPOINT: u16 = 100;
-/// The width of the sidebar when it is visible.
-const SIDEBAR_WIDTH: u16 = 24;
 /// The width of the preview when it is visible.
 const PREVIEW_WIDTH: u16 = 32;
 /// The largest terminal drawer height in cells.
@@ -48,9 +46,9 @@ pub(crate) struct ShellLayout {
 }
 
 impl ShellLayout {
-    /// Derive the shell layout for a terminal size.
+    /// Derive the shell layout for a terminal size and sidebar width.
     #[must_use]
-    pub(crate) fn calculate(viewport: ShellViewport) -> Self {
+    pub(crate) fn calculate(viewport: ShellViewport, sidebar_width: u16) -> Self {
         let available_height = viewport.height.saturating_sub(GLOBAL_CHROME_ROWS);
         let terminal_height = if available_height < 3 {
             0
@@ -69,7 +67,7 @@ impl ShellLayout {
             } else {
                 RegionVisibility::Hidden
             },
-            sidebar_width: SIDEBAR_WIDTH,
+            sidebar_width,
             preview_width: PREVIEW_WIDTH,
             terminal_height,
         }

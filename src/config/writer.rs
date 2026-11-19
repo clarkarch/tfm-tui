@@ -1,7 +1,7 @@
 //! Atomic persistence for supported TOML settings.
 
 use super::path::{ConfigLocation, quoted_path};
-use super::schema::{ConfigKey, SettingSpec, SettingValue, specs, validate};
+use super::schema::{ConfigKey, SettingKind, SettingSpec, SettingValue, specs, validate};
 use super::ui::UiStyle;
 use crate::icons::IconStyle;
 use crate::keys::action::Action;
@@ -41,6 +41,10 @@ pub(crate) enum ConfigChange {
     },
     /// Change one file-view layout setting.
     BrowserLayout(crate::browser::geometry::LayoutChange),
+    /// Change the places sidebar width.
+    SidebarWidth(u16),
+    /// Change the double-click window.
+    DoubleClickMs(u16),
 }
 
 impl ConfigChange {
@@ -54,6 +58,8 @@ impl ConfigChange {
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
             Self::Binding { action, .. } => ConfigKey::Binding(*action),
             Self::BrowserLayout(change) => ConfigKey::Browser(layout_key(*change)),
+            Self::SidebarWidth(_) => ConfigKey::SidebarWidth,
+            Self::DoubleClickMs(_) => ConfigKey::Browser(super::schema::BrowserKey::DoubleClickMs),
         }
     }
 
@@ -67,6 +73,8 @@ impl ConfigChange {
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
             Self::BrowserLayout(change) => layout_value(*change),
+            Self::SidebarWidth(width) => Value::Integer(i64::from(*width)),
+            Self::DoubleClickMs(ms) => Value::Integer(i64::from(*ms)),
         }
     }
 }
@@ -123,7 +131,22 @@ impl ConfigWriter {
         let path = &self.location.path;
         let mut table = Self::read_table(path)?;
         patch_table(path, &mut table, change)?;
-        let rendered = render_table(&table)?;
+        self.write_table(&table)
+    }
+
+    /// Write a clean default config, regenerating every setting comment.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ConfigSaveError`] when the file cannot be written or atomically
+    /// replaced.
+    pub(crate) fn reset(&self) -> Result<(), ConfigSaveError> {
+        self.write_table(&default_table())
+    }
+
+    fn write_table(&self, table: &Table) -> Result<(), ConfigSaveError> {
+        let path = &self.location.path;
+        let rendered = render_table(table)?;
 
         if let Some(parent) = parent_directory(path) {
             fs::create_dir_all(parent)
@@ -413,6 +436,33 @@ fn remove_materialized_theme_palette(theme: &mut Table) {
 
 fn spec_for(key: ConfigKey) -> Option<SettingSpec> {
     specs().find(|spec| spec.key == key)
+}
+
+/// One clean table holding every supported setting at its default.
+///
+/// Theme color overrides and per-action bindings stay out: the selected
+/// preset and built-in palette supply them, and writing them would
+/// materialize the preset.
+fn default_table() -> Table {
+    let mut table = Table::new();
+    for spec in specs() {
+        if matches!(spec.key, ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_)) {
+            continue;
+        }
+        let value = match spec.kind {
+            SettingKind::Boolean => Value::Boolean(spec.default_text == "true"),
+            SettingKind::Integer => match spec.default_text.parse::<i64>() {
+                Ok(number) => Value::Integer(number),
+                Err(_) => continue,
+            },
+            _ => Value::String(spec.default_text.to_owned()),
+        };
+        let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
+        if let Some(section) = section.as_table_mut() {
+            section.insert(spec.toml_key.to_owned(), value);
+        }
+    }
+    table
 }
 
 fn render_table(table: &Table) -> Result<String, ConfigSaveError> {

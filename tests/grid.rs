@@ -191,19 +191,19 @@ fn left_at_the_left_edge_hands_focus_to_the_sidebar_and_right_returns() -> TestR
     let _shell = tfm::shell::build(&app, &tree.target());
     let frame = app.render();
     let (places_x, places_y) = find(&frame, "Places")?;
-    let resting_title = frame.cell(u32::from(places_x), u32::from(places_y))
-        .ok_or_else(|| io::Error::other("places title"))?.fg;
+    let resting_title =
+        frame.cell(u32::from(places_x), u32::from(places_y)).ok_or_else(|| io::Error::other("places title"))?.fg;
 
     app.press("left");
     let frame = app.render();
-    let focused_title = frame.cell(u32::from(places_x), u32::from(places_y))
-        .ok_or_else(|| io::Error::other("places title"))?.fg;
+    let focused_title =
+        frame.cell(u32::from(places_x), u32::from(places_y)).ok_or_else(|| io::Error::other("places title"))?.fg;
     assert_ne!(focused_title, resting_title, "the sidebar took focus at the left edge");
 
     app.press("right");
     let frame = app.render();
-    let returned_title = frame.cell(u32::from(places_x), u32::from(places_y))
-        .ok_or_else(|| io::Error::other("places title"))?.fg;
+    let returned_title =
+        frame.cell(u32::from(places_x), u32::from(places_y)).ok_or_else(|| io::Error::other("places title"))?.fg;
     assert_eq!(returned_title, resting_title, "right returned focus to the grid");
 
     app.press("right");
@@ -810,5 +810,86 @@ fn menu_icons_stay_full_strength_under_the_scrim() -> TestResult {
         }
     }
     assert!(full_strength, "the menu icon keeps its full tint under the scrim:\n{}", frame.text());
+    Ok(())
+}
+
+#[test]
+fn the_double_click_window_config_controls_opening() -> TestResult {
+    let tree = three_entries("dcwindow")?;
+    let (_cfg, config) = config_file("dcwindow-cfg", "[browser]\ndouble-click-ms = 100\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+    let frame = app.render();
+    let (x, y) = find(&frame, "folder")?;
+
+    app.click(x, y);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    app.click(x, y);
+
+    let text = app.render().text();
+    assert!(text.contains("1 selected of 3"), "the second click selected without opening:\n{text}");
+    assert!(text.contains(&tree.root.to_string_lossy().to_string()), "the location did not change:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn the_default_double_click_window_opens_within_150ms() -> TestResult {
+    let tree = three_entries("dcdefault")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build(&app, &tree.target());
+    let frame = app.render();
+    let (x, y) = find(&frame, "folder")?;
+
+    app.click(x, y);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    app.click(x, y);
+
+    let folder = tree.root.join("folder");
+    assert!(app.render().text().contains(&folder.to_string_lossy().to_string()), "the default window opens");
+    Ok(())
+}
+
+#[test]
+fn the_sidebar_width_config_moves_the_file_area() -> TestResult {
+    let tree = three_entries("sidebarwidth")?;
+    let (_cfg, config) = config_file("sidebarwidth-cfg", "[ui]\nsidebar-width = 32\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    let frame = app.render();
+    let (path_x, _) = find(&frame, "/tmp/tfm-grid-sidebarwidth")?;
+    assert_eq!(path_x, 33, "the directory bar starts after the 32-cell sidebar plus padding");
+    Ok(())
+}
+
+#[test]
+fn the_reset_row_restores_defaults_and_saves() -> TestResult {
+    let tree = three_entries("reset")?;
+    let (_cfg, config) = config_file("reset-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+
+    // Change the theme, then reset everything from the last Settings row.
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("right");
+    assert!(app.render().text().contains("OpenCode"), "the theme changed first");
+    for _ in 0..13 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.press("escape");
+    app.press("escape");
+
+    let text = app.render().text();
+    assert!(text.contains("settings reset to defaults"), "the reset is announced:\n{text}");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("name = \"tokyonight\""), "the default theme is saved:\n{saved}");
+    assert!(saved.contains("tile-width = 16"), "the default layout is saved:\n{saved}");
+    assert!(saved.contains("double-click-ms = 300"), "the default window is saved:\n{saved}");
     Ok(())
 }

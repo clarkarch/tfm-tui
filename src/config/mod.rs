@@ -36,8 +36,8 @@ mod ui;
 mod warning;
 pub(crate) mod writer;
 
-pub use browser::{BrowserSettings, BrowserView};
+pub use browser::{BrowserSettings, BrowserView, DOUBLE_CLICK_MS_DEFAULT, DOUBLE_CLICK_MS_RANGE};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
-pub use ui::{UiSettings, UiStyle, UnknownUiStyle};
+pub use ui::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, UiSettings, UiStyle, UnknownUiStyle};
 pub use warning::ConfigWarning;

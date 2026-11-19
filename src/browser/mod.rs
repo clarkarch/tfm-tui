@@ -291,6 +291,8 @@ pub enum Event {
     ToggleHiddenFiles,
     /// Switch grid and list view.
     ToggleView,
+    /// Replace every preference, keeping focus and selection by path.
+    ResetPreferences(Preferences),
     /// Choose a sort mode.
     SetSort(SortMode),
     /// Reverse the sort direction.
@@ -391,6 +393,7 @@ impl Browser {
             Event::Refresh => self.refresh(),
             Event::ToggleHiddenFiles => self.toggle_hidden_files(),
             Event::ToggleView => self.toggle_view(),
+            Event::ResetPreferences(preferences) => self.reset_preferences(preferences),
             Event::SetSort(mode) => self.set_sort(mode),
             Event::ReverseSort => self.reverse_sort(),
             Event::ZoomIn => self.zoom(1),
@@ -605,6 +608,14 @@ impl Browser {
 
     fn toggle_view(&mut self) -> Effect {
         self.preferences.view = self.preferences.view.toggled();
+        Effect::None
+    }
+
+    fn reset_preferences(&mut self, preferences: Preferences) -> Effect {
+        self.preferences = preferences;
+        self.resort();
+        self.restore_focus(FocusRequest::Preserve);
+        self.prune_selection();
         Effect::None
     }
 

@@ -7,6 +7,11 @@ use crate::browser::{Preferences, SortDirection, SortMode};
 /// it so schema rows and presets share one definition.
 pub use crate::browser::ViewMode as BrowserView;
 
+/// The default double-click window in milliseconds.
+pub const DOUBLE_CLICK_MS_DEFAULT: u16 = 300;
+/// The inclusive double-click window range.
+pub const DOUBLE_CLICK_MS_RANGE: (u16, u16) = (100, 2000);
+
 /// The validated browser preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BrowserSettings {
@@ -16,6 +21,7 @@ pub struct BrowserSettings {
     zoom: i8,
     view: BrowserView,
     layout: BrowserLayout,
+    double_click_ms: u16,
 }
 
 impl Default for BrowserSettings {
@@ -27,6 +33,7 @@ impl Default for BrowserSettings {
             zoom: 0,
             view: BrowserView::Grid,
             layout: BrowserLayout::default(),
+            double_click_ms: DOUBLE_CLICK_MS_DEFAULT,
         }
     }
 }
@@ -34,15 +41,24 @@ impl Default for BrowserSettings {
 impl BrowserSettings {
     /// Build one validated browser snapshot.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         show_hidden: bool,
         sort: SortMode,
         direction: SortDirection,
         zoom: i8,
         view: BrowserView,
         layout: BrowserLayout,
+        double_click_ms: u16,
     ) -> Self {
-        Self { show_hidden, sort, direction, zoom, view, layout }
+        Self {
+            show_hidden,
+            sort,
+            direction,
+            zoom,
+            view,
+            layout,
+            double_click_ms: double_click_ms.clamp(DOUBLE_CLICK_MS_RANGE.0, DOUBLE_CLICK_MS_RANGE.1),
+        }
     }
 
     /// Project into the pure browser preferences.
@@ -92,6 +108,12 @@ impl BrowserSettings {
     pub const fn layout(self) -> BrowserLayout {
         self.layout
     }
+
+    /// The double-click window in milliseconds.
+    #[must_use]
+    pub const fn double_click_ms(self) -> u16 {
+        self.double_click_ms
+    }
 }
 
 #[cfg(test)]
@@ -131,6 +153,7 @@ mod tests {
             0,
             BrowserView::List,
             BrowserLayout::default(),
+            super::DOUBLE_CLICK_MS_DEFAULT,
         );
         assert_eq!(settings.preferences().view, BrowserView::List);
     }

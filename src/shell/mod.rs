@@ -60,7 +60,7 @@ mod view;
 pub use runtime::ShellHandle;
 
 use crate::config::browser::BrowserSettings;
-use crate::config::{ConfigLocation, LoadedConfig, UiStyle};
+use crate::config::{ConfigLocation, LoadedConfig};
 use crate::icons::IconSettings;
 use crate::keys::config::KeyConfig;
 use crate::launch::Target;
@@ -101,7 +101,7 @@ pub fn build_with_settings_and_warnings(
         target,
         runtime::ShellInstall {
             settings,
-            ui_style: UiStyle::default(),
+            ui: crate::config::UiSettings::default(),
             icons: IconSettings::default(),
             browser: BrowserSettings::default(),
             keys: KeyConfig::default(),
@@ -124,7 +124,7 @@ pub fn build_with_loaded_config(app: &App, target: &Target, loaded: &LoadedConfi
         target,
         runtime::ShellInstall {
             settings: &loaded.config.theme,
-            ui_style: loaded.config.ui.style(),
+            ui: loaded.config.ui,
             icons: loaded.config.icons,
             browser: loaded.config.browser,
             keys: loaded.config.keys.clone(),
@@ -151,7 +151,7 @@ pub fn build_with_settings_and_warnings_and_location(
         target,
         runtime::ShellInstall {
             settings,
-            ui_style: UiStyle::default(),
+            ui: crate::config::UiSettings::default(),
             icons: IconSettings::default(),
             browser: BrowserSettings::default(),
             keys: KeyConfig::default(),

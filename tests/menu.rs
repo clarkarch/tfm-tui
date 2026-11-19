@@ -79,7 +79,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
             browser: BrowserSettings::default(),
             keys: KeyConfig::default(),
             theme: ThemeSettings::default(),
-            ui: UiSettings::new(ui_style),
+            ui: UiSettings::new(ui_style, tfm::config::SIDEBAR_WIDTH_DEFAULT),
             icons: IconSettings::default(),
         },
         location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },

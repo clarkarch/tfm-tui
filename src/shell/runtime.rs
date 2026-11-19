@@ -13,7 +13,6 @@ use super::view::{ShellFocusAdapter, ShellView};
 use crate::browser::geometry::{GridGeometry, tile_metrics};
 use crate::browser::{Browser, Effect as BrowserEffect, Event as BrowserEvent, FocusMove, Phase, ViewMode};
 use crate::config::ConfigLocation;
-use crate::config::UiStyle;
 use crate::config::browser::BrowserSettings;
 use crate::config::settings::{SettingDirection, SettingsRowId};
 use crate::config::writer::{ConfigChange, ConfigWriter};
@@ -33,9 +32,6 @@ use opentui::prelude::{App, AppProxy, Cx, Modifiers, MouseButton, MouseEventKind
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-/// The window in which a second plain click opens the clicked entry.
-const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(300);
-
 /// A menu key handled by the floating menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKey {
@@ -46,6 +42,15 @@ pub(crate) enum MenuKey {
     Enter,
     Tab,
     BackTab,
+}
+
+/// One directional movement key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoveDirection {
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 /// The double-click detector state. Only plain clicks arm or compare it.
@@ -170,7 +175,7 @@ impl ShellHandle {
 
 struct ShellStartup<'a> {
     settings: &'a ThemeSettings,
-    ui_style: UiStyle,
+    ui: crate::config::UiSettings,
     icons: IconSettings,
     browser: BrowserSettings,
     keys: KeyConfig,
@@ -199,12 +204,12 @@ struct ShellRuntime {
 
 impl ShellRuntime {
     fn new(app: &App, target: &Target, proxy: &AppProxy, startup: ShellStartup<'_>) -> Self {
-        let ShellStartup { settings, ui_style, icons, browser, keys, startup_notice, config_location } = startup;
+        let ShellStartup { settings, ui, icons, browser, keys, startup_notice, config_location } = startup;
         let state = ShellState::new_with_settings(
             ShellViewport { width: app.size().0, height: app.size().1 },
-            ui_style,
+            ui,
             icons,
-            browser.layout(),
+            browser,
         );
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
@@ -214,14 +219,14 @@ impl ShellRuntime {
         let open_theme = theme_adapter::to_opentui(&resolved);
         app.set_theme(open_theme);
 
-        let mut view = ShellView::new(app, target, proxy, &resolved, ui_style);
+        let mut view = ShellView::new(app, target, proxy, &resolved, ui.style());
         view.apply_theme(open_theme, &resolved);
-        view.apply_layout(ShellLayout::calculate(state.viewport()));
+        view.apply_layout(ShellLayout::calculate(state.viewport(), state.sidebar_width()));
         view.set_terminal_visible(state.terminal_open());
         view.set_notice(state.notice());
         view.set_focus(state.focus_target());
 
-        let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport(), ui_style);
+        let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport(), ui.style());
         menu.apply_theme(open_theme);
         menu.set_visible(false);
 
@@ -311,6 +316,7 @@ impl ShellRuntime {
                 ShellEffect::SettingChanged { settings, change } => {
                     self.apply_setting_change(cx, settings, &change);
                 }
+                ShellEffect::ResetSettings => self.reset_settings(cx),
                 other => self.apply_effect(other),
             }
         }
@@ -326,10 +332,10 @@ impl ShellRuntime {
                 self.apply_state_event(cx, ShellEvent::OpenMenu { source, settings });
             }
             Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
-            Action::MoveUp => self.dispatch_move(app, true, true, false),
-            Action::MoveDown => self.dispatch_move(app, true, false, false),
-            Action::MoveLeft => self.dispatch_move(app, false, true, false),
-            Action::MoveRight => self.dispatch_move(app, false, false, false),
+            Action::MoveUp => self.dispatch_move(app, MoveDirection::Up, false),
+            Action::MoveDown => self.dispatch_move(app, MoveDirection::Down, false),
+            Action::MoveLeft => self.dispatch_move(app, MoveDirection::Left, false),
+            Action::MoveRight => self.dispatch_move(app, MoveDirection::Right, false),
             Action::MoveFirst => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::First)),
             Action::MoveLast => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::Last)),
             Action::PageUp => {
@@ -340,10 +346,10 @@ impl ShellRuntime {
                 let count = self.page_size();
                 self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::ByCount { count, backwards: false }));
             }
-            Action::RangeUp => self.dispatch_move(app, true, true, true),
-            Action::RangeDown => self.dispatch_move(app, true, false, true),
-            Action::RangeLeft => self.dispatch_move(app, false, true, true),
-            Action::RangeRight => self.dispatch_move(app, false, false, true),
+            Action::RangeUp => self.dispatch_move(app, MoveDirection::Up, true),
+            Action::RangeDown => self.dispatch_move(app, MoveDirection::Down, true),
+            Action::RangeLeft => self.dispatch_move(app, MoveDirection::Left, true),
+            Action::RangeRight => self.dispatch_move(app, MoveDirection::Right, true),
             Action::RangeFirst => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::First)),
             Action::RangeLast => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Last)),
             Action::Open => self.apply_browser_event(app, BrowserEvent::OpenFocused),
@@ -369,6 +375,34 @@ impl ShellRuntime {
         }
     }
 
+    /// Restore every setting to its default, live and on disk.
+    fn reset_settings(&mut self, cx: &mut Cx<'_>) {
+        let defaults = ThemeSettings::default();
+        for effect in self.theme.transition_and_resolve(ThemeEvent::SettingsChanged(defaults.clone())) {
+            if let ThemeEffect::Publish { resolution } = effect {
+                self.publish_theme(cx, resolution.theme());
+            }
+        }
+        for effect in self.state.transition(ShellEvent::ThemeSettingsChanged(defaults)) {
+            self.apply_effect(effect);
+        }
+        let preset = crate::keys::presets::KeymapPreset::default();
+        self.browser.transition(BrowserEvent::ResetPreferences(preset.default_preferences()));
+        self.key_config = KeyConfig::default();
+        self.keybindings.reload(&cx.app().proxy(), &self.key_config.binding_table());
+        let saved = match &self.writer {
+            Some(writer) => writer.reset().map_err(|error| error.to_string()),
+            None => Err("no config path was selected".to_owned()),
+        };
+        if let Err(error) = saved {
+            self.show_notice(format!("config not saved: {error}"));
+        } else {
+            self.show_notice("settings reset to defaults".to_owned());
+        }
+        self.sync_file_area(cx.app());
+        self.sync_menu();
+    }
+
     fn show_notice(&mut self, message: String) {
         let notice = ShellNotice { message, kind: ShellNoticeKind::Startup };
         for effect in self.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
@@ -379,7 +413,7 @@ impl ShellRuntime {
     /// One page of entries in the active view, from the real content geometry.
     fn page_size(&self) -> usize {
         let viewport = self.state.viewport();
-        let layout = ShellLayout::calculate(viewport);
+        let layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
         let (width, height) = layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
         let layout = self.state.browser_layout();
         let page = match self.browser.preferences().view {
@@ -452,7 +486,7 @@ impl ShellRuntime {
         let double_click = matches!(
             &self.click_state,
             ClickState::Armed { path: previous, at }
-                if *previous == path && now.duration_since(*at) <= DOUBLE_CLICK_WINDOW
+                if *previous == path && now.duration_since(*at) <= self.double_click_window()
         );
         self.apply_browser_event(app, BrowserEvent::Click { path: path.clone() });
         if double_click {
@@ -463,10 +497,15 @@ impl ShellRuntime {
         }
     }
 
+    /// The configured window in which a second plain click opens the entry.
+    fn double_click_window(&self) -> Duration {
+        Duration::from_millis(u64::from(self.state.double_click_ms()))
+    }
+
     /// The grid column count from the real content geometry.
     fn grid_columns(&self) -> usize {
         let viewport = self.state.viewport();
-        let shell_layout = ShellLayout::calculate(viewport);
+        let shell_layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
         let (width, height) =
             shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
         let metrics = tile_metrics(self.state.browser_layout(), self.browser.preferences().zoom);
@@ -492,7 +531,13 @@ impl ShellRuntime {
     ///
     /// Left at the grid's left edge hands focus to the sidebar, as the old
     /// tfm did; the sidebar returns focus with left or right.
-    fn dispatch_move(&mut self, app: &App, vertical: bool, backwards: bool, extend: bool) {
+    fn dispatch_move(&mut self, app: &App, direction: MoveDirection, extend: bool) {
+        let (vertical, backwards) = match direction {
+            MoveDirection::Up => (true, true),
+            MoveDirection::Down => (true, false),
+            MoveDirection::Left => (false, true),
+            MoveDirection::Right => (false, false),
+        };
         let step = match self.browser.preferences().view {
             ViewMode::Grid => {
                 if vertical {
@@ -531,7 +576,7 @@ impl ShellRuntime {
                 let icons = self.state.settings_context().icons();
                 let layout = self.state.browser_layout();
                 let viewport = self.state.viewport();
-                let shell_layout = ShellLayout::calculate(viewport);
+                let shell_layout = ShellLayout::calculate(viewport, self.state.sidebar_width());
                 let (content_width, content_height) =
                     shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
                 match mode {
@@ -635,6 +680,12 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
+            ConfigChange::SidebarWidth(_) => {
+                self.apply_effect(ShellEffect::Layout);
+                self.sync_file_area(cx.app());
+                self.sync_menu();
+            }
+            ConfigChange::DoubleClickMs(_) => self.sync_menu(),
             ConfigChange::KeymapPreset(preset) => {
                 self.key_config = KeyConfig::new(*preset, self.key_config.overrides().to_vec());
                 self.keybindings.reload(&cx.app().proxy(), &self.key_config.binding_table());
@@ -782,7 +833,7 @@ impl ShellRuntime {
                 }
             }
             ShellEffect::Layout => {
-                let layout = ShellLayout::calculate(self.state.viewport());
+                let layout = ShellLayout::calculate(self.state.viewport(), self.state.sidebar_width());
                 self.view.apply_layout(layout);
                 self.menu.apply_layout(self.state.viewport(), menu_panel_kind(self.state.menu_view()));
             }
@@ -793,7 +844,9 @@ impl ShellRuntime {
             ShellEffect::MenuChanged => {
                 self.sync_menu();
             }
-            ShellEffect::SettingChanged { .. } | ShellEffect::Quit => {}
+            // ResetSettings is handled in apply_state_event, where the Cx is
+            // available; it never reaches this widget-only path.
+            ShellEffect::ResetSettings | ShellEffect::SettingChanged { .. } | ShellEffect::Quit => {}
         }
     }
 }
@@ -823,8 +876,8 @@ fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
 pub(super) struct ShellInstall<'a> {
     /// The validated theme settings.
     pub(super) settings: &'a ThemeSettings,
-    /// The running interface style.
-    pub(super) ui_style: UiStyle,
+    /// The validated interface settings.
+    pub(super) ui: crate::config::UiSettings,
     /// The validated icon settings.
     pub(super) icons: IconSettings,
     /// The validated browser settings.
@@ -839,14 +892,14 @@ pub(super) struct ShellInstall<'a> {
 
 /// Install the app shell and return a handle for later runtime changes.
 pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> ShellHandle {
-    let ShellInstall { settings, ui_style, icons, browser, keys, startup_warnings, config_location } = options;
+    let ShellInstall { settings, ui, icons, browser, keys, startup_warnings, config_location } = options;
     let proxy = app.proxy();
     let startup_notice = startup_warnings.first().map(String::as_str);
     let mut runtime = ShellRuntime::new(
         app,
         target,
         &proxy,
-        ShellStartup { settings, ui_style, icons, browser, keys, startup_notice, config_location },
+        ShellStartup { settings, ui, icons, browser, keys, startup_notice, config_location },
     );
     let menu_input = runtime.menu.input_adapter();
     let focus = runtime.view.focus_adapter();
@@ -1041,7 +1094,7 @@ mod tests {
             &proxy,
             ShellStartup {
                 settings: &settings,
-                ui_style: crate::config::UiStyle::default(),
+                ui: crate::config::UiSettings::default(),
                 icons: IconSettings::default(),
                 browser: BrowserSettings::default(),
                 keys: KeyConfig::default(),
@@ -1073,7 +1126,7 @@ mod tests {
             &proxy,
             ShellStartup {
                 settings: &settings,
-                ui_style: crate::config::UiStyle::default(),
+                ui: crate::config::UiSettings::default(),
                 icons: IconSettings::default(),
                 browser: BrowserSettings::default(),
                 keys: KeyConfig::default(),
@@ -1106,7 +1159,7 @@ mod tests {
             &proxy,
             ShellStartup {
                 settings: &settings,
-                ui_style: crate::config::UiStyle::default(),
+                ui: crate::config::UiSettings::default(),
                 icons,
                 browser: BrowserSettings::default(),
                 keys: KeyConfig::default(),
@@ -1137,7 +1190,7 @@ mod tests {
             &proxy,
             ShellStartup {
                 settings: &settings,
-                ui_style: crate::config::UiStyle::default(),
+                ui: crate::config::UiSettings::default(),
                 icons,
                 browser: BrowserSettings::default(),
                 keys: KeyConfig::default(),
@@ -1182,7 +1235,7 @@ mod tests {
             &proxy,
             ShellStartup {
                 settings: &settings,
-                ui_style: crate::config::UiStyle::default(),
+                ui: crate::config::UiSettings::default(),
                 icons,
                 browser: BrowserSettings::default(),
                 keys: KeyConfig::default(),

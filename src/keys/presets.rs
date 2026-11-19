@@ -48,6 +48,18 @@ impl KeymapPreset {
         matches!(self, Self::Yazi)
     }
 
+    /// The canonical browsing preferences this preset starts from.
+    #[must_use]
+    pub fn default_preferences(self) -> crate::browser::Preferences {
+        crate::browser::Preferences {
+            show_hidden: false,
+            sort: crate::browser::SortMode::Name,
+            direction: crate::browser::SortDirection::Ascending,
+            zoom: 0,
+            view: self.browser_view(),
+        }
+    }
+
     /// Build the binding table for this preset.
     #[must_use]
     pub fn bindings(self) -> BindingTable {

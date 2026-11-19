@@ -7,6 +7,7 @@ use crate::browser::geometry::{
     BrowserLayout, ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE,
     TruncatePosition, WrapMode,
 };
+use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE};
 use crate::icons::{IconSettings, IconStyle};
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 
@@ -44,6 +45,12 @@ pub(crate) enum SettingsRowId {
     Wrap,
     /// The ellipsis position row.
     TruncatePosition,
+    /// The places sidebar width row.
+    SidebarWidth,
+    /// The double-click window row.
+    DoubleClickMs,
+    /// The purpose-built reset-to-defaults row.
+    ResetDefaults,
 }
 
 /// One visible Settings row and its current value.
@@ -69,13 +76,33 @@ pub(crate) struct SettingsContext {
     ui_style: UiStyle,
     icons: IconSettings,
     layout: BrowserLayout,
+    sidebar_width: u16,
+    double_click_ms: u16,
 }
 
 impl SettingsContext {
     /// Create a Settings context from the shell's authoritative values.
     #[must_use]
-    pub(crate) const fn new(ui_style: UiStyle, icons: IconSettings, layout: BrowserLayout) -> Self {
-        Self { ui_style, icons, layout }
+    pub(crate) const fn new(
+        ui_style: UiStyle,
+        icons: IconSettings,
+        layout: BrowserLayout,
+        sidebar_width: u16,
+        double_click_ms: u16,
+    ) -> Self {
+        Self { ui_style, icons, layout, sidebar_width, double_click_ms }
+    }
+
+    /// The places sidebar width in cells.
+    #[must_use]
+    pub(crate) const fn sidebar_width(self) -> u16 {
+        self.sidebar_width
+    }
+
+    /// The double-click window in milliseconds.
+    #[must_use]
+    pub(crate) const fn double_click_ms(self) -> u16 {
+        self.double_click_ms
     }
 
     /// The current icon presentation settings.
@@ -130,6 +157,7 @@ impl SettingsModel {
                 categories.push(spec.category);
             }
         }
+        categories.push(SettingsCategory::Advanced);
         categories
     }
 
@@ -137,11 +165,23 @@ impl SettingsModel {
     #[must_use]
     pub(crate) fn rows(&self, query: &str, context: SettingsContext) -> Vec<SettingsRow> {
         let query = query.trim().to_lowercase();
-        visible_specs()
+        let mut rows: Vec<SettingsRow> = visible_specs()
             .filter(|spec| gate_open(spec, context))
             .filter_map(|spec| self.row_for(spec, context))
             .filter(|row| row_matches(row, &query))
-            .collect()
+            .collect();
+        let reset = SettingsRow {
+            id: SettingsRowId::ResetDefaults,
+            category: SettingsCategory::Advanced,
+            label: "Reset settings",
+            help: "Restore every setting to its default and save the config.",
+            tradeoff: Some("Your current settings are overwritten."),
+            value: "Reset".to_owned(),
+        };
+        if row_matches(&reset, &query) {
+            rows.push(reset);
+        }
+        rows
     }
 
     /// Produce the next validated settings and the exact config change.
@@ -198,33 +238,48 @@ impl SettingsModel {
                     change: ConfigChange::ForcedGlyphs(enabled),
                 })
             }
-            SettingsRowId::TileWidth => Some(size_adjustment(
-                self,
-                context.layout().tile_width(),
-                TILE_WIDTH_RANGE,
-                direction,
-                LayoutChange::TileWidth,
-            )),
-            SettingsRowId::TileHeight => Some(size_adjustment(
-                self,
-                context.layout().tile_height(),
-                TILE_HEIGHT_RANGE,
-                direction,
-                LayoutChange::TileHeight,
-            )),
-            SettingsRowId::IconSize => Some(size_adjustment(
-                self,
-                context.layout().icon_size(),
-                ICON_SIZE_RANGE,
-                direction,
-                LayoutChange::IconSize,
-            )),
+            SettingsRowId::TileWidth
+            | SettingsRowId::TileHeight
+            | SettingsRowId::IconSize
+            | SettingsRowId::ListRowHeight
+            | SettingsRowId::SidebarWidth
+            | SettingsRowId::DoubleClickMs
+            | SettingsRowId::Wrap
+            | SettingsRowId::TruncatePosition => self.adjust_layout(id, direction, context),
+            SettingsRowId::ResetDefaults => None,
+        }
+    }
+
+    /// Adjust one layout, behavior, or wrap row.
+    fn adjust_layout(
+        &self,
+        id: SettingsRowId,
+        direction: SettingDirection,
+        context: SettingsContext,
+    ) -> Option<SettingsAdjustment> {
+        match id {
+            SettingsRowId::TileWidth => {
+                Some(size_adjustment(self, context.layout().tile_width(), TILE_WIDTH_RANGE, 1, direction, |value| {
+                    ConfigChange::BrowserLayout(LayoutChange::TileWidth(value))
+                }))
+            }
+            SettingsRowId::TileHeight => {
+                Some(size_adjustment(self, context.layout().tile_height(), TILE_HEIGHT_RANGE, 1, direction, |value| {
+                    ConfigChange::BrowserLayout(LayoutChange::TileHeight(value))
+                }))
+            }
+            SettingsRowId::IconSize => {
+                Some(size_adjustment(self, context.layout().icon_size(), ICON_SIZE_RANGE, 1, direction, |value| {
+                    ConfigChange::BrowserLayout(LayoutChange::IconSize(value))
+                }))
+            }
             SettingsRowId::ListRowHeight => Some(size_adjustment(
                 self,
                 context.layout().list_row_height(),
                 LIST_ROW_HEIGHT_RANGE,
+                1,
                 direction,
-                LayoutChange::ListRowHeight,
+                |value| ConfigChange::BrowserLayout(LayoutChange::ListRowHeight(value)),
             )),
             SettingsRowId::Wrap => {
                 let choices = [WrapMode::None, WrapMode::Char, WrapMode::Word];
@@ -236,6 +291,22 @@ impl SettingsModel {
                     change: ConfigChange::BrowserLayout(LayoutChange::Wrap(mode)),
                 })
             }
+            SettingsRowId::SidebarWidth => Some(size_adjustment(
+                self,
+                context.sidebar_width(),
+                SIDEBAR_WIDTH_RANGE,
+                1,
+                direction,
+                ConfigChange::SidebarWidth,
+            )),
+            SettingsRowId::DoubleClickMs => Some(size_adjustment(
+                self,
+                context.double_click_ms(),
+                DOUBLE_CLICK_MS_RANGE,
+                50,
+                direction,
+                ConfigChange::DoubleClickMs,
+            )),
             SettingsRowId::TruncatePosition => {
                 let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
                 let current_index = choices.iter().position(|choice| *choice == context.layout().truncate())?;
@@ -246,6 +317,7 @@ impl SettingsModel {
                     change: ConfigChange::BrowserLayout(LayoutChange::Truncate(position)),
                 })
             }
+            _ => None,
         }
     }
 
@@ -260,6 +332,7 @@ impl SettingsModel {
             | ConfigKey::KeymapPreset
             | ConfigKey::Binding(_) => return None,
             ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
+            ConfigKey::SidebarWidth => SettingsRowId::SidebarWidth,
             ConfigKey::Browser(browser_key) => match browser_key {
                 BrowserKey::TileWidth => SettingsRowId::TileWidth,
                 BrowserKey::TileHeight => SettingsRowId::TileHeight,
@@ -267,6 +340,7 @@ impl SettingsModel {
                 BrowserKey::ListRowHeight => SettingsRowId::ListRowHeight,
                 BrowserKey::Wrap => SettingsRowId::Wrap,
                 BrowserKey::TruncatePosition => SettingsRowId::TruncatePosition,
+                BrowserKey::DoubleClickMs => SettingsRowId::DoubleClickMs,
                 BrowserKey::View
                 | BrowserKey::ShowHidden
                 | BrowserKey::Sort
@@ -292,6 +366,9 @@ impl SettingsModel {
             SettingsRowId::ListRowHeight => format!("{} cells", context.layout().list_row_height()),
             SettingsRowId::Wrap => context.layout().wrap().label().to_owned(),
             SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
+            SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
+            SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
+            SettingsRowId::ResetDefaults => "Reset".to_owned(),
         };
         Some(SettingsRow {
             id,
@@ -315,31 +392,32 @@ fn gate_open(spec: &SettingSpec, context: SettingsContext) -> bool {
     }
 }
 
-/// Step one integer size through its inclusive range, wrapping at the ends.
+/// Step one integer setting through its inclusive range, wrapping at the ends.
 fn size_adjustment(
     model: &SettingsModel,
     current: u16,
     range: (u16, u16),
+    step: u16,
     direction: SettingDirection,
-    change: fn(u16) -> LayoutChange,
+    change: fn(u16) -> ConfigChange,
 ) -> SettingsAdjustment {
     let next = match direction {
         SettingDirection::Previous => {
             if current <= range.0 {
                 range.1
             } else {
-                current - 1
+                current.saturating_sub(step).max(range.0)
             }
         }
         SettingDirection::Next => {
             if current >= range.1 {
                 range.0
             } else {
-                current + 1
+                current.saturating_add(step).min(range.1)
             }
         }
     };
-    SettingsAdjustment { settings: model.settings.clone(), change: ConfigChange::BrowserLayout(change(next)) }
+    SettingsAdjustment { settings: model.settings.clone(), change: change(next) }
 }
 
 fn row_matches(row: &SettingsRow, query: &str) -> bool {
@@ -390,14 +468,20 @@ mod tests {
     }
 
     fn context(ui_style: UiStyle) -> SettingsContext {
-        SettingsContext::new(ui_style, IconSettings::default(), BrowserLayout::default())
+        SettingsContext::new(
+            ui_style,
+            IconSettings::default(),
+            BrowserLayout::default(),
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            crate::config::DOUBLE_CLICK_MS_DEFAULT,
+        )
     }
 
     #[test]
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", context(UiStyle::Solid));
 
-        assert_eq!(rows.len(), 11);
+        assert_eq!(rows.len(), 14);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -409,6 +493,9 @@ mod tests {
         assert_eq!(rows[8].id, SettingsRowId::TileHeight);
         assert_eq!(rows[9].id, SettingsRowId::IconSize);
         assert_eq!(rows[10].id, SettingsRowId::ListRowHeight);
+        assert_eq!(rows[11].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[12].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[13].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
     }
 
@@ -418,6 +505,8 @@ mod tests {
             UiStyle::Solid,
             IconSettings::default(),
             BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            crate::config::DOUBLE_CLICK_MS_DEFAULT,
         );
         let rows = model().rows("", wrapped);
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::TruncatePosition));
@@ -438,6 +527,8 @@ mod tests {
             UiStyle::Solid,
             IconSettings::default(),
             BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            crate::config::DOUBLE_CLICK_MS_DEFAULT,
         );
         let adjustment =
             model.adjust(SettingsRowId::TileWidth, SettingDirection::Next, max).expect("the tile width should wrap");
@@ -450,6 +541,27 @@ mod tests {
             adjustment.change,
             super::ConfigChange::BrowserLayout(LayoutChange::ListRowHeight(LIST_ROW_HEIGHT_RANGE.1))
         );
+    }
+
+    #[test]
+    fn sidebar_and_double_click_rows_step_their_ranges() {
+        let model = model();
+        let adjustment = model
+            .adjust(SettingsRowId::SidebarWidth, SettingDirection::Next, context(UiStyle::Solid))
+            .expect("the sidebar width should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::SidebarWidth(25));
+
+        let adjustment = model
+            .adjust(SettingsRowId::DoubleClickMs, SettingDirection::Next, context(UiStyle::Solid))
+            .expect("the double-click window should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::DoubleClickMs(350));
+
+        let adjustment = model
+            .adjust(SettingsRowId::DoubleClickMs, SettingDirection::Previous, context(UiStyle::Solid))
+            .expect("the window should step down");
+        assert_eq!(adjustment.change, super::ConfigChange::DoubleClickMs(250));
+
+        assert!(model.adjust(SettingsRowId::ResetDefaults, SettingDirection::Next, context(UiStyle::Solid)).is_none());
     }
 
     #[test]
@@ -560,6 +672,8 @@ mod tests {
             UiStyle::Solid,
             IconSettings::default().with_style(IconStyle::Filled).with_mode(IconMode::ForcedGlyph),
             BrowserLayout::default(),
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            crate::config::DOUBLE_CLICK_MS_DEFAULT,
         );
         let adjustment = model
             .adjust(SettingsRowId::ForcedGlyphs, SettingDirection::Next, forced)

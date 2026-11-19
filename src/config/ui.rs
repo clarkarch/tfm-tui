@@ -45,23 +45,41 @@ impl UiStyle {
     }
 }
 
+/// The default places sidebar width in cells.
+pub const SIDEBAR_WIDTH_DEFAULT: u16 = 24;
+/// The inclusive sidebar width range.
+pub const SIDEBAR_WIDTH_RANGE: (u16, u16) = (12, 48);
+
 /// The validated interface settings.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UiSettings {
     style: UiStyle,
+    sidebar_width: u16,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self { style: UiStyle::default(), sidebar_width: SIDEBAR_WIDTH_DEFAULT }
+    }
 }
 
 impl UiSettings {
-    /// Create interface settings from one validated style.
+    /// Create interface settings from one validated style and sidebar width.
     #[must_use]
-    pub const fn new(style: UiStyle) -> Self {
-        Self { style }
+    pub fn new(style: UiStyle, sidebar_width: u16) -> Self {
+        Self { style, sidebar_width: sidebar_width.clamp(SIDEBAR_WIDTH_RANGE.0, SIDEBAR_WIDTH_RANGE.1) }
     }
 
     /// The selected interface style.
     #[must_use]
     pub const fn style(self) -> UiStyle {
         self.style
+    }
+
+    /// The places sidebar width in cells.
+    #[must_use]
+    pub const fn sidebar_width(self) -> u16 {
+        self.sidebar_width
     }
 }
 
@@ -95,6 +113,13 @@ mod tests {
     fn solid_is_the_default_style() {
         assert_eq!(UiSettings::default().style(), UiStyle::Solid);
         assert_eq!(UiStyle::default(), UiStyle::Solid);
+        assert_eq!(UiSettings::default().sidebar_width(), super::SIDEBAR_WIDTH_DEFAULT);
+    }
+
+    #[test]
+    fn the_sidebar_width_clamps_into_range() {
+        assert_eq!(UiSettings::new(UiStyle::Solid, 99).sidebar_width(), super::SIDEBAR_WIDTH_RANGE.1);
+        assert_eq!(UiSettings::new(UiStyle::Solid, 1).sidebar_width(), super::SIDEBAR_WIDTH_RANGE.0);
     }
 
     #[test]

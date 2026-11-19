@@ -175,6 +175,7 @@ struct BrowserLoading {
     direction: Option<crate::browser::SortDirection>,
     zoom: Option<i8>,
     layout: crate::browser::geometry::BrowserLayout,
+    double_click_ms: Option<u16>,
 }
 
 fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
@@ -185,6 +186,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut icon_style = None;
     let mut icon_transparency = None;
     let mut forced_glyphs = None;
+    let mut sidebar_width = None;
     let mut browser = BrowserLoading::default();
     let mut key_preset = None;
     let mut key_overrides = Vec::new();
@@ -196,7 +198,15 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
         if section == "theme" {
             apply_theme(value, &mut name, &mut mode, &mut overrides, &mut warnings);
         } else if section == "ui" {
-            apply_ui(value, &mut ui_style, &mut icon_style, &mut icon_transparency, &mut forced_glyphs, &mut warnings);
+            apply_ui(
+                value,
+                &mut ui_style,
+                &mut icon_style,
+                &mut icon_transparency,
+                &mut forced_glyphs,
+                &mut sidebar_width,
+                &mut warnings,
+            );
         } else if section == "browser" {
             apply_browser(value, &mut browser, &mut warnings);
         } else if section == "keys" {
@@ -214,7 +224,10 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     (
         Config {
             theme: ThemeSettings::new(name.unwrap_or_default(), mode.unwrap_or_default(), overrides),
-            ui: UiSettings::new(ui_style.unwrap_or_default()),
+            ui: UiSettings::new(
+                ui_style.unwrap_or_default(),
+                sidebar_width.unwrap_or(crate::config::SIDEBAR_WIDTH_DEFAULT),
+            ),
             icons: IconSettings::new(
                 icon_style.unwrap_or_default(),
                 icon_transparency.unwrap_or_default(),
@@ -227,6 +240,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 browser.zoom.unwrap_or_default(),
                 view,
                 browser.layout,
+                browser.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
             ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
         },
@@ -286,6 +300,7 @@ fn apply_theme(
                     | ConfigKey::IconStyle
                     | ConfigKey::IconTransparency
                     | ConfigKey::ForcedGlyphs
+                    | ConfigKey::SidebarWidth
                     | ConfigKey::ThemeOverride(_)
                     | ConfigKey::Browser(_)
                     | ConfigKey::KeymapPreset
@@ -319,6 +334,7 @@ fn apply_ui(
     icon_style: &mut Option<IconStyle>,
     icon_transparency: &mut Option<IconTransparency>,
     forced_glyphs: &mut Option<bool>,
+    sidebar_width: &mut Option<u16>,
     warnings: &mut Vec<ConfigWarning>,
 ) {
     let Some(table) = value.as_table() else {
@@ -343,6 +359,13 @@ fn apply_ui(
             Ok(SettingValue::IconStyle(parsed)) => *icon_style = Some(parsed),
             Ok(SettingValue::IconTransparency(parsed)) => *icon_transparency = Some(parsed),
             Ok(SettingValue::ForcedGlyphs(parsed)) => *forced_glyphs = Some(parsed),
+            Ok(SettingValue::Integer(number)) => {
+                if config_key == ConfigKey::SidebarWidth
+                    && let Ok(size) = u16::try_from(number)
+                {
+                    *sidebar_width = Some(size);
+                }
+            }
             Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
@@ -356,6 +379,7 @@ fn apply_ui(
                     ConfigKey::IconStyle => *icon_style = Some(IconStyle::default()),
                     ConfigKey::IconTransparency => *icon_transparency = Some(IconTransparency::default()),
                     ConfigKey::ForcedGlyphs => *forced_glyphs = Some(false),
+                    ConfigKey::SidebarWidth => *sidebar_width = Some(crate::config::SIDEBAR_WIDTH_DEFAULT),
                     ConfigKey::ThemeName
                     | ConfigKey::ThemeMode
                     | ConfigKey::ThemeOverride(_)
@@ -415,6 +439,10 @@ fn apply_browser(value: &Value, browser: &mut BrowserLoading, warnings: &mut Vec
                         }
                         ConfigKey::Browser(super::schema::BrowserKey::ListRowHeight) => {
                             Some(crate::browser::geometry::LayoutChange::ListRowHeight(size))
+                        }
+                        ConfigKey::Browser(super::schema::BrowserKey::DoubleClickMs) => {
+                            browser.double_click_ms = Some(size);
+                            None
                         }
                         _ => None,
                     };

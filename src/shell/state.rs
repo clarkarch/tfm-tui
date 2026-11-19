@@ -307,6 +307,8 @@ pub(crate) enum ShellEvent {
     SelectCategory(SettingsCategory),
     /// Select a visible Settings row.
     SelectRow(SettingsRowId),
+    /// Activate one Settings row: adjust it, or run its purpose-built action.
+    ActivateRow(SettingsRowId),
     /// Highlight a visible Settings row under the pointer.
     HoverRow(SettingsRowId),
     /// Adjust one visible Settings value.
@@ -344,6 +346,8 @@ pub(crate) enum ShellEffect {
         /// The exact config change to persist.
         change: ConfigChange,
     },
+    /// Reset every setting to its default and save.
+    ResetSettings,
     /// Quit the application.
     Quit,
 }
@@ -357,24 +361,28 @@ pub(crate) struct ShellState {
     ui_style: UiStyle,
     icons: IconSettings,
     browser_layout: crate::browser::geometry::BrowserLayout,
+    sidebar_width: u16,
+    double_click_ms: u16,
 }
 
 impl ShellState {
-    /// Create the initial shell state with validated interface, icon, and layout settings.
+    /// Create the initial shell state with validated interface, icon, and browser settings.
     #[must_use]
     pub(crate) fn new_with_settings(
         viewport: ShellViewport,
-        ui_style: UiStyle,
+        ui: crate::config::UiSettings,
         icons: IconSettings,
-        browser_layout: crate::browser::geometry::BrowserLayout,
+        browser: crate::config::browser::BrowserSettings,
     ) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
             viewport,
             notice: None,
-            ui_style,
+            ui_style: ui.style(),
             icons,
-            browser_layout,
+            browser_layout: browser.layout(),
+            sidebar_width: ui.sidebar_width(),
+            double_click_ms: browser.double_click_ms(),
         }
     }
 
@@ -408,6 +416,7 @@ impl ShellState {
             ShellEvent::FocusRow => self.focus_row(),
             ShellEvent::SelectCategory(category) => self.select_category(category),
             ShellEvent::SelectRow(row) => self.select_row(row),
+            ShellEvent::ActivateRow(row) => self.activate_row(row),
             ShellEvent::HoverRow(row) => self.hover_row(row),
             ShellEvent::AdjustSetting { row, direction } => self.adjust_setting(row, direction),
             ShellEvent::SaveSucceeded => self.save_succeeded(),
@@ -463,8 +472,20 @@ impl ShellState {
         self.browser_layout
     }
 
+    /// The places sidebar width in cells.
+    #[must_use]
+    pub(crate) const fn sidebar_width(&self) -> u16 {
+        self.sidebar_width
+    }
+
+    /// The double-click window in milliseconds.
+    #[must_use]
+    pub(crate) const fn double_click_ms(&self) -> u16 {
+        self.double_click_ms
+    }
+
     pub(crate) fn settings_context(&self) -> SettingsContext {
-        SettingsContext::new(self.ui_style, self.icons, self.browser_layout)
+        SettingsContext::new(self.ui_style, self.icons, self.browser_layout, self.sidebar_width, self.double_click_ms)
     }
 
     /// The current floating menu view.
@@ -520,7 +541,7 @@ impl ShellState {
         let ShellMode::Workspace { focus, terminal } = self.mode else {
             return Vec::new();
         };
-        let layout = ShellLayout::calculate(self.viewport);
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width);
         let regions = [WorkspaceRegion::Sidebar, WorkspaceRegion::Files, WorkspaceRegion::Preview];
         let visible: Vec<_> = regions.into_iter().filter(|region| region_is_visible(*region, layout)).collect();
         let current = visible.iter().position(|region| *region == focus);
@@ -544,7 +565,7 @@ impl ShellState {
     }
 
     fn focus_region(&mut self, region: WorkspaceRegion) -> Vec<ShellEffect> {
-        let layout = ShellLayout::calculate(self.viewport);
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width);
         if !region_is_visible(region, layout) {
             return Vec::new();
         }
@@ -877,6 +898,8 @@ impl ShellState {
                 self.icons = self.icons.with_mode(mode);
             }
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
+            ConfigChange::SidebarWidth(width) => self.sidebar_width = *width,
+            ConfigChange::DoubleClickMs(ms) => self.double_click_ms = *ms,
             ConfigChange::ThemeName(_)
             | ConfigChange::ThemeMode(_)
             | ConfigChange::KeymapPreset(_)
@@ -885,6 +908,20 @@ impl ShellState {
         settings.replace_theme_settings(adjustment.settings.clone());
         *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query };
         vec![ShellEffect::SettingChanged { settings: adjustment.settings, change: adjustment.change }]
+    }
+
+    /// Activate one Settings row. The reset row restores defaults; every
+    /// other row advances its value once, like clicking the centered value.
+    fn activate_row(&mut self, row: SettingsRowId) -> Vec<ShellEffect> {
+        if row == SettingsRowId::ResetDefaults {
+            self.ui_style = UiStyle::default();
+            self.icons = IconSettings::default();
+            self.browser_layout = crate::browser::geometry::BrowserLayout::default();
+            self.sidebar_width = crate::config::SIDEBAR_WIDTH_DEFAULT;
+            self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
+            return vec![ShellEffect::Layout, ShellEffect::MenuChanged, ShellEffect::ResetSettings];
+        }
+        self.adjust_setting(row, SettingDirection::Next)
     }
 
     fn save_succeeded(&mut self) -> Vec<ShellEffect> {
@@ -937,7 +974,7 @@ impl ShellState {
         }
         self.viewport = viewport;
 
-        let layout = ShellLayout::calculate(viewport);
+        let layout = ShellLayout::calculate(viewport, crate::config::SIDEBAR_WIDTH_DEFAULT);
         let mut effects = vec![ShellEffect::Layout];
         match &mut self.mode {
             ShellMode::Workspace { focus, terminal } => {
@@ -1043,9 +1080,9 @@ mod tests {
     fn state(width: u16, height: u16) -> ShellState {
         ShellState::new_with_settings(
             ShellViewport { width, height },
-            UiStyle::default(),
+            crate::config::UiSettings::default(),
             IconSettings::default(),
-            crate::browser::geometry::BrowserLayout::default(),
+            crate::config::browser::BrowserSettings::default(),
         )
     }
 

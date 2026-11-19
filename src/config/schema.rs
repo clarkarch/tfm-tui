@@ -6,6 +6,7 @@ use crate::browser::geometry::{
     ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
 };
 use crate::browser::{SortDirection, SortMode};
+use crate::config::{DOUBLE_CLICK_MS_RANGE, SIDEBAR_WIDTH_RANGE};
 use crate::icons::{IconStyle, IconTransparency};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
@@ -30,6 +31,8 @@ pub enum ConfigKey {
     ForcedGlyphs,
     /// One flat theme color override.
     ThemeOverride(&'static str),
+    /// The places sidebar width in cells.
+    SidebarWidth,
     /// One browser preference from `[browser]`.
     Browser(BrowserKey),
     /// The selected keymap preset.
@@ -63,6 +66,8 @@ pub enum BrowserKey {
     ListRowHeight,
     /// The ellipsis position for truncated names.
     TruncatePosition,
+    /// The double-click window in milliseconds.
+    DoubleClickMs,
 }
 
 /// A category shown in the Settings panel.
@@ -72,6 +77,10 @@ pub enum SettingsCategory {
     Appearance,
     /// Sizes and spacing of the file views.
     Layout,
+    /// Interaction thresholds and behavior.
+    Behavior,
+    /// App-level maintenance actions.
+    Advanced,
 }
 
 impl SettingsCategory {
@@ -81,6 +90,8 @@ impl SettingsCategory {
         match self {
             Self::Appearance => "Appearance",
             Self::Layout => "Layout",
+            Self::Behavior => "Behavior",
+            Self::Advanced => "Advanced",
         }
     }
 }
@@ -403,6 +414,34 @@ const BROWSER_LIST_ROW_HEIGHT_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const SIDEBAR_WIDTH_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::SidebarWidth,
+    section: "ui",
+    toml_key: "sidebar-width",
+    kind: SettingKind::Integer,
+    label: "Sidebar width",
+    category: SettingsCategory::Layout,
+    default_text: "24",
+    help: "Places sidebar width in cells, from 12 to 48.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const DOUBLE_CLICK_MS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Browser(BrowserKey::DoubleClickMs),
+    section: "browser",
+    toml_key: "double-click-ms",
+    kind: SettingKind::Integer,
+    label: "Double-click window",
+    category: SettingsCategory::Behavior,
+    default_text: "300",
+    help: "Milliseconds between two clicks that open an entry, from 100 to 2000.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::KeymapPreset,
     section: "keys",
@@ -453,6 +492,8 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         BROWSER_TILE_HEIGHT_SPEC,
         BROWSER_ICON_SIZE_SPEC,
         BROWSER_LIST_ROW_HEIGHT_SPEC,
+        SIDEBAR_WIDTH_SPEC,
+        DOUBLE_CLICK_MS_SPEC,
         KEYMAP_PRESET_SPEC,
     ]
     .into_iter()
@@ -523,6 +564,7 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             };
             Color::parse(text).map(SettingValue::Color).map_err(|_| ValidationError::color())
         }
+        ConfigKey::SidebarWidth => validate_size(value, SIDEBAR_WIDTH_RANGE, ValidationError::sidebar_width),
         ConfigKey::Browser(browser_key) => validate_browser(browser_key, value),
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
@@ -586,6 +628,7 @@ fn validate_browser(key: BrowserKey, value: &Value) -> Result<SettingValue, Vali
         BrowserKey::ListRowHeight => {
             validate_size(value, LIST_ROW_HEIGHT_RANGE, ValidationError::browser_list_row_height)
         }
+        BrowserKey::DoubleClickMs => validate_size(value, DOUBLE_CLICK_MS_RANGE, ValidationError::double_click_ms),
     }
 }
 
@@ -749,6 +792,14 @@ impl ValidationError {
         Self { expected: "an integer from 1 to 4", fallback: "1" }
     }
 
+    fn sidebar_width() -> Self {
+        Self { expected: "an integer from 12 to 48", fallback: "24" }
+    }
+
+    fn double_click_ms() -> Self {
+        Self { expected: "an integer from 100 to 2000", fallback: "300" }
+    }
+
     fn keymap_preset() -> Self {
         Self { expected: "one of tfm, yazi", fallback: "'tfm'" }
     }
@@ -788,7 +839,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 112);
+        assert_eq!(rows.len(), 118);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -809,7 +860,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 11);
+        assert_eq!(rows.len(), 13);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -821,8 +872,11 @@ mod tests {
         assert_eq!(rows[8].label, "Tile height");
         assert_eq!(rows[9].label, "Icon size");
         assert_eq!(rows[10].label, "List row height");
+        assert_eq!(rows[11].label, "Sidebar width");
+        assert_eq!(rows[12].label, "Double-click window");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
-        assert!(rows[7..].iter().all(|row| row.category == SettingsCategory::Layout));
+        assert!(rows[7..12].iter().all(|row| row.category == SettingsCategory::Layout));
+        assert_eq!(rows[12].category, SettingsCategory::Behavior);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
