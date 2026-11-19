@@ -1443,7 +1443,7 @@ fn the_preview_starts_closed_and_f3_opens_it() -> TestResult {
     app.press("f3");
     let frame = app.render();
     assert!(frame.text().contains("No preview."), "f3 opens the preview");
-    assert_eq!(find(&frame, "Preview")?.0, 80, "the default width is 40 cells");
+    assert_eq!(find(&frame, "Preview")?.0, 81, "the default width is 40 cells plus padding");
 
     app.press("f3");
     assert!(!app.render().text().contains("No preview."), "f3 closes it again");
@@ -1460,6 +1460,6 @@ fn the_preview_width_config_moves_the_pane() -> TestResult {
 
     let frame = app.render();
     assert!(frame.text().contains("No preview."), "the enabled setting starts it open");
-    assert_eq!(find(&frame, "Preview")?.0, 60, "the configured width applies");
+    assert_eq!(find(&frame, "Preview")?.0, 61, "the configured width applies plus padding");
     Ok(())
 }
