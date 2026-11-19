@@ -354,6 +354,8 @@ pub(crate) enum ShellEffect {
     },
     /// Reset every setting to its default and save.
     ResetSettings,
+    /// Persist one config change without theme settings attached.
+    ConfigChanged(ConfigChange),
     /// Quit the application.
     Quit,
 }
@@ -1023,7 +1025,7 @@ impl ShellState {
             ConfigChange::ThemeName(_) | ConfigChange::ThemeMode(_) => {}
         }
         let ShellMode::Menu { settings, .. } = &self.mode else {
-            return vec![ShellEffect::SettingChanged { settings: ThemeSettings::default(), change }];
+            return vec![ShellEffect::ConfigChanged(change)];
         };
         vec![
             ShellEffect::MenuChanged,
@@ -1037,7 +1039,10 @@ impl ShellState {
         let Some(capture) = self.capture_mut() else {
             return Vec::new();
         };
-        let effect = crate::keys::capture::transition(capture, crate::keys::capture::CaptureEvent::Pressed { shortcut, occupant });
+        let effect = crate::keys::capture::transition(
+            capture,
+            crate::keys::capture::CaptureEvent::Pressed { shortcut, occupant },
+        );
         self.apply_capture_effect(effect)
     }
 

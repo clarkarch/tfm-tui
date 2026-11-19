@@ -153,16 +153,17 @@ impl ConfigWriter {
                 .map_err(|source| ConfigSaveError::CreateDirectory { path: parent.to_owned(), source })?;
         }
 
-        let (temporary, mut file) = Self::create_temporary(path)?;
+        let (temp_path, mut file) = Self::create_temporary(path)?;
+        let mut temporary = TemporaryPath::new(temp_path.clone());
         if let Err(source) = file.write_all(rendered.as_bytes()) {
-            return Err(ConfigSaveError::WriteTemporary { path: temporary.path().to_owned(), source });
+            return Err(ConfigSaveError::WriteTemporary { path: temp_path, source });
         }
         if let Err(source) = file.sync_all() {
-            return Err(ConfigSaveError::SyncTemporary { path: temporary.path().to_owned(), source });
+            return Err(ConfigSaveError::SyncTemporary { path: temp_path, source });
         }
         drop(file);
 
-        fs::rename(temporary.path(), path)
+        fs::rename(&temp_path, path)
             .map_err(|source| ConfigSaveError::ReplaceTarget { path: path.to_owned(), source })?;
         temporary.persist();
 
@@ -187,7 +188,7 @@ impl ConfigWriter {
         text.parse::<Table>().map_err(|source| ConfigSaveError::ParseExisting { path: path.to_owned(), source })
     }
 
-    fn create_temporary(target: &Path) -> Result<(TemporaryPath, File), ConfigSaveError> {
+    fn create_temporary(target: &Path) -> Result<(PathBuf, File), ConfigSaveError> {
         let parent = parent_directory(target).unwrap_or_else(|| Path::new("."));
         let file_name = target.file_name().unwrap_or_else(|| std::ffi::OsStr::new("config.toml"));
         for _ in 0..128 {
@@ -195,7 +196,7 @@ impl ConfigWriter {
             let mut candidate = parent.to_owned();
             candidate.push(format!("{}.tfm-tmp-{}-{sequence}", file_name.to_string_lossy(), std::process::id()));
             match OpenOptions::new().write(true).create_new(true).open(&candidate) {
-                Ok(file) => return Ok((TemporaryPath::new(candidate), file)),
+                Ok(file) => return Ok((candidate, file)),
                 Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(source) => {
                     return Err(ConfigSaveError::CreateTemporary { path: candidate, source });
@@ -233,13 +234,10 @@ pub(crate) enum ConfigSaveError {
         /// The TOML parser error.
         source: toml::de::Error,
     },
-    /// The theme section cannot hold supported settings.
-    InvalidThemeSection {
-        /// The config path.
-        path: PathBuf,
-    },
-    /// The UI section cannot hold supported settings.
-    InvalidUiSection {
+    /// A config section cannot hold supported settings.
+    InvalidSection {
+        /// The section that could not be patched.
+        section: String,
         /// The config path.
         path: PathBuf,
     },
@@ -304,11 +302,8 @@ impl fmt::Display for ConfigSaveError {
             Self::ParseExisting { path, source } => {
                 write!(formatter, "cannot parse config {}: {source}", quoted_path(path))
             }
-            Self::InvalidThemeSection { path } => {
-                write!(formatter, "cannot save config {}: '[theme]' must be a table", quoted_path(path))
-            }
-            Self::InvalidUiSection { path } => {
-                write!(formatter, "cannot save config {}: '[ui]' must be a table", quoted_path(path))
+            Self::InvalidSection { section, path } => {
+                write!(formatter, "cannot save config {}: '[{section}]' must be a table", quoted_path(path))
             }
             Self::CreateDirectory { path, source } => {
                 write!(formatter, "cannot create config directory {}: {source}", quoted_path(path))
@@ -346,32 +341,32 @@ impl std::error::Error for ConfigSaveError {
             Self::Utf8Existing { source, .. } => Some(source),
             Self::ParseExisting { source, .. } => Some(source),
             Self::Serialize { source } => Some(source),
-            Self::InvalidThemeSection { .. } | Self::InvalidUiSection { .. } => None,
+            Self::InvalidSection { .. } => None,
         }
     }
 }
 
-struct TemporaryPath {
-    path: Option<PathBuf>,
+/// A claimed temporary sibling, armed until the rename lands.
+enum TemporaryPath {
+    /// The temporary file exists and must be cleaned up on failure.
+    Armed(PathBuf),
+    /// The rename landed; nothing left to clean up.
+    Persisted,
 }
 
 impl TemporaryPath {
     fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
+        Self::Armed(path)
     }
 
-    fn path(&self) -> &Path {
-        self.path.as_deref().unwrap_or_else(|| Path::new(""))
-    }
-
-    fn persist(mut self) {
-        self.path = None;
+    fn persist(&mut self) {
+        *self = Self::Persisted;
     }
 }
 
 impl Drop for TemporaryPath {
     fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
+        if let Self::Armed(path) = self {
             let _ = fs::remove_file(path);
         }
     }
@@ -381,13 +376,24 @@ fn parent_directory(path: &Path) -> Option<&Path> {
     path.parent().filter(|parent| !parent.as_os_str().is_empty())
 }
 
+/// The TOML section name for one config key.
+fn spec_section(key: ConfigKey) -> String {
+    spec_for(key).map_or_else(|| "theme".to_owned(), |spec| spec.section.to_owned())
+}
+
 fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<(), ConfigSaveError> {
-    let spec = spec_for(change.key()).ok_or_else(|| ConfigSaveError::InvalidThemeSection { path: path.to_owned() })?;
+    let spec = spec_for(change.key()).ok_or_else(|| ConfigSaveError::InvalidSection {
+        section: spec_section(change.key()),
+        path: path.to_owned(),
+    })?;
     match spec.section {
         "theme" => {
             let theme = table.entry("theme").or_insert_with(|| Value::Table(Table::new()));
             let Some(theme) = theme.as_table_mut() else {
-                return Err(ConfigSaveError::InvalidThemeSection { path: path.to_owned() });
+                return Err(ConfigSaveError::InvalidSection {
+                    section: spec.section.to_owned(),
+                    path: path.to_owned(),
+                });
             };
             if matches!(change.key(), ConfigKey::ThemeName | ConfigKey::ThemeMode) {
                 remove_materialized_theme_palette(theme);
@@ -397,18 +403,24 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
         "ui" => {
             let ui = table.entry("ui").or_insert_with(|| Value::Table(Table::new()));
             let Some(ui) = ui.as_table_mut() else {
-                return Err(ConfigSaveError::InvalidUiSection { path: path.to_owned() });
+                return Err(ConfigSaveError::InvalidSection {
+                    section: spec.section.to_owned(),
+                    path: path.to_owned(),
+                });
             };
             ui.insert(spec.toml_key.to_owned(), change.toml_value());
         }
         "browser" | "keys" => {
             let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
             let Some(section) = section.as_table_mut() else {
-                return Err(ConfigSaveError::InvalidUiSection { path: path.to_owned() });
+                return Err(ConfigSaveError::InvalidSection {
+                    section: spec.section.to_owned(),
+                    path: path.to_owned(),
+                });
             };
             section.insert(spec.toml_key.to_owned(), change.toml_value());
         }
-        _ => return Err(ConfigSaveError::InvalidThemeSection { path: path.to_owned() }),
+        _ => return Err(ConfigSaveError::InvalidSection { section: spec.section.to_owned(), path: path.to_owned() }),
     }
     Ok(())
 }
@@ -446,7 +458,12 @@ fn spec_for(key: ConfigKey) -> Option<SettingSpec> {
 fn default_table() -> Table {
     let mut table = Table::new();
     for spec in specs() {
-        if matches!(spec.key, ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_)) {
+        if matches!(
+            spec.key,
+            ConfigKey::ThemeOverride(_)
+                | ConfigKey::Binding(_)
+                | ConfigKey::Browser(crate::config::schema::BrowserKey::View)
+        ) {
             continue;
         }
         let value = match spec.kind {
@@ -479,14 +496,16 @@ fn add_setting_comments(rendered: &str) -> String {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
             section = trimmed;
-            if section == "[theme]" {
-                output.push_str("# Theme appearance settings.\n");
-            } else if section == "[ui]" {
-                output.push_str("# Interface appearance settings.\n");
+            match section {
+                "[theme]" => output.push_str("# Theme appearance settings.\n"),
+                "[ui]" => output.push_str("# Interface appearance settings.\n"),
+                "[browser]" => output.push_str("# File browsing settings.\n"),
+                "[keys]" => output.push_str("# Keybinding settings.\n"),
+                _ => {}
             }
         }
 
-        if matches!(section, "[theme]" | "[ui]")
+        if matches!(section, "[theme]" | "[ui]" | "[browser]" | "[keys]")
             && let Some((key, _)) = trimmed.split_once('=')
         {
             let key = key.trim();
@@ -695,7 +714,7 @@ mod tests {
         let error =
             writer.save(&ConfigChange::UiStyle(UiStyle::Outline)).expect_err("a non-table UI section should fail");
 
-        assert!(matches!(error, super::ConfigSaveError::InvalidUiSection { .. }));
+        assert!(matches!(error, super::ConfigSaveError::InvalidSection { .. }));
     }
 
     #[test]

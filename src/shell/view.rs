@@ -327,7 +327,11 @@ impl ShellView {
         } else {
             self.theme.muted
         });
-        self.terminal_title.fg(if self.focus_adapter.target() == FocusTarget::Terminal { self.theme.focus } else { self.theme.muted });
+        self.terminal_title.fg(if self.focus_adapter.target() == FocusTarget::Terminal {
+            self.theme.focus
+        } else {
+            self.theme.muted
+        });
     }
 }
 

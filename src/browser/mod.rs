@@ -287,6 +287,8 @@ pub enum Event {
     ToggleHiddenFiles,
     /// Switch grid and list view.
     ToggleView,
+    /// Adopt one file view, as a keymap preset implies.
+    SetView(ViewMode),
     /// Replace every preference, keeping focus and selection by path.
     ResetPreferences(Preferences),
     /// Choose a sort mode.
@@ -388,6 +390,10 @@ impl Browser {
             Event::Refresh => self.refresh(),
             Event::ToggleHiddenFiles => self.toggle_hidden_files(),
             Event::ToggleView => self.toggle_view(),
+            Event::SetView(view) => {
+                self.preferences.view = view;
+                Effect::None
+            }
             Event::ResetPreferences(preferences) => self.reset_preferences(preferences),
             Event::SetSort(mode) => self.set_sort(mode),
             Event::ReverseSort => self.reverse_sort(),

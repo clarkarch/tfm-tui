@@ -203,7 +203,6 @@ impl ShellHandle {
     pub fn set_binding(&self, action: Action, shortcuts: Vec<String>) -> Result<(), ProxyError> {
         self.proxy.send(RuntimeEvent::KeyChange(ConfigChange::Binding { action, shortcuts }))
     }
-
 }
 
 struct ShellStartup<'a> {
@@ -364,6 +363,12 @@ impl ShellRuntime {
                     self.apply_setting_change(cx, settings, &change);
                 }
                 ShellEffect::ResetSettings => self.reset_settings(cx),
+                ShellEffect::ConfigChanged(change) => {
+                    if matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_)) {
+                        self.keybindings.reload(&cx.app().proxy(), &self.state.key_config().binding_table());
+                    }
+                    self.save_config(cx, &change);
+                }
                 other => self.apply_effect(other),
             }
         }
@@ -746,11 +751,21 @@ impl ShellRuntime {
                 self.sync_menu();
             }
             ConfigChange::DoubleClickMs(_) => self.sync_menu(),
-            ConfigChange::KeymapPreset(_) | ConfigChange::Binding { .. } => {
+            ConfigChange::KeymapPreset(preset) => {
+                self.keybindings.reload(&cx.app().proxy(), &self.state.key_config().binding_table());
+                self.browser.transition(BrowserEvent::SetView(preset.browser_view()));
+                self.sync_file_area(cx.app());
+            }
+            ConfigChange::Binding { .. } => {
                 self.keybindings.reload(&cx.app().proxy(), &self.state.key_config().binding_table());
             }
         }
 
+        self.save_config(cx, change);
+    }
+
+    /// Persist one change atomically and report a failed save visibly.
+    fn save_config(&mut self, cx: &mut Cx<'_>, change: &ConfigChange) {
         let result = match &self.writer {
             Some(writer) => writer.save(change).map_err(|error| error.to_string()),
             None => Err("no config path was selected".to_owned()),
@@ -762,7 +777,7 @@ impl ShellRuntime {
         for effect in self.state.transition(event) {
             match effect {
                 ShellEffect::Quit => cx.quit(),
-                ShellEffect::SettingChanged { .. } => {}
+                ShellEffect::SettingChanged { .. } | ShellEffect::ConfigChanged(_) => {}
                 other => self.apply_effect(other),
             }
         }
@@ -915,9 +930,12 @@ impl ShellRuntime {
             ShellEffect::MenuChanged => {
                 self.sync_menu();
             }
-            // ResetSettings is handled in apply_state_event, where the Cx is
-            // available; it never reaches this widget-only path.
-            ShellEffect::ResetSettings | ShellEffect::SettingChanged { .. } | ShellEffect::Quit => {}
+            // ResetSettings and ConfigChanged are handled where the Cx is
+            // available; they never reach this widget-only path.
+            ShellEffect::ResetSettings
+            | ShellEffect::ConfigChanged(_)
+            | ShellEffect::SettingChanged { .. }
+            | ShellEffect::Quit => {}
         }
     }
 }
