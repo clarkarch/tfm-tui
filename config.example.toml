@@ -4,16 +4,13 @@
 # (tfm prints the selected path at startup, or pass --config) and edit.
 # Uncomment a line to change it; commented lines are the defaults.
 # This file is kept in sync with the schema by a test: any config change
-# must update it in the same commit.
+# must update it in the same commit. Regenerate with
+# python3 scripts/gen-config-example.py
 
 [theme]
 # Theme appearance settings.
-# Choose a built-in theme.
-name = "tokyonight"
-
-# Choose dark or light, or let the terminal decide.
-mode = "dark"
-
+name = "tokyonight"                    # Choose a built-in theme.
+mode = "dark"                          # Choose dark or light, or let the terminal decide.
 # Flat color overrides, applied after the preset and mode resolve.
 # Uncomment any line to pin that color. Values below are the Tokyo
 # Night dark palette, so uncommenting one changes nothing by itself.
@@ -52,149 +49,114 @@ mode = "dark"
 
 [ui]
 # Interface appearance settings.
-# Choose solid or outlined surfaces.
-ui-style = "solid"
-
-# Choose filled or outline icon artwork.
-icon-style = "filled"
-
-# Choose how icon alpha reaches the terminal.
-icon-transparency = "flatten"
-
-# Use terminal Nerd Font characters instead of raster images.
-forced-glyphs = false
-
-# Places sidebar width in cells, from 12 to 48.
-sidebar-width = 24
+ui-style = "solid"                     # Choose solid or outlined surfaces.
+icon-style = "filled"                  # Choose filled or outline icon artwork.
+icon-transparency = "flatten"          # Choose how icon alpha reaches the terminal.
+forced-glyphs = false                  # Use terminal Nerd Font characters instead of raster images.
+sidebar-width = 24                     # Places sidebar width in cells, from 12 to 48.
 
 [browser]
 # File browsing settings.
-# Choose the startup file view.
-view = "grid"
-
-# Show dotfiles in the file area.
-show-hidden = false
-
-# Choose the file sort mode.
-sort = "name"
-
-# Reverse the natural direction of the sort mode.
-sort-direction = "ascending"
-
-# Scale grid tiles from -2 to 4.
-zoom = 0
-
-# Wrap file names by character or word, or keep one line.
-wrap = "none"
-
-# Where the ellipsis sits when a name is cut: left, middle, or right.
-truncate-position = "right"
-
-# Grid tile width in cells, from 8 to 32. Zoom scales it.
-tile-width = 16
-
-# Grid tile height in cells, from 3 to 16. Zoom scales it.
-tile-height = 4
-
-# Space between grid tiles in cells, from 0 to 4.
-tile-gap = 0
-
-# Grid icon height in cells, from 1 to 8. The slot is twice as wide.
-icon-size = 2
-
-# List row height in cells, from 1 to 4.
-list-row-height = 1
-
-# Milliseconds between two clicks that open an entry, from 100 to 2000.
-double-click-ms = 300
+view = "grid"                          # Choose the startup file view.
+show-hidden = false                    # Show dotfiles in the file area.
+sort = "name"                          # Choose the file sort mode.
+sort-direction = "ascending"           # Reverse the natural direction of the sort mode.
+zoom = 0                               # Scale grid tiles from -2 to 4.
+wrap = "none"                          # Wrap file names by character or word, or keep one line.
+truncate-position = "right"            # Where the ellipsis sits when a name is cut: left, middle, or right.
+tile-width = 16                        # Grid tile width in cells, from 8 to 32. Zoom scales it.
+tile-height = 4                        # Grid tile height in cells, from 3 to 16. Zoom scales it.
+tile-gap = 0                           # Space between grid tiles in cells, from 0 to 4.
+icon-size = 2                          # Grid icon height in cells, from 1 to 8. The slot is twice as wide.
+list-row-height = 1                    # List row height in cells, from 1 to 4.
+double-click-ms = 300                  # Milliseconds between two clicks that open an entry, from 100 to 2000.
 
 [keys]
 # Keybinding settings.
-# Choose the TfM or Yazi key bindings.
-preset = "tfm"
-
+preset = "tfm"                         # Choose the TfM or Yazi key bindings.
 # One list per action. An empty list unbinds the action.
 # Aliases like enter/return and ctrl/control mean the same key.
 # app actions
-"app.quit" = ["ctrl+q"]
-"app.restart" = ["ctrl+alt+r"]
-"app.menu" = []
-"app.help" = ["f1"]
-"app.palette" = ["ctrl+p"]
+"app.quit" = ["ctrl+q"]                # Leave tfm.
+"app.restart" = ["ctrl+alt+r"]         # Restart the application.
+"app.menu" = []                        # Open the global menu.
+"app.help" = ["f1"]                    # Open the on-demand help.
+"app.palette" = ["ctrl+p"]             # Search commands.
 # file actions
-"file.copy" = ["ctrl+c"]
-"file.cut" = ["ctrl+x"]
-"file.paste" = ["ctrl+v"]
-"file.duplicate" = ["ctrl+d"]
-"file.trash" = ["delete"]
-"file.rename" = ["f2"]
-"file.undo" = ["ctrl+z"]
-"file.redo" = ["ctrl+y"]
-"file.new-file" = ["ctrl+alt+n"]
-"file.new-folder" = ["ctrl+shift+n"]
+"file.copy" = ["ctrl+c"]               # Copy selected files.
+"file.cut" = ["ctrl+x"]                # Cut selected files.
+"file.paste" = ["ctrl+v"]              # Paste pending files.
+"file.duplicate" = ["ctrl+d"]          # Copy files beside their originals.
+"file.trash" = ["delete"]              # Move files to Trash.
+"file.rename" = ["f2"]                 # Rename one item inline.
+"file.undo" = ["ctrl+z"]               # Undo the last file operation.
+"file.redo" = ["ctrl+y"]               # Reapply an undone operation.
+"file.new-file" = ["ctrl+alt+n"]       # Create a file inline.
+"file.new-folder" = ["ctrl+shift+n"]   # Create a folder inline.
 # nav actions
-"nav.parent" = ["backspace"]
-"nav.back" = ["alt+left"]
-"nav.forward" = ["alt+right"]
-"nav.home" = ["alt+home"]
-"nav.path-editor" = ["ctrl+l"]
+"nav.parent" = ["backspace"]           # Move to the parent directory.
+"nav.back" = ["alt+left"]              # Move to the previous location.
+"nav.forward" = ["alt+right"]          # Move to the next location.
+"nav.home" = ["alt+home"]              # Jump to the home directory.
+"nav.path-editor" = ["ctrl+l"]         # Edit the path directly.
 # move actions
-"move.up" = ["up"]
-"move.down" = ["down"]
-"move.left" = ["left"]
-"move.right" = ["right"]
-"move.first" = ["home"]
-"move.last" = ["end"]
-"move.page-up" = ["pageup"]
-"move.page-down" = ["pagedown"]
+"move.up" = ["up"]                     # Move focus up one grid row, or one entry in list.
+"move.down" = ["down"]                 # Move focus down one grid row, or one entry in list.
+"move.left" = ["left"]                 # Move focus left one entry.
+"move.right" = ["right"]               # Move focus right.
+"move.first" = ["home"]                # Move focus to the first entry.
+"move.last" = ["end"]                  # Move focus to the last entry.
+"move.page-up" = ["pageup"]            # Move focus up one page.
+"move.page-down" = ["pagedown"]        # Move focus down one page.
 # select actions
-"select.range-up" = ["shift+up"]
-"select.range-down" = ["shift+down"]
-"select.range-left" = ["shift+left"]
-"select.range-right" = ["shift+right"]
-"select.range-first" = ["shift+home"]
-"select.range-last" = ["shift+end"]
+"select.range-up" = ["shift+up"]       # Extend the selection upward.
+"select.range-down" = ["shift+down"]   # Extend the selection downward.
+"select.range-left" = ["shift+left"]   # Extend the selection leftward.
+"select.range-right" = ["shift+right"] # Extend the selection rightward.
+"select.range-first" = ["shift+home"]  # Extend the selection to the first entry.
+"select.range-last" = ["shift+end"]    # Extend the selection to the last entry.
 # move actions
-"move.open" = ["enter"]
+"move.open" = ["enter"]                # Open or run the focused entry.
 # select actions
-"select.toggle" = ["space"]
-"select.all" = ["ctrl+a"]
+"select.toggle" = ["space"]            # Toggle one entry.
+"select.all" = ["ctrl+a"]              # Select all visible entries.
 # view actions
-"view.hidden" = ["ctrl+h"]
-"view.reload-places" = ["ctrl+r"]
-"view.preview" = ["f3"]
-"view.switch" = ["ctrl+g"]
-"view.zoom-in" = ["ctrl+="]
-"view.zoom-out" = ["ctrl+-"]
+"view.hidden" = ["ctrl+h"]             # Toggle dotfiles.
+"view.reload-places" = ["ctrl+r"]      # Reload the places sidebar.
+"view.preview" = ["f3"]                # Toggle the preview pane.
+"view.switch" = ["ctrl+g"]             # Toggle the file view.
+"view.zoom-in" = ["ctrl+="]            # Scale tiles up.
+"view.zoom-out" = ["ctrl+-"]           # Scale tiles down.
 # tab actions
-"tab.new" = ["ctrl+t"]
-"tab.close" = ["ctrl+w"]
-"tab.next" = ["ctrl+tab"]
-"tab.previous" = ["ctrl+shift+tab"]
+"tab.new" = ["ctrl+t"]                 # Open a browser tab.
+"tab.close" = ["ctrl+w"]               # Close the active tab.
+"tab.next" = ["ctrl+tab"]              # Cycle tabs forward.
+"tab.previous" = ["ctrl+shift+tab"]    # Cycle tabs backward.
 # pane actions
-"pane.toggle" = ["ctrl+shift+d"]
-"pane.switch" = ["tab"]
-"pane.copy" = ["f5"]
-"pane.move" = ["f6"]
+"pane.toggle" = ["ctrl+shift+d"]       # Show or hide the second pane.
+"pane.switch" = ["tab"]                # Move focus to the other pane.
+"pane.copy" = ["f5"]                   # Copy the selection across panes.
+"pane.move" = ["f6"]                   # Move the selection across panes.
 # terminal actions
-"terminal.toggle" = ["f4"]
+"terminal.toggle" = ["f4"]             # Open or close the shell.
 # archive actions
-"archive.extract" = ["f7"]
-"archive.compress" = ["f8"]
+"archive.extract" = ["f7"]             # Extract into this folder.
+"archive.compress" = ["f8"]            # Create an archive.
 # file actions
-"file.open-with" = ["f10"]
-"file.run" = ["f11"]
-"file.run-terminal" = ["f12"]
+"file.open-with" = ["f10"]             # Choose an application.
+"file.run" = ["f11"]                   # Run the selected executable.
+"file.run-terminal" = ["f12"]          # Run an executable in the shell.
 # listing actions
-"listing.sort" = []
-"listing.reverse-sort" = []
-"listing.refresh" = []
+"listing.sort" = []                    # Change the sort mode.
+"listing.reverse-sort" = []            # Flip the sort direction.
+"listing.refresh" = []                 # Reload the current folder.
 # select actions
-"select.invert" = []
+"select.invert" = []                   # Flip every selected entry.
 # trash actions
-"trash.empty" = []
-"trash.restore" = []
+"trash.empty" = []                     # Permanently empty Trash.
+"trash.restore" = []                   # Restore items to their original paths.
 # device actions
-"device.eject" = []
-"device.mount" = []
-"device.disconnect" = []
+"device.eject" = []                    # Unmount a device safely.
+"device.mount" = []                    # Connect a network share.
+"device.disconnect" = []               # Disconnect a network share.
+

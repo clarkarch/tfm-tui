@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Regenerate config.example.toml from the schema, action table, and palette.
+
+Run from the repo root after any config change: python3 scripts/gen-config-example.py
+The schema drift tests in src/config/schema.rs fail if the result is stale.
+Description comments sit on the setting line, aligned to one column.
+"""
+import re
+
+schema = open('src/config/schema.rs').read()
+specs = []
+for m in re.finditer(r'const (\w+_SPEC): SettingSpec = SettingSpec \{(.*?)\n\};', schema, re.S):
+    body = m.group(2)
+
+    def field(name):
+        mm = re.search(name + r': (.*?),?\n', body)
+        return mm.group(1).strip() if mm else '?'
+
+    specs.append(dict(section=field('section').strip('"'), toml=field('toml_key').strip('"'),
+                      default=field('default_text').strip('"'), help=field('help').strip('"'),
+                      kind=field('kind').split('::')[-1]))
+
+actions = []
+for m in re.finditer(r'\((\w+), "([^"]*)", "([^"]*)", "([^"]*)", "([^"]*)", &\[([^\]]*)\]\),',
+                     open('src/keys/action.rs').read()):
+    actions.append((m.group(3), re.findall(r'"([^"]*)"', m.group(6)), m.group(5)))
+
+assets = open('src/theme/assets.rs').read()
+start = assets.index('slug: "tokyonight"')
+dark = assets[start:assets.index('light: ResolvedTheme {', start)]
+
+
+def rgb(fieldname):
+    mm = re.search(fieldname + r': Color::from_rgb\((0x[0-9a-f]+), (0x[0-9a-f]+), (0x[0-9a-f]+)\)', dark)
+    return '#%02x%02x%02x' % tuple(int(g, 16) for g in mm.groups())
+
+
+ansi = ['#%02x%02x%02x' % tuple(int(g, 16) for g in t)
+        for t in re.findall(r'Color::from_rgb\((0x[0-9a-f]+), (0x[0-9a-f]+), (0x[0-9a-f]+)\)',
+                            dark[dark.index('ansi: ['):])]
+assert len(ansi) == 16, len(ansi)
+
+overrides = [('bg', 'surface_base'), ('sidebarBg', 'surface_raised'), ('sidebarFg', 'text_sidebar'),
+             ('sidebarFgMuted', 'text_sidebar_muted'), ('accent', 'accent'), ('accentBg', 'surface_selected'),
+             ('hoverBg', 'surface_high'), ('border', 'border_normal'), ('divider', 'border_strong'),
+             ('white', 'text_base'), ('syntaxString', 'syntax_string'), ('syntaxNumber', 'syntax_number'),
+             ('syntaxType', 'syntax_type'), ('syntaxFunction', 'syntax_function'),
+             ('syntaxOperator', 'syntax_operator'), ('syntaxProperty', 'syntax_property')]
+overrides += [(f'ansi{i}', None) for i in range(16)]
+
+# (code, description) pairs; block comments are inserted as (None, text) markers.
+lines = []
+headers = {"theme": "Theme appearance settings.", "ui": "Interface appearance settings.",
+           "browser": "File browsing settings.", "keys": "Keybinding settings."}
+for sec in ["theme", "ui", "browser", "keys"]:
+    lines.append((f"[{sec}]", None))
+    lines.append((None, headers[sec]))
+    for sp in specs:
+        if sp['section'] != sec:
+            continue
+        val = sp['default'] if sp['kind'] in ('Integer', 'Boolean') else '"' + sp['default'] + '"'
+        lines.append((f"{sp['toml']} = {val}", sp['help']))
+    if sec == "theme":
+        lines.append((None, "Flat color overrides, applied after the preset and mode resolve."))
+        lines.append((None, "Uncomment any line to pin that color. Values below are the Tokyo"))
+        lines.append((None, "Night dark palette, so uncommenting one changes nothing by itself."))
+        for key, fieldname in overrides:
+            hexv = rgb(fieldname) if fieldname else ansi[int(key[4:])]
+            lines.append((f'# {key} = "{hexv}"', None))
+    if sec == "keys":
+        lines.append((None, "One list per action. An empty list unbinds the action."))
+        lines.append((None, "Aliases like enter/return and ctrl/control mean the same key."))
+        prefix = None
+        for command, shorts, help_text in actions:
+            group = command.split('.')[0]
+            if group != prefix:
+                lines.append((None, f"{group} actions"))
+                prefix = group
+            rendered = ", ".join(f'"{s}"' for s in shorts)
+            lines.append((f'"{command}" = [{rendered}]', help_text))
+    lines.append((None, ""))
+
+column = max(len(code) for code, _ in lines if code and not code.startswith('#')) + 1
+out = ["# tfm example configuration.",
+       "#",
+       "# Every supported setting with its default. Copy it to your config path",
+       "# (tfm prints the selected path at startup, or pass --config) and edit.",
+       "# Uncomment a line to change it; commented lines are the defaults.",
+       "# This file is kept in sync with the schema by a test: any config change",
+       "# must update it in the same commit. Regenerate with",
+       "# python3 scripts/gen-config-example.py",
+       ""]
+for code, description in lines:
+    if code is None:
+        out.append(f"# {description}" if description else "")
+    elif description:
+        out.append(f"{code:<{column}}# {description}")
+    else:
+        out.append(code)
+open('config.example.toml', 'w').write("\n".join(out) + "\n")
+print(f"config.example.toml regenerated, descriptions aligned at column {column + 1}")
