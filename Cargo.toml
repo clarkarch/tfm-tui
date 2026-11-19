@@ -36,6 +36,10 @@ missing_docs = "deny"
 all = "deny"
 pedantic = "deny"
 cargo = "deny"
+# Debug prints corrupt the alternate screen mid-frame; only the pre-TUI CLI
+# and the throwaway harnesses may print, with narrow explained allowances.
+print_stdout = "deny"
+print_stderr = "deny"
 
 # Keep local Clippy output focused on source changes. CI explicitly denies this check.
 multiple_crate_versions = { level = "allow", priority = 1 }

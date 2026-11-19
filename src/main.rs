@@ -1,4 +1,5 @@
 //! Start tfm and choose how it exits.
+#![allow(clippy::print_stdout, clippy::print_stderr, reason = "CLI messages print before the alternate screen opens")]
 
 use opentui::prelude::{App, AppOptions};
 use std::env;

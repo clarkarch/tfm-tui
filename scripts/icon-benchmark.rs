@@ -1,4 +1,5 @@
 //! Measure the runtime icon rasterizer and its bounded caches.
+#![allow(clippy::print_stdout, reason = "throwaway diagnostic harness output")]
 
 use std::error::Error;
 use std::io;

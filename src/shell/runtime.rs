@@ -379,7 +379,6 @@ impl ShellRuntime {
     }
 
     fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
-        eprintln!("[action-diag] {action:?}");
         let app = cx.app();
         match action {
             Action::Quit => cx.quit(),
@@ -1092,10 +1091,6 @@ fn install_input_handlers(
             return;
         }
         let result = keymap.handle_key(key);
-        eprintln!(
-            "[key-diag] code={:?} mods={:?} handled={} prevent={}",
-            key.code, key.modifiers, result.handled, result.prevent_default
-        );
         if result.prevent_default {
             cx.prevent_default();
         }

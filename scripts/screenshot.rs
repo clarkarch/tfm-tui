@@ -1,6 +1,7 @@
 //! Throwaway diagnostic: render `TestApp` frames to PPM for visual review.
 //!
 //! Convert with any PPM-to-PNG tool; the repo keeps no image-format dependency.
+#![allow(clippy::print_stdout, reason = "throwaway diagnostic harness output")]
 
 use opentui::testing::TestApp;
 use std::fs;
