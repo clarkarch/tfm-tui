@@ -109,6 +109,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.press("enter");
     save(&app, "/tmp/opencode/shot-settings.ppm")?;
 
+    let short = TestApp::new(120, 16);
+    let _short_shell = tfm::shell::build(&short, &target);
+    short.press("escape");
+    short.press("down");
+    short.press("enter");
+    for _ in 0..13 {
+        short.press("down");
+    }
+    save(&short, "/tmp/opencode/shot-settings-short.ppm")?;
+
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
