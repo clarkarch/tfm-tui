@@ -33,6 +33,20 @@ filled = "F011"
 filled = "F024B"
 outline = "F0256"
 
+[glyphs.home]
+filled = "F015"
+outline = "F06A1"
+
+[glyphs.bookmark]
+filled = "F02E"
+outline = "F097"
+
+[glyphs.harddisk]
+filled = "F02CA"
+
+[glyphs.usb]
+filled = "F287"
+
 [glyphs.code-file]
 filled = "F022E"
 outline = "F102B"

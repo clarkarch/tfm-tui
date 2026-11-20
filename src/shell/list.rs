@@ -262,7 +262,13 @@ impl ListView {
             self.cache.get(context.app, entry, context.name_width, context.layout, self.catalog.as_ref());
         let size = format_size(entry);
         let modified = format_modified(entry.modified, context.now);
-        let paint = surfaces::surfaces(emphasis, context.resolved, context.selected_surface, context.selected_text);
+        let paint = surfaces::surfaces(
+            emphasis,
+            context.resolved,
+            context.resolved.surface_base,
+            context.selected_surface,
+            context.selected_text,
+        );
         let background = paint.background;
         let flatten = paint.flatten;
         let tint = paint.tint;

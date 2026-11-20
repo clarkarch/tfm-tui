@@ -31,8 +31,8 @@ pub enum ConfigKey {
     ForcedGlyphs,
     /// One flat theme color override.
     ThemeOverride(&'static str),
-    /// The places sidebar width in cells.
-    SidebarWidth,
+    /// One places sidebar setting from `[sidebar]`.
+    Sidebar(SidebarKey),
     /// One file-view preference from `[file-view]`.
     FileView(FileViewKey),
     /// One interaction threshold from `[behavior]`.
@@ -72,6 +72,21 @@ pub enum FileViewKey {
     ListRowHeight,
     /// The ellipsis position for truncated names.
     TruncatePosition,
+}
+
+/// One places sidebar setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarKey {
+    /// The sidebar width in cells.
+    Width,
+    /// Whether groups are named instead of divided.
+    SectionTitles,
+    /// Whether XDG user folders are shown.
+    ShowUserDirs,
+    /// Whether GTK bookmarks are shown.
+    ShowBookmarks,
+    /// Whether devices are shown.
+    ShowDevices,
 }
 
 /// One preview pane setting.
@@ -460,7 +475,7 @@ const FILE_VIEW_LIST_ROW_HEIGHT_SPEC: SettingSpec = SettingSpec {
 };
 
 const SIDEBAR_WIDTH_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::SidebarWidth,
+    key: ConfigKey::Sidebar(SidebarKey::Width),
     section: "sidebar",
     toml_key: "sidebar-width",
     kind: SettingKind::Integer,
@@ -468,6 +483,62 @@ const SIDEBAR_WIDTH_SPEC: SettingSpec = SettingSpec {
     category: SettingsCategory::Sidebar,
     default_text: "24",
     help: "Places sidebar width in cells, from 12 to 48.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const SIDEBAR_SECTION_TITLES_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Sidebar(SidebarKey::SectionTitles),
+    section: "sidebar",
+    toml_key: "section-titles",
+    kind: SettingKind::Boolean,
+    label: "Section titles",
+    category: SettingsCategory::Sidebar,
+    default_text: "false",
+    help: "Name each sidebar group instead of using dividers.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const SIDEBAR_SHOW_USER_DIRS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Sidebar(SidebarKey::ShowUserDirs),
+    section: "sidebar",
+    toml_key: "show-user-dirs",
+    kind: SettingKind::Boolean,
+    label: "User folders",
+    category: SettingsCategory::Sidebar,
+    default_text: "true",
+    help: "Show XDG user folders like Documents and Downloads.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const SIDEBAR_SHOW_BOOKMARKS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Sidebar(SidebarKey::ShowBookmarks),
+    section: "sidebar",
+    toml_key: "show-bookmarks",
+    kind: SettingKind::Boolean,
+    label: "Bookmarks",
+    category: SettingsCategory::Sidebar,
+    default_text: "true",
+    help: "Show GTK bookmarks in the sidebar.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const SIDEBAR_SHOW_DEVICES_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Sidebar(SidebarKey::ShowDevices),
+    section: "sidebar",
+    toml_key: "show-devices",
+    kind: SettingKind::Boolean,
+    label: "Devices",
+    category: SettingsCategory::Sidebar,
+    default_text: "true",
+    help: "Show drives in the sidebar.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -581,6 +652,10 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         FILE_VIEW_ICON_SIZE_SPEC,
         FILE_VIEW_LIST_ROW_HEIGHT_SPEC,
         SIDEBAR_WIDTH_SPEC,
+        SIDEBAR_SECTION_TITLES_SPEC,
+        SIDEBAR_SHOW_USER_DIRS_SPEC,
+        SIDEBAR_SHOW_BOOKMARKS_SPEC,
+        SIDEBAR_SHOW_DEVICES_SPEC,
         PREVIEW_WIDTH_SPEC,
         PREVIEW_ENABLED_SPEC,
         DOUBLE_CLICK_MS_SPEC,
@@ -611,6 +686,12 @@ pub(crate) fn section_of(config_key: ConfigKey) -> &'static str {
     specs().find(|spec| spec.key == config_key).map_or("appearance", |spec| spec.section)
 }
 
+/// The current TOML key name for one schema key.
+#[must_use]
+pub(crate) fn toml_key_of(config_key: ConfigKey) -> &'static str {
+    specs().find(|spec| spec.key == config_key).map_or("", |spec| spec.toml_key)
+}
+
 /// Resolve a legacy section/key pair onto the current schema.
 ///
 /// Old tfm and early Rust configs wrote `[theme]`, `[ui]`, and `[browser]`.
@@ -620,6 +701,11 @@ pub(crate) fn section_of(config_key: ConfigKey) -> &'static str {
 pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
     let current = match (section, toml_key) {
         ("ui", "sidebar-width") => "sidebar",
+        // The legacy spellings carry a sidebar- prefix the section drops.
+        ("ui", "sidebar-section-titles") => return key("sidebar", "section-titles"),
+        ("ui", "sidebar-show-user-dirs") => return key("sidebar", "show-user-dirs"),
+        ("ui", "sidebar-show-bookmarks") => return key("sidebar", "show-bookmarks"),
+        ("ui", "sidebar-show-devices") => return key("sidebar", "show-devices"),
         ("browser", "double-click-ms") => "behavior",
         ("theme" | "ui", _) => "appearance",
         ("browser", _) => "file-view",
@@ -680,7 +766,7 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             };
             Color::parse(text).map(SettingValue::Color).map_err(|_| ValidationError::color())
         }
-        ConfigKey::SidebarWidth => validate_size(value, SIDEBAR_WIDTH_RANGE, ValidationError::sidebar_width),
+        ConfigKey::Sidebar(sidebar_key) => validate_sidebar(sidebar_key, value),
         ConfigKey::FileView(browser_key) => validate_browser(browser_key, value),
         ConfigKey::Behavior(behavior_key) => validate_behavior(behavior_key, value),
         ConfigKey::Preview(PreviewKey::Width) => {
@@ -694,6 +780,36 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
         }
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
+    }
+}
+
+fn validate_sidebar(key: SidebarKey, value: &Value) -> Result<SettingValue, ValidationError> {
+    match key {
+        SidebarKey::Width => validate_size(value, SIDEBAR_WIDTH_RANGE, ValidationError::sidebar_width),
+        SidebarKey::SectionTitles => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::sidebar_section_titles());
+            };
+            Ok(SettingValue::Boolean(enabled))
+        }
+        SidebarKey::ShowUserDirs => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::sidebar_show_user_dirs());
+            };
+            Ok(SettingValue::Boolean(enabled))
+        }
+        SidebarKey::ShowBookmarks => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::sidebar_show_bookmarks());
+            };
+            Ok(SettingValue::Boolean(enabled))
+        }
+        SidebarKey::ShowDevices => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::sidebar_show_devices());
+            };
+            Ok(SettingValue::Boolean(enabled))
+        }
     }
 }
 
@@ -947,6 +1063,22 @@ impl ValidationError {
         Self { expected: "an integer from 12 to 48", fallback: "24" }
     }
 
+    fn sidebar_section_titles() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
+    fn sidebar_show_user_dirs() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn sidebar_show_bookmarks() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn sidebar_show_devices() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
     fn double_click_ms() -> Self {
         Self { expected: "an integer from 100 to 2000", fallback: "300" }
     }
@@ -990,7 +1122,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 122);
+        assert_eq!(rows.len(), 126);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1011,7 +1143,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 18);
+        assert_eq!(rows.len(), 22);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -1025,17 +1157,21 @@ mod tests {
         assert_eq!(rows[10].label, "Icon size");
         assert_eq!(rows[11].label, "List row height");
         assert_eq!(rows[12].label, "Sidebar width");
-        assert_eq!(rows[13].label, "Preview width");
-        assert_eq!(rows[14].label, "Preview on by default");
-        assert_eq!(rows[15].label, "Double-click window");
-        assert_eq!(rows[16].label, "Wheel step");
-        assert_eq!(rows[17].label, "Keymap preset");
+        assert_eq!(rows[13].label, "Section titles");
+        assert_eq!(rows[14].label, "User folders");
+        assert_eq!(rows[15].label, "Bookmarks");
+        assert_eq!(rows[16].label, "Devices");
+        assert_eq!(rows[17].label, "Preview width");
+        assert_eq!(rows[18].label, "Preview on by default");
+        assert_eq!(rows[19].label, "Double-click window");
+        assert_eq!(rows[20].label, "Wheel step");
+        assert_eq!(rows[21].label, "Keymap preset");
         assert!(rows[..5].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[5..12].iter().all(|row| row.category == SettingsCategory::FileView));
-        assert_eq!(rows[12].category, SettingsCategory::Sidebar);
-        assert!(rows[13..15].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[15..17].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[17].category, SettingsCategory::Keys);
+        assert!(rows[12..17].iter().all(|row| row.category == SettingsCategory::Sidebar));
+        assert!(rows[17..19].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[19..21].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[21].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");

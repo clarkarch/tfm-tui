@@ -38,6 +38,31 @@ fn target() -> Target {
     Target { directory: PathBuf::from("/tmp/tfm-launch"), selected: None, explicit: true }
 }
 
+/// An injected empty places environment, so tests never render the machine's
+/// real home directories.
+struct TempPlaces {
+    home: PathBuf,
+}
+
+impl TempPlaces {
+    fn new(label: &str) -> io::Result<Self> {
+        let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!("tfm-config-places-{label}-{}-{sequence}", std::process::id()));
+        fs::create_dir_all(home.join(".config"))?;
+        Ok(Self { home })
+    }
+
+    fn environment(&self) -> tfm::places::PlacesEnvironment {
+        tfm::places::PlacesEnvironment::new(self.home.clone(), self.home.join(".config"))
+    }
+}
+
+impl Drop for TempPlaces {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
 fn process_command(arguments: &[&str]) -> Command {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let config_home = std::env::temp_dir().join(format!("tfm-config-process-home-{}-{sequence}", std::process::id()));
@@ -62,7 +87,8 @@ fn a_loaded_config_recolors_the_running_shell() -> Result<(), Box<dyn std::error
     let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
 
     let app = TestApp::new(80, 20);
-    let _shell = tfm::shell::build_with_settings(&app, &target(), &loaded.config.theme);
+    let places = TempPlaces::new("shell-theme")?;
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
     let frame = app.render();
     let brand = frame.cell(1, 0).expect("the brand starts in the second column");
     assert_eq!(brand.fg, OpenColor::rgb(0x58, 0xa6, 0xff));
@@ -78,7 +104,8 @@ fn a_loaded_ui_style_selects_the_outlined_workspace() -> Result<(), Box<dyn std:
     assert_eq!(loaded.config.ui.style(), UiStyle::Outline);
 
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config(&app, &target(), &loaded);
+    let places = TempPlaces::new("shell-ui-style")?;
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
     let frame = app.render();
     assert_eq!(frame.cell(0, 0).expect("the workspace starts at the origin").symbol, "╭");
     Ok(())
@@ -92,7 +119,15 @@ fn the_shell_keeps_all_warnings_and_shows_the_first() -> Result<(), Box<dyn std:
     let warnings: Vec<_> = loaded.warnings.iter().map(ToString::to_string).collect();
 
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_settings_and_warnings(&app, &target(), &loaded.config.theme, warnings.clone());
+    let places = TempPlaces::new("shell-warnings")?;
+    let shell = tfm::shell::build_with_settings_and_warnings_and_location(
+        &app,
+        &target(),
+        &loaded.config.theme,
+        warnings.clone(),
+        loaded.location.clone(),
+        Some(places.environment()),
+    );
 
     assert_eq!(shell.startup_warnings(), warnings.as_slice());
     let text = app.render().text();

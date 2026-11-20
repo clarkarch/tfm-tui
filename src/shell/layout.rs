@@ -106,6 +106,32 @@ impl ShellLayout {
         self.terminal_height
     }
 
+    /// The usable sidebar content size for place rows.
+    ///
+    /// Subtracts the Outline border and the wordmark header row. The notice
+    /// row and terminal drawer stay reserved as in [`Self::calculate`]. Row
+    /// padding is handled inside each row, not here.
+    #[must_use]
+    pub(crate) fn sidebar_content_size(
+        self,
+        viewport: ShellViewport,
+        terminal_open: bool,
+        ui_style: UiStyle,
+    ) -> (u16, u16) {
+        let (horizontal_chrome, vertical_chrome) = match ui_style {
+            UiStyle::Solid => (0, 0),
+            UiStyle::Outline => (2, 2),
+        };
+        let width = self.sidebar_width.saturating_sub(horizontal_chrome);
+        let height = viewport
+            .height
+            .saturating_sub(GLOBAL_CHROME_ROWS)
+            .saturating_sub(if terminal_open { self.terminal_height } else { 0 })
+            .saturating_sub(1)
+            .saturating_sub(vertical_chrome);
+        (width, height)
+    }
+
     /// The usable file-browser content size for grid and list geometry.
     ///
     /// Subtracts the visible side regions, the directory and status bars, the
@@ -440,6 +466,28 @@ mod tests {
         );
 
         assert_eq!(layout.terminal_height(), 12);
+    }
+
+    #[test]
+    fn sidebar_content_subtracts_the_header_and_outline_border() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            false,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
+
+        let (width, height) = layout.sidebar_content_size(viewport, false, UiStyle::Solid);
+        assert_eq!(width, 24);
+        assert_eq!(height, 24 - 1 - 1, "the notice row and the wordmark header");
+
+        let (outline_width, outline_height) = layout.sidebar_content_size(viewport, false, UiStyle::Outline);
+        assert_eq!(outline_width, 22);
+        assert_eq!(outline_height, height - 2);
+
+        let (_, with_terminal) = layout.sidebar_content_size(viewport, true, UiStyle::Solid);
+        assert_eq!(with_terminal, height - layout.terminal_height());
     }
 
     #[test]

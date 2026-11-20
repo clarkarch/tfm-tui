@@ -10,5 +10,6 @@ pub mod fs;
 pub mod icons;
 pub mod keys;
 pub mod launch;
+pub mod places;
 pub mod shell;
 pub mod theme;

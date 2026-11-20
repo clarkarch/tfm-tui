@@ -3,10 +3,8 @@
 use super::layout::ShellLayout;
 use super::runtime::RuntimeEvent;
 use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
-use super::theme_adapter::to_open_color;
 use crate::config::UiStyle;
 use crate::launch::Target;
-use crate::theme::ResolvedTheme;
 use opentui::prelude::{App, AppProxy, BorderStyle, Color, Container, ScrollBox, Sides, Text, Theme, View, Widget};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -17,8 +15,6 @@ struct SidebarWidgets {
     header: View,
     body: View,
     brand: Text,
-    title: Text,
-    empty: Text,
 }
 
 /// The widgets mounted in the file browser.
@@ -71,20 +67,13 @@ pub(crate) struct ShellView {
     terminal_title: Text,
     terminal_empty: Text,
     theme: Theme,
-    resolved: ResolvedTheme,
     ui_style: UiStyle,
     focus_adapter: ShellFocusAdapter,
 }
 
 impl ShellView {
     /// Build the shell widget tree and attach it to the app root.
-    pub(crate) fn new(
-        app: &App,
-        target: &Target,
-        proxy: &AppProxy,
-        resolved: &ResolvedTheme,
-        ui_style: UiStyle,
-    ) -> Self {
+    pub(crate) fn new(app: &App, target: &Target, proxy: &AppProxy, ui_style: UiStyle) -> Self {
         let theme = app.theme();
         let root = app.root();
         root.clear();
@@ -146,7 +135,6 @@ impl ShellView {
             terminal_title,
             terminal_empty,
             theme,
-            resolved: *resolved,
             ui_style,
             focus_adapter: ShellFocusAdapter::new(),
         };
@@ -155,9 +143,8 @@ impl ShellView {
     }
 
     /// Apply the current `OpenTUI` theme to every mounted shell widget.
-    pub(crate) fn apply_theme(&mut self, theme: Theme, resolved: &ResolvedTheme) {
+    pub(crate) fn apply_theme(&mut self, theme: Theme) {
         self.theme = theme;
-        self.resolved = *resolved;
         self.root.bg(theme.background);
         self.notice.bg(theme.background);
         self.workspace.bg(theme.background);
@@ -165,7 +152,6 @@ impl ShellView {
         self.sidebar.brand.fg(theme.accent);
         self.files.path.fg(theme.foreground);
         self.notice_text.fg(theme.warning);
-        self.sidebar.empty.fg(to_open_color(self.resolved.text_sidebar_muted));
         self.files.message.fg(theme.muted);
         self.preview_empty.fg(theme.muted);
         self.terminal_empty.fg(theme.muted);
@@ -229,6 +215,12 @@ impl ShellView {
     /// Show or hide the terminal drawer.
     pub(crate) fn set_terminal_visible(&self, visible: bool) {
         self.terminal.visible(visible);
+    }
+
+    /// Mount the sidebar body in place of the placeholder region.
+    pub(crate) fn mount_sidebar(&mut self, scroll: &ScrollBox) {
+        self.sidebar.body.clear();
+        self.sidebar.body.add(scroll);
     }
 
     /// Mount the grid and list containers in place of the file-region placeholder.
@@ -312,10 +304,10 @@ impl ShellView {
     }
 
     fn apply_focus_color(&self) {
-        self.sidebar.title.fg(if self.focus_adapter.target() == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
+        self.sidebar.brand.fg(if self.focus_adapter.target() == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
             self.theme.focus
         } else {
-            to_open_color(self.resolved.text_sidebar_muted)
+            self.theme.accent
         });
         self.files.title.fg(if self.focus_adapter.target() == FocusTarget::Workspace(WorkspaceRegion::Files) {
             self.theme.focus
@@ -338,12 +330,10 @@ impl ShellView {
 fn build_sidebar(app: &App, theme: &Theme) -> SidebarWidgets {
     let brand = Text::new(app, "tfm").fg(theme.accent).bold().selectable(false);
     let header = View::new(app).row().height(1).bg(theme.surface).padding_x(1).child(&brand);
-    let title = Text::new(app, "Places").fg(theme.muted).selectable(false);
-    let empty = Text::new(app, "Places are not loaded yet.").fg(theme.muted).selectable(false);
-    let body = View::new(app).column().grow(1.0).bg(theme.surface).padding_x(1).gap(1).child(&title).child(&empty);
+    let body = View::new(app).column().grow(1.0).bg(theme.surface);
     let root = View::new(app).column().width(24).bg(theme.surface).focusable(true).child(&header).child(&body);
 
-    SidebarWidgets { root, header, body, brand, title, empty }
+    SidebarWidgets { root, header, body, brand }
 }
 
 fn build_files(app: &App, target: &Target, theme: &Theme) -> FileWidgets {

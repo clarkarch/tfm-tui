@@ -21,6 +21,14 @@ pub(crate) fn render(app: &App, name: &OsStr, width: u16, layout: BrowserLayout)
     }
 }
 
+/// Truncate one line to a cell width with a right ellipsis.
+///
+/// Sidebar labels always truncate right; the file-view wrap settings do not
+/// apply to them.
+pub(crate) fn truncate_right(app: &App, text: &str, width: u16) -> String {
+    truncate(app, text, usize::from(width), TruncatePosition::Right)
+}
+
 /// A wrap width far beyond any file name, so measurement stays on one line.
 const MEASURE_WIDTH: u32 = 4096;
 

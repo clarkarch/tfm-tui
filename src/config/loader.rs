@@ -23,6 +23,8 @@ pub struct Config {
     pub theme: ThemeSettings,
     /// The validated interface settings.
     pub ui: UiSettings,
+    /// The validated places sidebar settings.
+    pub sidebar: super::sidebar::SidebarSettings,
     /// The validated icon presentation settings.
     pub icons: IconSettings,
     /// The validated file-view preferences.
@@ -199,7 +201,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::UiStyle | ConfigKey::IconStyle | ConfigKey::IconTransparency | ConfigKey::ForcedGlyphs => {
             &mut buckets.ui
         }
-        ConfigKey::SidebarWidth => &mut buckets.sidebar,
+        ConfigKey::Sidebar(_) => &mut buckets.sidebar,
         ConfigKey::FileView(_) => &mut buckets.file_view,
         ConfigKey::Behavior(_) => &mut buckets.behavior,
         ConfigKey::Preview(_) => &mut buckets.preview,
@@ -256,7 +258,7 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
             }
             warnings.push(ConfigWarning::MovedSetting {
                 from: format!("{section}.{toml_key}"),
-                to: format!("{}.{}", super::schema::section_of(config_key), toml_key),
+                to: format!("{}.{}", super::schema::section_of(config_key), super::schema::toml_key_of(config_key)),
             });
         }
         bucket.push((config_key, format!("{section}.{toml_key}"), value.clone()));
@@ -271,7 +273,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut icon_style = None;
     let mut icon_transparency = None;
     let mut forced_glyphs = None;
-    let mut sidebar_width = None;
+    let mut sidebar = SidebarLoading::default();
     let mut browser = BrowserLoading::default();
     let mut behavior = BehaviorLoading::default();
     let mut preview = PreviewLoading::default();
@@ -296,7 +298,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
 
     apply_theme(&buckets.theme, &mut name, &mut mode, &mut overrides, &mut warnings);
     apply_ui(&buckets.ui, &mut ui_style, &mut icon_style, &mut icon_transparency, &mut forced_glyphs, &mut warnings);
-    apply_sidebar(&buckets.sidebar, &mut sidebar_width, &mut warnings);
+    apply_sidebar(&buckets.sidebar, &mut sidebar, &mut warnings);
     apply_browser(&buckets.file_view, &mut browser, &mut warnings);
     apply_behavior(&buckets.behavior, &mut behavior, &mut warnings);
     apply_preview(&buckets.preview, &mut preview, &mut warnings);
@@ -308,9 +310,15 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     (
         Config {
             theme: ThemeSettings::new(name.unwrap_or_default(), mode.unwrap_or_default(), overrides),
-            ui: UiSettings::new(
-                ui_style.unwrap_or_default(),
-                sidebar_width.unwrap_or(crate::config::SIDEBAR_WIDTH_DEFAULT),
+            ui: UiSettings::new(ui_style.unwrap_or_default()),
+            sidebar: super::sidebar::SidebarSettings::new(
+                sidebar.width.unwrap_or(crate::config::SIDEBAR_WIDTH_DEFAULT),
+                sidebar.section_titles.unwrap_or(false),
+                crate::places::SectionVisibility::new(
+                    crate::places::GroupVisibility::from_bool(sidebar.show_user_dirs.unwrap_or(true)),
+                    crate::places::GroupVisibility::from_bool(sidebar.show_bookmarks.unwrap_or(true)),
+                    crate::places::GroupVisibility::from_bool(sidebar.show_devices.unwrap_or(true)),
+                ),
             ),
             icons: IconSettings::new(
                 icon_style.unwrap_or_default(),
@@ -390,7 +398,7 @@ fn apply_theme(
                     | ConfigKey::IconTransparency
                     | ConfigKey::ForcedGlyphs
                     | ConfigKey::ThemeOverride(_)
-                    | ConfigKey::SidebarWidth
+                    | ConfigKey::Sidebar(_)
                     | ConfigKey::FileView(_)
                     | ConfigKey::Behavior(_)
                     | ConfigKey::Preview(_)
@@ -450,7 +458,7 @@ fn apply_ui(
                     ConfigKey::ThemeName
                     | ConfigKey::ThemeMode
                     | ConfigKey::ThemeOverride(_)
-                    | ConfigKey::SidebarWidth
+                    | ConfigKey::Sidebar(_)
                     | ConfigKey::FileView(_)
                     | ConfigKey::Behavior(_)
                     | ConfigKey::Preview(_)
@@ -462,9 +470,19 @@ fn apply_ui(
     }
 }
 
+/// The sidebar settings still being loaded from `[sidebar]`.
+#[derive(Default)]
+struct SidebarLoading {
+    width: Option<u16>,
+    section_titles: Option<bool>,
+    show_user_dirs: Option<bool>,
+    show_bookmarks: Option<bool>,
+    show_devices: Option<bool>,
+}
+
 fn apply_sidebar(
     entries: &[(ConfigKey, String, Value)],
-    sidebar_width: &mut Option<u16>,
+    sidebar: &mut SidebarLoading,
     warnings: &mut Vec<ConfigWarning>,
 ) {
     for (config_key, setting, value) in entries {
@@ -472,9 +490,16 @@ fn apply_sidebar(
         match validate(*config_key, value) {
             Ok(SettingValue::Integer(number)) => {
                 if let Ok(size) = u16::try_from(number) {
-                    *sidebar_width = Some(size);
+                    sidebar.width = Some(size);
                 }
             }
+            Ok(SettingValue::Boolean(enabled)) => match config_key {
+                ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles) => sidebar.section_titles = Some(enabled),
+                ConfigKey::Sidebar(super::schema::SidebarKey::ShowUserDirs) => sidebar.show_user_dirs = Some(enabled),
+                ConfigKey::Sidebar(super::schema::SidebarKey::ShowBookmarks) => sidebar.show_bookmarks = Some(enabled),
+                ConfigKey::Sidebar(super::schema::SidebarKey::ShowDevices) => sidebar.show_devices = Some(enabled),
+                _ => {}
+            },
             Ok(_) => {}
             Err(error) => warnings.push(ConfigWarning::InvalidValue {
                 setting,
@@ -1028,7 +1053,7 @@ mod tests {
         .expect("legacy sections should load");
         assert_eq!(loaded.config.theme.name().as_str(), "aura");
         assert_eq!(loaded.config.ui.style(), UiStyle::Outline);
-        assert_eq!(loaded.config.ui.sidebar_width(), 32);
+        assert_eq!(loaded.config.sidebar.width(), 32);
         assert_eq!(loaded.config.browser.layout().gap(), 2);
         assert_eq!(loaded.config.behavior.double_click_ms(), 150);
         let moved: Vec<_> = loaded
@@ -1080,7 +1105,7 @@ mod tests {
         assert_eq!(loaded.config.browser.direction(), crate::browser::SortDirection::Descending);
         assert_eq!(loaded.config.browser.zoom(), 2);
         assert_eq!(loaded.config.behavior.double_click_ms(), 100);
-        assert_eq!(loaded.config.ui.sidebar_width(), 32);
+        assert_eq!(loaded.config.sidebar.width(), 32);
         let layout = loaded.config.browser.layout();
         assert_eq!(layout.wrap(), crate::browser::geometry::WrapMode::Word);
         assert_eq!(layout.tile_width(), 20);
@@ -1088,6 +1113,67 @@ mod tests {
         assert_eq!(layout.icon_size(), 3);
         assert_eq!(layout.list_row_height(), 2);
         assert_eq!(layout.truncate(), crate::browser::geometry::TruncatePosition::Left);
+    }
+
+    #[test]
+    fn sidebar_section_flags_load_independently() {
+        let path = TestPath::new("sidebar-flags");
+        let loaded = load_text(
+            &path,
+            "[sidebar]\nsidebar-width = 30\nsection-titles = true\nshow-user-dirs = false\nshow-bookmarks = false\nshow-devices = true\n",
+        )
+        .expect("the sidebar config should load");
+        assert_eq!(loaded.warnings, Vec::new());
+        assert_eq!(loaded.config.sidebar.width(), 30);
+        assert!(loaded.config.sidebar.section_titles());
+        let visibility = loaded.config.sidebar.visibility();
+        assert!(!visibility.user_dirs());
+        assert!(!visibility.bookmarks());
+        assert!(visibility.devices());
+    }
+
+    #[test]
+    fn invalid_sidebar_flags_fall_back_to_their_defaults() {
+        let path = TestPath::new("sidebar-invalid");
+        let loaded =
+            load_text(&path, "[sidebar]\nsection-titles = \"yes\"\nshow-user-dirs = 1\nshow-bookmarks = false\n")
+                .expect("the sidebar config should fall back");
+        assert_eq!(loaded.warnings.len(), 2);
+        assert!(!loaded.config.sidebar.section_titles());
+        assert!(loaded.config.sidebar.visibility().user_dirs());
+        assert!(!loaded.config.sidebar.visibility().bookmarks());
+    }
+
+    #[test]
+    fn legacy_sidebar_flags_load_with_renamed_moved_warnings() {
+        let path = TestPath::new("sidebar-legacy");
+        let loaded = load_text(
+            &path,
+            "[ui]\nsidebar-section-titles = true\nsidebar-show-user-dirs = false\nsidebar-show-bookmarks = false\nsidebar-show-devices = false\n",
+        )
+        .expect("the legacy sidebar flags should load");
+        assert!(loaded.config.sidebar.section_titles());
+        let visibility = loaded.config.sidebar.visibility();
+        assert!(!visibility.user_dirs());
+        assert!(!visibility.bookmarks());
+        assert!(!visibility.devices());
+        let moved: Vec<_> = loaded
+            .warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                ConfigWarning::MovedSetting { from, to } => Some((from.as_str(), to.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            moved,
+            vec![
+                ("ui.sidebar-section-titles", "sidebar.section-titles"),
+                ("ui.sidebar-show-bookmarks", "sidebar.show-bookmarks"),
+                ("ui.sidebar-show-devices", "sidebar.show-devices"),
+                ("ui.sidebar-show-user-dirs", "sidebar.show-user-dirs"),
+            ]
+        );
     }
 
     #[test]

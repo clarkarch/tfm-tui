@@ -12,24 +12,32 @@ static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0)
 /// An injected empty directory, so tests never browse the machine's real paths.
 struct TempTree {
     root: PathBuf,
+    places_home: PathBuf,
 }
 
 impl TempTree {
     fn new() -> Result<Self, Box<dyn Error>> {
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("tfm-boot-test-{}-{id}", std::process::id()));
+        let places_home = std::env::temp_dir().join(format!("tfm-boot-test-{}-{id}-home", std::process::id()));
         std::fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        std::fs::create_dir_all(places_home.join(".config"))?;
+        Ok(Self { root, places_home })
     }
 
     fn target(&self) -> Target {
         Target { directory: self.root.clone(), selected: None, explicit: true }
+    }
+
+    fn places(&self) -> tfm::places::PlacesEnvironment {
+        tfm::places::PlacesEnvironment::new(self.places_home.clone(), self.places_home.join(".config"))
     }
 }
 
 impl Drop for TempTree {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(&self.places_home);
     }
 }
 
@@ -47,14 +55,15 @@ fn text_cell<'a>(frame: &'a Capture, needle: &str) -> Result<&'a Cell, String> {
 fn the_wide_shell_renders_its_regions_and_launch_path() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let _shell = tfm::shell::build(&app, &tree.target());
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
     app.press("f3");
 
     let frame = app.render();
     let text = frame.text();
     assert!(text.contains("tfm"), "the brand is on the frame:\n{text}");
     assert!(text.contains(&tree.root.to_string_lossy().to_string()), "the launch directory is on the frame:\n{text}");
-    assert!(text.contains("Places"), "the sidebar is on the frame:\n{text}");
+    assert!(text.contains("Home"), "the sidebar places are on the frame:\n{text}");
+    assert!(text.contains("This Device"), "the devices group is on the frame:\n{text}");
     assert!(text.contains("0 selected of 0"), "the file area is on the frame:\n{text}");
     assert!(text.contains("Preview"), "the preview is on the frame:\n{text}");
     assert!(text.contains("0 selected"), "the status is on the frame:\n{text}");
@@ -64,7 +73,7 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
 fn the_brand_and_browser_bars_live_in_their_regions() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let _shell = tfm::shell::build(&app, &tree.target());
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
 
     let frame = app.render();
     let top = frame.row(0);
@@ -82,11 +91,11 @@ fn the_brand_and_browser_bars_live_in_their_regions() {
 fn a_narrow_shell_hides_the_sidebar_and_preview() {
     let app = TestApp::new(50, 20);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let _shell = tfm::shell::build(&app, &tree.target());
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
 
     let text = app.render().text();
     assert!(text.contains("0 selected of 0"), "the file area stays visible:\n{text}");
-    assert!(!text.contains("Places"), "the sidebar is hidden:\n{text}");
+    assert!(!text.contains("This Device"), "the sidebar is hidden:\n{text}");
     assert!(!text.contains("Preview"), "the preview is hidden:\n{text}");
 }
 
@@ -94,14 +103,14 @@ fn a_narrow_shell_hides_the_sidebar_and_preview() {
 fn a_resize_updates_the_visible_regions() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let _shell = tfm::shell::build(&app, &tree.target());
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
     app.press("f3");
     assert!(app.render().text().contains("Preview"));
 
     app.resize(50, 20);
 
     let text = app.render().text();
-    assert!(!text.contains("Places"), "the sidebar is hidden:\n{text}");
+    assert!(!text.contains("This Device"), "the sidebar is hidden:\n{text}");
     assert!(!text.contains("Preview"), "the preview is hidden:\n{text}");
 }
 
@@ -109,7 +118,7 @@ fn a_resize_updates_the_visible_regions() {
 fn f4_opens_and_closes_the_terminal_drawer() {
     let app = TestApp::new(80, 20);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let _shell = tfm::shell::build(&app, &tree.target());
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
 
     app.press("f4");
     let open = app.render().text();
@@ -125,7 +134,7 @@ fn f4_opens_and_closes_the_terminal_drawer() {
 fn ctrl_q_quits_but_a_bare_q_does_not() {
     let app = TestApp::new(80, 20);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let _shell = tfm::shell::build(&app, &tree.target());
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
 
     app.press("q");
     assert!(!app.is_quitting(), "a bare q must not quit");
@@ -138,7 +147,7 @@ fn ctrl_q_quits_but_a_bare_q_does_not() {
 fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build(&app, &tree.target());
+    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
 
     app.press("f3");
     let initial = app.render();
@@ -174,13 +183,14 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     let preview_title =
         updated.cell(u32::try_from(preview_column).expect("the column fits a u32"), 0).expect("the title has a cell");
     assert_eq!(preview_title.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
-    let places_column = updated.row(1).find("Places").expect("the Places title should remain visible");
-    let places_title =
-        updated.cell(u32::try_from(places_column).expect("the column fits a u32"), 1).expect("the title has a cell");
-    assert_eq!(places_title.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    // The Home label starts after padding, the two-cell icon slot, and the
+    // gap. Icon fallback glyphs are multi-byte, so a byte offset is not a
+    // column here.
+    let home_label = updated.cell(4, 1).expect("the Home label has a cell");
+    assert_eq!(home_label.symbol, "H");
+    assert_eq!(home_label.fg, OpenColor::rgb(0xc9, 0xd1, 0xd9), "sidebar labels follow the sidebar text role");
     let path = updated.cell(25, 0).expect("the path text starts after the sidebar");
     assert_eq!(path.fg, OpenColor::rgb(0xc9, 0xd1, 0xd9));
-    assert_eq!(text_cell(&updated, "Places are not loaded")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_cell(&updated, "0 selected of 0")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_cell(&updated, "No preview.")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_cell(&updated, "0 selected")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
@@ -208,7 +218,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
 fn changing_the_mode_recolors_existing_widgets() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build(&app, &tree.target());
+    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
     app.press("f3");
 
     let settings = ThemeSettings::new(
@@ -242,7 +252,7 @@ fn changing_the_mode_recolors_existing_widgets() {
 fn a_startup_notice_appears_without_blocking_input() {
     let app = TestApp::new(80, 20);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build(&app, &tree.target());
+    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
 
     shell.set_notice("config warning: theme.bg was ignored").expect("the notice event is accepted");
 

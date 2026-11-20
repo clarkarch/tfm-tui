@@ -1,8 +1,9 @@
 //! The persistent app shell.
 //!
 //! The shell owns tfm's root widget tree and the state that belongs to that
-//! tree. It does not own directory entries, Places, preview data, or a child
-//! terminal process. Later subsystems replace the empty regions without
+//! tree. The shell state machine does not own directory entries, place data,
+//! preview data, or a child terminal process; the runtime composes the
+//! browser, places, and future subsystems into the reserved regions without
 //! replacing the shell itself.
 //!
 //! ## States
@@ -54,6 +55,7 @@ mod layout;
 mod list;
 mod menu_view;
 pub(crate) mod runtime;
+mod sidebar;
 mod state;
 mod surfaces;
 mod theme_adapter;
@@ -104,6 +106,7 @@ pub fn build_with_settings_and_warnings(
         runtime::ShellInstall {
             settings,
             ui: crate::config::UiSettings::default(),
+            sidebar: crate::config::SidebarSettings::default(),
             icons: IconSettings::default(),
             browser: BrowserSettings::default(),
             behavior: crate::config::BehaviorSettings::default(),
@@ -111,6 +114,7 @@ pub fn build_with_settings_and_warnings(
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: None,
+            places: None,
         },
     )
 }
@@ -122,6 +126,21 @@ pub fn build_with_settings_and_warnings(
 /// [`ShellHandle::startup_warnings`].
 #[must_use]
 pub fn build_with_loaded_config(app: &App, target: &Target, loaded: &LoadedConfig) -> ShellHandle {
+    build_with_loaded_config_and_places(app, target, loaded, None)
+}
+
+/// Build the persistent app shell from a loaded config and an optional
+/// injected places environment.
+///
+/// `None` reads the place sources from the process environment. Tests inject
+/// an environment so they never render the machine's real places.
+#[must_use]
+pub fn build_with_loaded_config_and_places(
+    app: &App,
+    target: &Target,
+    loaded: &LoadedConfig,
+    places: Option<crate::places::PlacesEnvironment>,
+) -> ShellHandle {
     let startup_warnings = loaded.warnings.iter().map(ToString::to_string).collect();
     runtime::install(
         app,
@@ -129,6 +148,7 @@ pub fn build_with_loaded_config(app: &App, target: &Target, loaded: &LoadedConfi
         runtime::ShellInstall {
             settings: &loaded.config.theme,
             ui: loaded.config.ui,
+            sidebar: loaded.config.sidebar,
             icons: loaded.config.icons,
             browser: loaded.config.browser,
             behavior: loaded.config.behavior,
@@ -136,6 +156,33 @@ pub fn build_with_loaded_config(app: &App, target: &Target, loaded: &LoadedConfi
             keys: loaded.config.keys.clone(),
             startup_warnings,
             config_location: Some(loaded.location.clone()),
+            places,
+        },
+    )
+}
+
+/// Build the persistent app shell with default settings and an injected
+/// places environment.
+///
+/// Tests use this so the sidebar renders deterministic places instead of the
+/// machine's real home directories.
+#[must_use]
+pub fn build_with_places(app: &App, target: &Target, places: crate::places::PlacesEnvironment) -> ShellHandle {
+    runtime::install(
+        app,
+        target,
+        runtime::ShellInstall {
+            settings: &ThemeSettings::default(),
+            ui: crate::config::UiSettings::default(),
+            sidebar: crate::config::SidebarSettings::default(),
+            icons: IconSettings::default(),
+            browser: BrowserSettings::default(),
+            behavior: crate::config::BehaviorSettings::default(),
+            preview: crate::config::PreviewSettings::default(),
+            keys: KeyConfig::default(),
+            startup_warnings: Vec::new(),
+            config_location: None,
+            places: Some(places),
         },
     )
 }
@@ -143,7 +190,8 @@ pub fn build_with_loaded_config(app: &App, target: &Target, loaded: &LoadedConfi
 /// Build the persistent app shell with a selected config location.
 ///
 /// This lower-level builder is useful when the caller already owns the
-/// startup warnings and location separately.
+/// startup warnings and location separately. `places` injects the place
+/// source environment; `None` reads it from the process.
 #[must_use]
 pub fn build_with_settings_and_warnings_and_location(
     app: &App,
@@ -151,6 +199,7 @@ pub fn build_with_settings_and_warnings_and_location(
     settings: &ThemeSettings,
     startup_warnings: Vec<String>,
     config_location: ConfigLocation,
+    places: Option<crate::places::PlacesEnvironment>,
 ) -> ShellHandle {
     runtime::install(
         app,
@@ -158,6 +207,7 @@ pub fn build_with_settings_and_warnings_and_location(
         runtime::ShellInstall {
             settings,
             ui: crate::config::UiSettings::default(),
+            sidebar: crate::config::SidebarSettings::default(),
             icons: IconSettings::default(),
             browser: BrowserSettings::default(),
             behavior: crate::config::BehaviorSettings::default(),
@@ -165,6 +215,7 @@ pub fn build_with_settings_and_warnings_and_location(
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: Some(config_location),
+            places,
         },
     )
 }

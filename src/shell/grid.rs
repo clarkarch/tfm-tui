@@ -275,7 +275,13 @@ impl GridView {
 
         let (role, label) =
             self.cache.get(context.app, entry, self.metrics.label_width(), context.layout, self.catalog.as_ref());
-        let paint = surfaces::surfaces(emphasis, context.resolved, context.selected_surface, context.selected_text);
+        let paint = surfaces::surfaces(
+            emphasis,
+            context.resolved,
+            context.resolved.surface_base,
+            context.selected_surface,
+            context.selected_text,
+        );
         let background = paint.background;
         let flatten = paint.flatten;
         let tint = paint.tint;

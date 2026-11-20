@@ -1,6 +1,8 @@
 //! The pure Settings model used by the floating Settings panel.
 
-use super::schema::{BehaviorKey, ConfigKey, FileViewKey, PreviewKey, SettingSpec, SettingsCategory, visible_specs};
+use super::schema::{
+    BehaviorKey, ConfigKey, FileViewKey, PreviewKey, SettingSpec, SettingsCategory, SidebarKey, visible_specs,
+};
 use super::ui::UiStyle;
 use super::writer::ConfigChange;
 use crate::browser::geometry::{
@@ -52,6 +54,14 @@ pub(crate) enum SettingsRowId {
     TruncatePosition,
     /// The places sidebar width row.
     SidebarWidth,
+    /// The sidebar section titles row.
+    SectionTitles,
+    /// The sidebar user folders row.
+    ShowUserDirs,
+    /// The sidebar bookmarks row.
+    ShowBookmarks,
+    /// The sidebar devices row.
+    ShowDevices,
     /// The double-click window row.
     DoubleClickMs,
     /// The wheel step in rows per notch.
@@ -91,7 +101,7 @@ pub(crate) struct SettingsContext {
     ui_style: UiStyle,
     icons: IconSettings,
     layout: BrowserLayout,
-    sidebar_width: u16,
+    sidebar: super::sidebar::SidebarSettings,
     double_click_ms: u16,
     wheel_step: u16,
     view: crate::config::BrowserView,
@@ -112,7 +122,7 @@ impl SettingsContext {
         ui_style: UiStyle,
         icons: IconSettings,
         layout: BrowserLayout,
-        sidebar_width: u16,
+        sidebar: super::sidebar::SidebarSettings,
         double_click_ms: u16,
         wheel_step: u16,
         view: crate::config::BrowserView,
@@ -124,7 +134,7 @@ impl SettingsContext {
             ui_style,
             icons,
             layout,
-            sidebar_width,
+            sidebar,
             double_click_ms,
             wheel_step,
             view,
@@ -139,10 +149,16 @@ impl SettingsContext {
         &self.keys
     }
 
+    /// The running places sidebar settings.
+    #[must_use]
+    pub(crate) const fn sidebar(&self) -> super::sidebar::SidebarSettings {
+        self.sidebar
+    }
+
     /// The places sidebar width in cells.
     #[must_use]
-    pub(crate) fn sidebar_width(&self) -> u16 {
-        self.sidebar_width
+    pub(crate) const fn sidebar_width(&self) -> u16 {
+        self.sidebar.width()
     }
 
     /// The double-click window in milliseconds.
@@ -348,6 +364,10 @@ impl SettingsModel {
             | SettingsRowId::IconSize
             | SettingsRowId::ListRowHeight
             | SettingsRowId::SidebarWidth
+            | SettingsRowId::SectionTitles
+            | SettingsRowId::ShowUserDirs
+            | SettingsRowId::ShowBookmarks
+            | SettingsRowId::ShowDevices
             | SettingsRowId::DoubleClickMs
             | SettingsRowId::WheelStep
             | SettingsRowId::PreviewWidth
@@ -421,6 +441,10 @@ impl SettingsModel {
                 direction,
                 ConfigChange::SidebarWidth,
             )),
+            SettingsRowId::SectionTitles
+            | SettingsRowId::ShowUserDirs
+            | SettingsRowId::ShowBookmarks
+            | SettingsRowId::ShowDevices => self.adjust_sidebar_toggle(id, context),
             SettingsRowId::DoubleClickMs => Some(size_adjustment(
                 self,
                 context.double_click_ms(),
@@ -466,6 +490,19 @@ impl SettingsModel {
         }
     }
 
+    /// Flip one sidebar toggle row.
+    fn adjust_sidebar_toggle(&self, id: SettingsRowId, context: &SettingsContext) -> Option<SettingsAdjustment> {
+        let visibility = context.sidebar().visibility();
+        let (current, change): (bool, fn(bool) -> ConfigChange) = match id {
+            SettingsRowId::SectionTitles => (context.sidebar().section_titles(), ConfigChange::SidebarSectionTitles),
+            SettingsRowId::ShowUserDirs => (visibility.user_dirs(), ConfigChange::SidebarShowUserDirs),
+            SettingsRowId::ShowBookmarks => (visibility.bookmarks(), ConfigChange::SidebarShowBookmarks),
+            SettingsRowId::ShowDevices => (visibility.devices(), ConfigChange::SidebarShowDevices),
+            _ => return None,
+        };
+        Some(SettingsAdjustment { settings: self.settings.clone(), change: change(!current) })
+    }
+
     fn row_for(&self, spec: SettingSpec, context: &SettingsContext) -> Option<SettingsRow> {
         let id = match spec.key {
             ConfigKey::ThemeName => SettingsRowId::ThemeName,
@@ -474,7 +511,13 @@ impl SettingsModel {
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
             ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => return None,
             ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
-            ConfigKey::SidebarWidth => SettingsRowId::SidebarWidth,
+            ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
+                SidebarKey::Width => SettingsRowId::SidebarWidth,
+                SidebarKey::SectionTitles => SettingsRowId::SectionTitles,
+                SidebarKey::ShowUserDirs => SettingsRowId::ShowUserDirs,
+                SidebarKey::ShowBookmarks => SettingsRowId::ShowBookmarks,
+                SidebarKey::ShowDevices => SettingsRowId::ShowDevices,
+            },
             ConfigKey::KeymapPreset => SettingsRowId::KeymapPreset,
             ConfigKey::FileView(browser_key) => match browser_key {
                 FileViewKey::TileWidth => SettingsRowId::TileWidth,
@@ -499,44 +542,7 @@ impl SettingsModel {
                 PreviewKey::Enabled => SettingsRowId::PreviewEnabled,
             },
         };
-        let value = match id {
-            SettingsRowId::ThemeName => theme_label(self.settings.name()),
-            SettingsRowId::ThemeMode => mode_label(self.settings.mode()),
-            SettingsRowId::UiStyle => context.ui_style.label().to_owned(),
-            SettingsRowId::IconStyle => context.icons.style().label().to_owned(),
-            SettingsRowId::ForcedGlyphs => {
-                if context.icons.forced_glyphs() {
-                    "On".to_owned()
-                } else {
-                    "Off".to_owned()
-                }
-            }
-            SettingsRowId::TileWidth => format!("{} cells", context.layout().tile_width()),
-            SettingsRowId::Gap => format!("{} cells", context.layout().gap()),
-            SettingsRowId::TileHeight => format!("{} cells", context.layout().tile_height()),
-            SettingsRowId::IconSize => format!("{} cells", context.layout().icon_size()),
-            SettingsRowId::ListRowHeight => format!("{} cells", context.layout().list_row_height()),
-            SettingsRowId::Wrap => context.layout().wrap().label().to_owned(),
-            SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
-            SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
-            SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
-            SettingsRowId::WheelStep => format!("{} rows", context.wheel_step()),
-            SettingsRowId::PreviewWidth => format!("{} cells", context.preview_width()),
-            SettingsRowId::PreviewEnabled => {
-                if context.preview_enabled() {
-                    "On".to_owned()
-                } else {
-                    "Off".to_owned()
-                }
-            }
-            // Reset and binding rows are built inline in rows(); this arm
-            // only keeps the match exhaustive over every row id.
-            SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
-            SettingsRowId::KeymapPreset => match context.keys().preset() {
-                KeymapPreset::Tfm => "Tfm".to_owned(),
-                KeymapPreset::Yazi => "Yazi".to_owned(),
-            },
-        };
+        let value = self.row_value(id, context);
         Some(SettingsRow {
             id,
             category: spec.category,
@@ -545,6 +551,40 @@ impl SettingsModel {
             tradeoff: spec.tradeoff,
             value,
         })
+    }
+
+    /// The current human-readable value for one row.
+    fn row_value(&self, id: SettingsRowId, context: &SettingsContext) -> String {
+        match id {
+            SettingsRowId::ThemeName => theme_label(self.settings.name()),
+            SettingsRowId::ThemeMode => mode_label(self.settings.mode()),
+            SettingsRowId::UiStyle => context.ui_style.label().to_owned(),
+            SettingsRowId::IconStyle => context.icons.style().label().to_owned(),
+            SettingsRowId::ForcedGlyphs => on_off(context.icons.forced_glyphs()),
+            SettingsRowId::TileWidth => format!("{} cells", context.layout().tile_width()),
+            SettingsRowId::Gap => format!("{} cells", context.layout().gap()),
+            SettingsRowId::TileHeight => format!("{} cells", context.layout().tile_height()),
+            SettingsRowId::IconSize => format!("{} cells", context.layout().icon_size()),
+            SettingsRowId::ListRowHeight => format!("{} cells", context.layout().list_row_height()),
+            SettingsRowId::Wrap => context.layout().wrap().label().to_owned(),
+            SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
+            SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
+            SettingsRowId::SectionTitles => on_off(context.sidebar().section_titles()),
+            SettingsRowId::ShowUserDirs => on_off(context.sidebar().visibility().user_dirs()),
+            SettingsRowId::ShowBookmarks => on_off(context.sidebar().visibility().bookmarks()),
+            SettingsRowId::ShowDevices => on_off(context.sidebar().visibility().devices()),
+            SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
+            SettingsRowId::WheelStep => format!("{} rows", context.wheel_step()),
+            SettingsRowId::PreviewWidth => format!("{} cells", context.preview_width()),
+            SettingsRowId::PreviewEnabled => on_off(context.preview_enabled()),
+            // Reset and binding rows are built inline in rows(); this arm
+            // only keeps the match exhaustive over every row id.
+            SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
+            SettingsRowId::KeymapPreset => match context.keys().preset() {
+                KeymapPreset::Tfm => "Tfm".to_owned(),
+                KeymapPreset::Yazi => "Yazi".to_owned(),
+            },
+        }
     }
 }
 
@@ -587,6 +627,11 @@ fn size_adjustment(
         }
     };
     SettingsAdjustment { settings: model.settings.clone(), change: change(next) }
+}
+
+/// The On/Off label for one boolean row.
+fn on_off(enabled: bool) -> String {
+    if enabled { "On".to_owned() } else { "Off".to_owned() }
 }
 
 fn row_matches(row: &SettingsRow, query: &str) -> bool {
@@ -642,7 +687,7 @@ mod tests {
             ui_style,
             IconSettings::default(),
             BrowserLayout::default(),
-            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
@@ -656,7 +701,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 84);
+        assert_eq!(rows.len(), 88);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -669,13 +714,17 @@ mod tests {
         assert_eq!(rows[9].id, SettingsRowId::Gap);
         assert_eq!(rows[10].id, SettingsRowId::IconSize);
         assert_eq!(rows[11].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[12].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[13].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[14].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[15].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[16].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[17].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[83].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[12].id, SettingsRowId::SectionTitles);
+        assert_eq!(rows[13].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[14].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[15].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[16].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[17].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[18].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[19].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[20].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[21].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[87].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 67);
@@ -702,7 +751,7 @@ mod tests {
             UiStyle::Solid,
             IconSettings::default(),
             BrowserLayout::default(),
-            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::List,
@@ -721,7 +770,7 @@ mod tests {
             UiStyle::Solid,
             IconSettings::default(),
             BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
-            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
@@ -748,7 +797,7 @@ mod tests {
             UiStyle::Solid,
             IconSettings::default(),
             BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
-            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
@@ -788,6 +837,38 @@ mod tests {
         assert_eq!(adjustment.change, super::ConfigChange::DoubleClickMs(250));
 
         assert!(model.adjust(SettingsRowId::ResetDefaults, SettingDirection::Next, &context(UiStyle::Solid)).is_none());
+    }
+
+    #[test]
+    fn sidebar_toggle_rows_flip_their_flags() {
+        let model = model();
+        let context = context(UiStyle::Solid);
+
+        let adjustment = model
+            .adjust(SettingsRowId::SectionTitles, SettingDirection::Next, &context)
+            .expect("the titles flag should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::SidebarSectionTitles(true));
+
+        let adjustment = model
+            .adjust(SettingsRowId::ShowUserDirs, SettingDirection::Next, &context)
+            .expect("the user folders flag should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowUserDirs(false));
+
+        let adjustment = model
+            .adjust(SettingsRowId::ShowBookmarks, SettingDirection::Previous, &context)
+            .expect("the bookmarks flag should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowBookmarks(false));
+
+        let adjustment = model
+            .adjust(SettingsRowId::ShowDevices, SettingDirection::Next, &context)
+            .expect("the devices flag should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowDevices(false));
+
+        let rows = model.rows("", &context, Some(super::SettingsCategory::Sidebar));
+        let titles = rows.iter().find(|row| row.id == SettingsRowId::SectionTitles).expect("the row exists");
+        assert_eq!(titles.value, "Off");
+        let devices = rows.iter().find(|row| row.id == SettingsRowId::ShowDevices).expect("the row exists");
+        assert_eq!(devices.value, "On");
     }
 
     #[test]
@@ -898,7 +979,7 @@ mod tests {
             UiStyle::Solid,
             IconSettings::default().with_style(IconStyle::Filled).with_mode(IconMode::ForcedGlyph),
             BrowserLayout::default(),
-            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,

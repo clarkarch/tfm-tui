@@ -1,0 +1,343 @@
+//! The local place sources: XDG user dirs and GTK bookmarks.
+//!
+//! Every path is injected, so tests never touch the machine's real home or
+//! config directories. A missing source file is an expected miss and produces
+//! an empty list, not an error.
+//!
+//! Behavior follows the old `places.ts`: user dirs expand `$HOME` and `~`,
+//! skip entries pointing at home itself and non-directories, and sort by key.
+//! Bookmarks keep file order, use the label after the first space or the path
+//! basename, and keep only existing local directories. Remote bookmark lines
+//! are skipped until the network slice owns them.
+
+use super::model::{HomePlace, Place, PlaceIcon, PlacesData};
+use crate::fs::uri::file_uri_to_path;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The injected directories the place sources read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacesEnvironment {
+    home: PathBuf,
+    config_home: PathBuf,
+}
+
+impl PlacesEnvironment {
+    /// Build an environment from explicit directories.
+    #[must_use]
+    pub fn new(home: PathBuf, config_home: PathBuf) -> Self {
+        Self { home, config_home }
+    }
+
+    /// Resolve the environment from the process.
+    ///
+    /// # Errors
+    ///
+    /// Return [`HomeNotSet`] when `HOME` is missing or empty.
+    pub fn from_process() -> Result<Self, HomeNotSet> {
+        let home = std::env::var("HOME").ok().filter(|value| !value.is_empty()).map(PathBuf::from).ok_or(HomeNotSet)?;
+        let config_home = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| home.join(".config"), PathBuf::from);
+        Ok(Self { home, config_home })
+    }
+
+    /// The home directory.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// The XDG config home.
+    #[must_use]
+    pub fn config_home(&self) -> &Path {
+        &self.config_home
+    }
+}
+
+/// Explain that the process has no usable home directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HomeNotSet;
+
+impl fmt::Display for HomeNotSet {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the home directory is not set")
+    }
+}
+
+impl std::error::Error for HomeNotSet {}
+
+/// Load the local place sources for one environment.
+#[must_use]
+pub fn load(environment: &PlacesEnvironment) -> PlacesData {
+    let home = HomePlace::Known(environment.home().to_owned());
+    let user_dirs = read_user_dirs(environment.config_home(), environment.home());
+    let bookmarks = read_bookmarks(environment.config_home());
+    PlacesData::new(home, user_dirs, bookmarks)
+}
+
+/// The recognized XDG user-dir keys and their sidebar labels, in key order.
+const XDG_LABELS: [(&str, &str); 6] = [
+    ("XDG_DESKTOP_DIR", "Desktop"),
+    ("XDG_DOCUMENTS_DIR", "Documents"),
+    ("XDG_DOWNLOAD_DIR", "Downloads"),
+    ("XDG_MUSIC_DIR", "Music"),
+    ("XDG_PICTURES_DIR", "Pictures"),
+    ("XDG_VIDEOS_DIR", "Videos"),
+];
+
+/// Read the XDG user dirs from `user-dirs.dirs` under the config home.
+///
+/// Unknown keys, entries pointing at home itself, and paths that are not
+/// existing directories are skipped. A missing file yields an empty list.
+#[must_use]
+pub fn read_user_dirs(config_home: &Path, home: &Path) -> Vec<Place> {
+    let path = config_home.join("user-dirs.dirs");
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(&str, &str, PathBuf)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let Some((_, label)) = XDG_LABELS.iter().find(|(candidate, _)| *candidate == key) else {
+            continue;
+        };
+        let Some(target) = expand_user_dir(value.trim(), home) else {
+            continue;
+        };
+        // The XDG rule, shared with Nautilus: pointing at $HOME disables the
+        // entry, and only existing directories are places.
+        if target == home || !fs::metadata(&target).is_ok_and(|metadata| metadata.is_dir()) {
+            continue;
+        }
+        found.push((key, label, target));
+    }
+    found.sort_by(|first, second| first.0.cmp(second.0));
+    found
+        .into_iter()
+        .map(|(_, label, target)| Place { label: (*label).to_owned(), target, icon: PlaceIcon::Folder })
+        .collect()
+}
+
+/// Expand one `user-dirs.dirs` value into an absolute path.
+fn expand_user_dir(value: &str, home: &Path) -> Option<PathBuf> {
+    let value = value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap_or(value);
+    if value.is_empty() {
+        return None;
+    }
+    let expanded = if let Some(rest) = value.strip_prefix("$HOME") {
+        home.join(rest.trim_start_matches('/'))
+    } else if let Some(rest) = value.strip_prefix('~') {
+        home.join(rest.trim_start_matches('/'))
+    } else {
+        PathBuf::from(value)
+    };
+    // The XDG spec allows paths relative to $HOME.
+    Some(if expanded.is_absolute() { expanded } else { home.join(expanded) })
+}
+
+/// Read the local GTK bookmarks from `gtk-3.0/bookmarks` under the config home.
+///
+/// Only `file://` URIs naming existing directories become places. The label
+/// is the text after the first space, or the path basename. Remote lines are
+/// skipped until the network slice. A missing file yields an empty list.
+#[must_use]
+pub fn read_bookmarks(config_home: &Path) -> Vec<Place> {
+    let path = config_home.join("gtk-3.0").join("bookmarks");
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut places = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (uri, label) = match line.split_once(' ') {
+            Some((uri, label)) => (uri, label.trim()),
+            None => (line, ""),
+        };
+        if !uri.starts_with("file://") {
+            continue;
+        }
+        let Ok(target) = file_uri_to_path(uri) else {
+            continue;
+        };
+        if !fs::metadata(&target).is_ok_and(|metadata| metadata.is_dir()) {
+            continue;
+        }
+        let label = if label.is_empty() {
+            target
+                .file_name()
+                .map_or_else(|| target.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned())
+        } else {
+            label.to_owned()
+        };
+        places.push(Place { label, target, icon: PlaceIcon::Bookmark });
+    }
+    places
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlacesEnvironment, load, read_bookmarks, read_user_dirs};
+    use crate::places::model::{HomePlace, PlaceIcon};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    /// An injected home and config tree, cleaned up on drop.
+    struct TempTree {
+        home: PathBuf,
+        config: PathBuf,
+    }
+
+    impl TempTree {
+        fn new() -> Self {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("tfm-places-test-{}-{id}", std::process::id()));
+            let home = root.join("home");
+            let config = home.join(".config");
+            fs::create_dir_all(&config).expect("the config tree should be created");
+            Self { home, config }
+        }
+
+        fn dir(&self, relative: &str) -> PathBuf {
+            let path = self.home.join(relative);
+            fs::create_dir_all(&path).expect("the directory should be created");
+            path
+        }
+
+        fn write_config(&self, relative: &str, contents: &str) {
+            let path = self.config.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("the parent should exist");
+            }
+            fs::write(path, contents).expect("the file should be written");
+        }
+    }
+
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            if let Some(root) = self.home.parent() {
+                let _ = fs::remove_dir_all(root);
+            }
+        }
+    }
+
+    fn percent_encode(path: &Path) -> String {
+        use std::fmt::Write;
+        let mut uri = String::from("file://");
+        for byte in path.as_os_str().as_encoded_bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                    uri.push(char::from(*byte));
+                }
+                _ => {
+                    let _ = write!(uri, "%{byte:02X}");
+                }
+            }
+        }
+        uri
+    }
+
+    #[test]
+    fn user_dirs_expand_home_and_skip_home_itself_and_missing_dirs() {
+        let tree = TempTree::new();
+        tree.dir("Documents");
+        tree.dir("Downloads");
+        tree.write_config(
+            "user-dirs.dirs",
+            &format!(
+                "# comment\nXDG_DOCUMENTS_DIR=\"$HOME/Documents\"\nXDG_DOWNLOAD_DIR=\"{}/Downloads\"\nXDG_DESKTOP_DIR=\"$HOME\"\nXDG_MUSIC_DIR=\"$HOME/Music\"\nXDG_PICTURES_DIR=\"Pictures\"\nXDG_NOT_A_DIR=\"$HOME/Documents\"\n",
+                tree.home.display()
+            ),
+        );
+        // Pictures is relative to $HOME per the XDG spec; create it too.
+        tree.dir("Pictures");
+
+        let places = read_user_dirs(&tree.config, &tree.home);
+        let labels: Vec<_> = places.iter().map(|place| place.label.as_str()).collect();
+        assert_eq!(labels, ["Documents", "Downloads", "Pictures"], "sorted by key, home and missing skipped");
+        assert!(places.iter().all(|place| place.icon == PlaceIcon::Folder));
+        assert_eq!(places[0].target, tree.home.join("Documents"));
+        assert_eq!(places[2].target, tree.home.join("Pictures"));
+    }
+
+    #[test]
+    fn a_missing_user_dirs_file_is_an_empty_list() {
+        let tree = TempTree::new();
+        assert_eq!(read_user_dirs(&tree.config, &tree.home), Vec::new());
+    }
+
+    #[test]
+    fn a_file_in_place_of_a_user_dir_is_skipped() {
+        let tree = TempTree::new();
+        fs::write(tree.home.join("Documents"), "not a directory").expect("the file should be written");
+        tree.write_config("user-dirs.dirs", "XDG_DOCUMENTS_DIR=\"$HOME/Documents\"\n");
+        assert_eq!(read_user_dirs(&tree.config, &tree.home), Vec::new());
+    }
+
+    #[test]
+    fn bookmarks_keep_order_labels_and_basenames() {
+        let tree = TempTree::new();
+        let projects = tree.dir("projects");
+        let music = tree.dir("Music");
+        tree.write_config(
+            "gtk-3.0/bookmarks",
+            &format!(
+                "{} My Projects\n{}\nfile:///nonexistent/nope\nsftp://server/share Remote\n",
+                percent_encode(&projects),
+                percent_encode(&music)
+            ),
+        );
+
+        let places = read_bookmarks(&tree.config);
+        assert_eq!(places.len(), 2);
+        assert_eq!(places[0].label, "My Projects");
+        assert_eq!(places[0].target, projects);
+        assert_eq!(places[0].icon, PlaceIcon::Bookmark);
+        assert_eq!(places[1].label, "Music", "the basename fills an empty label");
+        assert_eq!(places[1].target, music);
+    }
+
+    #[test]
+    fn a_missing_bookmarks_file_is_an_empty_list() {
+        let tree = TempTree::new();
+        assert_eq!(read_bookmarks(&tree.config), Vec::new());
+    }
+
+    #[test]
+    fn a_bookmarked_file_is_skipped() {
+        let tree = TempTree::new();
+        let file = tree.home.join("notes.txt");
+        fs::write(&file, "text").expect("the file should be written");
+        tree.write_config("gtk-3.0/bookmarks", &format!("{}\n", percent_encode(&file)));
+        assert_eq!(read_bookmarks(&tree.config), Vec::new());
+    }
+
+    #[test]
+    fn load_projects_the_environment_into_places_data() {
+        let tree = TempTree::new();
+        tree.dir("Documents");
+        tree.write_config("user-dirs.dirs", "XDG_DOCUMENTS_DIR=\"$HOME/Documents\"\n");
+        let environment = PlacesEnvironment::new(tree.home.clone(), tree.config.clone());
+
+        let data = load(&environment);
+        assert_eq!(data.home(), &HomePlace::Known(tree.home.clone()));
+        assert_eq!(data.user_dirs().len(), 1);
+        assert_eq!(data.bookmarks(), &[]);
+        assert_eq!(data.devices(), &[], "devices arrive with the probe");
+    }
+}

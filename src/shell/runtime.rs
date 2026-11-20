@@ -4,6 +4,7 @@ use super::grid::GridView;
 use super::layout::{ShellLayout, ShellViewport};
 use super::list::{ListView, human_bytes};
 use super::menu_view::{MENU_ICON_SLOT, MenuInputAdapter, MenuPanelKind, MenuView, SETTINGS_FOOTER_ICON_SLOT};
+use super::sidebar::{SidebarPaint, SidebarView};
 use super::state::{
     CloseButtonState, FocusTarget, MenuDirection, MenuOpenSource, MenuView as MenuState, RootMenuItem, SettingsPane,
     ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState, WorkspaceRegion,
@@ -26,6 +27,7 @@ use crate::keys::capture::{CaptureEvent, CaptureState};
 use crate::keys::config::KeyConfig;
 use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
+use crate::places::{self, PlaceKey, PlacesEnvironment, PlacesState};
 use crate::theme::{ResolvedMode, ResolvedTheme, ThemeController, ThemeEffect, ThemeEvent, ThemeSettings};
 use opentui::app::ProxyError;
 use opentui::keymap::Keymap;
@@ -128,6 +130,13 @@ pub(crate) enum RuntimeEvent {
     FileHover(Option<usize>),
     /// The empty file-area background was clicked.
     FileEmptyClick,
+    /// A sidebar place row was clicked.
+    PlaceClick {
+        /// The index of the place in the flattened place list.
+        index: usize,
+    },
+    /// The pointer entered or left a sidebar place.
+    PlaceHover(Option<PlaceKey>),
     /// A theme state event.
     Theme(ThemeEvent),
     /// Open the floating menu with the current theme settings.
@@ -208,6 +217,7 @@ impl ShellHandle {
 struct ShellStartup<'a> {
     settings: &'a ThemeSettings,
     ui: crate::config::UiSettings,
+    sidebar: crate::config::SidebarSettings,
     icons: IconSettings,
     browser: BrowserSettings,
     behavior: crate::config::BehaviorSettings,
@@ -215,6 +225,7 @@ struct ShellStartup<'a> {
     keys: KeyConfig,
     startup_notice: Option<&'a str>,
     config_location: Option<ConfigLocation>,
+    places: Option<PlacesEnvironment>,
 }
 
 /// The state and mounted widgets owned by one shell runtime.
@@ -227,8 +238,11 @@ struct ShellRuntime {
     icon_runtime: IconRuntime,
     writer: Option<ConfigWriter>,
     browser: Browser,
+    places: PlacesState,
+    places_environment: Option<PlacesEnvironment>,
     grid: GridView,
     list: ListView,
+    sidebar: SidebarView,
     keybindings: KeyBindings,
     click_state: ClickState,
     capture_gate: CaptureGate,
@@ -238,11 +252,23 @@ struct ShellRuntime {
 
 impl ShellRuntime {
     fn new(app: &App, target: &Target, proxy: &AppProxy, startup: ShellStartup<'_>) -> Self {
-        let ShellStartup { settings, ui, icons, browser, behavior, preview, keys, startup_notice, config_location } =
-            startup;
+        let ShellStartup {
+            settings,
+            ui,
+            sidebar,
+            icons,
+            browser,
+            behavior,
+            preview,
+            keys,
+            startup_notice,
+            config_location,
+            places,
+        } = startup;
         let state = ShellState::new_with_settings(
             ShellViewport { width: app.size().0, height: app.size().1 },
             ui,
+            sidebar,
             icons,
             browser,
             behavior,
@@ -257,8 +283,8 @@ impl ShellRuntime {
         let open_theme = theme_adapter::to_opentui(&resolved);
         app.set_theme(open_theme);
 
-        let mut view = ShellView::new(app, target, proxy, &resolved, ui.style());
-        view.apply_theme(open_theme, &resolved);
+        let mut view = ShellView::new(app, target, proxy, ui.style());
+        view.apply_theme(open_theme);
         view.apply_layout(ShellLayout::calculate(
             state.viewport(),
             state.sidebar_width(),
@@ -283,8 +309,17 @@ impl ShellRuntime {
         let grid = GridView::new(app, proxy);
         let list = ListView::new(app, proxy);
         view.mount_file_area(grid.widget(), list.widget());
+        let sidebar_view = SidebarView::new(app, proxy);
+        view.mount_sidebar(sidebar_view.widget());
         let (browser_state, effect) =
             Browser::start_with_selection(target.directory.clone(), browser.preferences(), target.selected.clone());
+
+        let places_environment = places.or_else(|| PlacesEnvironment::from_process().ok());
+        let places_data = match &places_environment {
+            Some(environment) => places::load(environment),
+            None => places::PlacesData::new(places::HomePlace::NotSet, Vec::new(), Vec::new()),
+        };
+        let places_state = PlacesState::new(places_data, sidebar.visibility());
 
         let writer = config_location.map(ConfigWriter::new);
         let mut runtime = Self {
@@ -296,8 +331,11 @@ impl ShellRuntime {
             icon_runtime,
             writer,
             browser: browser_state,
+            places: places_state,
+            places_environment,
             grid,
             list,
+            sidebar: sidebar_view,
             keybindings: KeyBindings::new(proxy, &keys.binding_table()),
             click_state: ClickState::None,
             capture_gate: CaptureGate::new(),
@@ -306,10 +344,13 @@ impl ShellRuntime {
         };
         runtime.sync_file_area(app);
         runtime.apply_browser_effect(app, effect);
+        if runtime.places_environment.is_none() {
+            runtime.show_notice(app, "the home directory is not set; places are unavailable".to_owned());
+        }
         if let Some(message) = startup_notice {
             let notice = ShellNotice { message: message.to_owned(), kind: ShellNoticeKind::Startup };
             for effect in runtime.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
-                runtime.apply_effect(effect);
+                runtime.apply_effect(app, effect);
             }
         }
         runtime
@@ -341,6 +382,13 @@ impl ShellRuntime {
             }
             RuntimeEvent::FileEmptyClick => {
                 self.apply_browser_event(cx.app(), BrowserEvent::EmptyAreaClick);
+            }
+            RuntimeEvent::PlaceClick { index } => {
+                self.handle_place_click(cx, *index);
+            }
+            RuntimeEvent::PlaceHover(key) => {
+                let effects = self.places.transition(places::Event::Hover(key.clone()));
+                self.apply_places_effects(cx.app(), effects);
             }
             RuntimeEvent::OpenMenu(source) => {
                 let settings = self.theme.request().settings();
@@ -379,7 +427,7 @@ impl ShellRuntime {
                     }
                     self.save_config(cx, &change);
                 }
-                other => self.apply_effect(other),
+                other => self.apply_effect(cx.app(), other),
             }
         }
         self.capture_gate.sync(self.state.capture());
@@ -403,8 +451,23 @@ impl ShellRuntime {
 
     fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
         let app = cx.app();
-        if !action.is_app_level() && self.state.focus_target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
+        let focus = self.state.focus_target();
+        // Reloading places works from any workspace region, not just the grid.
+        if action == Action::ReloadPlaces {
+            if matches!(focus, FocusTarget::Workspace(_)) {
+                self.reload_places(app);
+            }
             return;
+        }
+        if !action.is_app_level() {
+            match focus {
+                FocusTarget::Workspace(WorkspaceRegion::Files) => {}
+                FocusTarget::Workspace(WorkspaceRegion::Sidebar) => {
+                    self.dispatch_sidebar_action(cx, action);
+                    return;
+                }
+                _ => return,
+            }
         }
         match action {
             Action::Quit => cx.quit(),
@@ -446,7 +509,7 @@ impl ShellRuntime {
                         BrowserEvent::Navigate { location: PathBuf::from(home), selected: None },
                     );
                 }
-                _ => self.show_notice("the home directory is not set".to_owned()),
+                _ => self.show_notice(app, "the home directory is not set".to_owned()),
             },
             Action::ToggleHidden => self.apply_browser_event(app, BrowserEvent::ToggleHiddenFiles),
             Action::SwitchView => self.apply_browser_event(app, BrowserEvent::ToggleView),
@@ -454,7 +517,92 @@ impl ShellRuntime {
             Action::ZoomIn => self.apply_browser_event(app, BrowserEvent::ZoomIn),
             Action::ZoomOut => self.apply_browser_event(app, BrowserEvent::ZoomOut),
             Action::ReverseSort => self.apply_browser_event(app, BrowserEvent::ReverseSort),
-            other => self.show_notice(format!("{} is not available yet", other.label())),
+            other => self.show_notice(app, format!("{} is not available yet", other.label())),
+        }
+    }
+
+    /// Route one action while the sidebar owns focus.
+    ///
+    /// The shared movement bindings steer the place cursor; left and right
+    /// hand focus back to the file area. Selection-only actions are consumed
+    /// as no-ops: the sidebar has no selection model.
+    fn dispatch_sidebar_action(&mut self, cx: &mut Cx<'_>, action: Action) {
+        let app = cx.app();
+        let movement = match action {
+            Action::MoveUp | Action::RangeUp => Some(places::MoveCursor::Previous),
+            Action::MoveDown | Action::RangeDown => Some(places::MoveCursor::Next),
+            Action::MoveFirst | Action::RangeFirst => Some(places::MoveCursor::First),
+            Action::MoveLast | Action::RangeLast => Some(places::MoveCursor::Last),
+            Action::PageUp => Some(places::MoveCursor::Page { count: self.sidebar_page_size(), backwards: true }),
+            Action::PageDown => Some(places::MoveCursor::Page { count: self.sidebar_page_size(), backwards: false }),
+            _ => None,
+        };
+        if let Some(movement) = movement {
+            let effects = self.places.transition(places::Event::Move(movement));
+            self.apply_places_effects(app, effects);
+            return;
+        }
+        match action {
+            Action::Open => {
+                let effects = self.places.transition(places::Event::Activate);
+                self.apply_places_effects(app, effects);
+            }
+            Action::MoveLeft | Action::MoveRight | Action::RangeLeft | Action::RangeRight => {
+                self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+            }
+            _ => {}
+        }
+    }
+
+    /// One page of place rows, from the real sidebar viewport.
+    fn sidebar_page_size(&self) -> usize {
+        let viewport = self.state.viewport();
+        let layout = ShellLayout::calculate(
+            viewport,
+            self.state.sidebar_width(),
+            self.state.preview_open(),
+            self.state.preview_width(),
+        );
+        let (_, height) = layout.sidebar_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        usize::from(height).max(1)
+    }
+
+    fn handle_place_click(&mut self, cx: &mut Cx<'_>, index: usize) {
+        // Focus first so the cursor handoff runs, then let the click place
+        // the cursor exactly where the pointer landed.
+        self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        let effects = self.places.transition(places::Event::Click(index));
+        self.apply_places_effects(cx.app(), effects);
+    }
+
+    /// Reload the place sources and rebuild the sidebar.
+    fn reload_places(&mut self, app: &App) {
+        let Some(environment) = self.places_environment.clone() else {
+            self.show_notice(app, "the home directory is not set; places are unavailable".to_owned());
+            return;
+        };
+        // A reload keeps the last known devices; the probe refreshes them.
+        let data = places::load(&environment).with_devices(self.places.data().devices().to_vec());
+        let effects =
+            self.places.transition(places::Event::Loaded { data, visibility: self.state.sidebar().visibility() });
+        self.show_notice(app, "Places reloaded".to_owned());
+        // Applied after the reload notice so a cursor repair outranks it.
+        self.apply_places_effects(app, effects);
+    }
+
+    fn apply_places_effects(&mut self, app: &App, effects: Vec<places::Effect>) {
+        for effect in effects {
+            match effect {
+                places::Effect::Changed => self.sync_sidebar(app),
+                places::Effect::Navigate { target } => {
+                    self.apply_browser_event(app, BrowserEvent::Navigate { location: target, selected: None });
+                }
+                places::Effect::CursorRepaired => {
+                    if self.state.focus_target() == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
+                        self.show_notice(app, "the selected place is no longer available".to_owned());
+                    }
+                }
+            }
         }
     }
 
@@ -467,28 +615,30 @@ impl ShellRuntime {
             }
         }
         for effect in self.state.transition(ShellEvent::ThemeSettingsChanged(defaults)) {
-            self.apply_effect(effect);
+            self.apply_effect(cx.app(), effect);
         }
         let preset = crate::keys::presets::KeymapPreset::default();
         self.browser.transition(BrowserEvent::ResetPreferences(preset.default_preferences()));
         self.reload_bindings(cx.app());
+        let effects = self.places.transition(places::Event::VisibilityChanged(self.state.sidebar().visibility()));
+        self.apply_places_effects(cx.app(), effects);
         let saved = match &self.writer {
             Some(writer) => writer.reset().map_err(|error| error.to_string()),
             None => Err("no config path was selected".to_owned()),
         };
         if let Err(error) = saved {
-            self.show_notice(format!("config not saved: {error}"));
+            self.show_notice(cx.app(), format!("config not saved: {error}"));
         } else {
-            self.show_notice("settings reset to defaults".to_owned());
+            self.show_notice(cx.app(), "settings reset to defaults".to_owned());
         }
         self.sync_file_area(cx.app());
         self.sync_menu();
     }
 
-    fn show_notice(&mut self, message: String) {
+    fn show_notice(&mut self, app: &App, message: String) {
         let notice = ShellNotice { message, kind: ShellNoticeKind::Operation };
         for effect in self.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
-            self.apply_effect(effect);
+            self.apply_effect(app, effect);
         }
     }
 
@@ -565,10 +715,10 @@ impl ShellRuntime {
                         let _ = child.wait();
                     });
                 }
-                Err(error) => self.show_notice(format!("could not open {}: {error}", path.display())),
+                Err(error) => self.show_notice(app, format!("could not open {}: {error}", path.display())),
             },
             BrowserEffect::CannotOpen { path } => {
-                self.show_notice(format!("cannot open {}: not a file or directory", path.display()));
+                self.show_notice(app, format!("cannot open {}: not a file or directory", path.display()));
             }
             BrowserEffect::None => {}
         }
@@ -742,6 +892,39 @@ impl ShellRuntime {
             label.push(')');
         }
         self.view.set_status(label);
+        self.sync_sidebar(app);
+    }
+
+    /// Sync the sidebar rows, chrome, and cursor scroll with the places state.
+    fn sync_sidebar(&mut self, app: &App) {
+        let viewport = self.state.viewport();
+        let layout = ShellLayout::calculate(
+            viewport,
+            self.state.sidebar_width(),
+            self.state.preview_open(),
+            self.state.preview_width(),
+        );
+        let area = layout.sidebar_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        self.sidebar.set_viewport_height(area.1);
+        let resolved = self.published_theme;
+        let resting_base = match self.state.ui_style() {
+            crate::config::UiStyle::Solid => resolved.surface_raised,
+            // Outline resting surfaces are transparent; the theme background
+            // is the best available backdrop estimate (TD-021).
+            crate::config::UiStyle::Outline => resolved.surface_base,
+        };
+        let mut paint = SidebarPaint {
+            app,
+            icon_runtime: &mut self.icon_runtime,
+            icons: self.state.icons(),
+            resolved: &resolved,
+            wheel_step: self.state.wheel_step(),
+            section_titles: self.state.sidebar().section_titles(),
+            resting_base,
+            area,
+            current_location: self.browser.location(),
+        };
+        self.sidebar.sync(&self.places, &mut paint);
     }
 
     /// Re-present every icon surface after a metrics, theme, or setting change.
@@ -758,7 +941,7 @@ impl ShellRuntime {
         }
         let settings = self.theme.request().settings();
         for effect in self.state.transition(ShellEvent::ThemeSettingsChanged(settings)) {
-            self.apply_effect(effect);
+            self.apply_effect(cx.app(), effect);
         }
     }
 
@@ -774,6 +957,7 @@ impl ShellRuntime {
             ConfigChange::UiStyle(style) => {
                 self.view.apply_ui_style(*style);
                 self.menu.apply_ui_style(*style);
+                self.sync_sidebar(cx.app());
                 self.sync_menu();
             }
             ConfigChange::IconStyle(_) | ConfigChange::ForcedGlyphs(_) => {
@@ -787,8 +971,20 @@ impl ShellRuntime {
                 self.sync_menu();
             }
             ConfigChange::SidebarWidth(_) => {
-                self.apply_effect(ShellEffect::Layout);
+                self.apply_effect(cx.app(), ShellEffect::Layout);
                 self.sync_file_area(cx.app());
+                self.sync_menu();
+            }
+            ConfigChange::SidebarSectionTitles(_) => {
+                self.sync_sidebar(cx.app());
+                self.sync_menu();
+            }
+            ConfigChange::SidebarShowUserDirs(_)
+            | ConfigChange::SidebarShowBookmarks(_)
+            | ConfigChange::SidebarShowDevices(_) => {
+                let effects =
+                    self.places.transition(places::Event::VisibilityChanged(self.state.sidebar().visibility()));
+                self.apply_places_effects(cx.app(), effects);
                 self.sync_menu();
             }
             ConfigChange::DoubleClickMs(_) => self.sync_menu(),
@@ -822,7 +1018,7 @@ impl ShellRuntime {
             match effect {
                 ShellEffect::Quit => cx.quit(),
                 ShellEffect::SettingChanged { .. } | ShellEffect::ConfigChanged(_) => {}
-                other => self.apply_effect(other),
+                other => self.apply_effect(cx.app(), other),
             }
         }
     }
@@ -896,10 +1092,11 @@ impl ShellRuntime {
 
         let open_theme = theme_adapter::to_opentui(resolved);
         cx.app().set_theme(open_theme);
-        self.view.apply_theme(open_theme, resolved);
+        self.view.apply_theme(open_theme);
         self.menu.apply_theme(open_theme);
         self.grid.apply_theme(&open_theme);
         self.list.apply_theme(&open_theme);
+        self.sidebar.apply_theme(&open_theme);
         self.published_theme = *resolved;
         self.repaint_icon_surfaces(cx.app());
     }
@@ -955,10 +1152,20 @@ impl ShellRuntime {
         }
     }
 
-    fn apply_effect(&mut self, effect: ShellEffect) {
+    fn apply_effect(&mut self, app: &App, effect: ShellEffect) {
         match effect {
             ShellEffect::Focus(target) => {
+                let previous = self.view.focus_adapter().target();
                 self.view.set_focus(target);
+                let sidebar = FocusTarget::Workspace(WorkspaceRegion::Sidebar);
+                if target == sidebar && previous != sidebar {
+                    let current_location = self.browser.location().to_owned();
+                    let effects = self.places.transition(places::Event::FocusTaken { current_location });
+                    self.apply_places_effects(app, effects);
+                } else if previous == sidebar && target != sidebar {
+                    let effects = self.places.transition(places::Event::FocusLeft);
+                    self.apply_places_effects(app, effects);
+                }
                 if target == FocusTarget::Menu {
                     self.sync_menu();
                 }
@@ -972,6 +1179,7 @@ impl ShellRuntime {
                 );
                 self.view.apply_layout(layout);
                 self.menu.apply_layout(self.state.viewport(), menu_panel_kind(self.state.menu_view()));
+                self.sync_sidebar(app);
             }
             ShellEffect::TerminalVisibility(visible) => {
                 self.view.set_terminal_visible(visible);
@@ -1017,6 +1225,8 @@ pub(super) struct ShellInstall<'a> {
     pub(super) settings: &'a ThemeSettings,
     /// The validated interface settings.
     pub(super) ui: crate::config::UiSettings,
+    /// The validated places sidebar settings.
+    pub(super) sidebar: crate::config::SidebarSettings,
     /// The validated icon settings.
     pub(super) icons: IconSettings,
     /// The validated browser settings.
@@ -1031,19 +1241,44 @@ pub(super) struct ShellInstall<'a> {
     pub(super) startup_warnings: Vec<String>,
     /// The config location for atomic saves.
     pub(super) config_location: Option<ConfigLocation>,
+    /// The injected place source environment, when one is selected.
+    pub(super) places: Option<PlacesEnvironment>,
 }
 
 /// Install the app shell and return a handle for later runtime changes.
 pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> ShellHandle {
-    let ShellInstall { settings, ui, icons, browser, behavior, preview, keys, startup_warnings, config_location } =
-        options;
+    let ShellInstall {
+        settings,
+        ui,
+        sidebar,
+        icons,
+        browser,
+        behavior,
+        preview,
+        keys,
+        startup_warnings,
+        config_location,
+        places,
+    } = options;
     let proxy = app.proxy();
     let startup_notice = startup_warnings.first().map(String::as_str);
     let mut runtime = ShellRuntime::new(
         app,
         target,
         &proxy,
-        ShellStartup { settings, ui, icons, browser, behavior, preview, keys, startup_notice, config_location },
+        ShellStartup {
+            settings,
+            ui,
+            sidebar,
+            icons,
+            browser,
+            behavior,
+            preview,
+            keys,
+            startup_notice,
+            config_location,
+            places,
+        },
     );
     let menu_input = runtime.menu.input_adapter();
     let focus = runtime.view.focus_adapter();
@@ -1205,7 +1440,7 @@ fn menu_key(key: &opentui::prelude::KeyEvent) -> Option<MenuKey> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ShellRuntime, ShellStartup};
+    use super::{PlacesEnvironment, ShellRuntime, ShellStartup};
     use crate::config::browser::BrowserSettings;
     use crate::icons::runtime::GraphicsSupport;
     use crate::icons::view::IconSlotPresentation;
@@ -1223,14 +1458,22 @@ mod tests {
     /// An injected empty directory, so tests never browse the machine's real paths.
     struct TempTree {
         root: PathBuf,
+        places_home: PathBuf,
     }
 
     impl TempTree {
         fn new() -> Self {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!("tfm-runtime-test-{}-{id}", std::process::id()));
+            let places_home = std::env::temp_dir().join(format!("tfm-runtime-test-{}-{id}-home", std::process::id()));
             std::fs::create_dir_all(&root).expect("the temporary directory should be created");
-            Self { root }
+            std::fs::create_dir_all(places_home.join(".config"))
+                .expect("the places config directory should be created");
+            Self { root, places_home }
+        }
+
+        fn places(&self) -> PlacesEnvironment {
+            PlacesEnvironment::new(self.places_home.clone(), self.places_home.join(".config"))
         }
 
         fn target(&self) -> Target {
@@ -1241,7 +1484,44 @@ mod tests {
     impl Drop for TempTree {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
+            let _ = std::fs::remove_dir_all(&self.places_home);
         }
+    }
+
+    #[test]
+    fn the_sidebar_places_use_runtime_rasters() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.sync_sidebar(&app);
+
+        let text = app.render().text();
+        assert!(text.contains("Home"), "the home place is on the frame:\n{text}");
+        assert!(text.contains("This Device"), "the root device place is on the frame:\n{text}");
+        assert!(!text.contains("Places are not loaded"), "the placeholder is gone:\n{text}");
+        assert_eq!(runtime.sidebar.place_icon_presentation(0), Some(IconSlotPresentation::Raster));
+        assert_eq!(runtime.sidebar.place_icon_presentation(1), Some(IconSlotPresentation::Raster));
     }
 
     #[test]
@@ -1258,6 +1538,7 @@ mod tests {
             ShellStartup {
                 settings: &settings,
                 ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
                 icons: IconSettings::default(),
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
@@ -1265,6 +1546,7 @@ mod tests {
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
+                places: Some(tree.places()),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1292,6 +1574,7 @@ mod tests {
             ShellStartup {
                 settings: &settings,
                 ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
                 icons: IconSettings::default(),
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
@@ -1299,6 +1582,7 @@ mod tests {
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
+                places: Some(tree.places()),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1327,6 +1611,7 @@ mod tests {
             ShellStartup {
                 settings: &settings,
                 ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
                 icons,
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
@@ -1334,6 +1619,7 @@ mod tests {
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
+                places: Some(tree.places()),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1360,6 +1646,7 @@ mod tests {
             ShellStartup {
                 settings: &settings,
                 ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
                 icons,
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
@@ -1367,6 +1654,7 @@ mod tests {
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
+                places: Some(tree.places()),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1407,6 +1695,7 @@ mod tests {
             ShellStartup {
                 settings: &settings,
                 ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
                 icons,
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
@@ -1414,6 +1703,7 @@ mod tests {
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
+                places: Some(tree.places()),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());

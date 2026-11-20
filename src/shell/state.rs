@@ -379,7 +379,7 @@ pub(crate) struct ShellState {
     ui_style: UiStyle,
     icons: IconSettings,
     browser_layout: crate::browser::geometry::BrowserLayout,
-    sidebar_width: u16,
+    sidebar: crate::config::SidebarSettings,
     double_click_ms: u16,
     wheel_step: u16,
     preview_open: bool,
@@ -398,6 +398,7 @@ impl ShellState {
     pub(crate) fn new_with_settings(
         viewport: ShellViewport,
         ui: crate::config::UiSettings,
+        sidebar: crate::config::SidebarSettings,
         icons: IconSettings,
         browser: crate::config::browser::BrowserSettings,
         behavior: crate::config::BehaviorSettings,
@@ -411,7 +412,7 @@ impl ShellState {
             ui_style: ui.style(),
             icons,
             browser_layout: browser.layout(),
-            sidebar_width: ui.sidebar_width(),
+            sidebar,
             double_click_ms: behavior.double_click_ms(),
             wheel_step: behavior.wheel_step(),
             preview_open: preview.enabled(),
@@ -509,10 +510,16 @@ impl ShellState {
         self.browser_layout
     }
 
+    /// The running places sidebar settings.
+    #[must_use]
+    pub(crate) const fn sidebar(&self) -> crate::config::SidebarSettings {
+        self.sidebar
+    }
+
     /// The places sidebar width in cells.
     #[must_use]
     pub(crate) const fn sidebar_width(&self) -> u16 {
-        self.sidebar_width
+        self.sidebar.width()
     }
 
     /// The double-click window in milliseconds.
@@ -576,7 +583,7 @@ impl ShellState {
             self.ui_style,
             self.icons,
             self.browser_layout,
-            self.sidebar_width,
+            self.sidebar,
             self.double_click_ms,
             self.wheel_step,
             self.file_view,
@@ -639,7 +646,7 @@ impl ShellState {
         let ShellMode::Workspace { focus, terminal } = self.mode else {
             return Vec::new();
         };
-        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width, self.preview_open, self.preview_width);
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
         let regions = [WorkspaceRegion::Sidebar, WorkspaceRegion::Files, WorkspaceRegion::Preview];
         let visible: Vec<_> = regions.into_iter().filter(|region| region_is_visible(*region, layout)).collect();
         let current = visible.iter().position(|region| *region == focus);
@@ -663,7 +670,7 @@ impl ShellState {
     }
 
     fn focus_region(&mut self, region: WorkspaceRegion) -> Vec<ShellEffect> {
-        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width, self.preview_open, self.preview_width);
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
         if !region_is_visible(region, layout) {
             return Vec::new();
         }
@@ -1080,7 +1087,7 @@ impl ShellState {
             self.ui_style = UiStyle::default();
             self.icons = IconSettings::default();
             self.browser_layout = crate::browser::geometry::BrowserLayout::default();
-            self.sidebar_width = crate::config::SIDEBAR_WIDTH_DEFAULT;
+            self.sidebar = crate::config::SidebarSettings::default();
             self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
             self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
             self.preview_open = false;
@@ -1104,7 +1111,44 @@ impl ShellState {
                 self.icons = self.icons.with_mode(mode);
             }
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
-            ConfigChange::SidebarWidth(width) => self.sidebar_width = *width,
+            ConfigChange::SidebarWidth(width) => {
+                self.sidebar = crate::config::SidebarSettings::new(
+                    *width,
+                    self.sidebar.section_titles(),
+                    self.sidebar.visibility(),
+                );
+            }
+            ConfigChange::SidebarSectionTitles(enabled) => {
+                self.sidebar =
+                    crate::config::SidebarSettings::new(self.sidebar.width(), *enabled, self.sidebar.visibility());
+            }
+            ConfigChange::SidebarShowUserDirs(enabled) => {
+                let visibility =
+                    self.sidebar.visibility().with_user_dirs(crate::places::GroupVisibility::from_bool(*enabled));
+                self.sidebar = crate::config::SidebarSettings::new(
+                    self.sidebar.width(),
+                    self.sidebar.section_titles(),
+                    visibility,
+                );
+            }
+            ConfigChange::SidebarShowBookmarks(enabled) => {
+                let visibility =
+                    self.sidebar.visibility().with_bookmarks(crate::places::GroupVisibility::from_bool(*enabled));
+                self.sidebar = crate::config::SidebarSettings::new(
+                    self.sidebar.width(),
+                    self.sidebar.section_titles(),
+                    visibility,
+                );
+            }
+            ConfigChange::SidebarShowDevices(enabled) => {
+                let visibility =
+                    self.sidebar.visibility().with_devices(crate::places::GroupVisibility::from_bool(*enabled));
+                self.sidebar = crate::config::SidebarSettings::new(
+                    self.sidebar.width(),
+                    self.sidebar.section_titles(),
+                    visibility,
+                );
+            }
             ConfigChange::DoubleClickMs(ms) => self.double_click_ms = *ms,
             ConfigChange::WheelStep(step) => self.wheel_step = *step,
             ConfigChange::PreviewWidth(width) => self.preview_width = *width,
@@ -1246,7 +1290,7 @@ impl ShellState {
         }
         self.viewport = viewport;
 
-        let layout = ShellLayout::calculate(viewport, self.sidebar_width, self.preview_open, self.preview_width);
+        let layout = ShellLayout::calculate(viewport, self.sidebar_width(), self.preview_open, self.preview_width);
         let mut effects = vec![ShellEffect::Layout];
         match &mut self.mode {
             ShellMode::Workspace { focus, terminal } => {
@@ -1410,6 +1454,7 @@ mod tests {
         ShellState::new_with_settings(
             ShellViewport { width, height },
             crate::config::UiSettings::default(),
+            crate::config::SidebarSettings::default(),
             IconSettings::default(),
             crate::config::browser::BrowserSettings::default(),
             crate::config::BehaviorSettings::default(),

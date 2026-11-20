@@ -94,11 +94,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir(root.join("src"))?;
     fs::create_dir(root.join("assets"))?;
 
+    // Injected places home so the review shots are deterministic.
+    let places_home = std::env::temp_dir().join("tfm-screenshot-home");
+    let _ = fs::remove_dir_all(&places_home);
+    for name in ["Documents", "Downloads", "Music", "projects"] {
+        fs::create_dir_all(places_home.join(name))?;
+    }
+    fs::create_dir_all(places_home.join(".config/gtk-3.0"))?;
+    fs::write(
+        places_home.join(".config/user-dirs.dirs"),
+        "XDG_DOCUMENTS_DIR=\"$HOME/Documents\"\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\nXDG_MUSIC_DIR=\"$HOME/Music\"\n",
+    )?;
+    fs::write(
+        places_home.join(".config/gtk-3.0/bookmarks"),
+        format!("file://{} projects\n", places_home.join("projects").display()),
+    )?;
+    let places = tfm::places::PlacesEnvironment::new(places_home.clone(), places_home.join(".config"));
+
     let app = TestApp::new(120, 24);
     let target = Target { directory: root.clone(), selected: None, explicit: false };
-    let _shell = tfm::shell::build(&app, &target);
+    let _shell = tfm::shell::build_with_places(&app, &target, places.clone());
     save(&app, "/tmp/opencode/shot-grid.ppm")?;
 
+    app.press("tab");
+    app.press("down");
+    app.press("down");
+    save(&app, "/tmp/opencode/shot-sidebar-cursor.ppm")?;
+    app.press("enter");
+    save(&app, "/tmp/opencode/shot-sidebar-navigated.ppm")?;
+
+    app.press("right");
     app.press("down");
     app.press("down");
     save(&app, "/tmp/opencode/shot-selection.ppm")?;
@@ -111,7 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     save(&app, "/tmp/opencode/shot-settings.ppm")?;
 
     let keys = TestApp::new(120, 24);
-    let _keys_shell = tfm::shell::build(&keys, &target);
+    let _keys_shell = tfm::shell::build_with_places(&keys, &target, places.clone());
     keys.press("escape");
     keys.press("down");
     keys.press("enter");
@@ -126,7 +151,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     save(&keys, "/tmp/opencode/shot-keys-capture.ppm")?;
 
     let short = TestApp::new(120, 16);
-    let _short_shell = tfm::shell::build(&short, &target);
+    let _short_shell = tfm::shell::build_with_places(&short, &target, places.clone());
     short.press("escape");
     short.press("down");
     short.press("enter");
@@ -136,5 +161,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     save(&short, "/tmp/opencode/shot-settings-short.ppm")?;
 
     let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&places_home);
     Ok(())
 }

@@ -40,24 +40,32 @@ impl Drop for TempConfig {
 /// An injected empty directory, so tests never browse the machine's real paths.
 struct TempTree {
     root: PathBuf,
+    places_home: PathBuf,
 }
 
 impl TempTree {
     fn new() -> io::Result<Self> {
         let id = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("tfm-menu-tree-{}-{id}", std::process::id()));
+        let places_home = std::env::temp_dir().join(format!("tfm-menu-tree-{}-{id}-home", std::process::id()));
         fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        fs::create_dir_all(places_home.join(".config"))?;
+        Ok(Self { root, places_home })
     }
 
     fn target(&self) -> Target {
         Target { directory: self.root.clone(), selected: None, explicit: true }
+    }
+
+    fn places(&self) -> tfm::places::PlacesEnvironment {
+        tfm::places::PlacesEnvironment::new(self.places_home.clone(), self.places_home.join(".config"))
     }
 }
 
 impl Drop for TempTree {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(&self.places_home);
     }
 }
 
@@ -70,6 +78,7 @@ fn build(app: &TestApp, config: &TempConfig) -> io::Result<tfm::shell::ShellHand
         &ThemeSettings::default(),
         Vec::new(),
         location,
+        Some(tree.places()),
     ))
 }
 
@@ -82,13 +91,14 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
             preview: tfm::config::PreviewSettings::default(),
             keys: KeyConfig::default(),
             theme: ThemeSettings::default(),
-            ui: UiSettings::new(ui_style, tfm::config::SIDEBAR_WIDTH_DEFAULT),
+            ui: UiSettings::new(ui_style),
+            sidebar: tfm::config::SidebarSettings::default(),
             icons: IconSettings::default(),
         },
         location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },
         warnings: Vec::new(),
     };
-    Ok(tfm::shell::build_with_loaded_config(app, &tree.target(), &loaded))
+    Ok(tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places())))
 }
 
 fn find_text(frame: &Capture, needle: &str) -> Result<(u16, u16), io::Error> {
@@ -284,7 +294,17 @@ fn the_menu_uses_plain_titles_a_blank_row_and_raster_icons() -> TestResult {
     let root_frame = app.render();
     let root = root_frame.text();
     assert!(root.contains("Menu"), "the root menu should have a title:\n{root}");
-    assert!(!root.contains('~'), "the root menu should not have a divider below its title:\n{root}");
+    // The sidebar may draw ~ dividers; the menu panel itself may not.
+    let panel_left = (root_frame.width - 36) / 2;
+    for y in 0..root_frame.height {
+        let mut panel_row = String::new();
+        for x in panel_left..panel_left + 36 {
+            if let Some(cell) = root_frame.cell(x, y) {
+                panel_row.push_str(&cell.symbol);
+            }
+        }
+        assert!(!panel_row.contains('~'), "the root menu should not have a divider below its title:\n{root}");
+    }
     let (_, title_row) = find_text(&root_frame, "Menu")?;
     let (_, first_row) = find_text(&root_frame, "Settings")?;
     let (close_column, close_row) = find_icon_after_text(&root_frame, "Menu")?;
@@ -303,13 +323,23 @@ fn the_menu_uses_plain_titles_a_blank_row_and_raster_icons() -> TestResult {
 
     app.press("down");
     app.press("enter");
-    let settings = app.render().text();
+    let settings_frame = app.render();
+    let settings = settings_frame.text();
     assert!(settings.contains("Settings"), "Settings should have a plain title:\n{settings}");
     assert!(!settings.contains("Menu · settings"), "Settings should not add a menu prefix:\n{settings}");
-    assert!(!settings.contains('~'), "Settings should not have a divider below its title:\n{settings}");
+    // The sidebar may draw ~ dividers; the Settings panel itself may not.
+    let settings_left = (settings_frame.width - 80) / 2;
+    for y in 0..settings_frame.height {
+        let mut panel_row = String::new();
+        for x in settings_left..settings_left + 80 {
+            if let Some(cell) = settings_frame.cell(x, y) {
+                panel_row.push_str(&cell.symbol);
+            }
+        }
+        assert!(!panel_row.contains('~'), "Settings should not have a divider below its title:\n{settings}");
+    }
     assert!(settings.contains("‹"), "Settings should show the previous-value chevron:\n{settings}");
     assert!(settings.contains("›"), "Settings should show the next-value chevron:\n{settings}");
-    let settings_frame = app.render();
     assert_centered_switch(&settings_frame, "Theme", "Tokyo Night")?;
     assert_centered_switch(&settings_frame, "Theme mode", "Dark")?;
     assert_centered_switch(&settings_frame, "UI style", "Solid")?;
@@ -1044,6 +1074,7 @@ fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
         &ThemeSettings::default(),
         Vec::new(),
         location,
+        Some(tree.places()),
     );
 
     app.press("escape");
@@ -1076,6 +1107,7 @@ fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestRe
         &ThemeSettings::default(),
         Vec::new(),
         location,
+        Some(tree.places()),
     );
     let settings = ThemeSettings::new(ThemeName::parse("github")?, ThemeMode::Dark, ThemeOverrides::default());
     shell.set_theme(&settings)?;
@@ -1172,6 +1204,7 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
         &ThemeSettings::default(),
         Vec::new(),
         location,
+        Some(tree.places()),
     );
 
     app.press("escape");
@@ -1264,7 +1297,7 @@ fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
     fs::write(&config.path, "[keys]\n\"app.quit\" = [\"ctrl+x\"]\n")?;
     let loaded = tfm::config::load_startup(Some(&config.path))?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config(&app, &tree.target(), &loaded);
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
 
     app.press("escape");
     app.press("ctrl+q");
@@ -1277,7 +1310,8 @@ fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
     fs::write(&config2.path, "[keys]\n\"app.quit\" = []\n")?;
     let loaded2 = tfm::config::load_startup(Some(&config2.path))?;
     let app2 = TestApp::new(120, 24);
-    let _shell2 = tfm::shell::build_with_loaded_config(&app2, &tree2.target(), &loaded2);
+    let _shell2 =
+        tfm::shell::build_with_loaded_config_and_places(&app2, &tree2.target(), &loaded2, Some(tree2.places()));
 
     app2.press("escape");
     app2.press("ctrl+q");
@@ -1384,6 +1418,7 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
         &ThemeSettings::default(),
         Vec::new(),
         location,
+        Some(tree.places()),
     );
 
     app.press("escape");

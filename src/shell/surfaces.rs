@@ -32,10 +32,15 @@ pub(crate) struct Surfaces {
 }
 
 /// Derive the five colors for one emphasis state.
+///
+/// `base` is the surface behind resting rows: the file canvas for tiles and
+/// list rows, the sidebar chrome for place rows. Resting rows stay
+/// transparent and their icons flatten onto that base.
 #[must_use]
 pub(crate) fn surfaces(
     emphasis: Emphasis,
     resolved: &ResolvedTheme,
+    base: Color,
     selected_surface: Color,
     selected_text: Color,
 ) -> Surfaces {
@@ -43,7 +48,7 @@ pub(crate) fn surfaces(
         Emphasis::Selected => (selected_surface, selected_text),
         Emphasis::Focused => (resolved.surface_high, resolved.text_base),
         Emphasis::Hovered => (resolved.surface_selected, resolved.text_base),
-        Emphasis::Resting => (resolved.surface_base, resolved.text_base),
+        Emphasis::Resting => (base, resolved.text_base),
     };
     let background = if emphasis == Emphasis::Resting {
         OpenColor::TRANSPARENT
@@ -65,7 +70,15 @@ pub(crate) fn surfaces(
 pub(crate) fn scroll_row_into_view(scroll: &ScrollBox, index: usize, stride: u16, viewport: u16) {
     let stride = f64::from(stride);
     let top = f64::from(u16::try_from(index).unwrap_or(u16::MAX)) * stride;
-    let bottom = top + stride;
+    scroll_range_into_view(scroll, top, stride, viewport);
+}
+
+/// Scroll the least distance that keeps one arbitrary range fully in view.
+///
+/// The sidebar mixes one-cell place rows with two-cell titles, so it scrolls
+/// by measured offsets instead of a uniform stride.
+pub(crate) fn scroll_range_into_view(scroll: &ScrollBox, top: f64, height: f64, viewport: u16) {
+    let bottom = top + height;
     let viewport = f64::from(viewport);
     let current = scroll.scroll_position().1;
     let target = if top < current {

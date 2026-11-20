@@ -1,0 +1,509 @@
+//! Check that the places sidebar renders, navigates, and follows settings.
+//!
+//! Every assertion names something that changes with the behavior under
+//! test: row surfaces, the directory bar, status counts, or saved config.
+//! All place sources are injected; no test reads the machine's real home.
+
+use opentui::prelude::Color as OpenColor;
+use opentui::testing::{Capture, TestApp};
+use std::error::Error;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tfm::launch::Target;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// A browsed tree plus an injected places home with real source files.
+struct TempTree {
+    root: PathBuf,
+    home: PathBuf,
+}
+
+impl TempTree {
+    fn new(label: &str) -> io::Result<Self> {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tfm-sidebar-{label}-{}-{id}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("tfm-sidebar-{label}-{}-{id}-home", std::process::id()));
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(home.join(".config"))?;
+        Ok(Self { root, home })
+    }
+
+    fn target(&self) -> Target {
+        Target { directory: self.root.clone(), selected: None, explicit: true }
+    }
+
+    fn home_target(&self) -> Target {
+        Target { directory: self.home.clone(), selected: None, explicit: true }
+    }
+
+    fn places(&self) -> tfm::places::PlacesEnvironment {
+        tfm::places::PlacesEnvironment::new(self.home.clone(), self.home.join(".config"))
+    }
+
+    fn dir(base: &std::path::Path, name: &str) -> io::Result<PathBuf> {
+        let path = base.join(name);
+        fs::create_dir_all(&path)?;
+        Ok(path)
+    }
+
+    /// The standard source set: two user dirs and one bookmark.
+    fn write_sources(&self) -> io::Result<()> {
+        Self::dir(&self.home, "Documents")?;
+        Self::dir(&self.home, "Downloads")?;
+        Self::dir(&self.home, "projects")?;
+        fs::write(
+            self.home.join(".config/user-dirs.dirs"),
+            "XDG_DOCUMENTS_DIR=\"$HOME/Documents\"\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n",
+        )?;
+        self.write_bookmark("projects", "proj")?;
+        Ok(())
+    }
+
+    fn write_bookmark(&self, dir_name: &str, label: &str) -> io::Result<()> {
+        use std::fmt::Write;
+        let path = self.home.join(dir_name);
+        let uri = format!("file://{}", path.display());
+        let file = self.home.join(".config/gtk-3.0/bookmarks");
+        let parent = file.parent().ok_or_else(|| io::Error::other("bookmarks should have a parent"))?;
+        fs::create_dir_all(parent)?;
+        let mut contents = fs::read_to_string(&file).unwrap_or_default();
+        let _ = writeln!(contents, "{uri} {label}");
+        fs::write(file, contents)?;
+        Ok(())
+    }
+
+    fn config(&self, text: &str) -> io::Result<PathBuf> {
+        let path = self.root.join("tfm-sidebar-config.toml");
+        fs::write(&path, text)?;
+        Ok(path)
+    }
+}
+
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+/// Locate one text's first cell, mapping byte offsets to display columns.
+fn find(frame: &Capture, needle: &str) -> io::Result<(u16, u16)> {
+    for y in 0..frame.height {
+        if let Some(byte) = frame.row(y).find(needle) {
+            let mut start = 0;
+            for column in 0..frame.width {
+                let cell = frame.cell(column, y).ok_or_else(|| io::Error::other("cell should exist"))?;
+                let end = start + cell.symbol.len();
+                if byte >= start && byte < end {
+                    let x = u16::try_from(column).map_err(io::Error::other)?;
+                    let y = u16::try_from(y).map_err(io::Error::other)?;
+                    return Ok((x, y));
+                }
+                start = end;
+            }
+        }
+    }
+    Err(io::Error::other(format!("{needle:?} should be visible:\n{}", frame.text())))
+}
+
+/// Locate one text inside the sidebar columns, so a directory-bar path that
+/// contains the same word cannot win the search.
+fn find_sidebar(frame: &Capture, needle: &str) -> io::Result<(u16, u16)> {
+    for y in 0..frame.height {
+        if let Some(byte) = frame.row(y).find(needle) {
+            let mut start = 0;
+            for column in 0..24.min(frame.width) {
+                let cell = frame.cell(column, y).ok_or_else(|| io::Error::other("cell should exist"))?;
+                let end = start + cell.symbol.len();
+                if byte >= start && byte < end {
+                    let x = u16::try_from(column).map_err(io::Error::other)?;
+                    let y = u16::try_from(y).map_err(io::Error::other)?;
+                    return Ok((x, y));
+                }
+                start = end;
+            }
+        }
+    }
+    Err(io::Error::other(format!("{needle:?} should be visible in the sidebar:\n{}", frame.text())))
+}
+
+fn background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
+    let (x, y) = find(frame, needle)?;
+    let cell = frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell should exist"))?;
+    Ok(cell.bg)
+}
+
+fn foreground(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
+    let (x, y) = find(frame, needle)?;
+    let cell = frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell should exist"))?;
+    Ok(cell.fg)
+}
+
+fn build(app: &TestApp, tree: &TempTree) -> tfm::shell::ShellHandle {
+    tfm::shell::build_with_places(app, &tree.target(), tree.places())
+}
+
+fn build_config(
+    app: &TestApp,
+    tree: &TempTree,
+    config: &std::path::Path,
+) -> Result<tfm::shell::ShellHandle, Box<dyn Error>> {
+    let loaded = tfm::config::load_startup(Some(config))?;
+    Ok(tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places())))
+}
+
+#[test]
+fn places_render_from_the_injected_sources() -> TestResult {
+    let tree = TempTree::new("render")?;
+    tree.write_sources()?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    let frame = app.render();
+    let text = frame.text();
+    for label in ["Home", "Documents", "Downloads", "proj", "This Device"] {
+        assert!(text.contains(label), "{label} should be on the frame:\n{text}");
+    }
+    let (_, home_y) = find(&frame, "Home")?;
+    let (_, documents_y) = find(&frame, "Documents")?;
+    let (_, device_y) = find(&frame, "This Device")?;
+    assert!(home_y < documents_y && documents_y < device_y, "presentation order holds:\n{text}");
+    assert!(text.contains('~'), "divider mode draws a divider by default:\n{text}");
+    assert!(!text.contains("Folders"), "titles are off by default:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn clicking_a_place_navigates_and_focuses_the_sidebar() -> TestResult {
+    let tree = TempTree::new("click")?;
+    tree.write_sources()?;
+    fs::write(tree.home.join("Documents/one.txt"), b"hello")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+    let resting_brand = foreground(&app.render(), "tfm")?;
+
+    let (x, y) = find(&app.render(), "Documents")?;
+    app.click(x, y);
+
+    let frame = app.render();
+    let text = frame.text();
+    let documents = tree.home.join("Documents").to_string_lossy().to_string();
+    assert!(text.contains(&documents), "the directory bar follows the click:\n{text}");
+    assert!(text.contains("0 selected of 1"), "the new listing loads:\n{text}");
+    assert_ne!(foreground(&frame, "tfm")?, resting_brand, "the sidebar takes the focus cue");
+    Ok(())
+}
+
+#[test]
+fn the_current_directory_place_is_highlighted() -> TestResult {
+    let tree = TempTree::new("highlight")?;
+    tree.write_sources()?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_places(&app, &tree.home_target(), tree.places());
+
+    let frame = app.render();
+    let home_background = background(&frame, "Home")?;
+    let device_background = background(&frame, "This Device")?;
+    assert_ne!(home_background, device_background, "the matching place paints the selection surface");
+
+    let (x, y) = find_sidebar(&frame, "Documents")?;
+    app.click(x, y);
+    let frame = app.render();
+    assert_ne!(background(&frame, "Home")?, home_background, "the highlight leaves Home");
+    let (x, y) = find_sidebar(&frame, "Documents")?;
+    let cell = frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell"))?;
+    assert_eq!(cell.bg, home_background, "the highlight follows the location");
+    Ok(())
+}
+
+#[test]
+fn tab_focuses_the_sidebar_and_arrows_move_the_cursor() -> TestResult {
+    let tree = TempTree::new("keyboard")?;
+    tree.write_sources()?;
+    fs::write(tree.home.join("Documents/one.txt"), b"hello")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    app.press("tab");
+    let frame = app.render();
+    let resting = background(&frame, "Documents")?;
+    let cursor = background(&frame, "Home")?;
+    assert_ne!(cursor, resting, "the cursor starts at the first place");
+
+    app.press("down");
+    let frame = app.render();
+    assert_eq!(background(&frame, "Documents")?, cursor, "down moves the cursor surface");
+    assert_ne!(background(&frame, "Home")?, cursor, "the old cursor row rests again");
+
+    app.press("enter");
+    let frame = app.render();
+    let documents = tree.home.join("Documents").to_string_lossy().to_string();
+    assert!(frame.text().contains(&documents), "enter opens the cursor place:\n{}", frame.text());
+    assert!(frame.text().contains("0 selected of 1"), "the listing loads:\n{}", frame.text());
+
+    let focused_brand = foreground(&frame, "tfm")?;
+    app.press("right");
+    let frame = app.render();
+    assert_ne!(foreground(&frame, "tfm")?, focused_brand, "right returns focus to the files");
+    assert!(frame.text().contains("0 selected of 1"), "the listing survives the focus return");
+    Ok(())
+}
+
+#[test]
+fn shift_arrows_move_the_cursor_without_touching_the_grid_selection() -> TestResult {
+    let tree = TempTree::new("shift")?;
+    tree.write_sources()?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    app.press("tab");
+    let cursor = background(&app.render(), "Home")?;
+    app.press("shift+down");
+    let frame = app.render();
+    assert_eq!(background(&frame, "Documents")?, cursor, "shift+down steers the sidebar cursor");
+    assert!(frame.text().contains("0 selected of 0"), "no grid selection leaks:\n{}", frame.text());
+    Ok(())
+}
+
+#[test]
+fn the_yazi_preset_steers_the_cursor_with_j_and_k() -> TestResult {
+    let tree = TempTree::new("yazi")?;
+    tree.write_sources()?;
+    let config = tree.config("[keys]\npreset = \"yazi\"\n")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &config)?;
+
+    app.press("tab");
+    let cursor = background(&app.render(), "Home")?;
+    app.press("j");
+    assert_eq!(background(&app.render(), "Documents")?, cursor, "j moves the cursor down");
+    app.press("k");
+    assert_eq!(background(&app.render(), "Home")?, cursor, "k moves the cursor up");
+    Ok(())
+}
+
+#[test]
+fn ctrl_r_reloads_the_place_sources() -> TestResult {
+    let tree = TempTree::new("reload")?;
+    tree.write_sources()?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+    assert!(!app.render().text().contains("later"));
+
+    TempTree::dir(&tree.home, "later")?;
+    tree.write_bookmark("later", "later")?;
+    app.press("ctrl+r");
+
+    let text = app.render().text();
+    assert!(text.contains("later"), "the new bookmark appears after reload:\n{text}");
+    assert!(text.contains("Places reloaded"), "the reload is announced:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn section_titles_replace_dividers() -> TestResult {
+    let tree = TempTree::new("titles")?;
+    tree.write_sources()?;
+    let config = tree.config("[sidebar]\nsection-titles = true\n")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &config)?;
+
+    let frame = app.render();
+    let text = frame.text();
+    for title in ["Places", "Folders", "Bookmarks", "Devices"] {
+        assert!(text.contains(title), "the {title} group is named:\n{text}");
+    }
+    let sidebar_row = frame.row(1);
+    assert!(!sidebar_row.contains('~'), "titles mode drops the divider:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn visibility_flags_hide_their_groups() -> TestResult {
+    let tree = TempTree::new("visibility")?;
+    tree.write_sources()?;
+    let config = tree.config("[sidebar]\nshow-user-dirs = false\nshow-bookmarks = false\n")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &config)?;
+
+    let text = app.render().text();
+    assert!(text.contains("Home"), "Home stays:\n{text}");
+    assert!(text.contains("This Device"), "devices stay:\n{text}");
+    assert!(!text.contains("Documents"), "user dirs are hidden:\n{text}");
+    assert!(!text.contains("proj"), "bookmarks are hidden:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn the_settings_bookmarks_toggle_applies_live_and_saves() -> TestResult {
+    let tree = TempTree::new("settings-toggle")?;
+    tree.write_sources()?;
+    let config = tree.config("")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &config)?;
+    assert!(app.render().text().contains("proj"));
+
+    // Open Settings, move to the Sidebar category, then to the Bookmarks row.
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    app.press("down");
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+    app.press("escape");
+
+    let text = app.render().text();
+    assert!(!text.contains("proj"), "the bookmark group hides live:\n{text}");
+    assert!(text.contains("Home"), "the rest of the sidebar stays:\n{text}");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("show-bookmarks = false"), "the toggle was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn a_narrow_viewport_hides_the_sidebar_and_repairs_focus() -> TestResult {
+    let tree = TempTree::new("narrow")?;
+    tree.write_sources()?;
+    fs::write(tree.root.join("a.txt"), b"a")?;
+    fs::write(tree.root.join("b.txt"), b"b")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    app.press("tab");
+    app.resize(50, 20);
+
+    let frame = app.render();
+    let text = frame.text();
+    assert!(!text.contains("This Device"), "the sidebar is hidden:\n{text}");
+    assert!(!text.contains("Home"), "the brand and places hide with the sidebar:\n{text}");
+    app.press("down");
+    assert!(app.render().text().contains("1 selected of 2"), "focus repaired to the files: down selects a grid entry");
+    Ok(())
+}
+
+#[test]
+fn the_cursor_scrolls_into_view_on_a_short_terminal() -> TestResult {
+    let tree = TempTree::new("scroll")?;
+    tree.write_sources()?;
+    for index in 0..20 {
+        let name = format!("extra{index}");
+        TempTree::dir(&tree.home, &name)?;
+        tree.write_bookmark(&name, &name)?;
+    }
+    let app = TestApp::new(120, 12);
+    let _shell = build(&app, &tree);
+    assert!(find(&app.render(), "extra19").is_err(), "the last bookmark starts off screen");
+
+    app.press("tab");
+    app.press("end");
+
+    let frame = app.render();
+    assert!(find(&frame, "extra19").is_ok(), "end scrolls the cursor into view:\n{}", frame.text());
+    Ok(())
+}
+
+#[test]
+fn the_sidebar_width_setting_resizes_rows_and_truncates_labels() -> TestResult {
+    let tree = TempTree::new("width")?;
+    tree.write_sources()?;
+    TempTree::dir(&tree.home, "long-name")?;
+    tree.write_bookmark("long-name", "a-very-long-bookmark-label")?;
+
+    let narrow_config = tree.config("[sidebar]\nsidebar-width = 12\n")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &narrow_config)?;
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("a-very…"), "the label truncates into the 12-cell sidebar:\n{text}");
+    assert!(!text.contains("a-very-long-bookmark-label"), "the full label cannot fit:\n{text}");
+    let root_text = tree.root.to_string_lossy().to_string();
+    let (path_x, _) = find(&frame, &root_text[..12])?;
+    assert_eq!(path_x, 13, "the file area starts after the 12-cell sidebar plus padding");
+
+    let wide_config = tree.config("[sidebar]\nsidebar-width = 48\n")?;
+    let wide = TestApp::new(120, 24);
+    let _wide_shell = build_config(&wide, &tree, &wide_config)?;
+    let frame = wide.render();
+    assert!(frame.text().contains("a-very-long-bookmark-label"), "the wide sidebar fits the label");
+    let (path_x, _) = find(&frame, &root_text[..12])?;
+    assert_eq!(path_x, 49, "the file area starts after the 48-cell sidebar plus padding");
+    Ok(())
+}
+
+#[test]
+fn hover_paints_the_place_row() -> TestResult {
+    let tree = TempTree::new("hover")?;
+    tree.write_sources()?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    let frame = app.render();
+    let resting = background(&frame, "Documents")?;
+    let (x, y) = find(&frame, "Documents")?;
+    app.hover(x, y);
+    let hovered = background(&app.render(), "Documents")?;
+    assert_ne!(hovered, resting, "hover paints a surface");
+
+    app.hover(60, 12);
+    assert_eq!(background(&app.render(), "Documents")?, resting, "leaving restores the row");
+    Ok(())
+}
+
+#[test]
+fn a_reload_keeps_the_cursor_on_its_place_identity() -> TestResult {
+    let tree = TempTree::new("rebuild")?;
+    tree.write_sources()?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    // Put the cursor on This Device, then add a bookmark before it so its
+    // index shifts. The cursor surface must follow the place, not the index.
+    app.press("tab");
+    app.press("end");
+    let device_cursor = background(&app.render(), "This Device")?;
+
+    TempTree::dir(&tree.home, "later")?;
+    tree.write_bookmark("later", "later")?;
+    app.press("ctrl+r");
+
+    let frame = app.render();
+    assert!(frame.text().contains("later"), "the reload picked up the bookmark:\n{}", frame.text());
+    assert_eq!(background(&frame, "This Device")?, device_cursor, "the cursor followed the place identity");
+    assert_ne!(background(&frame, "Home")?, device_cursor, "the cursor did not fall back to the first row");
+    Ok(())
+}
+
+#[test]
+fn a_reload_that_drops_the_cursor_place_repairs_and_announces() -> TestResult {
+    let tree = TempTree::new("repair")?;
+    tree.write_sources()?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    // Cursor onto the proj bookmark: Home, Documents, Downloads, proj.
+    app.press("tab");
+    app.press("down");
+    app.press("down");
+    app.press("down");
+    let cursor = background(&app.render(), "proj")?;
+
+    fs::remove_dir_all(tree.home.join("projects"))?;
+    app.press("ctrl+r");
+
+    let frame = app.render();
+    let text = frame.text();
+    assert!(!text.contains("proj"), "the vanished bookmark is gone:\n{text}");
+    assert!(text.contains("the selected place is no longer available"), "the repair is announced:\n{text}");
+    assert_eq!(background(&frame, "Home")?, cursor, "the cursor repaired to the first place");
+    Ok(())
+}

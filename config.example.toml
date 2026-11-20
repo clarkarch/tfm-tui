@@ -69,6 +69,10 @@ list-row-height = 1                    # List row height in cells, from 1 to 4.
 [sidebar]
 # Places sidebar settings.
 sidebar-width = 24                     # Places sidebar width in cells, from 12 to 48.
+section-titles = false                 # Name each sidebar group instead of using dividers.
+show-user-dirs = true                  # Show XDG user folders like Documents and Downloads.
+show-bookmarks = true                  # Show GTK bookmarks in the sidebar.
+show-devices = true                    # Show drives in the sidebar.
 
 [preview]
 # Preview pane settings.

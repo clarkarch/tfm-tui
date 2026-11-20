@@ -43,6 +43,14 @@ pub(crate) enum ConfigChange {
     BrowserLayout(crate::browser::geometry::LayoutChange),
     /// Change the places sidebar width.
     SidebarWidth(u16),
+    /// Change whether sidebar groups are named instead of divided.
+    SidebarSectionTitles(bool),
+    /// Change whether XDG user folders are shown.
+    SidebarShowUserDirs(bool),
+    /// Change whether GTK bookmarks are shown.
+    SidebarShowBookmarks(bool),
+    /// Change whether devices are shown.
+    SidebarShowDevices(bool),
     /// Change the double-click window.
     DoubleClickMs(u16),
     /// Change the wheel step in rows per notch.
@@ -64,7 +72,11 @@ impl ConfigChange {
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
             Self::Binding { action, .. } => ConfigKey::Binding(*action),
             Self::BrowserLayout(change) => ConfigKey::FileView(layout_key(*change)),
-            Self::SidebarWidth(_) => ConfigKey::SidebarWidth,
+            Self::SidebarWidth(_) => ConfigKey::Sidebar(super::schema::SidebarKey::Width),
+            Self::SidebarSectionTitles(_) => ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles),
+            Self::SidebarShowUserDirs(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowUserDirs),
+            Self::SidebarShowBookmarks(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowBookmarks),
+            Self::SidebarShowDevices(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowDevices),
             Self::DoubleClickMs(_) => ConfigKey::Behavior(super::schema::BehaviorKey::DoubleClickMs),
             Self::WheelStep(_) => ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep),
             Self::PreviewWidth(_) => ConfigKey::Preview(super::schema::PreviewKey::Width),
@@ -78,7 +90,12 @@ impl ConfigChange {
             Self::ThemeMode(mode) => Value::String(mode.as_str().to_owned()),
             Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
-            Self::ForcedGlyphs(enabled) | Self::PreviewEnabled(enabled) => Value::Boolean(*enabled),
+            Self::ForcedGlyphs(enabled)
+            | Self::PreviewEnabled(enabled)
+            | Self::SidebarSectionTitles(enabled)
+            | Self::SidebarShowUserDirs(enabled)
+            | Self::SidebarShowBookmarks(enabled)
+            | Self::SidebarShowDevices(enabled) => Value::Boolean(*enabled),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
             Self::BrowserLayout(change) => layout_value(*change),
@@ -441,14 +458,16 @@ fn normalize_legacy_sections(table: &mut Table) {
                 continue;
             };
             let section = super::schema::section_of(config_key);
+            // Renamed legacy keys land under their current name.
+            let current_key = super::schema::toml_key_of(config_key);
             let target = table.entry(section).or_insert_with(|| Value::Table(Table::new()));
             if let Some(target) = target.as_table_mut() {
                 // The surface section wins duplicates; never overwrite it.
-                if target.contains_key(toml_key) {
+                if target.contains_key(current_key) {
                     moved.push(toml_key.clone());
                     continue;
                 }
-                target.insert(toml_key.clone(), value.clone());
+                target.insert(current_key.to_owned(), value.clone());
                 moved.push(toml_key.clone());
             }
         }
@@ -745,6 +764,46 @@ mod tests {
         assert_eq!(table["appearance"]["icon-transparency"].as_str(), Some("alpha-except-floating"));
         assert_eq!(table["appearance"]["forced-glyphs"].as_bool(), Some(true));
         assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn sidebar_flags_save_under_the_sidebar_section() {
+        let directory = TestDirectory::new("sidebar-flags");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[sidebar]\nsidebar-width = 30\nnotAKey = true\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::SidebarSectionTitles(true)).expect("the titles flag should save");
+        writer.save(&ConfigChange::SidebarShowUserDirs(false)).expect("the user-dirs flag should save");
+        writer.save(&ConfigChange::SidebarShowBookmarks(false)).expect("the bookmarks flag should save");
+        writer.save(&ConfigChange::SidebarShowDevices(false)).expect("the devices flag should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["sidebar"]["section-titles"].as_bool(), Some(true));
+        assert_eq!(table["sidebar"]["show-user-dirs"].as_bool(), Some(false));
+        assert_eq!(table["sidebar"]["show-bookmarks"].as_bool(), Some(false));
+        assert_eq!(table["sidebar"]["show-devices"].as_bool(), Some(false));
+        assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(30));
+        assert_eq!(table["sidebar"]["notAKey"].as_bool(), Some(true));
+        assert!(contents.contains("# Name each sidebar group instead of using dividers."));
+    }
+
+    #[test]
+    fn saving_normalizes_renamed_legacy_sidebar_flags() {
+        let directory = TestDirectory::new("sidebar-legacy-normalize");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[ui]\nsidebar-section-titles = true\nsidebar-show-devices = false\n")
+            .expect("the legacy config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::SidebarWidth(28)).expect("the save should succeed");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["sidebar"]["section-titles"].as_bool(), Some(true), "the renamed key lands correctly");
+        assert_eq!(table["sidebar"]["show-devices"].as_bool(), Some(false));
+        assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(28));
+        assert!(table.get("ui").is_none(), "the emptied legacy section is gone");
     }
 
     #[test]
