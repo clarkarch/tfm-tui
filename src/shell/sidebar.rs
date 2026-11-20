@@ -318,7 +318,9 @@ impl SidebarView {
             match entry {
                 Display::Title(_) => {
                     let text = Text::new(app, "").height(1).selectable(false);
-                    let root = View::new(app).column().height(2).justify(Justify::End).child(&text);
+                    // Same one-cell edge breathing room as the place rows, so
+                    // a left or right title never touches the sidebar edge.
+                    let root = View::new(app).column().height(2).justify(Justify::End).padding_x(1).child(&text);
                     self.scroll.add(&root);
                     self.chrome.push(ChromeRow {
                         text,

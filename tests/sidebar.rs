@@ -345,19 +345,19 @@ fn section_title_position_moves_the_titles() -> TestResult {
     let app = TestApp::new(120, 24);
     let _shell = build_config(&app, &tree, &left_config)?;
     let (x, _) = find(&app.render(), "Places")?;
-    assert_eq!(x, 0, "titles default to the left edge");
+    assert_eq!(x, 1, "titles default to the left edge with one cell of breathing room");
 
     let middle_config = tree.config("[sidebar]\nsection-titles = true\nsection-title-position = \"middle\"\n")?;
     let app = TestApp::new(120, 24);
     let _shell = build_config(&app, &tree, &middle_config)?;
     let (x, _) = find(&app.render(), "Places")?;
-    assert_eq!(x, 8, "middle centers the title across the 22-cell inner width");
+    assert_eq!(x, 9, "middle centers the title across the 22-cell inner width");
 
     let right_config = tree.config("[sidebar]\nsection-titles = true\nsection-title-position = \"right\"\n")?;
     let app = TestApp::new(120, 24);
     let _shell = build_config(&app, &tree, &right_config)?;
     let (x, _) = find(&app.render(), "Places")?;
-    assert_eq!(x, 16, "right flushes the title to the right edge");
+    assert_eq!(x, 17, "right keeps one cell of breathing room at the right edge");
     Ok(())
 }
 
