@@ -122,6 +122,7 @@ struct PlaceContext<'a> {
 
 /// What one place row was last mounted with.
 struct Mounted {
+    role: &'static str,
     label: String,
     background: OpenColor,
     flatten: Color,
@@ -215,7 +216,9 @@ impl SidebarView {
             self.last_cursor = None;
         }
 
-        let label_width = content_width.saturating_sub(ROW_CHROME).max(1);
+        // Reserve the scrollbar column like the grid does, so a max-width
+        // label keeps its ellipsis when the scrollbar is visible.
+        let label_width = content_width.saturating_sub(ROW_CHROME + 1).max(1);
         let selected_surface = paint.resting_base.blend(paint.resolved.accent, 30);
         let selected_text = paint.resolved.accent.readable_on(selected_surface);
         let generation = paint.icon_runtime.generation();
@@ -406,13 +409,15 @@ impl SidebarView {
         if mounted.is_none_or(|m| m.label_fg != label_fg) {
             row.label.fg(label_fg);
         }
-        let icon_stale =
-            mounted.is_none_or(|m| m.tint != tint || m.flatten != flatten || m.generation != context.generation);
+        let role = place.icon.role_id();
+        let icon_stale = mounted.is_none_or(|m| {
+            m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
+        });
         if icon_stale {
-            let request =
-                IconSemanticRequest::new(place.icon.role_id(), ICON_SLOT, context.icons, tint, flatten, false);
+            let request = IconSemanticRequest::new(role, ICON_SLOT, context.icons, tint, flatten, false);
             if context.icon_runtime.present_semantic(&mut row.icon, request).is_ok() {
                 row.mounted = Some(Mounted {
+                    role,
                     label: rendered,
                     background,
                     flatten,
@@ -440,9 +445,9 @@ fn row_signature(display: &[Display], flat: &[Place], titles: bool, width: u16) 
             Display::Title(title) => signature.push(format!("title:{title}")),
             Display::Divider => signature.push("divider".to_owned()),
             Display::Place(index) => {
-                let identity = flat
-                    .get(*index)
-                    .map_or_else(String::new, |place| format!("place:{}:{}", place.label, place.target.identity()));
+                let identity = flat.get(*index).map_or_else(String::new, |place| {
+                    format!("place:{}:{}:{}", place.label, place.target.identity(), place.icon.role_id())
+                });
                 signature.push(identity);
             }
         }

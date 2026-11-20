@@ -462,7 +462,7 @@ fn the_sidebar_width_setting_resizes_rows_and_truncates_labels() -> TestResult {
     let _shell = build_config(&app, &tree, &narrow_config)?;
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("a-very…"), "the label truncates into the 12-cell sidebar:\n{text}");
+    assert!(text.contains("a-ver…"), "the label truncates into the 12-cell sidebar minus the scrollbar:\n{text}");
     assert!(!text.contains("a-very-long-bookmark-label"), "the full label cannot fit:\n{text}");
     let root_text = tree.root.to_string_lossy().to_string();
     let (path_x, _) = find(&frame, &root_text[..12])?;
@@ -561,6 +561,132 @@ fn an_absent_trash_directory_paints_no_trash_row() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("Recent"), "Recent still renders:\n{text}");
     assert!(!text.contains("Trash"), "no trash dir, no trash row:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn the_title_position_changes_live_from_settings() -> TestResult {
+    let tree = TempTree::new("title-live")?;
+    tree.write_sources()?;
+    let config = tree.config("[sidebar]\nsection-titles = true\n")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &config)?;
+    let (x, _) = find(&app.render(), "Places")?;
+    assert_eq!(x, 1, "starts left");
+
+    // Settings -> Sidebar category -> Title position row (third row).
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    app.press("down");
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+    app.press("escape");
+
+    let (x, _) = find(&app.render(), "Places")?;
+    assert_eq!(x, 9, "the position change applies live without a restart");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("section-title-position = \"middle\""), "the change was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn the_cursor_scrolls_into_view_with_two_row_titles() -> TestResult {
+    let tree = TempTree::new("scroll-titles")?;
+    tree.write_sources()?;
+    for index in 0..20 {
+        let name = format!("extra{index}");
+        TempTree::dir(&tree.home, &name)?;
+        tree.write_bookmark(&name, &name)?;
+    }
+    let config = tree.config("[sidebar]\nsection-titles = true\n")?;
+    let app = TestApp::new(120, 12);
+    let _shell = build_config(&app, &tree, &config)?;
+    assert!(find(&app.render(), "extra19").is_err(), "the last bookmark starts off screen");
+
+    app.press("tab");
+    app.press("end");
+
+    let frame = app.render();
+    assert!(find(&frame, "extra19").is_ok(), "end scrolls past the two-row titles:\n{}", frame.text());
+    Ok(())
+}
+
+#[test]
+fn reset_restores_the_sidebar_keys() -> TestResult {
+    let tree = TempTree::new("reset-sidebar")?;
+    tree.write_sources()?;
+    let config = tree.config("[sidebar]\nsidebar-width = 30\nsection-titles = true\nshow-recent = false\n")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &config)?;
+    let text = app.render().text();
+    assert!(!text.contains("Recent"), "the tweaked config hides Recent:\n{text}");
+
+    // Settings -> Advanced category -> Reset row.
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    for _ in 0..6 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.press("enter");
+    app.press("escape");
+
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("Recent"), "reset brings Recent back:\n{text}");
+    assert!(text.contains('~'), "reset brings the dividers back:\n{text}");
+    let root_text = tree.root.to_string_lossy().to_string();
+    let (path_x, _) = find(&frame, &root_text[..12])?;
+    assert_eq!(path_x, 25, "reset restores the 24-cell width");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("show-recent = true"), "the reset was saved:\n{saved}");
+    assert!(saved.contains("sidebar-width = 24"), "the width default was saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn a_live_theme_change_recolors_the_sidebar_rows() -> TestResult {
+    let tree = TempTree::new("theme")?;
+    tree.write_sources()?;
+    let app = TestApp::new(120, 24);
+    let shell = build(&app, &tree);
+    let before = background(&app.render(), "Home")?;
+
+    let settings = tfm::theme::ThemeSettings::new(
+        tfm::theme::ThemeName::parse("github")?,
+        tfm::theme::ThemeMode::Dark,
+        tfm::theme::ThemeOverrides::default(),
+    );
+    shell.set_theme(&settings)?;
+
+    let frame = app.render();
+    let after = background(&frame, "Home")?;
+    assert_ne!(after, before, "the resting row surface follows the new theme");
+    assert_eq!(after, OpenColor::rgb(0x01, 0x04, 0x09), "github sidebar surface");
+    let (x, y) = find_sidebar(&frame, "Home")?;
+    let cell = frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell"))?;
+    assert_eq!(cell.fg, OpenColor::rgb(0xc9, 0xd1, 0xd9), "the label follows the sidebar text role");
+    Ok(())
+}
+
+#[test]
+fn alt_home_uses_the_injected_home() -> TestResult {
+    let tree = TempTree::new("alt-home")?;
+    tree.write_sources()?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    app.press("alt+home");
+
+    let text = app.render().text();
+    assert!(text.contains(&tree.home.to_string_lossy().to_string()), "alt+home opens the injected home:\n{text}");
     Ok(())
 }
 

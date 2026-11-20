@@ -8,9 +8,12 @@
 //!
 //! - Recent rows are newest first, one row per path, using the XBEL
 //!   `modified` attribute as the modification time.
-//! - Starred rows keep the list file's order.
-//! - Only local `file://` hrefs become recent rows; XML entities in hrefs
-//!   are decoded before URI decoding.
+//! - Starred rows keep the list file's order. Lines are trimmed, matching the
+//!   old store format, so intentional edge spaces in a path are not supported.
+//! - Only local `file://` hrefs become recent rows; the five predefined XML
+//!   entities in hrefs are decoded before URI decoding. Like the old regex
+//!   parser, the scan stops at the first literal `>` or `"` inside a tag and
+//!   does not decode numeric character references.
 //! - A store read never writes; recording opens and stars belongs to the
 //!   operation subsystems that do not exist yet.
 
@@ -114,13 +117,24 @@ fn parse_iso8601(value: &str) -> Option<SystemTime> {
         }
         std::str::from_utf8(slice).ok()?.parse::<i64>().ok()
     };
+    if bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || bytes.get(10) != Some(&b'T')
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
     let year = number(0..4)?;
     let month = number(5..7)?;
     let day = number(8..10)?;
     let hour = number(11..13)?;
     let minute = number(14..16)?;
     let second = number(17..19)?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    if day < 1 || day > days_in_month(year, month) {
         return None;
     }
     let days = days_from_civil(year, month, day);
@@ -129,6 +143,18 @@ fn parse_iso8601(value: &str) -> Option<SystemTime> {
         SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds.unsigned_abs()))
     } else {
         SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs(seconds.unsigned_abs()))
+    }
+}
+
+/// The last valid day of one month, accounting for leap years.
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap { 29 } else { 28 }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
     }
 }
 
@@ -263,6 +289,10 @@ mod tests {
         );
         assert_eq!(parse_iso8601("not a date"), None);
         assert_eq!(parse_iso8601("2026-13-01T00:00:00Z"), None);
+        assert_eq!(parse_iso8601("2026-02-31T00:00:00Z"), None, "impossible day rejected");
+        assert_eq!(parse_iso8601("2026-02-29T00:00:00Z"), None, "non-leap February rejected");
+        assert!(parse_iso8601("2024-02-29T00:00:00Z").is_some(), "leap day accepted");
+        assert_eq!(parse_iso8601("2026/11/20T10:00:00Z"), None, "separators are validated");
     }
 
     #[test]

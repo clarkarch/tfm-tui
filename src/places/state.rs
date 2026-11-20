@@ -298,7 +298,6 @@ impl PlacesState {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 mod tests {
     use super::{Cursor, Effect, Event, MoveCursor, PlacesState};
     use crate::fs::location::Location;

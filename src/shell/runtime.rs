@@ -520,14 +520,14 @@ impl ShellRuntime {
             Action::ToggleSelection => self.apply_browser_event(app, BrowserEvent::ToggleSelection),
             Action::SelectAll => self.apply_browser_event(app, BrowserEvent::SelectAll),
             Action::Parent => self.apply_browser_event(app, BrowserEvent::GoToParent),
-            Action::Home => match std::env::var("HOME") {
-                Ok(home) if !home.is_empty() => {
+            Action::Home => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
+                Some(home) => {
                     self.apply_browser_event(
                         app,
-                        BrowserEvent::Navigate { location: Location::Directory(PathBuf::from(home)), selected: None },
+                        BrowserEvent::Navigate { location: Location::Directory(home), selected: None },
                     );
                 }
-                _ => self.show_notice(app, "the home directory is not set".to_owned()),
+                None => self.show_notice(app, "the home directory is not set".to_owned()),
             },
             Action::ToggleHidden => self.apply_browser_event(app, BrowserEvent::ToggleHiddenFiles),
             Action::SwitchView => self.apply_browser_event(app, BrowserEvent::ToggleView),
@@ -1277,6 +1277,9 @@ impl ShellRuntime {
             }
             ShellEffect::TerminalVisibility(visible) => {
                 self.view.set_terminal_visible(visible);
+                // The drawer changes the workspace height, so every scroll
+                // viewport must re-derive its explicit height.
+                self.sync_file_area(app);
             }
             ShellEffect::Notice(notice) => self.view.set_notice(notice.as_ref()),
             ShellEffect::MenuChanged => {

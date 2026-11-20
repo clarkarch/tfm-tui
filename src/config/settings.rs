@@ -455,6 +455,9 @@ impl SettingsModel {
             )),
             SettingsRowId::SectionTitles
             | SettingsRowId::TitlePosition
+            | SettingsRowId::ShowRecent
+            | SettingsRowId::ShowStarred
+            | SettingsRowId::ShowTrash
             | SettingsRowId::ShowUserDirs
             | SettingsRowId::ShowBookmarks
             | SettingsRowId::ShowDevices => self.adjust_sidebar_toggle(id, direction, context),
@@ -947,6 +950,19 @@ mod tests {
             .adjust(SettingsRowId::ShowDevices, SettingDirection::Next, &context)
             .expect("the devices flag should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::SidebarShowDevices(false));
+
+        let adjustment = model
+            .adjust(SettingsRowId::ShowRecent, SettingDirection::Next, &context)
+            .expect("the recent flag should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowRecent(false));
+        let adjustment = model
+            .adjust(SettingsRowId::ShowStarred, SettingDirection::Next, &context)
+            .expect("the starred flag should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowStarred(false));
+        let adjustment = model
+            .adjust(SettingsRowId::ShowTrash, SettingDirection::Next, &context)
+            .expect("the trash flag should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowTrash(false));
 
         let rows = model.rows("", &context, Some(super::SettingsCategory::Sidebar));
         let titles = rows.iter().find(|row| row.id == SettingsRowId::SectionTitles).expect("the row exists");

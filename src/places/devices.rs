@@ -38,6 +38,10 @@ pub enum DeviceProbe {
 const PSEUDO_FSTYPES: &[&str] =
     &["squashfs", "tmpfs", "devtmpfs", "proc", "sysfs", "efivarfs", "overlay", "ramfs", "devfs", "cgroup"];
 
+/// Filesystem-less partition types that never become an unmounted place:
+/// there is no filesystem to mount, so a row would be a dead end.
+const NON_FILESYSTEM_FSTYPES: &[&str] = &["swap", "crypto_LUKS", "LVM2_member", "linux_raid_member"];
+
 /// The system mounts that never appear in the sidebar.
 const SYSTEM_MOUNTS: &[&str] = &["/", "/boot", "/boot/efi", "/efi", "/swap"];
 
@@ -71,7 +75,10 @@ pub fn parse_lsblk_pairs(text: &str) -> Vec<Place> {
         if node.mountpoints.is_empty() {
             // An unmounted partition with a real filesystem is a place that
             // asks for a mount; the mount subsystem does not exist yet.
-            if !node.fstype.is_empty() && !PSEUDO_FSTYPES.contains(&node.fstype.as_str()) {
+            if !node.fstype.is_empty()
+                && !PSEUDO_FSTYPES.contains(&node.fstype.as_str())
+                && !NON_FILESYSTEM_FSTYPES.contains(&node.fstype.as_str())
+            {
                 let device = if node.path.is_empty() { format!("/dev/{}", node.name) } else { node.path.clone() };
                 let label = if node.label.is_empty() { node.name.clone() } else { node.label.clone() };
                 places.push(Place { label, target: PlaceTarget::Unmounted { device }, icon });
@@ -299,6 +306,18 @@ mod tests {
         assert_eq!(places[0].label, "Backup");
         assert_eq!(places[0].icon, PlaceIcon::Usb);
         assert_eq!(places[0].target, PlaceTarget::Unmounted { device: "/dev/sdi1".to_owned() });
+    }
+
+    #[test]
+    fn swap_and_luks_partitions_never_become_places() {
+        let line = concat!(
+            "NAME=\"sdh1\" PATH=\"/dev/sdh1\" RM=\"0\" TRAN=\"\" LABEL=\"\" FSTYPE=\"swap\" MOUNTPOINTS=\"\" PKNAME=\"sdh\"\n",
+            "NAME=\"sdh2\" PATH=\"/dev/sdh2\" RM=\"0\" TRAN=\"\" LABEL=\"\" FSTYPE=\"crypto_LUKS\" MOUNTPOINTS=\"\" PKNAME=\"sdh\"\n",
+            "NAME=\"sdh3\" PATH=\"/dev/sdh3\" RM=\"0\" TRAN=\"\" LABEL=\"Data\" FSTYPE=\"ext4\" MOUNTPOINTS=\"\" PKNAME=\"sdh\"\n",
+        );
+        let places = parse_lsblk_pairs(line);
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].label, "Data");
     }
 
     #[test]
