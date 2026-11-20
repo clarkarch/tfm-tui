@@ -70,6 +70,8 @@ pub enum Event {
     },
     /// Rebuild the sections with new visibility flags.
     VisibilityChanged(SectionVisibility),
+    /// Replace the device list after a probe, keeping every other source.
+    DevicesChanged(Vec<Place>),
     /// The sidebar took focus: start the cursor at the current directory.
     FocusTaken {
         /// The browser's current location.
@@ -123,6 +125,11 @@ impl PlacesState {
             Event::Loaded { data, visibility } => self.rebuild(data, visibility),
             Event::VisibilityChanged(visibility) => {
                 let data = self.data.clone();
+                self.rebuild(data, visibility)
+            }
+            Event::DevicesChanged(devices) => {
+                let data = self.data.clone().with_devices(devices);
+                let visibility = self.visibility;
                 self.rebuild(data, visibility)
             }
             Event::FocusTaken { current_location } => self.focus_taken(&current_location),
@@ -456,6 +463,28 @@ mod tests {
         let _ = state.transition(Event::Hover(Some(key)));
         let _ = state.transition(Event::VisibilityChanged(visibility([false, true, true])));
         assert_eq!(state.hovered(), None);
+    }
+
+    #[test]
+    fn a_device_probe_keeps_the_cursor_on_its_place() {
+        let mut state = focused();
+        let stick = place("Stick", "/media/stick");
+        let other = place("Other", "/media/other");
+
+        let _ = state.transition(Event::DevicesChanged(vec![stick.clone()]));
+        let _ = state.transition(Event::Move(MoveCursor::Last));
+        assert_eq!(state.cursor(), Cursor::At(5), "the cursor sits on Stick");
+
+        // A new drive lands before Stick: the index shifts, the identity does not.
+        let effects = state.transition(Event::DevicesChanged(vec![other, stick]));
+        assert_eq!(state.cursor(), Cursor::At(6), "the cursor follows Stick past the new drive");
+        assert!(!effects.contains(&Effect::CursorRepaired));
+        assert_eq!(state.place_count(), 7);
+
+        // An empty probe drops Stick: the cursor repairs and reports.
+        let effects = state.transition(Event::DevicesChanged(Vec::new()));
+        assert_eq!(state.cursor(), Cursor::At(0));
+        assert!(effects.contains(&Effect::CursorRepaired));
     }
 
     #[test]

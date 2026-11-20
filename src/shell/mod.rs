@@ -115,6 +115,7 @@ pub fn build_with_settings_and_warnings(
             startup_warnings,
             config_location: None,
             places: None,
+            devices_probe: true,
         },
     )
 }
@@ -156,6 +157,7 @@ pub fn build_with_loaded_config_and_places(
             keys: loaded.config.keys.clone(),
             startup_warnings,
             config_location: Some(loaded.location.clone()),
+            devices_probe: places.is_none(),
             places,
         },
     )
@@ -183,6 +185,7 @@ pub fn build_with_places(app: &App, target: &Target, places: crate::places::Plac
             startup_warnings: Vec::new(),
             config_location: None,
             places: Some(places),
+            devices_probe: false,
         },
     )
 }
@@ -215,6 +218,7 @@ pub fn build_with_settings_and_warnings_and_location(
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: Some(config_location),
+            devices_probe: places.is_none(),
             places,
         },
     )

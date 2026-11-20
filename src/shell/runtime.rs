@@ -27,7 +27,7 @@ use crate::keys::capture::{CaptureEvent, CaptureState};
 use crate::keys::config::KeyConfig;
 use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
-use crate::places::{self, PlaceKey, PlacesEnvironment, PlacesState};
+use crate::places::{self, DeviceProbe, PlaceKey, PlacesEnvironment, PlacesState};
 use crate::theme::{ResolvedMode, ResolvedTheme, ThemeController, ThemeEffect, ThemeEvent, ThemeSettings};
 use opentui::app::ProxyError;
 use opentui::keymap::Keymap;
@@ -137,6 +137,13 @@ pub(crate) enum RuntimeEvent {
     },
     /// The pointer entered or left a sidebar place.
     PlaceHover(Option<PlaceKey>),
+    /// One device probe settled.
+    DevicesProbed {
+        /// The generation of the probe that settled.
+        generation: u64,
+        /// The probe outcome.
+        outcome: DeviceProbe,
+    },
     /// A theme state event.
     Theme(ThemeEvent),
     /// Open the floating menu with the current theme settings.
@@ -226,6 +233,9 @@ struct ShellStartup<'a> {
     startup_notice: Option<&'a str>,
     config_location: Option<ConfigLocation>,
     places: Option<PlacesEnvironment>,
+    /// Whether the device probe runs. Injected test environments stay
+    /// deterministic and skip it.
+    devices_probe: bool,
 }
 
 /// The state and mounted widgets owned by one shell runtime.
@@ -240,6 +250,8 @@ struct ShellRuntime {
     browser: Browser,
     places: PlacesState,
     places_environment: Option<PlacesEnvironment>,
+    devices_probe: bool,
+    device_generation: u64,
     grid: GridView,
     list: ListView,
     sidebar: SidebarView,
@@ -264,6 +276,7 @@ impl ShellRuntime {
             startup_notice,
             config_location,
             places,
+            devices_probe,
         } = startup;
         let state = ShellState::new_with_settings(
             ShellViewport { width: app.size().0, height: app.size().1 },
@@ -333,6 +346,8 @@ impl ShellRuntime {
             browser: browser_state,
             places: places_state,
             places_environment,
+            devices_probe,
+            device_generation: 0,
             grid,
             list,
             sidebar: sidebar_view,
@@ -389,6 +404,9 @@ impl ShellRuntime {
             RuntimeEvent::PlaceHover(key) => {
                 let effects = self.places.transition(places::Event::Hover(key.clone()));
                 self.apply_places_effects(cx.app(), effects);
+            }
+            RuntimeEvent::DevicesProbed { generation, outcome } => {
+                self.apply_device_probe(cx.app(), *generation, outcome.clone());
             }
             RuntimeEvent::OpenMenu(source) => {
                 let settings = self.theme.request().settings();
@@ -588,6 +606,42 @@ impl ShellRuntime {
         self.show_notice(app, "Places reloaded".to_owned());
         // Applied after the reload notice so a cursor repair outranks it.
         self.apply_places_effects(app, effects);
+        if self.devices_probe {
+            self.probe_devices(&app.proxy());
+        }
+    }
+
+    /// Start one device probe on a worker thread with a hard deadline.
+    ///
+    /// The thread is detached: a wedged `lsblk` is killed at the deadline,
+    /// a send after the app closed is dropped, and process exit reaps the
+    /// thread. A newer probe supersedes an older one by generation.
+    fn probe_devices(&mut self, proxy: &AppProxy) {
+        self.device_generation = self.device_generation.saturating_add(1);
+        let generation = self.device_generation;
+        let proxy = proxy.clone();
+        let mut command = std::process::Command::new("lsblk");
+        command.args(["-P", "-o", "NAME,PATH,RM,TRAN,LABEL,FSTYPE,MOUNTPOINTS,PKNAME"]);
+        let _ = std::thread::Builder::new().name("tfm-devices".to_owned()).spawn(move || {
+            let outcome = probe_with(command, Duration::from_secs(10));
+            let _ = proxy.send(RuntimeEvent::DevicesProbed { generation, outcome });
+        });
+    }
+
+    /// Apply one settled probe, dropping stale generations and failures.
+    fn apply_device_probe(&mut self, app: &App, generation: u64, outcome: DeviceProbe) {
+        if generation != self.device_generation {
+            return;
+        }
+        match outcome {
+            DeviceProbe::Found(devices) => {
+                let effects = self.places.transition(places::Event::DevicesChanged(devices));
+                self.apply_places_effects(app, effects);
+            }
+            // A failed probe keeps the previous list; it never reads as
+            // "every drive vanished".
+            DeviceProbe::Failed => {}
+        }
     }
 
     fn apply_places_effects(&mut self, app: &App, effects: Vec<places::Effect>) {
@@ -1219,6 +1273,50 @@ fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
     }
 }
 
+/// Run one device probe command under a hard deadline.
+///
+/// A wedged helper is killed at the deadline instead of stalling the probe
+/// forever. Success parses the pairs output; every other outcome is a
+/// failed probe, which keeps the previous device list.
+fn probe_with(mut command: std::process::Command, deadline: Duration) -> DeviceProbe {
+    use crate::places::parse_lsblk_pairs;
+    let Ok(mut child) = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return DeviceProbe::Failed;
+    };
+    let deadline = Instant::now() + deadline;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return DeviceProbe::Failed;
+                }
+                let Some(mut stdout) = child.stdout.take() else {
+                    return DeviceProbe::Failed;
+                };
+                let mut bytes = Vec::new();
+                if std::io::Read::read_to_end(&mut stdout, &mut bytes).is_err() {
+                    return DeviceProbe::Failed;
+                }
+                return DeviceProbe::Found(parse_lsblk_pairs(&String::from_utf8_lossy(&bytes)));
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return DeviceProbe::Failed;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return DeviceProbe::Failed,
+        }
+    }
+}
+
 /// The startup inputs for installing the shell.
 pub(super) struct ShellInstall<'a> {
     /// The validated theme settings.
@@ -1243,6 +1341,8 @@ pub(super) struct ShellInstall<'a> {
     pub(super) config_location: Option<ConfigLocation>,
     /// The injected place source environment, when one is selected.
     pub(super) places: Option<PlacesEnvironment>,
+    /// Whether the device probe runs; injected environments skip it.
+    pub(super) devices_probe: bool,
 }
 
 /// Install the app shell and return a handle for later runtime changes.
@@ -1259,6 +1359,7 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
         startup_warnings,
         config_location,
         places,
+        devices_probe,
     } = options;
     let proxy = app.proxy();
     let startup_notice = startup_warnings.first().map(String::as_str);
@@ -1278,6 +1379,7 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
             startup_notice,
             config_location,
             places,
+            devices_probe,
         },
     );
     let menu_input = runtime.menu.input_adapter();
@@ -1285,6 +1387,9 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
     let gate = runtime.capture_gate.clone();
     install_input_handlers(app, &proxy, &menu_input, focus, runtime.keybindings.keymap(), gate);
     runtime.reload_bindings(app);
+    if runtime.devices_probe {
+        runtime.probe_devices(&proxy);
+    }
 
     let mouse_proxy = proxy.clone();
     app.on_mouse(move |_, event| {
@@ -1452,6 +1557,7 @@ mod tests {
     use opentui::testing::TestApp;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -1489,6 +1595,82 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_parses_canned_pairs_output() {
+        let sample = concat!(
+            "NAME=\"sdb\" PATH=\"/dev/sdb\" RM=\"0\" TRAN=\"usb\" LABEL=\"\" FSTYPE=\"\" MOUNTPOINTS=\"\" PKNAME=\"\"\n",
+            "NAME=\"sdb1\" PATH=\"/dev/sdb1\" RM=\"0\" TRAN=\"\" LABEL=\"Stick\" FSTYPE=\"exfat\" MOUNTPOINTS=\"/media/stick\" PKNAME=\"sdb\"\n",
+        );
+        let mut command = std::process::Command::new("printf");
+        command.args(["%s", sample]);
+        let outcome = super::probe_with(command, Duration::from_secs(5));
+        let crate::places::DeviceProbe::Found(places) = outcome else {
+            panic!("the canned probe should succeed: {outcome:?}");
+        };
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].label, "Stick");
+        assert_eq!(places[0].icon, crate::places::PlaceIcon::Usb);
+    }
+
+    #[test]
+    fn a_failing_or_wedged_probe_is_a_failure_not_an_empty_list() {
+        let failing = super::probe_with(std::process::Command::new("false"), Duration::from_secs(5));
+        assert_eq!(failing, crate::places::DeviceProbe::Failed);
+
+        let missing = super::probe_with(std::process::Command::new("tfm-no-such-probe-binary"), Duration::from_secs(5));
+        assert_eq!(missing, crate::places::DeviceProbe::Failed);
+
+        let start = Instant::now();
+        let mut wedged_command = std::process::Command::new("sleep");
+        wedged_command.arg("30");
+        let wedged = super::probe_with(wedged_command, Duration::from_millis(100));
+        assert_eq!(wedged, crate::places::DeviceProbe::Failed);
+        assert!(start.elapsed() < Duration::from_secs(5), "the deadline kills the wedged helper");
+    }
+
+    #[test]
+    fn a_stale_probe_generation_cannot_replace_newer_devices() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                devices_probe: false,
+            },
+        );
+        runtime.device_generation = 7;
+        let drive = crate::places::Place {
+            label: "Stick".to_owned(),
+            target: PathBuf::from("/media/stick"),
+            icon: crate::places::PlaceIcon::Usb,
+        };
+
+        runtime.apply_device_probe(&app, 6, crate::places::DeviceProbe::Found(vec![drive.clone()]));
+        assert!(!app.render().text().contains("Stick"), "the stale generation changes nothing");
+
+        runtime.apply_device_probe(&app, 7, crate::places::DeviceProbe::Found(vec![drive]));
+        assert!(app.render().text().contains("Stick"), "the current generation lands");
+
+        runtime.apply_device_probe(&app, 7, crate::places::DeviceProbe::Failed);
+        assert!(app.render().text().contains("Stick"), "a failed probe keeps the previous list");
+    }
+
+    #[test]
     fn the_sidebar_places_use_runtime_rasters() {
         let app = TestApp::new(120, 24);
         let proxy = app.proxy();
@@ -1511,6 +1693,7 @@ mod tests {
                 startup_notice: None,
                 config_location: None,
                 places: Some(tree.places()),
+                devices_probe: false,
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1547,6 +1730,7 @@ mod tests {
                 startup_notice: None,
                 config_location: None,
                 places: Some(tree.places()),
+                devices_probe: false,
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1583,6 +1767,7 @@ mod tests {
                 startup_notice: None,
                 config_location: None,
                 places: Some(tree.places()),
+                devices_probe: false,
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1620,6 +1805,7 @@ mod tests {
                 startup_notice: None,
                 config_location: None,
                 places: Some(tree.places()),
+                devices_probe: false,
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1655,6 +1841,7 @@ mod tests {
                 startup_notice: None,
                 config_location: None,
                 places: Some(tree.places()),
+                devices_probe: false,
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1704,6 +1891,7 @@ mod tests {
                 startup_notice: None,
                 config_location: None,
                 places: Some(tree.places()),
+                devices_probe: false,
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
