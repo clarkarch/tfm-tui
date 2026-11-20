@@ -56,6 +56,8 @@ pub(crate) enum SettingsRowId {
     SidebarWidth,
     /// The sidebar section titles row.
     SectionTitles,
+    /// The sidebar title position row.
+    TitlePosition,
     /// The sidebar Recent row.
     ShowRecent,
     /// The sidebar Starred row.
@@ -371,6 +373,7 @@ impl SettingsModel {
             | SettingsRowId::ListRowHeight
             | SettingsRowId::SidebarWidth
             | SettingsRowId::SectionTitles
+            | SettingsRowId::TitlePosition
             | SettingsRowId::ShowRecent
             | SettingsRowId::ShowStarred
             | SettingsRowId::ShowTrash
@@ -451,9 +454,10 @@ impl SettingsModel {
                 ConfigChange::SidebarWidth,
             )),
             SettingsRowId::SectionTitles
+            | SettingsRowId::TitlePosition
             | SettingsRowId::ShowUserDirs
             | SettingsRowId::ShowBookmarks
-            | SettingsRowId::ShowDevices => self.adjust_sidebar_toggle(id, context),
+            | SettingsRowId::ShowDevices => self.adjust_sidebar_toggle(id, direction, context),
             SettingsRowId::DoubleClickMs => Some(size_adjustment(
                 self,
                 context.double_click_ms(),
@@ -500,10 +504,29 @@ impl SettingsModel {
     }
 
     /// Flip one sidebar toggle row.
-    fn adjust_sidebar_toggle(&self, id: SettingsRowId, context: &SettingsContext) -> Option<SettingsAdjustment> {
+    fn adjust_sidebar_toggle(
+        &self,
+        id: SettingsRowId,
+        direction: SettingDirection,
+        context: &SettingsContext,
+    ) -> Option<SettingsAdjustment> {
         let visibility = context.sidebar().visibility();
         let (current, change): (bool, fn(bool) -> ConfigChange) = match id {
             SettingsRowId::SectionTitles => (context.sidebar().section_titles(), ConfigChange::SidebarSectionTitles),
+            SettingsRowId::TitlePosition => {
+                let choices = [
+                    super::sidebar::TitlePosition::Left,
+                    super::sidebar::TitlePosition::Middle,
+                    super::sidebar::TitlePosition::Right,
+                ];
+                let current_index = choices.iter().position(|choice| *choice == context.sidebar().title_position())?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let position = *choices.get(next_index)?;
+                return Some(SettingsAdjustment {
+                    settings: self.settings.clone(),
+                    change: ConfigChange::SidebarTitlePosition(position),
+                });
+            }
             SettingsRowId::ShowRecent => (visibility.recent(), ConfigChange::SidebarShowRecent),
             SettingsRowId::ShowStarred => (visibility.starred(), ConfigChange::SidebarShowStarred),
             SettingsRowId::ShowTrash => (visibility.trash(), ConfigChange::SidebarShowTrash),
@@ -526,6 +549,7 @@ impl SettingsModel {
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
                 SidebarKey::Width => SettingsRowId::SidebarWidth,
                 SidebarKey::SectionTitles => SettingsRowId::SectionTitles,
+                SidebarKey::TitlePosition => SettingsRowId::TitlePosition,
                 SidebarKey::ShowRecent => SettingsRowId::ShowRecent,
                 SidebarKey::ShowStarred => SettingsRowId::ShowStarred,
                 SidebarKey::ShowTrash => SettingsRowId::ShowTrash,
@@ -585,6 +609,7 @@ impl SettingsModel {
             SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
             SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
             SettingsRowId::SectionTitles => on_off(context.sidebar().section_titles()),
+            SettingsRowId::TitlePosition => context.sidebar().title_position().label().to_owned(),
             SettingsRowId::ShowRecent => on_off(context.sidebar().visibility().recent()),
             SettingsRowId::ShowStarred => on_off(context.sidebar().visibility().starred()),
             SettingsRowId::ShowTrash => on_off(context.sidebar().visibility().trash()),
@@ -612,6 +637,7 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
         return true;
     };
     match gate.key {
+        ConfigKey::Sidebar(SidebarKey::SectionTitles) => context.sidebar().section_titles() == (gate.equals == "true"),
         ConfigKey::FileView(FileViewKey::Wrap) => context.layout().wrap().as_str() == gate.equals,
         ConfigKey::FileView(FileViewKey::View) => context.view().as_str() == gate.equals,
         // An unknown gate key stays closed so a new gate cannot be forgotten.
@@ -858,6 +884,43 @@ mod tests {
         assert_eq!(adjustment.change, super::ConfigChange::DoubleClickMs(250));
 
         assert!(model.adjust(SettingsRowId::ResetDefaults, SettingDirection::Next, &context(UiStyle::Solid)).is_none());
+    }
+
+    #[test]
+    fn the_title_position_row_is_gated_by_section_titles() {
+        let model = model();
+        let off = context(UiStyle::Solid);
+        let rows = model.rows("", &off, Some(super::SettingsCategory::Sidebar));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::TitlePosition), "hidden while titles are off");
+
+        let on = SettingsContext::new(
+            UiStyle::Solid,
+            IconSettings::default(),
+            BrowserLayout::default(),
+            crate::config::SidebarSettings::new(
+                24,
+                true,
+                crate::config::TitlePosition::Left,
+                crate::places::SectionVisibility::default(),
+            ),
+            crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::WHEEL_STEP_DEFAULT,
+            crate::config::BrowserView::Grid,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
+            KeyConfig::default(),
+        );
+        let rows = model.rows("", &on, Some(super::SettingsCategory::Sidebar));
+        let row = rows.iter().find(|row| row.id == SettingsRowId::TitlePosition).expect("the row shows with titles on");
+        assert_eq!(row.value, "Left");
+
+        let adjustment =
+            model.adjust(SettingsRowId::TitlePosition, SettingDirection::Next, &on).expect("the position should cycle");
+        assert_eq!(adjustment.change, super::ConfigChange::SidebarTitlePosition(crate::config::TitlePosition::Middle));
+        let adjustment = model
+            .adjust(SettingsRowId::TitlePosition, SettingDirection::Previous, &on)
+            .expect("the position should cycle back");
+        assert_eq!(adjustment.change, super::ConfigChange::SidebarTitlePosition(crate::config::TitlePosition::Right));
     }
 
     #[test]

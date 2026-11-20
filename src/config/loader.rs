@@ -314,6 +314,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             sidebar: super::sidebar::SidebarSettings::new(
                 sidebar.width.unwrap_or(crate::config::SIDEBAR_WIDTH_DEFAULT),
                 sidebar.section_titles.unwrap_or(false),
+                sidebar.title_position.unwrap_or_default(),
                 crate::places::SectionVisibility::new(
                     crate::places::GroupVisibility::from_bool(sidebar.show_recent.unwrap_or(true)),
                     crate::places::GroupVisibility::from_bool(sidebar.show_starred.unwrap_or(true)),
@@ -478,6 +479,7 @@ fn apply_ui(
 struct SidebarLoading {
     width: Option<u16>,
     section_titles: Option<bool>,
+    title_position: Option<super::sidebar::TitlePosition>,
     show_recent: Option<bool>,
     show_starred: Option<bool>,
     show_trash: Option<bool>,
@@ -499,6 +501,7 @@ fn apply_sidebar(
                     sidebar.width = Some(size);
                 }
             }
+            Ok(SettingValue::TitlePosition(parsed)) => sidebar.title_position = Some(parsed),
             Ok(SettingValue::Boolean(enabled)) => match config_key {
                 ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles) => sidebar.section_titles = Some(enabled),
                 ConfigKey::Sidebar(super::schema::SidebarKey::ShowRecent) => sidebar.show_recent = Some(enabled),
@@ -1139,6 +1142,21 @@ mod tests {
         assert!(!visibility.user_dirs());
         assert!(!visibility.bookmarks());
         assert!(visibility.devices());
+    }
+
+    #[test]
+    fn the_title_position_loads_and_falls_back_to_left() {
+        let path = TestPath::new("title-position");
+        let loaded = load_text(&path, "[sidebar]\nsection-titles = true\nsection-title-position = \"right\"\n")
+            .expect("the position should load");
+        assert_eq!(loaded.warnings, Vec::new());
+        assert_eq!(loaded.config.sidebar.title_position(), crate::config::TitlePosition::Right);
+
+        let path = TestPath::new("title-position-invalid");
+        let loaded = load_text(&path, "[sidebar]\nsection-title-position = \"center\"\n")
+            .expect("the invalid position should fall back");
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(loaded.config.sidebar.title_position(), crate::config::TitlePosition::Left);
     }
 
     #[test]

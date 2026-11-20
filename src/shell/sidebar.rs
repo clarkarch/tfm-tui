@@ -57,6 +57,8 @@ pub(crate) struct SidebarPaint<'a> {
     pub(crate) wheel_step: u16,
     /// Whether groups are named instead of divided.
     pub(crate) section_titles: bool,
+    /// Where named section titles sit.
+    pub(crate) title_position: crate::config::TitlePosition,
     /// The surface behind resting rows: sidebar chrome, or the Outline
     /// backdrop estimate.
     pub(crate) resting_base: Color,
@@ -240,7 +242,12 @@ impl SidebarView {
                 let title = title_texts.get(title_index).copied().unwrap_or("");
                 title_index += 1;
                 let clipped: String = title.chars().take(inner).collect();
-                let pad = inner.saturating_sub(clipped.chars().count()) / 2;
+                let width = clipped.chars().count();
+                let pad = match paint.title_position {
+                    crate::config::TitlePosition::Left => 0,
+                    crate::config::TitlePosition::Middle => inner.saturating_sub(width) / 2,
+                    crate::config::TitlePosition::Right => inner.saturating_sub(width),
+                };
                 (format!("{}{}", " ".repeat(pad), clipped), title_fg)
             } else {
                 (divider_text.clone(), divider_fg)

@@ -46,6 +46,6 @@ pub use browser::{BrowserSettings, BrowserView};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
 pub use preview::{PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings};
-pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings};
+pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, TitlePosition};
 pub use ui::{UiSettings, UiStyle, UnknownUiStyle};
 pub use warning::ConfigWarning;

@@ -337,6 +337,31 @@ fn section_titles_replace_dividers() -> TestResult {
 }
 
 #[test]
+fn section_title_position_moves_the_titles() -> TestResult {
+    let tree = TempTree::new("title-position")?;
+    tree.write_sources()?;
+
+    let left_config = tree.config("[sidebar]\nsection-titles = true\n")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &left_config)?;
+    let (x, _) = find(&app.render(), "Places")?;
+    assert_eq!(x, 0, "titles default to the left edge");
+
+    let middle_config = tree.config("[sidebar]\nsection-titles = true\nsection-title-position = \"middle\"\n")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &middle_config)?;
+    let (x, _) = find(&app.render(), "Places")?;
+    assert_eq!(x, 8, "middle centers the title across the 22-cell inner width");
+
+    let right_config = tree.config("[sidebar]\nsection-titles = true\nsection-title-position = \"right\"\n")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &right_config)?;
+    let (x, _) = find(&app.render(), "Places")?;
+    assert_eq!(x, 16, "right flushes the title to the right edge");
+    Ok(())
+}
+
+#[test]
 fn visibility_flags_hide_their_groups() -> TestResult {
     let tree = TempTree::new("visibility")?;
     tree.write_sources()?;

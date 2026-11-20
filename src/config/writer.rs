@@ -45,6 +45,8 @@ pub(crate) enum ConfigChange {
     SidebarWidth(u16),
     /// Change whether sidebar groups are named instead of divided.
     SidebarSectionTitles(bool),
+    /// Change where named section titles sit.
+    SidebarTitlePosition(super::sidebar::TitlePosition),
     /// Change whether the Recent place is shown.
     SidebarShowRecent(bool),
     /// Change whether the Starred place is shown.
@@ -80,6 +82,7 @@ impl ConfigChange {
             Self::BrowserLayout(change) => ConfigKey::FileView(layout_key(*change)),
             Self::SidebarWidth(_) => ConfigKey::Sidebar(super::schema::SidebarKey::Width),
             Self::SidebarSectionTitles(_) => ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles),
+            Self::SidebarTitlePosition(_) => ConfigKey::Sidebar(super::schema::SidebarKey::TitlePosition),
             Self::SidebarShowRecent(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowRecent),
             Self::SidebarShowStarred(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowStarred),
             Self::SidebarShowTrash(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowTrash),
@@ -109,6 +112,7 @@ impl ConfigChange {
             | Self::SidebarShowBookmarks(enabled)
             | Self::SidebarShowDevices(enabled) => Value::Boolean(*enabled),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
+            Self::SidebarTitlePosition(position) => Value::String(position.as_str().to_owned()),
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
             Self::BrowserLayout(change) => layout_value(*change),
             Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
@@ -786,6 +790,9 @@ mod tests {
         let writer = writer(path.clone());
 
         writer.save(&ConfigChange::SidebarSectionTitles(true)).expect("the titles flag should save");
+        writer
+            .save(&ConfigChange::SidebarTitlePosition(crate::config::TitlePosition::Right))
+            .expect("the title position should save");
         writer.save(&ConfigChange::SidebarShowUserDirs(false)).expect("the user-dirs flag should save");
         writer.save(&ConfigChange::SidebarShowBookmarks(false)).expect("the bookmarks flag should save");
         writer.save(&ConfigChange::SidebarShowDevices(false)).expect("the devices flag should save");
@@ -793,6 +800,7 @@ mod tests {
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["sidebar"]["section-titles"].as_bool(), Some(true));
+        assert_eq!(table["sidebar"]["section-title-position"].as_str(), Some("right"));
         assert_eq!(table["sidebar"]["show-user-dirs"].as_bool(), Some(false));
         assert_eq!(table["sidebar"]["show-bookmarks"].as_bool(), Some(false));
         assert_eq!(table["sidebar"]["show-devices"].as_bool(), Some(false));

@@ -1010,6 +1010,7 @@ impl ShellRuntime {
             resolved: &resolved,
             wheel_step: self.state.wheel_step(),
             section_titles: self.state.sidebar().section_titles(),
+            title_position: self.state.sidebar().title_position(),
             resting_base,
             area,
             current_location: self.browser.location(),
@@ -1065,7 +1066,7 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
-            ConfigChange::SidebarSectionTitles(_) => {
+            ConfigChange::SidebarSectionTitles(_) | ConfigChange::SidebarTitlePosition(_) => {
                 self.sync_sidebar(cx.app());
                 self.sync_menu();
             }

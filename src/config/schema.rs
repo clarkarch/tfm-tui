@@ -81,6 +81,8 @@ pub enum SidebarKey {
     Width,
     /// Whether groups are named instead of divided.
     SectionTitles,
+    /// Where named section titles sit.
+    TitlePosition,
     /// Whether the Recent place is shown.
     ShowRecent,
     /// Whether the Starred place is shown.
@@ -177,6 +179,8 @@ pub enum SettingKind {
     WrapMode,
     /// An ellipsis position.
     TruncatePosition,
+    /// A sidebar section title position.
+    TitlePosition,
     /// A named keymap preset.
     KeymapPreset,
     /// A list of shortcut strings.
@@ -508,6 +512,20 @@ const SIDEBAR_SECTION_TITLES_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const SIDEBAR_TITLE_POSITION_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Sidebar(SidebarKey::TitlePosition),
+    section: "sidebar",
+    toml_key: "section-title-position",
+    kind: SettingKind::TitlePosition,
+    label: "Title position",
+    category: SettingsCategory::Sidebar,
+    default_text: "left",
+    help: "Place section titles left, middle, or right.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::SectionTitles), equals: "true" }),
+};
+
 const SIDEBAR_SHOW_RECENT_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Sidebar(SidebarKey::ShowRecent),
     section: "sidebar",
@@ -701,6 +719,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         FILE_VIEW_LIST_ROW_HEIGHT_SPEC,
         SIDEBAR_WIDTH_SPEC,
         SIDEBAR_SECTION_TITLES_SPEC,
+        SIDEBAR_TITLE_POSITION_SPEC,
         SIDEBAR_SHOW_RECENT_SPEC,
         SIDEBAR_SHOW_STARRED_SPEC,
         SIDEBAR_SHOW_TRASH_SPEC,
@@ -845,6 +864,14 @@ fn validate_sidebar(key: SidebarKey, value: &Value) -> Result<SettingValue, Vali
                 return Err(ValidationError::sidebar_section_titles());
             };
             Ok(SettingValue::Boolean(enabled))
+        }
+        SidebarKey::TitlePosition => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::sidebar_title_position());
+            };
+            super::sidebar::TitlePosition::parse(text)
+                .map(SettingValue::TitlePosition)
+                .ok_or_else(ValidationError::sidebar_title_position)
         }
         SidebarKey::ShowRecent => {
             let Some(enabled) = value.as_bool() else {
@@ -1023,6 +1050,8 @@ pub enum SettingValue {
     Wrap(WrapMode),
     /// A validated ellipsis position.
     TruncatePosition(TruncatePosition),
+    /// A validated sidebar title position.
+    TitlePosition(super::sidebar::TitlePosition),
     /// A validated boolean.
     Boolean(bool),
     /// A validated integer size.
@@ -1139,6 +1168,10 @@ impl ValidationError {
         Self { expected: "true or false", fallback: "false" }
     }
 
+    fn sidebar_title_position() -> Self {
+        Self { expected: "one of left, middle, right", fallback: "'left'" }
+    }
+
     fn sidebar_show_recent() -> Self {
         Self { expected: "true or false", fallback: "true" }
     }
@@ -1206,7 +1239,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 129);
+        assert_eq!(rows.len(), 130);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1227,7 +1260,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 25);
+        assert_eq!(rows.len(), 26);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -1242,23 +1275,24 @@ mod tests {
         assert_eq!(rows[11].label, "List row height");
         assert_eq!(rows[12].label, "Sidebar width");
         assert_eq!(rows[13].label, "Section titles");
-        assert_eq!(rows[14].label, "Recent");
-        assert_eq!(rows[15].label, "Starred");
-        assert_eq!(rows[16].label, "Trash");
-        assert_eq!(rows[17].label, "User folders");
-        assert_eq!(rows[18].label, "Bookmarks");
-        assert_eq!(rows[19].label, "Devices");
-        assert_eq!(rows[20].label, "Preview width");
-        assert_eq!(rows[21].label, "Preview on by default");
-        assert_eq!(rows[22].label, "Double-click window");
-        assert_eq!(rows[23].label, "Wheel step");
-        assert_eq!(rows[24].label, "Keymap preset");
+        assert_eq!(rows[14].label, "Title position");
+        assert_eq!(rows[15].label, "Recent");
+        assert_eq!(rows[16].label, "Starred");
+        assert_eq!(rows[17].label, "Trash");
+        assert_eq!(rows[18].label, "User folders");
+        assert_eq!(rows[19].label, "Bookmarks");
+        assert_eq!(rows[20].label, "Devices");
+        assert_eq!(rows[21].label, "Preview width");
+        assert_eq!(rows[22].label, "Preview on by default");
+        assert_eq!(rows[23].label, "Double-click window");
+        assert_eq!(rows[24].label, "Wheel step");
+        assert_eq!(rows[25].label, "Keymap preset");
         assert!(rows[..5].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[5..12].iter().all(|row| row.category == SettingsCategory::FileView));
-        assert!(rows[12..20].iter().all(|row| row.category == SettingsCategory::Sidebar));
-        assert!(rows[20..22].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[22..24].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[24].category, SettingsCategory::Keys);
+        assert!(rows[12..21].iter().all(|row| row.category == SettingsCategory::Sidebar));
+        assert!(rows[21..23].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[23..25].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[25].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
@@ -1267,6 +1301,10 @@ mod tests {
         assert!(rows[..4].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[4].tradeoff.is_some());
         assert_eq!(rows[6].gate, Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }));
+        assert_eq!(
+            rows[14].gate,
+            Some(SettingGate { key: ConfigKey::Sidebar(super::SidebarKey::SectionTitles), equals: "true" })
+        );
     }
 
     #[test]

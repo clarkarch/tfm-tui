@@ -1,31 +1,94 @@
 //! Validated places sidebar settings from the `[sidebar]` config section.
 
 use crate::places::SectionVisibility;
+use std::fmt;
 
 /// The default places sidebar width in cells.
 pub const SIDEBAR_WIDTH_DEFAULT: u16 = 24;
 /// The inclusive sidebar width range.
 pub const SIDEBAR_WIDTH_RANGE: (u16, u16) = (12, 48);
 
+/// Where a named section title sits across the sidebar width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TitlePosition {
+    /// Flush with the sidebar's left edge.
+    #[default]
+    Left,
+    /// Centered across the sidebar width.
+    Middle,
+    /// Flush with the sidebar's right edge.
+    Right,
+}
+
+impl TitlePosition {
+    /// Parse a stable position name.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "left" => Some(Self::Left),
+            "middle" => Some(Self::Middle),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    /// The stable config name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Middle => "middle",
+            Self::Right => "right",
+        }
+    }
+
+    /// The human-readable name shown in Settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Middle => "Middle",
+            Self::Right => "Right",
+        }
+    }
+}
+
+impl fmt::Display for TitlePosition {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// The validated places sidebar presentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SidebarSettings {
     width: u16,
     section_titles: bool,
+    title_position: TitlePosition,
     visibility: SectionVisibility,
 }
 
 impl Default for SidebarSettings {
     fn default() -> Self {
-        Self { width: SIDEBAR_WIDTH_DEFAULT, section_titles: false, visibility: SectionVisibility::default() }
+        Self {
+            width: SIDEBAR_WIDTH_DEFAULT,
+            section_titles: false,
+            title_position: TitlePosition::default(),
+            visibility: SectionVisibility::default(),
+        }
     }
 }
 
 impl SidebarSettings {
     /// Build one validated sidebar snapshot, clamping the width into range.
     #[must_use]
-    pub fn new(width: u16, section_titles: bool, visibility: SectionVisibility) -> Self {
-        Self { width: width.clamp(SIDEBAR_WIDTH_RANGE.0, SIDEBAR_WIDTH_RANGE.1), section_titles, visibility }
+    pub fn new(width: u16, section_titles: bool, title_position: TitlePosition, visibility: SectionVisibility) -> Self {
+        Self {
+            width: width.clamp(SIDEBAR_WIDTH_RANGE.0, SIDEBAR_WIDTH_RANGE.1),
+            section_titles,
+            title_position,
+            visibility,
+        }
     }
 
     /// The places sidebar width in cells.
@@ -40,6 +103,12 @@ impl SidebarSettings {
         self.section_titles
     }
 
+    /// Where named section titles sit.
+    #[must_use]
+    pub const fn title_position(self) -> TitlePosition {
+        self.title_position
+    }
+
     /// Which optional groups are visible.
     #[must_use]
     pub const fn visibility(self) -> SectionVisibility {
@@ -49,7 +118,7 @@ impl SidebarSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings};
+    use super::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, TitlePosition};
     use crate::places::SectionVisibility;
 
     #[test]
@@ -58,6 +127,7 @@ mod tests {
         assert_eq!(settings.width(), SIDEBAR_WIDTH_DEFAULT);
         assert_eq!(settings.width(), 24);
         assert!(!settings.section_titles(), "dividers are the default");
+        assert_eq!(settings.title_position(), TitlePosition::Left, "titles default to the left edge");
         assert_eq!(settings.visibility(), SectionVisibility::default());
         assert!(settings.visibility().user_dirs());
         assert!(settings.visibility().bookmarks());
@@ -65,9 +135,19 @@ mod tests {
     }
 
     #[test]
+    fn title_positions_parse_and_label() {
+        assert_eq!(TitlePosition::parse("left"), Some(TitlePosition::Left));
+        assert_eq!(TitlePosition::parse("middle"), Some(TitlePosition::Middle));
+        assert_eq!(TitlePosition::parse("right"), Some(TitlePosition::Right));
+        assert_eq!(TitlePosition::parse("center"), None);
+        assert_eq!(TitlePosition::Right.label(), "Right");
+        assert_eq!(TitlePosition::Left.as_str(), "left");
+    }
+
+    #[test]
     fn the_width_clamps_into_range() {
         let visibility = SectionVisibility::default();
-        assert_eq!(SidebarSettings::new(99, false, visibility).width(), SIDEBAR_WIDTH_RANGE.1);
-        assert_eq!(SidebarSettings::new(1, false, visibility).width(), SIDEBAR_WIDTH_RANGE.0);
+        assert_eq!(SidebarSettings::new(99, false, TitlePosition::Middle, visibility).width(), SIDEBAR_WIDTH_RANGE.1);
+        assert_eq!(SidebarSettings::new(1, false, TitlePosition::Middle, visibility).width(), SIDEBAR_WIDTH_RANGE.0);
     }
 }
