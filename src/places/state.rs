@@ -26,8 +26,10 @@
 //! - The current-directory highlight stays a projection: this machine never
 //!   stores the browser location.
 
-use super::model::{Place, PlaceKey, PlacesData, Section, SectionVisibility, build_sections, opens_directory};
-use std::path::PathBuf;
+use super::model::{
+    Place, PlaceKey, PlaceTarget, PlacesData, Section, SectionVisibility, build_sections, opens_directory,
+};
+use crate::fs::location::Location;
 
 /// The keyboard cursor over the flattened place list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,10 +74,10 @@ pub enum Event {
     VisibilityChanged(SectionVisibility),
     /// Replace the device list after a probe, keeping every other source.
     DevicesChanged(Vec<Place>),
-    /// The sidebar took focus: start the cursor at the current directory.
+    /// The sidebar took focus: start the cursor at the current location.
     FocusTaken {
         /// The browser's current location.
-        current_location: PathBuf,
+        current_location: Location,
     },
     /// The sidebar lost focus: clear the cursor.
     FocusLeft,
@@ -94,10 +96,10 @@ pub enum Event {
 pub enum Effect {
     /// The sidebar presentation changed and should be synced.
     Changed,
-    /// Open one place in the browser.
+    /// Open one place in the browser, or ask for a mount.
     Navigate {
-        /// The directory to open.
-        target: PathBuf,
+        /// Where activation leads.
+        target: PlaceTarget,
     },
     /// A rebuild could not keep the cursor on its place and repaired it.
     CursorRepaired,
@@ -250,7 +252,7 @@ impl PlacesState {
         effects
     }
 
-    fn focus_taken(&mut self, current_location: &std::path::Path) -> Vec<Effect> {
+    fn focus_taken(&mut self, current_location: &Location) -> Vec<Effect> {
         let places = self.places();
         let next = if places.is_empty() {
             Cursor::Absent
@@ -296,14 +298,21 @@ impl PlacesState {
 }
 
 #[cfg(test)]
+#[cfg(test)]
 mod tests {
     use super::{Cursor, Effect, Event, MoveCursor, PlacesState};
-    use crate::places::model::{GroupVisibility, HomePlace, Place, PlaceIcon, PlacesData, SectionVisibility};
+    use crate::fs::location::Location;
+    use crate::places::model::{
+        GroupVisibility, HomePlace, Place, PlaceIcon, PlaceTarget, PlacesData, SectionVisibility, TrashPlace,
+    };
     use std::path::PathBuf;
 
-    fn visibility(flags: [bool; 3]) -> SectionVisibility {
-        let [user_dirs, bookmarks, devices] = flags;
+    fn visibility(flags: [bool; 6]) -> SectionVisibility {
+        let [recent, starred, trash, user_dirs, bookmarks, devices] = flags;
         SectionVisibility::new(
+            GroupVisibility::from_bool(recent),
+            GroupVisibility::from_bool(starred),
+            GroupVisibility::from_bool(trash),
             GroupVisibility::from_bool(user_dirs),
             GroupVisibility::from_bool(bookmarks),
             GroupVisibility::from_bool(devices),
@@ -311,7 +320,15 @@ mod tests {
     }
 
     fn place(label: &str, target: &str) -> Place {
-        Place { label: label.to_owned(), target: PathBuf::from(target), icon: PlaceIcon::Folder }
+        Place {
+            label: label.to_owned(),
+            target: PlaceTarget::Openable(Location::Directory(PathBuf::from(target))),
+            icon: PlaceIcon::Folder,
+        }
+    }
+
+    fn directory(target: &str) -> PlaceTarget {
+        PlaceTarget::Openable(Location::Directory(PathBuf::from(target)))
     }
 
     fn data() -> PlacesData {
@@ -319,6 +336,7 @@ mod tests {
             HomePlace::Known(PathBuf::from("/home/test")),
             vec![place("Documents", "/home/test/Documents"), place("Downloads", "/home/test/Downloads")],
             vec![place("projects", "/home/test/projects")],
+            TrashPlace::Absent,
         )
     }
 
@@ -328,20 +346,31 @@ mod tests {
 
     fn focused() -> PlacesState {
         let mut state = state();
-        let _ = state.transition(Event::FocusTaken { current_location: PathBuf::from("/nowhere") });
+        let _ =
+            state.transition(Event::FocusTaken { current_location: Location::Directory(PathBuf::from("/nowhere")) });
         state
     }
 
     #[test]
-    fn focus_starts_at_the_current_directory_place_or_the_first() {
+    fn focus_starts_at_the_current_location_place_or_the_first() {
         let mut state = state();
-        let effects = state.transition(Event::FocusTaken { current_location: PathBuf::from("/home/test/projects") });
-        assert_eq!(state.cursor(), Cursor::At(3), "Home, Documents, Downloads, projects");
+        let effects = state.transition(Event::FocusTaken {
+            current_location: Location::Directory(PathBuf::from("/home/test/projects")),
+        });
+        assert_eq!(state.cursor(), Cursor::At(5), "Home, Recent, Starred, Documents, Downloads, projects");
         assert_eq!(effects, vec![Effect::Changed]);
 
-        let effects = state.transition(Event::FocusTaken { current_location: PathBuf::from("/elsewhere") });
+        let effects =
+            state.transition(Event::FocusTaken { current_location: Location::Directory(PathBuf::from("/elsewhere")) });
         assert_eq!(state.cursor(), Cursor::At(0));
         assert_eq!(effects, vec![Effect::Changed]);
+    }
+
+    #[test]
+    fn a_virtual_location_matches_its_place_on_focus() {
+        let mut state = state();
+        let _ = state.transition(Event::FocusTaken { current_location: Location::Recent });
+        assert_eq!(state.cursor(), Cursor::At(1), "the Recent place matches recent://");
     }
 
     #[test]
@@ -349,19 +378,19 @@ mod tests {
         let mut state = focused();
         assert_eq!(state.transition(Event::FocusLeft), vec![Effect::Changed]);
         assert_eq!(state.cursor(), Cursor::Absent);
-        assert!(state.transition(Event::FocusLeft).is_empty(), "a repeated leave is quiet");
+        assert_eq!(state.transition(Event::FocusLeft), Vec::new(), "a repeated leave is quiet");
     }
 
     #[test]
     fn moves_clamp_at_the_edges() {
         let mut state = focused();
-        assert!(state.transition(Event::Move(MoveCursor::Previous)).is_empty(), "clamped at the top");
+        assert_eq!(state.transition(Event::Move(MoveCursor::Previous)), Vec::new(), "clamped at the top");
         assert_eq!(state.cursor(), Cursor::At(0));
 
         let _ = state.transition(Event::Move(MoveCursor::Last));
-        assert_eq!(state.cursor(), Cursor::At(4), "Home, two dirs, bookmark, This Device");
-        assert!(state.transition(Event::Move(MoveCursor::Next)).is_empty(), "clamped at the bottom");
-        assert_eq!(state.cursor(), Cursor::At(4));
+        assert_eq!(state.cursor(), Cursor::At(6), "Home, Recent, Starred, two dirs, bookmark, This Device");
+        assert_eq!(state.transition(Event::Move(MoveCursor::Next)), Vec::new(), "clamped at the bottom");
+        assert_eq!(state.cursor(), Cursor::At(6));
     }
 
     #[test]
@@ -377,7 +406,7 @@ mod tests {
         let _ = state.transition(Event::Move(MoveCursor::Page { count: 3, backwards: false }));
         assert_eq!(state.cursor(), Cursor::At(3));
         let _ = state.transition(Event::Move(MoveCursor::Page { count: 10, backwards: false }));
-        assert_eq!(state.cursor(), Cursor::At(4));
+        assert_eq!(state.cursor(), Cursor::At(6));
         let _ = state.transition(Event::Move(MoveCursor::Page { count: 10, backwards: true }));
         assert_eq!(state.cursor(), Cursor::At(0));
     }
@@ -385,19 +414,21 @@ mod tests {
     #[test]
     fn a_click_sets_the_cursor_and_navigates() {
         let mut state = state();
-        let effects = state.transition(Event::Click(2));
-        assert_eq!(state.cursor(), Cursor::At(2));
-        assert_eq!(effects, vec![Effect::Changed, Effect::Navigate { target: PathBuf::from("/home/test/Downloads") }]);
-        assert!(state.transition(Event::Click(99)).is_empty(), "an stale index is rejected");
+        let effects = state.transition(Event::Click(4));
+        assert_eq!(state.cursor(), Cursor::At(4));
+        assert_eq!(effects, vec![Effect::Changed, Effect::Navigate { target: directory("/home/test/Downloads") }]);
+        assert_eq!(state.transition(Event::Click(99)), Vec::new(), "a stale index is rejected");
     }
 
     #[test]
     fn activate_opens_the_cursor_place_and_keeps_the_cursor() {
         let mut state = focused();
-        let _ = state.transition(Event::Move(MoveCursor::Next));
+        for _ in 0..3 {
+            let _ = state.transition(Event::Move(MoveCursor::Next));
+        }
         let effects = state.transition(Event::Activate);
-        assert_eq!(effects, vec![Effect::Navigate { target: PathBuf::from("/home/test/Documents") }]);
-        assert_eq!(state.cursor(), Cursor::At(1));
+        assert_eq!(effects, vec![Effect::Navigate { target: directory("/home/test/Documents") }]);
+        assert_eq!(state.cursor(), Cursor::At(3));
     }
 
     #[test]
@@ -407,24 +438,43 @@ mod tests {
     }
 
     #[test]
+    fn activating_an_unmounted_partition_asks_for_a_mount() {
+        let mut state = focused();
+        let unmounted = Place {
+            label: "Windows".to_owned(),
+            target: PlaceTarget::Unmounted { device: "/dev/sda4".to_owned() },
+            icon: PlaceIcon::HardDisk,
+        };
+        let _ = state.transition(Event::DevicesChanged(vec![unmounted]));
+        let _ = state.transition(Event::Move(MoveCursor::Last));
+        let effects = state.transition(Event::Activate);
+        assert_eq!(
+            effects,
+            vec![Effect::Navigate { target: PlaceTarget::Unmounted { device: "/dev/sda4".to_owned() } }]
+        );
+    }
+
+    #[test]
     fn a_rebuild_keeps_the_cursor_on_the_same_place_identity() {
         let mut state = focused();
         let _ = state.transition(Event::Move(MoveCursor::Last));
-        assert_eq!(state.cursor(), Cursor::At(4));
+        assert_eq!(state.cursor(), Cursor::At(6));
 
-        // Hide the folders group: This Device moves from index 4 to index 2.
-        let effects = state.transition(Event::VisibilityChanged(visibility([false, true, true])));
-        assert_eq!(state.cursor(), Cursor::At(2), "the cursor follows This Device, not the index");
+        // Hide the folders group: This Device moves from index 6 to index 4.
+        let effects = state.transition(Event::VisibilityChanged(visibility([true, true, true, false, true, true])));
+        assert_eq!(state.cursor(), Cursor::At(4), "the cursor follows This Device, not the index");
         assert!(!effects.contains(&Effect::CursorRepaired));
     }
 
     #[test]
     fn a_rebuild_that_drops_the_cursor_place_repairs_and_reports() {
         let mut state = focused();
-        let _ = state.transition(Event::Move(MoveCursor::Next));
-        assert_eq!(state.cursor(), Cursor::At(1), "Documents");
+        for _ in 0..3 {
+            let _ = state.transition(Event::Move(MoveCursor::Next));
+        }
+        assert_eq!(state.cursor(), Cursor::At(3), "Documents");
 
-        let effects = state.transition(Event::VisibilityChanged(visibility([false, true, true])));
+        let effects = state.transition(Event::VisibilityChanged(visibility([true, true, true, false, true, true])));
         assert_eq!(state.cursor(), Cursor::At(0), "repaired to the first place");
         assert!(effects.contains(&Effect::CursorRepaired));
     }
@@ -432,14 +482,14 @@ mod tests {
     #[test]
     fn a_rebuild_to_no_places_leaves_no_cursor() {
         let mut state = PlacesState::new(
-            PlacesData::new(HomePlace::NotSet, Vec::new(), Vec::new()),
-            visibility([false, false, false]),
+            PlacesData::new(HomePlace::NotSet, Vec::new(), Vec::new(), TrashPlace::Absent),
+            visibility([false, false, false, false, false, false]),
         );
-        let _ = state.transition(Event::FocusTaken { current_location: PathBuf::from("/") });
+        let _ = state.transition(Event::FocusTaken { current_location: Location::Directory(PathBuf::from("/")) });
         assert_eq!(state.cursor(), Cursor::Absent);
         let effects = state.transition(Event::Loaded {
-            data: PlacesData::new(HomePlace::NotSet, Vec::new(), Vec::new()),
-            visibility: visibility([false, false, false]),
+            data: PlacesData::new(HomePlace::NotSet, Vec::new(), Vec::new(), TrashPlace::Absent),
+            visibility: visibility([false, false, false, false, false, false]),
         });
         assert_eq!(state.cursor(), Cursor::Absent);
         assert!(!effects.contains(&Effect::CursorRepaired), "there was no cursor to repair");
@@ -450,9 +500,9 @@ mod tests {
         let mut state = state();
         let key = place("projects", "/home/test/projects").key();
         assert_eq!(state.transition(Event::Hover(Some(key.clone()))), vec![Effect::Changed]);
-        assert!(state.transition(Event::Hover(Some(key.clone()))).is_empty(), "an unchanged hover is quiet");
+        assert_eq!(state.transition(Event::Hover(Some(key.clone()))), Vec::new(), "an unchanged hover is quiet");
 
-        let _ = state.transition(Event::VisibilityChanged(visibility([false, true, true])));
+        let _ = state.transition(Event::VisibilityChanged(visibility([true, true, true, false, true, true])));
         assert_eq!(state.hovered(), Some(&key), "the hover follows the place, not the index");
     }
 
@@ -461,7 +511,7 @@ mod tests {
         let mut state = state();
         let key = place("Documents", "/home/test/Documents").key();
         let _ = state.transition(Event::Hover(Some(key)));
-        let _ = state.transition(Event::VisibilityChanged(visibility([false, true, true])));
+        let _ = state.transition(Event::VisibilityChanged(visibility([true, true, true, false, true, true])));
         assert_eq!(state.hovered(), None);
     }
 
@@ -473,13 +523,13 @@ mod tests {
 
         let _ = state.transition(Event::DevicesChanged(vec![stick.clone()]));
         let _ = state.transition(Event::Move(MoveCursor::Last));
-        assert_eq!(state.cursor(), Cursor::At(5), "the cursor sits on Stick");
+        assert_eq!(state.cursor(), Cursor::At(7), "the cursor sits on Stick");
 
         // A new drive lands before Stick: the index shifts, the identity does not.
         let effects = state.transition(Event::DevicesChanged(vec![other, stick]));
-        assert_eq!(state.cursor(), Cursor::At(6), "the cursor follows Stick past the new drive");
+        assert_eq!(state.cursor(), Cursor::At(8), "the cursor follows Stick past the new drive");
         assert!(!effects.contains(&Effect::CursorRepaired));
-        assert_eq!(state.place_count(), 7);
+        assert_eq!(state.place_count(), 9);
 
         // An empty probe drops Stick: the cursor repairs and reports.
         let effects = state.transition(Event::DevicesChanged(Vec::new()));
@@ -490,10 +540,11 @@ mod tests {
     #[test]
     fn loaded_replaces_the_facts() {
         let mut state = state();
-        let fresh = PlacesData::new(HomePlace::Known(PathBuf::from("/home/other")), Vec::new(), Vec::new());
+        let fresh =
+            PlacesData::new(HomePlace::Known(PathBuf::from("/home/other")), Vec::new(), Vec::new(), TrashPlace::Absent);
         let _ = state.transition(Event::Loaded { data: fresh, visibility: SectionVisibility::default() });
         let places = state.places();
-        assert_eq!(places.len(), 2, "Home and This Device");
-        assert_eq!(places[0].target, PathBuf::from("/home/other"));
+        assert_eq!(places.len(), 4, "Home, Recent, Starred, and This Device");
+        assert_eq!(places[0].target, directory("/home/other"));
     }
 }

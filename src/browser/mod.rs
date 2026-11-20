@@ -31,6 +31,7 @@
 pub mod geometry;
 
 use crate::fs::listing::{Entry, EntryKind, ListingError, SymlinkKind};
+use crate::fs::location::Location;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt;
@@ -231,10 +232,10 @@ pub struct Preferences {
 /// An event that may change browser state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// Move to another directory.
+    /// Move to another location.
     Navigate {
         /// The new location.
-        location: PathBuf,
+        location: Location,
         /// The entry to focus after loading.
         selected: Option<PathBuf>,
     },
@@ -306,20 +307,22 @@ pub enum Event {
 pub enum Effect {
     /// Nothing to do.
     None,
-    /// Read a directory.
+    /// Read one location.
     Load {
-        /// The directory to read.
-        location: PathBuf,
+        /// The location to read.
+        location: Location,
         /// The generation of this request.
         generation: u64,
     },
-    /// Navigate to a directory.
+    /// Navigate to a location.
     Navigate {
-        /// The directory to open.
-        location: PathBuf,
+        /// The location to open.
+        location: Location,
         /// The entry to focus after loading.
         selected: Option<PathBuf>,
     },
+    /// Leave a virtual place for the home directory.
+    GoHome,
     /// Open a file through the desktop handler.
     OpenFile {
         /// The file to open.
@@ -335,7 +338,7 @@ pub enum Effect {
 /// The complete mutable browser state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Browser {
-    location: PathBuf,
+    location: Location,
     phase: Phase,
     focus: Focus,
     selection: BTreeSet<PathBuf>,
@@ -346,14 +349,14 @@ pub struct Browser {
 impl Browser {
     /// Start browsing a directory with no selected entry.
     #[must_use]
-    pub fn start(location: PathBuf, preferences: Preferences) -> (Self, Effect) {
+    pub fn start(location: Location, preferences: Preferences) -> (Self, Effect) {
         Self::start_with_selection(location, preferences, None)
     }
 
     /// Start browsing a directory and focus and select one entry.
     #[must_use]
     pub fn start_with_selection(
-        location: PathBuf,
+        location: Location,
         preferences: Preferences,
         selected: Option<PathBuf>,
     ) -> (Self, Effect) {
@@ -404,7 +407,7 @@ impl Browser {
 
     /// The current directory.
     #[must_use]
-    pub fn location(&self) -> &Path {
+    pub const fn location(&self) -> &Location {
         &self.location
     }
 
@@ -443,7 +446,7 @@ impl Browser {
         }
     }
 
-    fn navigate(&mut self, location: PathBuf, selected: Option<PathBuf>) -> Effect {
+    fn navigate(&mut self, location: Location, selected: Option<PathBuf>) -> Effect {
         self.location = location;
         self.selection.clear();
         self.focus = Focus::None;
@@ -582,7 +585,7 @@ impl Browser {
         let kind = self.visible_entries().iter().find(|entry| entry.path == path).map(|entry| entry.kind);
         match kind {
             Some(EntryKind::Directory | EntryKind::Symlink(SymlinkKind::Directory)) => {
-                Effect::Navigate { location: path.clone(), selected: None }
+                Effect::Navigate { location: Location::Directory(path.clone()), selected: None }
             }
             Some(EntryKind::File | EntryKind::Symlink(SymlinkKind::File)) => Effect::OpenFile { path },
             Some(EntryKind::Symlink(SymlinkKind::Missing | SymlinkKind::Other) | EntryKind::Other) => {
@@ -593,11 +596,15 @@ impl Browser {
     }
 
     fn go_to_parent(&mut self) -> Effect {
-        let Some(parent) = self.location.parent() else {
+        // A virtual place has no filesystem parent; the old tfm went home.
+        let Location::Directory(path) = &self.location else {
+            return Effect::GoHome;
+        };
+        let Some(parent) = path.parent() else {
             return Effect::None;
         };
-        let selected = self.location.file_name().map(PathBuf::from);
-        Effect::Navigate { location: parent.to_owned(), selected }
+        let selected = path.file_name().map(PathBuf::from);
+        Effect::Navigate { location: Location::Directory(parent.to_owned()), selected }
     }
 
     fn toggle_hidden_files(&mut self) -> Effect {
@@ -741,13 +748,13 @@ fn sort_entries(entries: &mut [Entry], preferences: Preferences) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Browser, Effect, EntryKind, Event, Focus, FocusMove, FocusRequest, Phase, Preferences, SortDirection, SortMode,
-        SymlinkKind, ViewMode,
+        Browser, Effect, EntryKind, Event, Focus, FocusMove, FocusRequest, Location, Phase, Preferences, SortDirection,
+        SortMode, SymlinkKind, ViewMode,
     };
     use crate::fs::listing::{Entry, ListingError};
     use rustix::io::Errno;
     use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     fn prefs() -> Preferences {
         Preferences {
@@ -764,7 +771,7 @@ mod tests {
     }
 
     fn started(entries: Vec<Entry>) -> Browser {
-        let (mut browser, effect) = Browser::start(PathBuf::from("/dir"), prefs());
+        let (mut browser, effect) = Browser::start(Location::Directory(PathBuf::from("/dir")), prefs());
         assert!(matches!(effect, Effect::Load { .. }));
         let generation = match effect {
             Effect::Load { generation, .. } => generation,
@@ -794,10 +801,10 @@ mod tests {
 
     #[test]
     fn starts_loading_and_requests_the_first_directory() {
-        let (browser, effect) = Browser::start(PathBuf::from("/dir"), prefs());
+        let (browser, effect) = Browser::start(Location::Directory(PathBuf::from("/dir")), prefs());
 
         assert!(matches!(browser.phase(), Phase::Loading { .. }));
-        assert_eq!(browser.location(), Path::new("/dir"));
+        assert_eq!(browser.location(), &Location::Directory(PathBuf::from("/dir")));
         assert_eq!(generation_of(&effect), 1);
     }
 
@@ -812,8 +819,11 @@ mod tests {
 
     #[test]
     fn a_launch_selection_focuses_and_selects_the_file() {
-        let (mut browser, effect) =
-            Browser::start_with_selection(PathBuf::from("/dir"), prefs(), Some(PathBuf::from("b")));
+        let (mut browser, effect) = Browser::start_with_selection(
+            Location::Directory(PathBuf::from("/dir")),
+            prefs(),
+            Some(PathBuf::from("b")),
+        );
         let generation = generation_of(&effect);
 
         browser.transition(Event::ListingLoaded {
@@ -840,7 +850,7 @@ mod tests {
 
     #[test]
     fn a_current_failure_enters_failed() {
-        let (mut browser, effect) = Browser::start(PathBuf::from("/dir"), prefs());
+        let (mut browser, effect) = Browser::start(Location::Directory(PathBuf::from("/dir")), prefs());
         let generation = generation_of(&effect);
         let error = ListingError::Open { path: PathBuf::from("/dir"), source: Errno::ACCESS };
 
@@ -854,8 +864,10 @@ mod tests {
         let mut browser = started(vec![entry("a", EntryKind::File, None)]);
         browser.transition(Event::ToggleSelection);
 
-        let effect = browser
-            .transition(Event::Navigate { location: PathBuf::from("/other"), selected: Some(PathBuf::from("b")) });
+        let effect = browser.transition(Event::Navigate {
+            location: Location::Directory(PathBuf::from("/other")),
+            selected: Some(PathBuf::from("b")),
+        });
 
         assert!(browser.selection().is_empty());
         assert!(
@@ -1040,12 +1052,12 @@ mod tests {
 
         assert_eq!(
             browser.transition(Event::OpenFocused),
-            Effect::Navigate { location: PathBuf::from("dir"), selected: None }
+            Effect::Navigate { location: Location::Directory(PathBuf::from("dir")), selected: None }
         );
         browser.transition(Event::MoveFocus(FocusMove::Next));
         assert_eq!(
             browser.transition(Event::OpenFocused),
-            Effect::Navigate { location: PathBuf::from("to-dir"), selected: None }
+            Effect::Navigate { location: Location::Directory(PathBuf::from("to-dir")), selected: None }
         );
         browser.transition(Event::MoveFocus(FocusMove::Next));
         assert_eq!(browser.transition(Event::OpenFocused), Effect::CannotOpen { path: PathBuf::from("broken") });
@@ -1061,7 +1073,10 @@ mod tests {
 
         assert_eq!(
             browser.transition(Event::GoToParent),
-            Effect::Navigate { location: PathBuf::from("/"), selected: Some(PathBuf::from("dir")) }
+            Effect::Navigate {
+                location: Location::Directory(PathBuf::from("/")),
+                selected: Some(PathBuf::from("dir"))
+            }
         );
     }
 

@@ -29,6 +29,7 @@
 use super::label;
 use super::runtime::RuntimeEvent;
 use super::surfaces::{self, Emphasis};
+use crate::fs::location::Location;
 use crate::icons::IconSettings;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
@@ -37,8 +38,6 @@ use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
     Align, App, AppProxy, Color as OpenColor, Container, FlexDirection, Justify, ScrollBox, Text, Theme, View, Widget,
 };
-use std::path::Path;
-
 /// The icon slot: two cells wide by one cell tall.
 const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// Row chrome: left and right padding, the icon slot, and one gap cell.
@@ -64,7 +63,7 @@ pub(crate) struct SidebarPaint<'a> {
     /// The usable row width and viewport height.
     pub(crate) area: (u16, u16),
     /// The browser's current location, for the Selected highlight.
-    pub(crate) current_location: &'a Path,
+    pub(crate) current_location: &'a Location,
 }
 
 /// One display row in the sidebar body.
@@ -434,7 +433,7 @@ fn row_signature(display: &[Display], flat: &[Place], titles: bool, width: u16) 
             Display::Place(index) => {
                 let identity = flat
                     .get(*index)
-                    .map_or_else(String::new, |place| format!("place:{}:{}", place.label, place.target.display()));
+                    .map_or_else(String::new, |place| format!("place:{}:{}", place.label, place.target.identity()));
                 signature.push(identity);
             }
         }

@@ -8,7 +8,8 @@
 //! places (Recent, Starred, Trash) arrive later as new target variants, never
 //! as a nullable path that stands for several phases.
 
-use std::path::{Path, PathBuf};
+use crate::fs::location::Location;
+use std::path::PathBuf;
 
 /// The semantic icon shown beside one place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,12 @@ pub enum PlaceIcon {
     HardDisk,
     /// A removable or USB-attached drive.
     Usb,
+    /// The recent-files place.
+    Clock,
+    /// The starred-files place.
+    Star,
+    /// The trash place.
+    TrashCan,
 }
 
 impl PlaceIcon {
@@ -35,6 +42,36 @@ impl PlaceIcon {
             Self::Bookmark => "bookmark",
             Self::HardDisk => "harddisk",
             Self::Usb => "usb",
+            Self::Clock => "clock",
+            Self::Star => "star",
+            Self::TrashCan => "trash",
+        }
+    }
+}
+
+/// Where one place leads when activated.
+///
+/// Virtual places are named variants, never a nullable path. An unmounted
+/// partition has no location yet: activating it asks for a mount, which the
+/// device operation subsystem does not provide yet.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PlaceTarget {
+    /// A location the browser can open.
+    Openable(Location),
+    /// An unmounted partition, named by its device path.
+    Unmounted {
+        /// The device path, like `/dev/sda4`.
+        device: String,
+    },
+}
+
+impl PlaceTarget {
+    /// The identity text used by rebuild signatures.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        match self {
+            Self::Openable(location) => location.label(),
+            Self::Unmounted { device } => format!("unmounted:{device}"),
         }
     }
 }
@@ -44,8 +81,8 @@ impl PlaceIcon {
 pub struct Place {
     /// The visible label.
     pub label: String,
-    /// The directory this place opens.
-    pub target: PathBuf,
+    /// Where activation leads.
+    pub target: PlaceTarget,
     /// The semantic icon beside the label.
     pub icon: PlaceIcon,
 }
@@ -67,7 +104,7 @@ pub struct PlaceKey {
     /// The place label.
     pub label: String,
     /// The place target.
-    pub target: PathBuf,
+    pub target: PlaceTarget,
 }
 
 /// Whether the home directory is known.
@@ -82,6 +119,15 @@ pub enum HomePlace {
     NotSet,
 }
 
+/// Whether the trash files directory exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrashPlace {
+    /// The trash files directory exists and can be opened.
+    Present(PathBuf),
+    /// There is no trash files directory yet.
+    Absent,
+}
+
 /// The loaded place sources behind the sidebar.
 ///
 /// This is the one record of loaded facts. Sections are a projection built
@@ -92,6 +138,7 @@ pub struct PlacesData {
     user_dirs: Vec<Place>,
     bookmarks: Vec<Place>,
     devices: Vec<Place>,
+    trash: TrashPlace,
 }
 
 impl PlacesData {
@@ -99,8 +146,8 @@ impl PlacesData {
     ///
     /// Devices start empty; the device probe fills them in later.
     #[must_use]
-    pub fn new(home: HomePlace, user_dirs: Vec<Place>, bookmarks: Vec<Place>) -> Self {
-        Self { home, user_dirs, bookmarks, devices: Vec::new() }
+    pub fn new(home: HomePlace, user_dirs: Vec<Place>, bookmarks: Vec<Place>, trash: TrashPlace) -> Self {
+        Self { home, user_dirs, bookmarks, devices: Vec::new(), trash }
     }
 
     /// Replace the device list, keeping every other source.
@@ -132,6 +179,12 @@ impl PlacesData {
     #[must_use]
     pub fn devices(&self) -> &[Place] {
         &self.devices
+    }
+
+    /// The trash phase.
+    #[must_use]
+    pub const fn trash(&self) -> &TrashPlace {
+        &self.trash
     }
 }
 
@@ -166,6 +219,9 @@ impl GroupVisibility {
 /// can never leave an orphan header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SectionVisibility {
+    recent: GroupVisibility,
+    starred: GroupVisibility,
+    trash: GroupVisibility,
     user_dirs: GroupVisibility,
     bookmarks: GroupVisibility,
     devices: GroupVisibility,
@@ -174,8 +230,54 @@ pub struct SectionVisibility {
 impl SectionVisibility {
     /// Build one validated visibility snapshot.
     #[must_use]
-    pub const fn new(user_dirs: GroupVisibility, bookmarks: GroupVisibility, devices: GroupVisibility) -> Self {
-        Self { user_dirs, bookmarks, devices }
+    pub const fn new(
+        recent: GroupVisibility,
+        starred: GroupVisibility,
+        trash: GroupVisibility,
+        user_dirs: GroupVisibility,
+        bookmarks: GroupVisibility,
+        devices: GroupVisibility,
+    ) -> Self {
+        Self { recent, starred, trash, user_dirs, bookmarks, devices }
+    }
+
+    /// Whether the Recent place is shown.
+    #[must_use]
+    pub const fn recent(self) -> bool {
+        self.recent.is_shown()
+    }
+
+    /// Whether the Starred place is shown.
+    #[must_use]
+    pub const fn starred(self) -> bool {
+        self.starred.is_shown()
+    }
+
+    /// Whether the Trash place is shown.
+    #[must_use]
+    pub const fn trash(self) -> bool {
+        self.trash.is_shown()
+    }
+
+    /// Replace the Recent visibility.
+    #[must_use]
+    pub const fn with_recent(mut self, visibility: GroupVisibility) -> Self {
+        self.recent = visibility;
+        self
+    }
+
+    /// Replace the Starred visibility.
+    #[must_use]
+    pub const fn with_starred(mut self, visibility: GroupVisibility) -> Self {
+        self.starred = visibility;
+        self
+    }
+
+    /// Replace the Trash visibility.
+    #[must_use]
+    pub const fn with_trash(mut self, visibility: GroupVisibility) -> Self {
+        self.trash = visibility;
+        self
     }
 
     /// Whether the XDG user folders are shown.
@@ -237,7 +339,34 @@ pub fn build_sections(data: &PlacesData, visibility: SectionVisibility) -> Vec<S
 
     let mut places = Vec::new();
     if let HomePlace::Known(home) = data.home() {
-        places.push(Place { label: "Home".to_owned(), target: home.clone(), icon: PlaceIcon::Home });
+        places.push(Place {
+            label: "Home".to_owned(),
+            target: PlaceTarget::Openable(Location::Directory(home.clone())),
+            icon: PlaceIcon::Home,
+        });
+    }
+    if visibility.recent() {
+        places.push(Place {
+            label: "Recent".to_owned(),
+            target: PlaceTarget::Openable(Location::Recent),
+            icon: PlaceIcon::Clock,
+        });
+    }
+    if visibility.starred() {
+        places.push(Place {
+            label: "Starred".to_owned(),
+            target: PlaceTarget::Openable(Location::Starred),
+            icon: PlaceIcon::Star,
+        });
+    }
+    if visibility.trash()
+        && let TrashPlace::Present(trash) = data.trash()
+    {
+        places.push(Place {
+            label: "Trash".to_owned(),
+            target: PlaceTarget::Openable(Location::Directory(trash.clone())),
+            icon: PlaceIcon::TrashCan,
+        });
     }
     if !places.is_empty() {
         sections.push(Section { title: "Places", places });
@@ -250,8 +379,11 @@ pub fn build_sections(data: &PlacesData, visibility: SectionVisibility) -> Vec<S
         sections.push(Section { title: "Bookmarks", places: data.bookmarks().to_vec() });
     }
     if visibility.devices() {
-        let mut devices =
-            vec![Place { label: "This Device".to_owned(), target: PathBuf::from("/"), icon: PlaceIcon::HardDisk }];
+        let mut devices = vec![Place {
+            label: "This Device".to_owned(),
+            target: PlaceTarget::Openable(Location::Directory(PathBuf::from("/"))),
+            icon: PlaceIcon::HardDisk,
+        }];
         devices.extend(data.devices().iter().cloned());
         sections.push(Section { title: "Devices", places: devices });
     }
@@ -259,25 +391,30 @@ pub fn build_sections(data: &PlacesData, visibility: SectionVisibility) -> Vec<S
     sections
 }
 
-/// Whether one place opens the given directory.
+/// Whether one place opens the given location.
 ///
-/// The current-directory highlight is computed with this at paint time; it is
+/// The current-location highlight is computed with this at paint time; it is
 /// never stored as a second field beside the browser location.
 #[must_use]
-pub fn opens_directory(place: &Place, location: &Path) -> bool {
-    place.target == location
+pub fn opens_directory(place: &Place, location: &Location) -> bool {
+    matches!(&place.target, PlaceTarget::Openable(target) if target == location)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        GroupVisibility, HomePlace, Place, PlaceIcon, PlacesData, SectionVisibility, build_sections, opens_directory,
+        GroupVisibility, HomePlace, Place, PlaceIcon, PlaceTarget, PlacesData, SectionVisibility, TrashPlace,
+        build_sections, opens_directory,
     };
+    use crate::fs::location::Location;
     use std::path::PathBuf;
 
-    fn visibility(flags: [bool; 3]) -> SectionVisibility {
-        let [user_dirs, bookmarks, devices] = flags;
+    fn visibility(flags: [bool; 6]) -> SectionVisibility {
+        let [recent, starred, trash, user_dirs, bookmarks, devices] = flags;
         SectionVisibility::new(
+            GroupVisibility::from_bool(recent),
+            GroupVisibility::from_bool(starred),
+            GroupVisibility::from_bool(trash),
             GroupVisibility::from_bool(user_dirs),
             GroupVisibility::from_bool(bookmarks),
             GroupVisibility::from_bool(devices),
@@ -285,7 +422,11 @@ mod tests {
     }
 
     fn place(label: &str, target: &str) -> Place {
-        Place { label: label.to_owned(), target: PathBuf::from(target), icon: PlaceIcon::Folder }
+        Place {
+            label: label.to_owned(),
+            target: PlaceTarget::Openable(Location::Directory(PathBuf::from(target))),
+            icon: PlaceIcon::Folder,
+        }
     }
 
     fn data() -> PlacesData {
@@ -293,6 +434,7 @@ mod tests {
             HomePlace::Known(PathBuf::from("/home/test")),
             vec![place("Documents", "/home/test/Documents"), place("Downloads", "/home/test/Downloads")],
             vec![place("projects", "/home/test/projects")],
+            TrashPlace::Absent,
         )
     }
 
@@ -304,20 +446,22 @@ mod tests {
         assert_eq!(sections[0].places[0].label, "Home");
         assert_eq!(sections[0].places[0].icon, PlaceIcon::Home);
         assert_eq!(sections[3].places[0].label, "This Device");
-        assert_eq!(sections[3].places[0].target, PathBuf::from("/"));
+        assert_eq!(sections[3].places[0].target, PlaceTarget::Openable(Location::Directory(PathBuf::from("/"))));
     }
 
     #[test]
     fn hidden_groups_disappear_without_orphan_headers() {
-        let visibility = visibility([false, false, false]);
+        let visibility = visibility([false, false, false, false, false, false]);
         let sections = build_sections(&data(), visibility);
-        assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].title, "Places");
+        let titles: Vec<_> = sections.iter().map(|section| section.title).collect();
+        assert_eq!(titles, ["Places"], "Home survives every hidden group, devices included");
+        assert_eq!(sections[0].places.len(), 1);
     }
 
     #[test]
     fn an_empty_group_is_omitted_even_when_visible() {
-        let empty = PlacesData::new(HomePlace::Known(PathBuf::from("/home/test")), Vec::new(), Vec::new());
+        let empty =
+            PlacesData::new(HomePlace::Known(PathBuf::from("/home/test")), Vec::new(), Vec::new(), TrashPlace::Absent);
         let sections = build_sections(&empty, SectionVisibility::default());
         let titles: Vec<_> = sections.iter().map(|section| section.title).collect();
         assert_eq!(titles, ["Places", "Devices"]);
@@ -325,17 +469,16 @@ mod tests {
 
     #[test]
     fn a_missing_home_drops_the_places_group_without_a_panic() {
-        let homeless = PlacesData::new(HomePlace::NotSet, Vec::new(), Vec::new());
-        let sections = build_sections(&homeless, SectionVisibility::default());
-        assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].title, "Devices");
+        let homeless = PlacesData::new(HomePlace::NotSet, Vec::new(), Vec::new(), TrashPlace::Absent);
+        let sections = build_sections(&homeless, visibility([false, false, false, false, false, false]));
+        assert!(sections.is_empty(), "no home and every group hidden leaves nothing");
     }
 
     #[test]
     fn devices_extend_after_this_device() {
         let with_drive = data().with_devices(vec![Place {
             label: "USB Stick".to_owned(),
-            target: PathBuf::from("/media/test/USB"),
+            target: PlaceTarget::Openable(Location::Directory(PathBuf::from("/media/test/USB"))),
             icon: PlaceIcon::Usb,
         }]);
         let sections = build_sections(&with_drive, SectionVisibility::default());
@@ -354,15 +497,65 @@ mod tests {
     }
 
     #[test]
-    fn the_highlight_matches_the_exact_directory() {
-        let home = Place { label: "Home".to_owned(), target: PathBuf::from("/home/test"), icon: PlaceIcon::Home };
-        assert!(opens_directory(&home, &PathBuf::from("/home/test")));
-        assert!(!opens_directory(&home, &PathBuf::from("/home/test/Documents")));
+    fn the_highlight_matches_the_exact_location() {
+        let home = Place {
+            label: "Home".to_owned(),
+            target: PlaceTarget::Openable(Location::Directory(PathBuf::from("/home/test"))),
+            icon: PlaceIcon::Home,
+        };
+        assert!(opens_directory(&home, &Location::Directory(PathBuf::from("/home/test"))));
+        assert!(!opens_directory(&home, &Location::Directory(PathBuf::from("/home/test/Documents"))));
+        assert!(!opens_directory(&home, &Location::Recent));
+    }
+
+    #[test]
+    fn the_places_group_lists_home_recent_starred_and_trash_in_order() {
+        let with_trash = PlacesData::new(
+            HomePlace::Known(PathBuf::from("/home/test")),
+            Vec::new(),
+            Vec::new(),
+            TrashPlace::Present(PathBuf::from("/home/test/.local/share/Trash/files")),
+        );
+        let sections = build_sections(&with_trash, SectionVisibility::default());
+        let labels: Vec<_> = sections[0].places.iter().map(|place| place.label.as_str()).collect();
+        assert_eq!(labels, ["Home", "Recent", "Starred", "Trash"]);
+        assert_eq!(sections[0].places[1].target, PlaceTarget::Openable(Location::Recent));
+        assert_eq!(sections[0].places[2].icon, PlaceIcon::Star);
+        assert_eq!(sections[0].places[3].icon, PlaceIcon::TrashCan);
+    }
+
+    #[test]
+    fn hiding_recent_starred_or_trash_drops_only_those_rows() {
+        let with_trash = PlacesData::new(
+            HomePlace::Known(PathBuf::from("/home/test")),
+            Vec::new(),
+            Vec::new(),
+            TrashPlace::Present(PathBuf::from("/trash/files")),
+        );
+        let sections = build_sections(&with_trash, visibility([false, true, false, true, true, true]));
+        let labels: Vec<_> = sections[0].places.iter().map(|place| place.label.as_str()).collect();
+        assert_eq!(labels, ["Home", "Starred"]);
+    }
+
+    #[test]
+    fn an_absent_trash_never_paints_a_row() {
+        let sections = build_sections(&data(), SectionVisibility::default());
+        let labels: Vec<_> = sections[0].places.iter().map(|place| place.label.as_str()).collect();
+        assert_eq!(labels, ["Home", "Recent", "Starred"]);
     }
 
     #[test]
     fn every_icon_maps_to_a_catalog_role() {
-        for icon in [PlaceIcon::Home, PlaceIcon::Folder, PlaceIcon::Bookmark, PlaceIcon::HardDisk, PlaceIcon::Usb] {
+        for icon in [
+            PlaceIcon::Home,
+            PlaceIcon::Folder,
+            PlaceIcon::Bookmark,
+            PlaceIcon::HardDisk,
+            PlaceIcon::Usb,
+            PlaceIcon::Clock,
+            PlaceIcon::Star,
+            PlaceIcon::TrashCan,
+        ] {
             let catalog = crate::icons::catalog::Catalog::embedded().expect("the manifest should parse");
             assert!(catalog.role(icon.role_id()).is_ok(), "{} should exist in the catalog", icon.role_id());
         }

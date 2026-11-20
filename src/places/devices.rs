@@ -20,7 +20,8 @@
 //!   mountpoint containing spaces arrives as several segments. A segment
 //!   that does not start with `/` continues the previous path.
 
-use super::model::{Place, PlaceIcon};
+use super::model::{Place, PlaceIcon, PlaceTarget};
+use crate::fs::location::Location;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -44,6 +45,7 @@ const SYSTEM_MOUNTS: &[&str] = &["/", "/boot", "/boot/efi", "/efi", "/swap"];
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct RawNode {
     name: String,
+    path: String,
     rm: bool,
     tran: String,
     label: String,
@@ -65,6 +67,17 @@ pub fn parse_lsblk_pairs(text: &str) -> Vec<Place> {
             continue;
         }
         let (removable, usb) = inherited_flags(node, &parents);
+        let icon = if removable || usb { PlaceIcon::Usb } else { PlaceIcon::HardDisk };
+        if node.mountpoints.is_empty() {
+            // An unmounted partition with a real filesystem is a place that
+            // asks for a mount; the mount subsystem does not exist yet.
+            if !node.fstype.is_empty() && !PSEUDO_FSTYPES.contains(&node.fstype.as_str()) {
+                let device = if node.path.is_empty() { format!("/dev/{}", node.name) } else { node.path.clone() };
+                let label = if node.label.is_empty() { node.name.clone() } else { node.label.clone() };
+                places.push(Place { label, target: PlaceTarget::Unmounted { device }, icon });
+            }
+            continue;
+        }
         for target in &node.mountpoints {
             if target.starts_with('[') || SYSTEM_MOUNTS.contains(&target.as_str()) {
                 continue;
@@ -75,7 +88,8 @@ pub fn parse_lsblk_pairs(text: &str) -> Vec<Place> {
             if PSEUDO_FSTYPES.contains(&node.fstype.as_str()) {
                 continue;
             }
-            if places.iter().any(|place| place.target.as_os_str() == std::ffi::OsStr::new(target)) {
+            let wanted = PlaceTarget::Openable(Location::Directory(PathBuf::from(target)));
+            if places.iter().any(|place| place.target == wanted) {
                 continue;
             }
             let label = if node.label.is_empty() {
@@ -85,11 +99,7 @@ pub fn parse_lsblk_pairs(text: &str) -> Vec<Place> {
             } else {
                 node.label.clone()
             };
-            places.push(Place {
-                label,
-                target: PathBuf::from(target),
-                icon: if removable || usb { PlaceIcon::Usb } else { PlaceIcon::HardDisk },
-            });
+            places.push(Place { label, target: wanted, icon });
         }
     }
     places
@@ -127,6 +137,7 @@ fn parse_line(line: &str) -> Option<RawNode> {
     for (key, value) in fields {
         match key.as_str() {
             "NAME" => node.name = value,
+            "PATH" => node.path = value,
             "RM" => node.rm = value == "1",
             "TRAN" => node.tran = value,
             "LABEL" => node.label = value,
@@ -200,7 +211,13 @@ fn parse_pairs(line: &str) -> Option<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::{DeviceProbe, parse_lsblk_pairs};
-    use crate::places::model::PlaceIcon;
+    use crate::fs::location::Location;
+    use crate::places::model::{PlaceIcon, PlaceTarget};
+    use std::path::PathBuf;
+
+    fn mounted(target: &str) -> PlaceTarget {
+        PlaceTarget::Openable(Location::Directory(PathBuf::from(target)))
+    }
 
     const SAMPLE: &str = concat!(
         "NAME=\"sda\" PATH=\"/dev/sda\" RM=\"0\" TRAN=\"sata\" LABEL=\"\" FSTYPE=\"\" MOUNTPOINTS=\"\" PKNAME=\"\"\n",
@@ -220,8 +237,8 @@ mod tests {
     #[test]
     fn mounted_drives_become_places_and_system_mounts_stay_out() {
         let places = parse_lsblk_pairs(SAMPLE);
-        let targets: Vec<_> = places.iter().map(|place| place.target.to_string_lossy().into_owned()).collect();
-        assert_eq!(targets, ["/media/test/My Stick", "/mnt/card", "/mnt/second", "/mnt/ok"]);
+        let targets: Vec<_> = places.iter().map(|place| place.target.identity()).collect();
+        assert_eq!(targets, ["/media/test/My Stick", "/mnt/card", "/mnt/second", "/mnt/ok", "unmounted:/dev/sdf1"]);
     }
 
     #[test]
@@ -231,6 +248,8 @@ mod tests {
         assert_eq!(places[0].label, "My Stick");
         assert_eq!(places[1].icon, PlaceIcon::Usb, "RM inherits from the removable disk");
         assert_eq!(places[3].icon, PlaceIcon::HardDisk);
+        assert_eq!(places[4].target, PlaceTarget::Unmounted { device: "/dev/sdf1".to_owned() });
+        assert_eq!(places[4].label, "sdf1", "an unmounted row falls back to the device name");
     }
 
     #[test]
@@ -243,7 +262,7 @@ mod tests {
     #[test]
     fn spaces_inside_a_mountpoint_rejoin_into_one_path() {
         let places = parse_lsblk_pairs(SAMPLE);
-        assert_eq!(places[0].target.to_string_lossy(), "/media/test/My Stick");
+        assert_eq!(places[0].target, mounted("/media/test/My Stick"));
     }
 
     #[test]
@@ -258,7 +277,7 @@ mod tests {
     fn malformed_lines_are_skipped_without_losing_good_rows() {
         let text = format!("NAME=\"broken\" RM=\n{SAMPLE}");
         let places = parse_lsblk_pairs(&text);
-        assert_eq!(places.len(), 4, "the broken line is skipped, the rest survive");
+        assert_eq!(places.len(), 5, "the broken line is skipped, the rest survive");
     }
 
     #[test]
@@ -267,6 +286,19 @@ mod tests {
         assert_eq!(places, Vec::new());
         let outcome = DeviceProbe::Found(places);
         assert_ne!(outcome, DeviceProbe::Failed);
+    }
+
+    #[test]
+    fn an_unmounted_usb_partition_keeps_the_usb_icon() {
+        let line = concat!(
+            "NAME=\"sdi\" PATH=\"/dev/sdi\" RM=\"0\" TRAN=\"usb\" LABEL=\"\" FSTYPE=\"\" MOUNTPOINTS=\"\" PKNAME=\"\"\n",
+            "NAME=\"sdi1\" PATH=\"/dev/sdi1\" RM=\"0\" TRAN=\"\" LABEL=\"Backup\" FSTYPE=\"ntfs\" MOUNTPOINTS=\"\" PKNAME=\"sdi\"\n",
+        );
+        let places = parse_lsblk_pairs(line);
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].label, "Backup");
+        assert_eq!(places[0].icon, PlaceIcon::Usb);
+        assert_eq!(places[0].target, PlaceTarget::Unmounted { device: "/dev/sdi1".to_owned() });
     }
 
     #[test]

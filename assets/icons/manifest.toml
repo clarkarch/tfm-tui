@@ -47,6 +47,18 @@ filled = "F02CA"
 [glyphs.usb]
 filled = "F287"
 
+[glyphs.clock]
+filled = "F0954"
+outline = "F0150"
+
+[glyphs.star]
+filled = "F005"
+outline = "F006"
+
+[glyphs.trash]
+filled = "F1F8"
+outline = "F014"
+
 [glyphs.code-file]
 filled = "F022E"
 outline = "F102B"

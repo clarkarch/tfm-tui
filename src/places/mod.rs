@@ -30,8 +30,8 @@ pub mod state;
 
 pub use devices::{DeviceProbe, parse_lsblk_pairs};
 pub use model::{
-    GroupVisibility, HomePlace, Place, PlaceIcon, PlaceKey, PlacesData, Section, SectionVisibility, build_sections,
-    opens_directory,
+    GroupVisibility, HomePlace, Place, PlaceIcon, PlaceKey, PlaceTarget, PlacesData, Section, SectionVisibility,
+    TrashPlace, build_sections, opens_directory,
 };
 pub use sources::{HomeNotSet, PlacesEnvironment, load, read_bookmarks, read_user_dirs};
 pub use state::{Cursor, Effect, Event, MoveCursor, PlacesState};

@@ -315,6 +315,9 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 sidebar.width.unwrap_or(crate::config::SIDEBAR_WIDTH_DEFAULT),
                 sidebar.section_titles.unwrap_or(false),
                 crate::places::SectionVisibility::new(
+                    crate::places::GroupVisibility::from_bool(sidebar.show_recent.unwrap_or(true)),
+                    crate::places::GroupVisibility::from_bool(sidebar.show_starred.unwrap_or(true)),
+                    crate::places::GroupVisibility::from_bool(sidebar.show_trash.unwrap_or(true)),
                     crate::places::GroupVisibility::from_bool(sidebar.show_user_dirs.unwrap_or(true)),
                     crate::places::GroupVisibility::from_bool(sidebar.show_bookmarks.unwrap_or(true)),
                     crate::places::GroupVisibility::from_bool(sidebar.show_devices.unwrap_or(true)),
@@ -475,6 +478,9 @@ fn apply_ui(
 struct SidebarLoading {
     width: Option<u16>,
     section_titles: Option<bool>,
+    show_recent: Option<bool>,
+    show_starred: Option<bool>,
+    show_trash: Option<bool>,
     show_user_dirs: Option<bool>,
     show_bookmarks: Option<bool>,
     show_devices: Option<bool>,
@@ -495,6 +501,9 @@ fn apply_sidebar(
             }
             Ok(SettingValue::Boolean(enabled)) => match config_key {
                 ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles) => sidebar.section_titles = Some(enabled),
+                ConfigKey::Sidebar(super::schema::SidebarKey::ShowRecent) => sidebar.show_recent = Some(enabled),
+                ConfigKey::Sidebar(super::schema::SidebarKey::ShowStarred) => sidebar.show_starred = Some(enabled),
+                ConfigKey::Sidebar(super::schema::SidebarKey::ShowTrash) => sidebar.show_trash = Some(enabled),
                 ConfigKey::Sidebar(super::schema::SidebarKey::ShowUserDirs) => sidebar.show_user_dirs = Some(enabled),
                 ConfigKey::Sidebar(super::schema::SidebarKey::ShowBookmarks) => sidebar.show_bookmarks = Some(enabled),
                 ConfigKey::Sidebar(super::schema::SidebarKey::ShowDevices) => sidebar.show_devices = Some(enabled),

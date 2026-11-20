@@ -45,6 +45,12 @@ pub(crate) enum ConfigChange {
     SidebarWidth(u16),
     /// Change whether sidebar groups are named instead of divided.
     SidebarSectionTitles(bool),
+    /// Change whether the Recent place is shown.
+    SidebarShowRecent(bool),
+    /// Change whether the Starred place is shown.
+    SidebarShowStarred(bool),
+    /// Change whether the Trash place is shown.
+    SidebarShowTrash(bool),
     /// Change whether XDG user folders are shown.
     SidebarShowUserDirs(bool),
     /// Change whether GTK bookmarks are shown.
@@ -74,6 +80,9 @@ impl ConfigChange {
             Self::BrowserLayout(change) => ConfigKey::FileView(layout_key(*change)),
             Self::SidebarWidth(_) => ConfigKey::Sidebar(super::schema::SidebarKey::Width),
             Self::SidebarSectionTitles(_) => ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles),
+            Self::SidebarShowRecent(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowRecent),
+            Self::SidebarShowStarred(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowStarred),
+            Self::SidebarShowTrash(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowTrash),
             Self::SidebarShowUserDirs(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowUserDirs),
             Self::SidebarShowBookmarks(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowBookmarks),
             Self::SidebarShowDevices(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowDevices),
@@ -93,6 +102,9 @@ impl ConfigChange {
             Self::ForcedGlyphs(enabled)
             | Self::PreviewEnabled(enabled)
             | Self::SidebarSectionTitles(enabled)
+            | Self::SidebarShowRecent(enabled)
+            | Self::SidebarShowStarred(enabled)
+            | Self::SidebarShowTrash(enabled)
             | Self::SidebarShowUserDirs(enabled)
             | Self::SidebarShowBookmarks(enabled)
             | Self::SidebarShowDevices(enabled) => Value::Boolean(*enabled),

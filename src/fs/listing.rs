@@ -183,6 +183,29 @@ fn stat_values(path: &Path) -> (Option<u64>, Option<SystemTime>) {
     }
 }
 
+/// Build one entry for a virtual place (Recent, Starred) from its path.
+///
+/// Vanished files yield `None` so the listing drops them. An explicit
+/// modification time (the XBEL `modified` attribute) wins over the
+/// filesystem mtime; size and link semantics stay the link's own.
+#[must_use]
+pub fn virtual_entry(path: &Path, modified: Option<SystemTime>) -> Option<Entry> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    let file_type = metadata.file_type();
+    let kind = if file_type.is_dir() {
+        EntryKind::Directory
+    } else if file_type.is_file() {
+        EntryKind::File
+    } else if file_type.is_symlink() {
+        EntryKind::Symlink(symlink_kind(path))
+    } else {
+        EntryKind::Other
+    };
+    let (size, fs_modified) = stat_values(path);
+    let name = path.file_name().map_or_else(|| path.as_os_str().to_owned(), OsStr::to_owned);
+    Some(Entry { path: path.to_owned(), name, kind, size, modified: modified.or(fs_modified) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{EntryKind, SymlinkKind, read_directory, read_directory_with_buffer};

@@ -70,6 +70,9 @@ list-row-height = 1                    # List row height in cells, from 1 to 4.
 # Places sidebar settings.
 sidebar-width = 24                     # Places sidebar width in cells, from 12 to 48.
 section-titles = false                 # Name each sidebar group instead of using dividers.
+show-recent = true                     # Show the Recent place in the sidebar.
+show-starred = true                    # Show the Starred place in the sidebar.
+show-trash = true                      # Show Trash in the sidebar when it exists.
 show-user-dirs = true                  # Show XDG user folders like Documents and Downloads.
 show-bookmarks = true                  # Show GTK bookmarks in the sidebar.
 show-devices = true                    # Show drives in the sidebar.

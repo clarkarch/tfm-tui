@@ -10,8 +10,10 @@
 //! basename, and keep only existing local directories. Remote bookmark lines
 //! are skipped until the network slice owns them.
 
-use super::model::{HomePlace, Place, PlaceIcon, PlacesData};
+use super::model::{HomePlace, Place, PlaceIcon, PlaceTarget, PlacesData, TrashPlace};
+use crate::fs::location::Location;
 use crate::fs::uri::file_uri_to_path;
+use crate::fs::virtual_places::trash_files_dir;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,13 +23,34 @@ use std::path::{Path, PathBuf};
 pub struct PlacesEnvironment {
     home: PathBuf,
     config_home: PathBuf,
+    data_home: PathBuf,
+    state_home: PathBuf,
 }
 
 impl PlacesEnvironment {
-    /// Build an environment from explicit directories.
+    /// Build an environment from explicit home and config directories.
+    ///
+    /// The data and state homes derive from the home directory; use
+    /// [`Self::with_data_home`] and [`Self::with_state_home`] to inject them.
     #[must_use]
     pub fn new(home: PathBuf, config_home: PathBuf) -> Self {
-        Self { home, config_home }
+        let data_home = home.join(".local").join("share");
+        let state_home = home.join(".local").join("state");
+        Self { home, config_home, data_home, state_home }
+    }
+
+    /// Replace the data home (recent files and trash live there).
+    #[must_use]
+    pub fn with_data_home(mut self, data_home: PathBuf) -> Self {
+        self.data_home = data_home;
+        self
+    }
+
+    /// Replace the state home (the starred list lives there).
+    #[must_use]
+    pub fn with_state_home(mut self, state_home: PathBuf) -> Self {
+        self.state_home = state_home;
+        self
     }
 
     /// Resolve the environment from the process.
@@ -41,7 +64,15 @@ impl PlacesEnvironment {
             .ok()
             .filter(|value| !value.is_empty())
             .map_or_else(|| home.join(".config"), PathBuf::from);
-        Ok(Self { home, config_home })
+        let data_home = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| home.join(".local").join("share"), PathBuf::from);
+        let state_home = std::env::var("XDG_STATE_HOME")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| home.join(".local").join("state"), PathBuf::from);
+        Ok(Self { home, config_home, data_home, state_home })
     }
 
     /// The home directory.
@@ -54,6 +85,18 @@ impl PlacesEnvironment {
     #[must_use]
     pub fn config_home(&self) -> &Path {
         &self.config_home
+    }
+
+    /// The XDG data home.
+    #[must_use]
+    pub fn data_home(&self) -> &Path {
+        &self.data_home
+    }
+
+    /// The XDG state home.
+    #[must_use]
+    pub fn state_home(&self) -> &Path {
+        &self.state_home
     }
 }
 
@@ -75,7 +118,9 @@ pub fn load(environment: &PlacesEnvironment) -> PlacesData {
     let home = HomePlace::Known(environment.home().to_owned());
     let user_dirs = read_user_dirs(environment.config_home(), environment.home());
     let bookmarks = read_bookmarks(environment.config_home());
-    PlacesData::new(home, user_dirs, bookmarks)
+    let trash_dir = trash_files_dir(environment.data_home());
+    let trash = if trash_dir.is_dir() { TrashPlace::Present(trash_dir) } else { TrashPlace::Absent };
+    PlacesData::new(home, user_dirs, bookmarks, trash)
 }
 
 /// The recognized XDG user-dir keys and their sidebar labels, in key order.
@@ -124,7 +169,11 @@ pub fn read_user_dirs(config_home: &Path, home: &Path) -> Vec<Place> {
     found.sort_by(|first, second| first.0.cmp(second.0));
     found
         .into_iter()
-        .map(|(_, label, target)| Place { label: (*label).to_owned(), target, icon: PlaceIcon::Folder })
+        .map(|(_, label, target)| Place {
+            label: (*label).to_owned(),
+            target: PlaceTarget::Openable(Location::Directory(target)),
+            icon: PlaceIcon::Folder,
+        })
         .collect()
 }
 
@@ -182,7 +231,11 @@ pub fn read_bookmarks(config_home: &Path) -> Vec<Place> {
         } else {
             label.to_owned()
         };
-        places.push(Place { label, target, icon: PlaceIcon::Bookmark });
+        places.push(Place {
+            label,
+            target: PlaceTarget::Openable(Location::Directory(target)),
+            icon: PlaceIcon::Bookmark,
+        });
     }
     places
 }
@@ -190,7 +243,8 @@ pub fn read_bookmarks(config_home: &Path) -> Vec<Place> {
 #[cfg(test)]
 mod tests {
     use super::{PlacesEnvironment, load, read_bookmarks, read_user_dirs};
-    use crate::places::model::{HomePlace, PlaceIcon};
+    use crate::fs::location::Location;
+    use crate::places::model::{HomePlace, PlaceIcon, PlaceTarget};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -271,8 +325,8 @@ mod tests {
         let labels: Vec<_> = places.iter().map(|place| place.label.as_str()).collect();
         assert_eq!(labels, ["Documents", "Downloads", "Pictures"], "sorted by key, home and missing skipped");
         assert!(places.iter().all(|place| place.icon == PlaceIcon::Folder));
-        assert_eq!(places[0].target, tree.home.join("Documents"));
-        assert_eq!(places[2].target, tree.home.join("Pictures"));
+        assert_eq!(places[0].target, PlaceTarget::Openable(Location::Directory(tree.home.join("Documents"))));
+        assert_eq!(places[2].target, PlaceTarget::Openable(Location::Directory(tree.home.join("Pictures"))));
     }
 
     #[test]
@@ -306,10 +360,10 @@ mod tests {
         let places = read_bookmarks(&tree.config);
         assert_eq!(places.len(), 2);
         assert_eq!(places[0].label, "My Projects");
-        assert_eq!(places[0].target, projects);
+        assert_eq!(places[0].target, PlaceTarget::Openable(Location::Directory(projects)));
         assert_eq!(places[0].icon, PlaceIcon::Bookmark);
         assert_eq!(places[1].label, "Music", "the basename fills an empty label");
-        assert_eq!(places[1].target, music);
+        assert_eq!(places[1].target, PlaceTarget::Openable(Location::Directory(music)));
     }
 
     #[test]

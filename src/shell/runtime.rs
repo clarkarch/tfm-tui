@@ -18,6 +18,8 @@ use crate::config::browser::BrowserSettings;
 use crate::config::settings::{SettingDirection, SettingsRowId};
 use crate::config::writer::{ConfigChange, ConfigWriter};
 use crate::fs::listing::read_directory;
+use crate::fs::location::Location;
+use crate::fs::virtual_places::{read_recent, read_starred};
 use crate::icons::IconSettings;
 use crate::icons::catalog::{CLOSE_ROLE, INFORMATION_ROLE};
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, graphics_support_for_session};
@@ -259,7 +261,7 @@ struct ShellRuntime {
     click_state: ClickState,
     capture_gate: CaptureGate,
     hovered: Option<usize>,
-    published_location: PathBuf,
+    published_location: Location,
 }
 
 impl ShellRuntime {
@@ -324,15 +326,13 @@ impl ShellRuntime {
         view.mount_file_area(grid.widget(), list.widget());
         let sidebar_view = SidebarView::new(app, proxy);
         view.mount_sidebar(sidebar_view.widget());
-        let (browser_state, effect) =
-            Browser::start_with_selection(target.directory.clone(), browser.preferences(), target.selected.clone());
+        let (browser_state, effect) = Browser::start_with_selection(
+            Location::Directory(target.directory.clone()),
+            browser.preferences(),
+            target.selected.clone(),
+        );
 
-        let places_environment = places.or_else(|| PlacesEnvironment::from_process().ok());
-        let places_data = match &places_environment {
-            Some(environment) => places::load(environment),
-            None => places::PlacesData::new(places::HomePlace::NotSet, Vec::new(), Vec::new()),
-        };
-        let places_state = PlacesState::new(places_data, sidebar.visibility());
+        let (places_state, places_environment) = bootstrap_places(places, sidebar.visibility());
 
         let writer = config_location.map(ConfigWriter::new);
         let mut runtime = Self {
@@ -355,7 +355,7 @@ impl ShellRuntime {
             click_state: ClickState::None,
             capture_gate: CaptureGate::new(),
             hovered: None,
-            published_location: target.directory.clone(),
+            published_location: Location::Directory(target.directory.clone()),
         };
         runtime.sync_file_area(app);
         runtime.apply_browser_effect(app, effect);
@@ -524,7 +524,7 @@ impl ShellRuntime {
                 Ok(home) if !home.is_empty() => {
                     self.apply_browser_event(
                         app,
-                        BrowserEvent::Navigate { location: PathBuf::from(home), selected: None },
+                        BrowserEvent::Navigate { location: Location::Directory(PathBuf::from(home)), selected: None },
                     );
                 }
                 _ => self.show_notice(app, "the home directory is not set".to_owned()),
@@ -648,9 +648,14 @@ impl ShellRuntime {
         for effect in effects {
             match effect {
                 places::Effect::Changed => self.sync_sidebar(app),
-                places::Effect::Navigate { target } => {
-                    self.apply_browser_event(app, BrowserEvent::Navigate { location: target, selected: None });
-                }
+                places::Effect::Navigate { target } => match target {
+                    places::PlaceTarget::Openable(location) => {
+                        self.apply_browser_event(app, BrowserEvent::Navigate { location, selected: None });
+                    }
+                    places::PlaceTarget::Unmounted { device } => {
+                        self.show_notice(app, format!("mounting {device} is not available yet"));
+                    }
+                },
                 places::Effect::CursorRepaired => {
                     if self.state.focus_target() == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
                         self.show_notice(app, "the selected place is no longer available".to_owned());
@@ -742,11 +747,42 @@ impl ShellRuntime {
         self.apply_browser_effect(app, effect);
     }
 
+    /// Read one location: a real directory, or a virtual place store.
+    ///
+    /// A missing store is an empty listing, not an error. Without a home
+    /// environment the virtual stores have nowhere to live and stay empty.
+    fn read_location(
+        &self,
+        location: &Location,
+    ) -> Result<Vec<crate::fs::listing::Entry>, crate::fs::listing::ListingError> {
+        match location {
+            Location::Directory(path) => read_directory(path),
+            Location::Recent => {
+                Ok(self.places_environment.as_ref().map(|env| read_recent(env.data_home())).unwrap_or_default())
+            }
+            Location::Starred => {
+                Ok(self.places_environment.as_ref().map(|env| read_starred(env.state_home())).unwrap_or_default())
+            }
+        }
+    }
+
     fn apply_browser_effect(&mut self, app: &App, effect: BrowserEffect) {
         match effect {
-            BrowserEffect::Load { location, generation } => match read_directory(&location) {
-                Ok(entries) => self.apply_browser_event(app, BrowserEvent::ListingLoaded { generation, entries }),
-                Err(error) => self.apply_browser_event(app, BrowserEvent::ListingFailed { generation, error }),
+            BrowserEffect::Load { location, generation } => {
+                let result = self.read_location(&location);
+                match result {
+                    Ok(entries) => self.apply_browser_event(app, BrowserEvent::ListingLoaded { generation, entries }),
+                    Err(error) => self.apply_browser_event(app, BrowserEvent::ListingFailed { generation, error }),
+                }
+            }
+            BrowserEffect::GoHome => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
+                Some(home) => {
+                    self.apply_browser_event(
+                        app,
+                        BrowserEvent::Navigate { location: Location::Directory(home), selected: None },
+                    );
+                }
+                None => self.show_notice(app, "the home directory is not set".to_owned()),
             },
             BrowserEffect::Navigate { location, selected } => {
                 self.grid.reset_scroll();
@@ -925,9 +961,9 @@ impl ShellRuntime {
             }
         }
 
-        if self.browser.location() != self.published_location {
-            self.view.set_path(self.browser.location().to_string_lossy().into_owned());
-            self.published_location = self.browser.location().to_owned();
+        if self.browser.location() != &self.published_location {
+            self.view.set_path(self.browser.location().label());
+            self.published_location = self.browser.location().clone();
         }
 
         let selected = self.browser.selection().len();
@@ -1033,7 +1069,10 @@ impl ShellRuntime {
                 self.sync_sidebar(cx.app());
                 self.sync_menu();
             }
-            ConfigChange::SidebarShowUserDirs(_)
+            ConfigChange::SidebarShowRecent(_)
+            | ConfigChange::SidebarShowStarred(_)
+            | ConfigChange::SidebarShowTrash(_)
+            | ConfigChange::SidebarShowUserDirs(_)
             | ConfigChange::SidebarShowBookmarks(_)
             | ConfigChange::SidebarShowDevices(_) => {
                 let effects =
@@ -1213,7 +1252,7 @@ impl ShellRuntime {
                 self.view.set_focus(target);
                 let sidebar = FocusTarget::Workspace(WorkspaceRegion::Sidebar);
                 if target == sidebar && previous != sidebar {
-                    let current_location = self.browser.location().to_owned();
+                    let current_location = self.browser.location().clone();
                     let effects = self.places.transition(places::Event::FocusTaken { current_location });
                     self.apply_places_effects(app, effects);
                 } else if previous == sidebar && target != sidebar {
@@ -1271,6 +1310,23 @@ fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
         Some(MenuState::Help) => MenuPanelKind::Help,
         Some(MenuState::About) => MenuPanelKind::About,
     }
+}
+
+/// Load the place sources once at startup.
+///
+/// Without a home environment the places stay empty and the runtime
+/// announces the miss; the sidebar never reads the machine's real home in
+/// tests because they inject an environment.
+fn bootstrap_places(
+    places: Option<PlacesEnvironment>,
+    visibility: places::SectionVisibility,
+) -> (PlacesState, Option<PlacesEnvironment>) {
+    let environment = places.or_else(|| PlacesEnvironment::from_process().ok());
+    let data = match &environment {
+        Some(environment) => places::load(environment),
+        None => places::PlacesData::new(places::HomePlace::NotSet, Vec::new(), Vec::new(), places::TrashPlace::Absent),
+    };
+    (PlacesState::new(data, visibility), environment)
 }
 
 /// Run one device probe command under a hard deadline.
@@ -1552,6 +1608,7 @@ mod tests {
     use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
     use crate::keys::config::KeyConfig;
     use crate::launch::Target;
+    use crate::places;
     use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent};
     use crate::theme::ThemeSettings;
     use opentui::testing::TestApp;
@@ -1603,27 +1660,27 @@ mod tests {
         let mut command = std::process::Command::new("printf");
         command.args(["%s", sample]);
         let outcome = super::probe_with(command, Duration::from_secs(5));
-        let crate::places::DeviceProbe::Found(places) = outcome else {
+        let places::DeviceProbe::Found(places) = outcome else {
             panic!("the canned probe should succeed: {outcome:?}");
         };
         assert_eq!(places.len(), 1);
         assert_eq!(places[0].label, "Stick");
-        assert_eq!(places[0].icon, crate::places::PlaceIcon::Usb);
+        assert_eq!(places[0].icon, places::PlaceIcon::Usb);
     }
 
     #[test]
     fn a_failing_or_wedged_probe_is_a_failure_not_an_empty_list() {
         let failing = super::probe_with(std::process::Command::new("false"), Duration::from_secs(5));
-        assert_eq!(failing, crate::places::DeviceProbe::Failed);
+        assert_eq!(failing, places::DeviceProbe::Failed);
 
         let missing = super::probe_with(std::process::Command::new("tfm-no-such-probe-binary"), Duration::from_secs(5));
-        assert_eq!(missing, crate::places::DeviceProbe::Failed);
+        assert_eq!(missing, places::DeviceProbe::Failed);
 
         let start = Instant::now();
         let mut wedged_command = std::process::Command::new("sleep");
         wedged_command.arg("30");
         let wedged = super::probe_with(wedged_command, Duration::from_millis(100));
-        assert_eq!(wedged, crate::places::DeviceProbe::Failed);
+        assert_eq!(wedged, places::DeviceProbe::Failed);
         assert!(start.elapsed() < Duration::from_secs(5), "the deadline kills the wedged helper");
     }
 
@@ -1654,20 +1711,67 @@ mod tests {
             },
         );
         runtime.device_generation = 7;
-        let drive = crate::places::Place {
+        let drive = places::Place {
             label: "Stick".to_owned(),
-            target: PathBuf::from("/media/stick"),
-            icon: crate::places::PlaceIcon::Usb,
+            target: places::PlaceTarget::Openable(crate::fs::location::Location::Directory(PathBuf::from(
+                "/media/stick",
+            ))),
+            icon: places::PlaceIcon::Usb,
         };
 
-        runtime.apply_device_probe(&app, 6, crate::places::DeviceProbe::Found(vec![drive.clone()]));
+        runtime.apply_device_probe(&app, 6, places::DeviceProbe::Found(vec![drive.clone()]));
         assert!(!app.render().text().contains("Stick"), "the stale generation changes nothing");
 
-        runtime.apply_device_probe(&app, 7, crate::places::DeviceProbe::Found(vec![drive]));
+        runtime.apply_device_probe(&app, 7, places::DeviceProbe::Found(vec![drive]));
         assert!(app.render().text().contains("Stick"), "the current generation lands");
 
-        runtime.apply_device_probe(&app, 7, crate::places::DeviceProbe::Failed);
+        runtime.apply_device_probe(&app, 7, places::DeviceProbe::Failed);
         assert!(app.render().text().contains("Stick"), "a failed probe keeps the previous list");
+    }
+
+    #[test]
+    fn an_unmounted_partition_renders_and_activation_reports_honestly() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                devices_probe: false,
+            },
+        );
+        runtime.device_generation = 1;
+        let partition = places::Place {
+            label: "Windows".to_owned(),
+            target: places::PlaceTarget::Unmounted { device: "/dev/sda4".to_owned() },
+            icon: places::PlaceIcon::HardDisk,
+        };
+        runtime.apply_device_probe(&app, 1, places::DeviceProbe::Found(vec![partition]));
+        assert!(app.render().text().contains("Windows"), "the unmounted partition renders");
+
+        runtime.apply_places_effects(
+            &app,
+            vec![places::Effect::Navigate {
+                target: places::PlaceTarget::Unmounted { device: "/dev/sda4".to_owned() },
+            }],
+        );
+        let text = app.render().text();
+        assert!(text.contains("mounting /dev/sda4 is not available yet"), "activation is honest:\n{text}");
     }
 
     #[test]

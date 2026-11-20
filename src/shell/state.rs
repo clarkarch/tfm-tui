@@ -1122,6 +1122,33 @@ impl ShellState {
                 self.sidebar =
                     crate::config::SidebarSettings::new(self.sidebar.width(), *enabled, self.sidebar.visibility());
             }
+            ConfigChange::SidebarShowRecent(enabled) => {
+                let visibility =
+                    self.sidebar.visibility().with_recent(crate::places::GroupVisibility::from_bool(*enabled));
+                self.sidebar = crate::config::SidebarSettings::new(
+                    self.sidebar.width(),
+                    self.sidebar.section_titles(),
+                    visibility,
+                );
+            }
+            ConfigChange::SidebarShowStarred(enabled) => {
+                let visibility =
+                    self.sidebar.visibility().with_starred(crate::places::GroupVisibility::from_bool(*enabled));
+                self.sidebar = crate::config::SidebarSettings::new(
+                    self.sidebar.width(),
+                    self.sidebar.section_titles(),
+                    visibility,
+                );
+            }
+            ConfigChange::SidebarShowTrash(enabled) => {
+                let visibility =
+                    self.sidebar.visibility().with_trash(crate::places::GroupVisibility::from_bool(*enabled));
+                self.sidebar = crate::config::SidebarSettings::new(
+                    self.sidebar.width(),
+                    self.sidebar.section_titles(),
+                    visibility,
+                );
+            }
             ConfigChange::SidebarShowUserDirs(enabled) => {
                 let visibility =
                     self.sidebar.visibility().with_user_dirs(crate::places::GroupVisibility::from_bool(*enabled));

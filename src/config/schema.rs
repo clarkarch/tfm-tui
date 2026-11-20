@@ -81,6 +81,12 @@ pub enum SidebarKey {
     Width,
     /// Whether groups are named instead of divided.
     SectionTitles,
+    /// Whether the Recent place is shown.
+    ShowRecent,
+    /// Whether the Starred place is shown.
+    ShowStarred,
+    /// Whether the Trash place is shown.
+    ShowTrash,
     /// Whether XDG user folders are shown.
     ShowUserDirs,
     /// Whether GTK bookmarks are shown.
@@ -502,6 +508,48 @@ const SIDEBAR_SECTION_TITLES_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const SIDEBAR_SHOW_RECENT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Sidebar(SidebarKey::ShowRecent),
+    section: "sidebar",
+    toml_key: "show-recent",
+    kind: SettingKind::Boolean,
+    label: "Recent",
+    category: SettingsCategory::Sidebar,
+    default_text: "true",
+    help: "Show the Recent place in the sidebar.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const SIDEBAR_SHOW_STARRED_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Sidebar(SidebarKey::ShowStarred),
+    section: "sidebar",
+    toml_key: "show-starred",
+    kind: SettingKind::Boolean,
+    label: "Starred",
+    category: SettingsCategory::Sidebar,
+    default_text: "true",
+    help: "Show the Starred place in the sidebar.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const SIDEBAR_SHOW_TRASH_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Sidebar(SidebarKey::ShowTrash),
+    section: "sidebar",
+    toml_key: "show-trash",
+    kind: SettingKind::Boolean,
+    label: "Trash",
+    category: SettingsCategory::Sidebar,
+    default_text: "true",
+    help: "Show Trash in the sidebar when it exists.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 const SIDEBAR_SHOW_USER_DIRS_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Sidebar(SidebarKey::ShowUserDirs),
     section: "sidebar",
@@ -653,6 +701,9 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         FILE_VIEW_LIST_ROW_HEIGHT_SPEC,
         SIDEBAR_WIDTH_SPEC,
         SIDEBAR_SECTION_TITLES_SPEC,
+        SIDEBAR_SHOW_RECENT_SPEC,
+        SIDEBAR_SHOW_STARRED_SPEC,
+        SIDEBAR_SHOW_TRASH_SPEC,
         SIDEBAR_SHOW_USER_DIRS_SPEC,
         SIDEBAR_SHOW_BOOKMARKS_SPEC,
         SIDEBAR_SHOW_DEVICES_SPEC,
@@ -703,6 +754,9 @@ pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
         ("ui", "sidebar-width") => "sidebar",
         // The legacy spellings carry a sidebar- prefix the section drops.
         ("ui", "sidebar-section-titles") => return key("sidebar", "section-titles"),
+        ("ui", "sidebar-show-recent") => return key("sidebar", "show-recent"),
+        ("ui", "sidebar-show-starred") => return key("sidebar", "show-starred"),
+        ("ui", "sidebar-show-trash") => return key("sidebar", "show-trash"),
         ("ui", "sidebar-show-user-dirs") => return key("sidebar", "show-user-dirs"),
         ("ui", "sidebar-show-bookmarks") => return key("sidebar", "show-bookmarks"),
         ("ui", "sidebar-show-devices") => return key("sidebar", "show-devices"),
@@ -789,6 +843,24 @@ fn validate_sidebar(key: SidebarKey, value: &Value) -> Result<SettingValue, Vali
         SidebarKey::SectionTitles => {
             let Some(enabled) = value.as_bool() else {
                 return Err(ValidationError::sidebar_section_titles());
+            };
+            Ok(SettingValue::Boolean(enabled))
+        }
+        SidebarKey::ShowRecent => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::sidebar_show_recent());
+            };
+            Ok(SettingValue::Boolean(enabled))
+        }
+        SidebarKey::ShowStarred => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::sidebar_show_starred());
+            };
+            Ok(SettingValue::Boolean(enabled))
+        }
+        SidebarKey::ShowTrash => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::sidebar_show_trash());
             };
             Ok(SettingValue::Boolean(enabled))
         }
@@ -1067,6 +1139,18 @@ impl ValidationError {
         Self { expected: "true or false", fallback: "false" }
     }
 
+    fn sidebar_show_recent() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn sidebar_show_starred() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn sidebar_show_trash() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
     fn sidebar_show_user_dirs() -> Self {
         Self { expected: "true or false", fallback: "true" }
     }
@@ -1122,7 +1206,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 126);
+        assert_eq!(rows.len(), 129);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1143,7 +1227,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 22);
+        assert_eq!(rows.len(), 25);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -1158,20 +1242,23 @@ mod tests {
         assert_eq!(rows[11].label, "List row height");
         assert_eq!(rows[12].label, "Sidebar width");
         assert_eq!(rows[13].label, "Section titles");
-        assert_eq!(rows[14].label, "User folders");
-        assert_eq!(rows[15].label, "Bookmarks");
-        assert_eq!(rows[16].label, "Devices");
-        assert_eq!(rows[17].label, "Preview width");
-        assert_eq!(rows[18].label, "Preview on by default");
-        assert_eq!(rows[19].label, "Double-click window");
-        assert_eq!(rows[20].label, "Wheel step");
-        assert_eq!(rows[21].label, "Keymap preset");
+        assert_eq!(rows[14].label, "Recent");
+        assert_eq!(rows[15].label, "Starred");
+        assert_eq!(rows[16].label, "Trash");
+        assert_eq!(rows[17].label, "User folders");
+        assert_eq!(rows[18].label, "Bookmarks");
+        assert_eq!(rows[19].label, "Devices");
+        assert_eq!(rows[20].label, "Preview width");
+        assert_eq!(rows[21].label, "Preview on by default");
+        assert_eq!(rows[22].label, "Double-click window");
+        assert_eq!(rows[23].label, "Wheel step");
+        assert_eq!(rows[24].label, "Keymap preset");
         assert!(rows[..5].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[5..12].iter().all(|row| row.category == SettingsCategory::FileView));
-        assert!(rows[12..17].iter().all(|row| row.category == SettingsCategory::Sidebar));
-        assert!(rows[17..19].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[19..21].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[21].category, SettingsCategory::Keys);
+        assert!(rows[12..20].iter().all(|row| row.category == SettingsCategory::Sidebar));
+        assert!(rows[20..22].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[22..24].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[24].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");

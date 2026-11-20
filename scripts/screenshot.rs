@@ -109,6 +109,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         places_home.join(".config/gtk-3.0/bookmarks"),
         format!("file://{} projects\n", places_home.join("projects").display()),
     )?;
+    let data_home = places_home.join(".local/share");
+    let state_home = places_home.join(".local/state");
+    fs::create_dir_all(data_home.join("Trash/files"))?;
+    fs::create_dir_all(state_home.join("tfm"))?;
+    fs::write(root.join("opened.md"), b"opened")?;
+    fs::write(root.join("pinned.rs"), b"pinned")?;
+    fs::write(data_home.join("Trash/files/old.txt"), b"old")?;
+    fs::write(
+        data_home.join("recently-used.xbel"),
+        format!(
+            "<xbel><bookmark href=\"file://{}\" modified=\"2026-11-20T10:00:00Z\"/></xbel>",
+            root.join("opened.md").display()
+        ),
+    )?;
+    fs::write(state_home.join("tfm/starred.list"), format!("{}\n", root.join("pinned.rs").display()))?;
     let places = tfm::places::PlacesEnvironment::new(places_home.clone(), places_home.join(".config"));
 
     let app = TestApp::new(120, 24);

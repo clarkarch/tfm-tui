@@ -237,6 +237,8 @@ fn tab_focuses_the_sidebar_and_arrows_move_the_cursor() -> TestResult {
     assert_ne!(cursor, resting, "the cursor starts at the first place");
 
     app.press("down");
+    app.press("down");
+    app.press("down");
     let frame = app.render();
     assert_eq!(background(&frame, "Documents")?, cursor, "down moves the cursor surface");
     assert_ne!(background(&frame, "Home")?, cursor, "the old cursor row rests again");
@@ -269,6 +271,8 @@ fn shift_arrows_move_the_cursor_without_touching_the_grid_selection() -> TestRes
     app.press("tab");
     let cursor = background(&app.render(), "Home")?;
     app.press("shift+down");
+    app.press("shift+down");
+    app.press("shift+down");
     let frame = app.render();
     assert_eq!(background(&frame, "Documents")?, cursor, "shift+down steers the sidebar cursor");
     assert!(frame.text().contains("0 selected of 0"), "no grid selection leaks:\n{}", frame.text());
@@ -286,7 +290,11 @@ fn the_yazi_preset_steers_the_cursor_with_j_and_k() -> TestResult {
     app.press("tab");
     let cursor = background(&app.render(), "Home")?;
     app.press("j");
+    app.press("j");
+    app.press("j");
     assert_eq!(background(&app.render(), "Documents")?, cursor, "j moves the cursor down");
+    app.press("k");
+    app.press("k");
     app.press("k");
     assert_eq!(background(&app.render(), "Home")?, cursor, "k moves the cursor up");
     Ok(())
@@ -361,9 +369,9 @@ fn the_settings_bookmarks_toggle_applies_live_and_saves() -> TestResult {
     app.press("down");
     app.press("down");
     app.press("enter");
-    app.press("down");
-    app.press("down");
-    app.press("down");
+    for _ in 0..6 {
+        app.press("down");
+    }
     app.press("right");
     app.press("escape");
 
@@ -446,6 +454,92 @@ fn the_sidebar_width_setting_resizes_rows_and_truncates_labels() -> TestResult {
 }
 
 #[test]
+fn recent_starred_and_trash_places_render_and_open() -> TestResult {
+    let tree = TempTree::new("virtual")?;
+    tree.write_sources()?;
+    let data_home = tree.home.join(".local/share");
+    let state_home = tree.home.join(".local/state");
+    fs::create_dir_all(&data_home)?;
+    fs::create_dir_all(state_home.join("tfm"))?;
+    let recent_file = tree.home.join("recent.txt");
+    fs::write(&recent_file, b"recent")?;
+    let starred_file = tree.home.join("starred.txt");
+    fs::write(&starred_file, b"starred")?;
+    fs::write(
+        data_home.join("recently-used.xbel"),
+        format!("<xbel><bookmark href=\"file://{}\" modified=\"2026-11-20T10:00:00Z\"/></xbel>", recent_file.display()),
+    )?;
+    fs::write(state_home.join("tfm/starred.list"), format!("{}\n", starred_file.display()))?;
+    let trash_files = data_home.join("Trash/files");
+    fs::create_dir_all(&trash_files)?;
+    fs::write(trash_files.join("trashed.txt"), b"trashed")?;
+
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+    let text = app.render().text();
+    for label in ["Recent", "Starred", "Trash"] {
+        assert!(text.contains(label), "the {label} place renders:\n{text}");
+    }
+
+    let (x, y) = find_sidebar(&app.render(), "Recent")?;
+    app.click(x, y);
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("recent://"), "the directory bar shows the virtual scheme:\n{text}");
+    assert!(text.contains("recent.txt"), "the recent listing loads from the xbel:\n{text}");
+    assert!(text.contains("0 selected of 1"), "the listing counts:\n{text}");
+
+    // A virtual place has no filesystem parent; backspace goes home.
+    app.press("right");
+    app.press("backspace");
+    let text = app.render().text();
+    assert!(text.contains(&tree.home.to_string_lossy().to_string()), "backspace from recent goes home:\n{text}");
+
+    let (x, y) = find_sidebar(&app.render(), "Starred")?;
+    app.click(x, y);
+    let text = app.render().text();
+    assert!(text.contains("starred://"), "the starred scheme shows:\n{text}");
+    assert!(text.contains("starred.txt"), "the starred listing loads:\n{text}");
+
+    let (x, y) = find_sidebar(&app.render(), "Trash")?;
+    app.click(x, y);
+    let text = app.render().text();
+    assert!(text.contains(&trash_files.to_string_lossy().to_string()), "trash opens its files dir:\n{text}");
+    assert!(text.contains("trashed.txt"), "the trash listing loads:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn hiding_recent_starred_or_trash_drops_only_those_rows() -> TestResult {
+    let tree = TempTree::new("virtual-visibility")?;
+    tree.write_sources()?;
+    let trash_files = tree.home.join(".local/share/Trash/files");
+    fs::create_dir_all(&trash_files)?;
+    let config = tree.config("[sidebar]\nshow-recent = false\nshow-trash = false\n")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build_config(&app, &tree, &config)?;
+
+    let text = app.render().text();
+    assert!(!text.contains("Recent"), "Recent hides:\n{text}");
+    assert!(!text.contains("Trash"), "Trash hides:\n{text}");
+    assert!(text.contains("Starred"), "Starred stays:\n{text}");
+    assert!(text.contains("Home"), "Home stays:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn an_absent_trash_directory_paints_no_trash_row() -> TestResult {
+    let tree = TempTree::new("no-trash")?;
+    tree.write_sources()?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+    let text = app.render().text();
+    assert!(text.contains("Recent"), "Recent still renders:\n{text}");
+    assert!(!text.contains("Trash"), "no trash dir, no trash row:\n{text}");
+    Ok(())
+}
+
+#[test]
 fn hover_paints_the_place_row() -> TestResult {
     let tree = TempTree::new("hover")?;
     tree.write_sources()?;
@@ -495,11 +589,12 @@ fn a_reload_that_drops_the_cursor_place_repairs_and_announces() -> TestResult {
     let app = TestApp::new(120, 24);
     let _shell = build(&app, &tree);
 
-    // Cursor onto the proj bookmark: Home, Documents, Downloads, proj.
+    // Cursor onto the proj bookmark: Home, Recent, Starred, Documents,
+    // Downloads, proj.
     app.press("tab");
-    app.press("down");
-    app.press("down");
-    app.press("down");
+    for _ in 0..5 {
+        app.press("down");
+    }
     let cursor = background(&app.render(), "proj")?;
 
     fs::remove_dir_all(tree.home.join("projects"))?;

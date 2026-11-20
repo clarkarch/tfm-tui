@@ -56,6 +56,12 @@ pub(crate) enum SettingsRowId {
     SidebarWidth,
     /// The sidebar section titles row.
     SectionTitles,
+    /// The sidebar Recent row.
+    ShowRecent,
+    /// The sidebar Starred row.
+    ShowStarred,
+    /// The sidebar Trash row.
+    ShowTrash,
     /// The sidebar user folders row.
     ShowUserDirs,
     /// The sidebar bookmarks row.
@@ -365,6 +371,9 @@ impl SettingsModel {
             | SettingsRowId::ListRowHeight
             | SettingsRowId::SidebarWidth
             | SettingsRowId::SectionTitles
+            | SettingsRowId::ShowRecent
+            | SettingsRowId::ShowStarred
+            | SettingsRowId::ShowTrash
             | SettingsRowId::ShowUserDirs
             | SettingsRowId::ShowBookmarks
             | SettingsRowId::ShowDevices
@@ -495,6 +504,9 @@ impl SettingsModel {
         let visibility = context.sidebar().visibility();
         let (current, change): (bool, fn(bool) -> ConfigChange) = match id {
             SettingsRowId::SectionTitles => (context.sidebar().section_titles(), ConfigChange::SidebarSectionTitles),
+            SettingsRowId::ShowRecent => (visibility.recent(), ConfigChange::SidebarShowRecent),
+            SettingsRowId::ShowStarred => (visibility.starred(), ConfigChange::SidebarShowStarred),
+            SettingsRowId::ShowTrash => (visibility.trash(), ConfigChange::SidebarShowTrash),
             SettingsRowId::ShowUserDirs => (visibility.user_dirs(), ConfigChange::SidebarShowUserDirs),
             SettingsRowId::ShowBookmarks => (visibility.bookmarks(), ConfigChange::SidebarShowBookmarks),
             SettingsRowId::ShowDevices => (visibility.devices(), ConfigChange::SidebarShowDevices),
@@ -514,6 +526,9 @@ impl SettingsModel {
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
                 SidebarKey::Width => SettingsRowId::SidebarWidth,
                 SidebarKey::SectionTitles => SettingsRowId::SectionTitles,
+                SidebarKey::ShowRecent => SettingsRowId::ShowRecent,
+                SidebarKey::ShowStarred => SettingsRowId::ShowStarred,
+                SidebarKey::ShowTrash => SettingsRowId::ShowTrash,
                 SidebarKey::ShowUserDirs => SettingsRowId::ShowUserDirs,
                 SidebarKey::ShowBookmarks => SettingsRowId::ShowBookmarks,
                 SidebarKey::ShowDevices => SettingsRowId::ShowDevices,
@@ -570,6 +585,9 @@ impl SettingsModel {
             SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
             SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
             SettingsRowId::SectionTitles => on_off(context.sidebar().section_titles()),
+            SettingsRowId::ShowRecent => on_off(context.sidebar().visibility().recent()),
+            SettingsRowId::ShowStarred => on_off(context.sidebar().visibility().starred()),
+            SettingsRowId::ShowTrash => on_off(context.sidebar().visibility().trash()),
             SettingsRowId::ShowUserDirs => on_off(context.sidebar().visibility().user_dirs()),
             SettingsRowId::ShowBookmarks => on_off(context.sidebar().visibility().bookmarks()),
             SettingsRowId::ShowDevices => on_off(context.sidebar().visibility().devices()),
@@ -701,7 +719,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 88);
+        assert_eq!(rows.len(), 91);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -715,16 +733,19 @@ mod tests {
         assert_eq!(rows[10].id, SettingsRowId::IconSize);
         assert_eq!(rows[11].id, SettingsRowId::SidebarWidth);
         assert_eq!(rows[12].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[13].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[14].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[15].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[16].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[17].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[18].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[19].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[20].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[21].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[87].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[13].id, SettingsRowId::ShowRecent);
+        assert_eq!(rows[14].id, SettingsRowId::ShowStarred);
+        assert_eq!(rows[15].id, SettingsRowId::ShowTrash);
+        assert_eq!(rows[16].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[17].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[18].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[19].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[20].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[21].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[22].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[23].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[24].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[90].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 67);

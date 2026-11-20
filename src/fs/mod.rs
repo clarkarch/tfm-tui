@@ -2,4 +2,6 @@
 
 pub mod filetype;
 pub mod listing;
+pub mod location;
 pub mod uri;
+pub mod virtual_places;
