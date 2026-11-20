@@ -199,13 +199,12 @@ fn left_at_the_left_edge_clamps_without_leaving_the_grid() -> TestResult {
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
     let frame = app.render();
-    let resting_brand = frame.cell(1, 0).ok_or_else(|| io::Error::other("the brand cell"))?.fg;
+    let resting_home = background(&frame, "Home")?;
     let focused = background(&frame, "folder")?;
 
     app.press("left");
     let frame = app.render();
-    let brand = frame.cell(1, 0).ok_or_else(|| io::Error::other("the brand cell"))?.fg;
-    assert_eq!(brand, resting_brand, "arrows never hand focus to the sidebar");
+    assert_eq!(background(&frame, "Home")?, resting_home, "arrows never hand focus to the sidebar");
     assert_eq!(background(&frame, "folder")?, focused, "the left edge clamps on the first entry");
     assert!(frame.text().contains("0 selected of 3"), "a clamped move selects nothing");
     Ok(())

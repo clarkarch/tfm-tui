@@ -202,7 +202,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
 
     app.press("f4");
     let with_terminal = app.render();
-    assert_eq!(text_cell(&with_terminal, "Terminal")?.fg, OpenColor::rgb(0x21, 0x26, 0x2d));
+    assert_eq!(text_cell(&with_terminal, "Terminal")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(
         text_cell(&with_terminal, "The embedded terminal is not available yet.")?.fg,
         OpenColor::rgb(0x8b, 0x94, 0x9e)

@@ -138,12 +138,6 @@ fn background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
     Ok(cell.bg)
 }
 
-fn foreground(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
-    let (x, y) = find(frame, needle)?;
-    let cell = frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell should exist"))?;
-    Ok(cell.fg)
-}
-
 fn build(app: &TestApp, tree: &TempTree) -> tfm::shell::ShellHandle {
     tfm::shell::build_with_places(app, &tree.target(), tree.places())
 }
@@ -185,7 +179,6 @@ fn clicking_a_place_navigates_and_focuses_the_sidebar() -> TestResult {
     fs::write(tree.home.join("Documents/one.txt"), b"hello")?;
     let app = TestApp::new(120, 24);
     let _shell = build(&app, &tree);
-    let resting_brand = foreground(&app.render(), "tfm")?;
 
     let (x, y) = find(&app.render(), "Documents")?;
     app.click(x, y);
@@ -195,7 +188,14 @@ fn clicking_a_place_navigates_and_focuses_the_sidebar() -> TestResult {
     let documents = tree.home.join("Documents").to_string_lossy().to_string();
     assert!(text.contains(&documents), "the directory bar follows the click:\n{text}");
     assert!(text.contains("0 selected of 1"), "the new listing loads:\n{text}");
-    assert_ne!(foreground(&frame, "tfm")?, resting_brand, "the sidebar takes the focus cue");
+
+    // Focus routing without a color cue: the next arrow steers the sidebar
+    // cursor, not the grid selection.
+    let resting = background(&frame, "Downloads")?;
+    app.press("down");
+    let frame = app.render();
+    assert_ne!(background(&frame, "Downloads")?, resting, "down moves the sidebar cursor after a place click");
+    assert!(frame.text().contains("0 selected of 1"), "the grid selection stays untouched:\n{}", frame.text());
     Ok(())
 }
 
@@ -226,6 +226,7 @@ fn tab_focuses_the_sidebar_and_arrows_move_the_cursor() -> TestResult {
     let tree = TempTree::new("keyboard")?;
     tree.write_sources()?;
     fs::write(tree.home.join("Documents/one.txt"), b"hello")?;
+    fs::write(tree.home.join("Documents/two.txt"), b"hello")?;
     let app = TestApp::new(120, 24);
     let _shell = build(&app, &tree);
 
@@ -244,13 +245,17 @@ fn tab_focuses_the_sidebar_and_arrows_move_the_cursor() -> TestResult {
     let frame = app.render();
     let documents = tree.home.join("Documents").to_string_lossy().to_string();
     assert!(frame.text().contains(&documents), "enter opens the cursor place:\n{}", frame.text());
-    assert!(frame.text().contains("0 selected of 1"), "the listing loads:\n{}", frame.text());
+    assert!(frame.text().contains("0 selected of 2"), "the listing loads:\n{}", frame.text());
 
-    let focused_brand = foreground(&frame, "tfm")?;
     app.press("right");
+    app.press("shift+down");
     let frame = app.render();
-    assert_ne!(foreground(&frame, "tfm")?, focused_brand, "right returns focus to the files");
-    assert!(frame.text().contains("0 selected of 1"), "the listing survives the focus return");
+    assert!(
+        frame.text().contains("2 selected of 2"),
+        "right returns focus to the files: shift+down extends the grid:\n{}",
+        frame.text()
+    );
+    assert_ne!(background(&frame, "Downloads")?, cursor, "the sidebar cursor is cleared on leave");
     Ok(())
 }
 

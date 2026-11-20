@@ -152,11 +152,13 @@ impl ShellView {
         self.sidebar.brand.fg(theme.accent);
         self.files.path.fg(theme.foreground);
         self.notice_text.fg(theme.warning);
+        self.files.title.fg(theme.muted);
         self.files.message.fg(theme.muted);
+        self.preview_title.fg(theme.muted);
         self.preview_empty.fg(theme.muted);
+        self.terminal_title.fg(theme.muted);
         self.terminal_empty.fg(theme.muted);
         self.files.status_text.fg(theme.muted);
-        self.apply_focus_color();
         self.apply_surface_style();
     }
 
@@ -285,10 +287,12 @@ impl ShellView {
         }
     }
 
-    /// Move native focus and update the visible focus cue.
+    /// Move native focus and update the focus adapter.
+    ///
+    /// Region focus has no color cue: the workspace reads as one surface.
+    /// The adapter and native focus still drive input routing.
     pub(crate) fn set_focus(&mut self, target: FocusTarget) {
         self.focus_adapter.set(target);
-        self.apply_focus_color();
         match target {
             FocusTarget::Workspace(WorkspaceRegion::Sidebar) => self.sidebar.root.focus(),
             FocusTarget::Workspace(WorkspaceRegion::Files) => self.files.root.focus(),
@@ -301,29 +305,6 @@ impl ShellView {
     /// The adapter used by global input routing.
     pub(crate) fn focus_adapter(&self) -> ShellFocusAdapter {
         self.focus_adapter.clone()
-    }
-
-    fn apply_focus_color(&self) {
-        self.sidebar.brand.fg(if self.focus_adapter.target() == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
-            self.theme.focus
-        } else {
-            self.theme.accent
-        });
-        self.files.title.fg(if self.focus_adapter.target() == FocusTarget::Workspace(WorkspaceRegion::Files) {
-            self.theme.focus
-        } else {
-            self.theme.muted
-        });
-        self.preview_title.fg(if self.focus_adapter.target() == FocusTarget::Workspace(WorkspaceRegion::Preview) {
-            self.theme.focus
-        } else {
-            self.theme.muted
-        });
-        self.terminal_title.fg(if self.focus_adapter.target() == FocusTarget::Terminal {
-            self.theme.focus
-        } else {
-            self.theme.muted
-        });
     }
 }
 
