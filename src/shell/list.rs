@@ -61,6 +61,9 @@ pub(crate) struct ListPaint<'a> {
     pub(crate) resolved: &'a ResolvedTheme,
     /// The wheel step in rows per notch.
     pub(crate) wheel_step: u16,
+    /// The surface behind resting rows: the canvas base, or the detected
+    /// terminal background under Force.
+    pub(crate) resting_base: Color,
 }
 
 /// The shared presentation inputs for one sync pass.
@@ -75,6 +78,7 @@ struct RowContext<'a> {
     generation: u64,
     selected_surface: Color,
     selected_text: Color,
+    resting_base: Color,
 }
 
 /// What one row was last mounted with.
@@ -212,6 +216,7 @@ impl ListView {
             generation,
             selected_surface,
             selected_text,
+            resting_base: paint.resting_base,
         };
         let mut focused_index = None;
         for index in 0..self.rows.len() {
@@ -265,7 +270,7 @@ impl ListView {
         let paint = surfaces::surfaces(
             emphasis,
             context.resolved,
-            context.resolved.surface_base,
+            context.resting_base,
             context.selected_surface,
             context.selected_text,
         );

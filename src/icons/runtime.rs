@@ -1,11 +1,25 @@
 //! The runtime coordinator for physical icon geometry and presentation.
+//!
+//! ## Transparency policy
+//!
+//! The effective icon transparency combines the configured `icon-transparency`,
+//! the workspace `transparent-bg` mode, the placement's floating flag, and the
+//! terminal's image capability. Force keeps straight alpha for resting icons on
+//! alpha-capable terminals (Kitty, Sixel) and keeps flattening on the half-block
+//! fallback, which samples RGB only. Floating layers keep their configured
+//! treatment. A background-mode change advances the cache generation so every
+//! mounted icon re-presents even when its tint and flatten backdrop are unchanged.
+//! The graphics flags settle from terminal setup replies after startup, so the
+//! caller feeds a refreshed capability once the terminal reports itself; a
+//! capability change advances the generation the same way.
 
 use super::catalog::{Catalog, CatalogError};
 use super::glyph::FontError;
 use super::raster::PixelBox;
 use super::state::{ColorChange, IconDiagnostics, IconEngine};
 use super::view::{IconView, MountOutcome};
-use super::{IconRecipe, IconSettings, IconStyle};
+use super::{IconRecipe, IconSettings, IconStyle, IconTransparency};
+use crate::config::TransparentBg;
 use crate::theme::Color;
 use opentui::native::{Capabilities, CapabilityFlags};
 use std::error::Error;
@@ -258,6 +272,17 @@ impl GraphicsSupport {
             Self::TextOnly => false,
         }
     }
+
+    /// Whether the terminal composites image alpha, so a straight-alpha icon
+    /// keeps transparent margins instead of a painted square.
+    ///
+    /// Kitty transmits RGBA and Sixel drops fully transparent pixels, so both
+    /// show the artwork over the backdrop. The half-block fallback samples
+    /// pixels by RGB only and cannot represent alpha, so it is excluded.
+    #[must_use]
+    pub const fn supports_alpha_images(self) -> bool {
+        self.supports_kitty_graphics() || self.supports_sixel()
+    }
 }
 
 /// Detect terminals that cannot present terminal images.
@@ -361,6 +386,7 @@ pub struct IconRuntime {
     backend: RuntimeBackend,
     metrics: TerminalMetrics,
     graphics: GraphicsSupport,
+    transparent_bg: TransparentBg,
 }
 
 impl fmt::Debug for IconRuntime {
@@ -370,6 +396,7 @@ impl fmt::Debug for IconRuntime {
             .field("backend", &self.backend)
             .field("metrics", &self.metrics)
             .field("graphics", &self.graphics)
+            .field("transparent_bg", &self.transparent_bg)
             .finish()
     }
 }
@@ -388,7 +415,12 @@ impl IconRuntime {
             Ok(backend) => backend,
             Err(error) => RuntimeBackend::Unavailable(error),
         };
-        Self { backend, metrics: TerminalMetrics::new(80, 24, None), graphics: GraphicsSupport::default() }
+        Self {
+            backend,
+            metrics: TerminalMetrics::new(80, 24, None),
+            graphics: GraphicsSupport::default(),
+            transparent_bg: TransparentBg::Off,
+        }
     }
 
     /// The current terminal metrics.
@@ -413,8 +445,53 @@ impl IconRuntime {
     }
 
     /// Set whether the current terminal can display raster images.
+    ///
+    /// A change advances the generation so every mounted icon re-presents with
+    /// the new effective transparency. The graphics flags settle from terminal
+    /// setup replies after startup, so the caller re-reads them once the
+    /// terminal reports itself and feeds the result here; an unchanged value
+    /// does not churn the cache.
     pub fn set_graphics_support(&mut self, support: GraphicsSupport) {
-        self.graphics = support;
+        if self.graphics != support {
+            self.graphics = support;
+            self.invalidate();
+        }
+    }
+
+    /// The current workspace background treatment.
+    #[must_use]
+    pub const fn transparent_bg(&self) -> TransparentBg {
+        self.transparent_bg
+    }
+
+    /// Set the workspace background treatment.
+    ///
+    /// A change advances the generation so every mounted icon re-presents with
+    /// the new effective transparency, even when its tint and flatten backdrop
+    /// are unchanged.
+    pub fn set_transparent_bg(&mut self, mode: TransparentBg) {
+        if self.transparent_bg != mode {
+            self.transparent_bg = mode;
+            self.invalidate();
+        }
+    }
+
+    /// The icon transparency one placement actually uses.
+    ///
+    /// Force keeps straight alpha for resting icons on terminals that composite
+    /// image alpha, so the artwork floats without a painted square. The
+    /// half-block fallback ignores alpha and keeps flattening onto the detected
+    /// backdrop. Floating layers keep their configured treatment so opaque
+    /// islands stay readable. Explicit alpha choices are left untouched.
+    const fn effective_transparency(&self, configured: IconTransparency, in_floating_layer: bool) -> IconTransparency {
+        if matches!(self.transparent_bg, TransparentBg::Force)
+            && !in_floating_layer
+            && self.graphics.supports_alpha_images()
+            && matches!(configured, IconTransparency::Flatten)
+        {
+            return IconTransparency::AlphaExceptFloating;
+        }
+        configured
     }
 
     /// Update the terminal geometry.
@@ -519,6 +596,7 @@ impl IconRuntime {
         }
 
         let graphics_fallback = self.fallback_glyph(request.recipe(), style, GlyphFallbackReason::GraphicsFailure);
+        let transparency = self.effective_transparency(request.settings().transparency(), request.in_floating_layer());
         let (generation, pixels, procedural_fallback) = {
             let RuntimeBackend::Ready { engine, .. } = &mut self.backend else {
                 return Err(IconRuntimeError::RasterUnavailable);
@@ -532,7 +610,7 @@ impl IconRuntime {
                 pixel_box,
                 request.tint(),
                 request.background(),
-                request.settings().transparency(),
+                transparency,
                 request.in_floating_layer(),
             ) {
                 (pixels, false)
@@ -544,7 +622,7 @@ impl IconRuntime {
                         pixel_box,
                         request.tint(),
                         request.background(),
-                        request.settings().transparency(),
+                        transparency,
                         request.in_floating_layer(),
                     )
                     .map_err(|_| IconRuntimeError::RasterUnavailable)?;
@@ -747,11 +825,12 @@ mod tests {
         IconSemanticRequest, IconSlotSize, RuntimeBackend, RuntimeUnavailable, TerminalMetrics,
         graphics_support_for_session,
     };
+    use crate::config::TransparentBg;
     use crate::icons::catalog::{Catalog, INFORMATION_ROLE};
     use crate::icons::glyph::FontError;
     use crate::icons::raster::PixelBox;
     use crate::icons::view::{IconSlotPresentation, IconView};
-    use crate::icons::{IconMode, IconRecipe, IconSettings, IconStyle};
+    use crate::icons::{IconMode, IconRecipe, IconSettings, IconStyle, IconTransparency};
     use crate::theme::Color;
     use opentui::native::CapabilityFlags;
     use opentui::testing::TestApp;
@@ -803,6 +882,183 @@ mod tests {
             assert_eq!(support.supports_sixel(), expected == 1);
             assert_eq!(support.supports_sgr_pixels(), expected == 2);
         }
+    }
+
+    #[test]
+    fn alpha_image_support_follows_kitty_and_sixel() {
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let sixel = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::SIXEL };
+        let sgr_only = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::SGR_PIXELS };
+        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+
+        assert!(kitty.supports_alpha_images(), "kitty composites image alpha");
+        assert!(sixel.supports_alpha_images(), "sixel drops fully transparent pixels");
+        assert!(!sgr_only.supports_alpha_images(), "SGR pixels alone are not an alpha image protocol");
+        assert!(!blocks.supports_alpha_images(), "the half-block fallback samples RGB only");
+        assert!(!GraphicsSupport::TextOnly.supports_alpha_images());
+    }
+
+    /// A runtime with one capability and background mode, for the policy tests.
+    fn policy_runtime(support: GraphicsSupport, mode: TransparentBg) -> IconRuntime {
+        let mut runtime = IconRuntime::new();
+        runtime.set_graphics_support(support);
+        runtime.set_transparent_bg(mode);
+        runtime
+    }
+
+    #[test]
+    fn force_keeps_alpha_for_resting_icons_on_alpha_terminals() {
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let runtime = policy_runtime(kitty, TransparentBg::Force);
+
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, false),
+            IconTransparency::AlphaExceptFloating,
+            "force upgrades flattened resting icons to alpha"
+        );
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, false).resolve(false),
+            crate::icons::RasterTransparency::Alpha,
+            "the resting placement keeps straight alpha"
+        );
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Alpha, false),
+            IconTransparency::Alpha,
+            "an explicit alpha choice is left untouched"
+        );
+    }
+
+    #[test]
+    fn force_keeps_floating_icons_flattened() {
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let runtime = policy_runtime(kitty, TransparentBg::Force);
+
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, true),
+            IconTransparency::Flatten,
+            "floating islands keep flattening so they stay readable"
+        );
+    }
+
+    #[test]
+    fn force_keeps_flatten_in_the_half_block_fallback() {
+        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        let runtime = policy_runtime(blocks, TransparentBg::Force);
+
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, false),
+            IconTransparency::Flatten,
+            "the half-block fallback cannot show alpha, so it keeps the detected backdrop"
+        );
+    }
+
+    #[test]
+    fn off_keeps_the_configured_transparency() {
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let runtime = policy_runtime(kitty, TransparentBg::Off);
+
+        assert_eq!(runtime.effective_transparency(IconTransparency::Flatten, false), IconTransparency::Flatten);
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::AlphaExceptFloating, false),
+            IconTransparency::AlphaExceptFloating
+        );
+    }
+
+    #[test]
+    fn changing_the_background_mode_advances_the_generation() {
+        let mut runtime = IconRuntime::new();
+        let before = runtime.generation();
+
+        runtime.set_transparent_bg(TransparentBg::Force);
+        let forced = runtime.generation();
+        assert!(forced > before, "a mode change re-presents every icon");
+
+        runtime.set_transparent_bg(TransparentBg::Force);
+        assert_eq!(runtime.generation(), forced, "setting the same mode does not churn the cache");
+
+        runtime.set_transparent_bg(TransparentBg::Off);
+        assert!(runtime.generation() > forced, "switching back re-presents again");
+    }
+
+    #[test]
+    fn a_graphics_support_change_advances_the_generation() {
+        let mut runtime = IconRuntime::new();
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let before = runtime.generation();
+
+        runtime.set_graphics_support(kitty);
+        let upgraded = runtime.generation();
+        assert!(upgraded > before, "a new capability re-presents every icon");
+
+        runtime.set_graphics_support(kitty);
+        assert_eq!(runtime.generation(), upgraded, "the same capability does not churn the cache");
+
+        runtime.set_graphics_support(GraphicsSupport::default());
+        assert!(runtime.generation() > upgraded, "losing the capability re-presents again");
+    }
+
+    #[test]
+    fn a_late_alpha_capability_upgrades_force_resting_icons() {
+        // The startup snapshot sees no graphics flags, so Force keeps flattening.
+        let mut runtime = policy_runtime(GraphicsSupport::default(), TransparentBg::Force);
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, false),
+            IconTransparency::Flatten,
+            "before the terminal reports itself, the resting icon flattens"
+        );
+
+        // The terminal then reports Kitty graphics; the refresh feeds it in.
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let before = runtime.generation();
+        runtime.set_graphics_support(kitty);
+
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, false),
+            IconTransparency::AlphaExceptFloating,
+            "the late capability upgrades the resting icon to alpha"
+        );
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, false).resolve(false),
+            crate::icons::RasterTransparency::Alpha,
+            "the resting placement keeps straight alpha"
+        );
+        assert!(runtime.generation() > before, "the upgrade re-presents the mounted icon");
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, true),
+            IconTransparency::Flatten,
+            "floating icons keep flattening even after the upgrade"
+        );
+    }
+
+    #[test]
+    fn a_late_alpha_capability_re_presents_a_mounted_force_icon() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = policy_runtime(GraphicsSupport::default(), TransparentBg::Force);
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+        let request = IconRenderRequest::new(
+            &file_recipe,
+            IconSlotSize::new(2, 2),
+            IconSettings::default(),
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(0, 0, 0),
+            false,
+        );
+
+        let flattened = runtime.present(&mut view, request).expect("the resting raster should mount");
+        let IconPresentation::Raster { generation: before, .. } = flattened else {
+            panic!("the resting icon should be a raster");
+        };
+
+        // The terminal reports Kitty graphics after the icon already mounted.
+        runtime.set_graphics_support(GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS });
+        let upgraded = runtime.present(&mut view, request).expect("the upgraded raster should mount");
+        let IconPresentation::Raster { generation: after, .. } = upgraded else {
+            panic!("the upgraded icon should still be a raster");
+        };
+        assert!(after > before, "the capability upgrade re-presents the mounted icon");
+        assert!(view.has_image());
     }
 
     #[test]
@@ -905,8 +1161,7 @@ mod tests {
         let mut runtime = IconRuntime::new();
         runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
         let mut view = IconView::new(&app, 2, 2);
-        let settings =
-            IconSettings::new(IconStyle::Filled, crate::icons::IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let settings = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
 
         let presentation = runtime
             .present(
@@ -1073,8 +1328,7 @@ mod tests {
         let app = TestApp::new(20, 5);
         let mut runtime = IconRuntime::new();
         let mut view = IconView::new(&app, 1, 1);
-        let settings =
-            IconSettings::new(IconStyle::Filled, crate::icons::IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let settings = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
 
         let presentation = runtime
             .present_semantic(

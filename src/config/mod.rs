@@ -23,9 +23,9 @@
 //!
 //! The theme section supports the theme name, theme mode, and all 32 existing
 //! flat color overrides. The UI section supports the solid or outline
-//! interface style, filled or outline icons, three icon transparency modes,
-//! and explicit forced terminal glyphs. Other settings remain deferred and
-//! produce exact warnings.
+//! interface style, the off or force transparent background, filled or outline
+//! icons, three icon transparency modes, and explicit forced terminal glyphs.
+//! Other settings remain deferred and produce exact warnings.
 
 pub mod behavior;
 pub mod browser;
@@ -47,5 +47,5 @@ pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_envi
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
 pub use preview::{PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings};
 pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, TitlePosition};
-pub use ui::{UiSettings, UiStyle, UnknownUiStyle};
+pub use ui::{TransparentBg, UiSettings, UiStyle, UnknownTransparentBg, UnknownUiStyle};
 pub use warning::ConfigWarning;

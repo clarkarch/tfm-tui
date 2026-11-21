@@ -69,6 +69,9 @@ pub(crate) struct GridPaint<'a> {
     pub(crate) resolved: &'a ResolvedTheme,
     /// The wheel step in rows per notch.
     pub(crate) wheel_step: u16,
+    /// The surface behind resting tiles: the canvas base, or the detected
+    /// terminal background under Force.
+    pub(crate) resting_base: Color,
 }
 
 /// The shared presentation inputs for one sync pass.
@@ -81,6 +84,7 @@ struct TileContext<'a> {
     generation: u64,
     selected_surface: Color,
     selected_text: Color,
+    resting_base: Color,
 }
 
 /// What one tile was last mounted with.
@@ -204,8 +208,17 @@ impl GridView {
         let generation = icon_runtime.generation();
         let selected_surface = resolved.surface_base.blend(resolved.accent, 30);
         let selected_text = resolved.accent.readable_on(selected_surface);
-        let mut context =
-            TileContext { app, layout, icon_runtime, icons, resolved, generation, selected_surface, selected_text };
+        let mut context = TileContext {
+            app,
+            layout,
+            icon_runtime,
+            icons,
+            resolved,
+            generation,
+            selected_surface,
+            selected_text,
+            resting_base: paint.resting_base,
+        };
         let mut focused_index = None;
         for index in 0..self.tiles.len() {
             let Some(entry) = entries.get(index) else {
@@ -278,7 +291,7 @@ impl GridView {
         let paint = surfaces::surfaces(
             emphasis,
             context.resolved,
-            context.resolved.surface_base,
+            context.resting_base,
             context.selected_surface,
             context.selected_text,
         );

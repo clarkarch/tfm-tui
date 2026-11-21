@@ -83,6 +83,24 @@ impl Color {
         format!("#{:02x}{:02x}{:02x}", self.red, self.green, self.blue)
     }
 
+    /// Nudge the color one step up, saturating at white.
+    ///
+    /// The whole `0xRRGGBB` value gains one, so a blue channel at `255`
+    /// carries into green. Kitty's `background_opacity` composites any cell
+    /// whose background byte-equals the terminal default, which turns an
+    /// intended-opaque UI see-through. Publishing the canvas base one step
+    /// above the raw theme background keeps it opaque. The nudge is
+    /// runtime-only: config and the resolved theme keep raw colors.
+    pub fn bumped(self) -> Self {
+        let number = (u32::from(self.red) << 16) | (u32::from(self.green) << 8) | u32::from(self.blue);
+        let nudged = number.saturating_add(1).min(0xff_ffff);
+        Self::from_rgb(
+            u8::try_from((nudged >> 16) & 0xff).unwrap_or_default(),
+            u8::try_from((nudged >> 8) & 0xff).unwrap_or_default(),
+            u8::try_from(nudged & 0xff).unwrap_or_default(),
+        )
+    }
+
     /// Calculate the WCAG relative luminance.
     #[must_use]
     pub fn relative_luminance(self) -> f32 {
@@ -227,5 +245,18 @@ mod tests {
         let second = Color::from_rgb(100, 200, 255);
         assert_eq!(first.blend(second, 200), second);
         assert_eq!(first.blend(second, 50), Color::from_rgb(50, 100, 127));
+    }
+
+    #[test]
+    fn bumping_nudges_the_blue_channel_and_saturates_at_white() {
+        let tokyo = Color::parse("#1a1b26").expect("the preset background should parse");
+        assert_eq!(tokyo.bumped(), Color::parse("#1a1b27").expect("the nudged color should parse"));
+        assert_eq!(Color::from_rgb(255, 255, 255).bumped(), Color::from_rgb(255, 255, 255));
+        assert_eq!(
+            Color::from_rgb(0x1a, 0x1b, 0xff).bumped(),
+            Color::from_rgb(0x1a, 0x1c, 0x00),
+            "the carry propagates"
+        );
+        assert_ne!(tokyo.bumped(), tokyo, "the nudge never byte-equals the raw color");
     }
 }

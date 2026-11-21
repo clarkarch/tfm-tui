@@ -1,4 +1,4 @@
-//! Validated interface-style settings.
+//! Validated interface-style and background settings.
 
 use std::fmt;
 
@@ -45,23 +45,82 @@ impl UiStyle {
     }
 }
 
+/// The workspace background treatment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TransparentBg {
+    /// Keep the canvas opaque. The published background is nudged one blue
+    /// step above the raw theme color so kitty's opacity compositing cannot
+    /// turn it see-through.
+    #[default]
+    Off,
+    /// Clear chrome rest fills in both UI styles so the terminal background
+    /// shows through. Floating panels keep their style's treatment.
+    Force,
+}
+
+impl TransparentBg {
+    /// Parse a stable transparent-background mode name.
+    ///
+    /// # Errors
+    ///
+    /// Return [`UnknownTransparentBg`] when the value is not `off` or `force`.
+    pub fn parse(value: &str) -> Result<Self, UnknownTransparentBg> {
+        match value {
+            "off" => Ok(Self::Off),
+            "force" => Ok(Self::Force),
+            _ => Err(UnknownTransparentBg { value: value.to_owned() }),
+        }
+    }
+
+    /// The stable public name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Force => "force",
+        }
+    }
+
+    /// The human-readable name shown in Settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Force => "Force",
+        }
+    }
+}
+
 /// The validated interface settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UiSettings {
     style: UiStyle,
+    transparent_bg: TransparentBg,
 }
 
 impl UiSettings {
-    /// Create interface settings from one validated style.
+    /// Create interface settings from one validated value for each setting.
     #[must_use]
-    pub const fn new(style: UiStyle) -> Self {
-        Self { style }
+    pub const fn new(style: UiStyle, transparent_bg: TransparentBg) -> Self {
+        Self { style, transparent_bg }
     }
 
     /// The selected interface style.
     #[must_use]
     pub const fn style(self) -> UiStyle {
         self.style
+    }
+
+    /// The selected workspace background treatment.
+    #[must_use]
+    pub const fn transparent_bg(self) -> TransparentBg {
+        self.transparent_bg
+    }
+
+    /// Return these settings with one background treatment.
+    #[must_use]
+    pub const fn with_transparent_bg(self, transparent_bg: TransparentBg) -> Self {
+        Self { transparent_bg, ..self }
     }
 }
 
@@ -87,9 +146,31 @@ impl fmt::Display for UnknownUiStyle {
 
 impl std::error::Error for UnknownUiStyle {}
 
+/// Explain why a transparent-background mode name is not valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownTransparentBg {
+    value: String,
+}
+
+impl UnknownTransparentBg {
+    /// The invalid transparent-background value.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+impl fmt::Display for UnknownTransparentBg {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "unknown transparent background mode {:?}", self.value)
+    }
+}
+
+impl std::error::Error for UnknownTransparentBg {}
+
 #[cfg(test)]
 mod tests {
-    use super::{UiSettings, UiStyle};
+    use super::{TransparentBg, UiSettings, UiStyle};
 
     #[test]
     fn solid_is_the_default_style() {
@@ -102,5 +183,25 @@ mod tests {
         assert_eq!(UiStyle::parse("solid").expect("solid should parse"), UiStyle::Solid);
         assert_eq!(UiStyle::parse("outline").expect("outline should parse"), UiStyle::Outline);
         assert!(UiStyle::parse("outline-partial").is_err());
+    }
+
+    #[test]
+    fn off_is_the_default_transparent_bg() {
+        assert_eq!(UiSettings::default().transparent_bg(), TransparentBg::Off);
+        assert_eq!(TransparentBg::default(), TransparentBg::Off);
+    }
+
+    #[test]
+    fn both_public_transparent_bg_modes_parse() {
+        assert_eq!(TransparentBg::parse("off").expect("off should parse"), TransparentBg::Off);
+        assert_eq!(TransparentBg::parse("force").expect("force should parse"), TransparentBg::Force);
+        assert!(TransparentBg::parse("on").is_err(), "legacy aliases migrate in schema validation, not here");
+    }
+
+    #[test]
+    fn the_transparent_bg_builder_keeps_the_style() {
+        let settings = UiSettings::new(UiStyle::Outline, TransparentBg::Off).with_transparent_bg(TransparentBg::Force);
+        assert_eq!(settings.style(), UiStyle::Outline);
+        assert_eq!(settings.transparent_bg(), TransparentBg::Force);
     }
 }

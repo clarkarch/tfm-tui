@@ -1,7 +1,7 @@
 //! The single schema for supported config settings.
 
 use super::browser::BrowserView;
-use super::ui::UiStyle;
+use super::ui::{TransparentBg, UiStyle};
 use crate::browser::geometry::{
     ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, TILE_GAP_RANGE, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE, TruncatePosition,
     WrapMode,
@@ -23,6 +23,8 @@ pub enum ConfigKey {
     ThemeMode,
     /// The selected interface style.
     UiStyle,
+    /// The selected workspace background treatment.
+    TransparentBg,
     /// The selected icon artwork variant.
     IconStyle,
     /// The selected icon transparency behavior.
@@ -159,6 +161,8 @@ pub enum SettingKind {
     ThemeMode,
     /// An interface style.
     UiStyle,
+    /// A workspace background treatment.
+    TransparentBg,
     /// An icon artwork variant.
     IconStyle,
     /// An icon transparency behavior.
@@ -269,6 +273,20 @@ const UI_STYLE_SPEC: SettingSpec = SettingSpec {
     category: SettingsCategory::Appearance,
     default_text: "solid",
     help: "Choose solid or outlined surfaces.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const TRANSPARENT_BG_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::TransparentBg,
+    section: "appearance",
+    toml_key: "transparent-bg",
+    kind: SettingKind::TransparentBg,
+    label: "Transparent background",
+    category: SettingsCategory::Appearance,
+    default_text: "off",
+    help: "Let the terminal background show through the workspace.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -702,6 +720,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         THEME_NAME_SPEC,
         THEME_MODE_SPEC,
         UI_STYLE_SPEC,
+        TRANSPARENT_BG_SPEC,
         ICON_STYLE_SPEC,
         ICON_TRANSPARENCY_SPEC,
         FORCED_GLYPHS_SPEC,
@@ -813,6 +832,7 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             };
             UiStyle::parse(text).map(SettingValue::UiStyle).map_err(|_| ValidationError::ui_style())
         }
+        ConfigKey::TransparentBg => validate_transparent_bg(value),
         ConfigKey::IconStyle => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::icon_style());
@@ -854,6 +874,23 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
     }
+}
+
+/// Validate the background mode, migrating old tfm's spellings silently.
+///
+/// `opaque` and `false` mean Off; `on`, `transparent`, and `true` mean Force,
+/// the only surviving transparent mode. Anything else is invalid.
+fn validate_transparent_bg(value: &Value) -> Result<SettingValue, ValidationError> {
+    let mode = match value {
+        Value::Boolean(enabled) => Some(if *enabled { TransparentBg::Force } else { TransparentBg::Off }),
+        Value::String(text) => match text.as_str() {
+            "opaque" => Some(TransparentBg::Off),
+            "on" | "transparent" => Some(TransparentBg::Force),
+            _ => TransparentBg::parse(text).ok(),
+        },
+        _ => None,
+    };
+    mode.map(SettingValue::TransparentBg).ok_or_else(ValidationError::transparent_bg)
 }
 
 fn validate_sidebar(key: SidebarKey, value: &Value) -> Result<SettingValue, ValidationError> {
@@ -1028,6 +1065,8 @@ pub enum SettingValue {
     ThemeMode(ThemeMode),
     /// A validated interface style.
     UiStyle(UiStyle),
+    /// A validated workspace background treatment.
+    TransparentBg(TransparentBg),
     /// A validated icon artwork variant.
     IconStyle(IconStyle),
     /// A validated icon transparency behavior.
@@ -1082,6 +1121,10 @@ impl ValidationError {
 
     fn ui_style() -> Self {
         Self { expected: "one of solid, outline", fallback: "'solid'" }
+    }
+
+    fn transparent_bg() -> Self {
+        Self { expected: "one of off, force", fallback: "'off'" }
     }
 
     fn icon_style() -> Self {
@@ -1239,20 +1282,23 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 130);
+        assert_eq!(rows.len(), 131);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
-        assert_eq!(rows[3].key, ConfigKey::IconStyle);
-        assert_eq!(rows[4].key, ConfigKey::IconTransparency);
-        assert_eq!(rows[5].key, ConfigKey::ForcedGlyphs);
+        assert_eq!(rows[3].key, ConfigKey::TransparentBg);
+        assert_eq!(rows[4].key, ConfigKey::IconStyle);
+        assert_eq!(rows[5].key, ConfigKey::IconTransparency);
+        assert_eq!(rows[6].key, ConfigKey::ForcedGlyphs);
         assert_eq!(rows[1].kind, SettingKind::ThemeMode);
         assert_eq!(rows[1].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[2].kind, SettingKind::UiStyle);
         assert_eq!(rows[2].presentation, SettingsPresentation::Choice);
-        assert_eq!(rows[4].presentation, SettingsPresentation::Hidden);
-        assert_eq!(rows[5].presentation, SettingsPresentation::Choice);
-        assert_eq!(rows[6].presentation, SettingsPresentation::Hidden);
+        assert_eq!(rows[3].kind, SettingKind::TransparentBg);
+        assert_eq!(rows[3].presentation, SettingsPresentation::Choice);
+        assert_eq!(rows[5].presentation, SettingsPresentation::Hidden);
+        assert_eq!(rows[6].presentation, SettingsPresentation::Choice);
+        assert_eq!(rows[7].presentation, SettingsPresentation::Hidden);
         assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 32);
     }
 
@@ -1260,49 +1306,51 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 26);
+        assert_eq!(rows.len(), 27);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
-        assert_eq!(rows[3].label, "Icon style");
-        assert_eq!(rows[4].label, "Forced glyphs");
-        assert_eq!(rows[5].label, "Name wrap");
-        assert_eq!(rows[6].label, "Ellipsis position");
-        assert_eq!(rows[7].label, "Tile width");
-        assert_eq!(rows[8].label, "Tile height");
-        assert_eq!(rows[9].label, "Tile gap");
-        assert_eq!(rows[10].label, "Icon size");
-        assert_eq!(rows[11].label, "List row height");
-        assert_eq!(rows[12].label, "Sidebar width");
-        assert_eq!(rows[13].label, "Section titles");
-        assert_eq!(rows[14].label, "Title position");
-        assert_eq!(rows[15].label, "Recent");
-        assert_eq!(rows[16].label, "Starred");
-        assert_eq!(rows[17].label, "Trash");
-        assert_eq!(rows[18].label, "User folders");
-        assert_eq!(rows[19].label, "Bookmarks");
-        assert_eq!(rows[20].label, "Devices");
-        assert_eq!(rows[21].label, "Preview width");
-        assert_eq!(rows[22].label, "Preview on by default");
-        assert_eq!(rows[23].label, "Double-click window");
-        assert_eq!(rows[24].label, "Wheel step");
-        assert_eq!(rows[25].label, "Keymap preset");
-        assert!(rows[..5].iter().all(|row| row.category == SettingsCategory::Appearance));
-        assert!(rows[5..12].iter().all(|row| row.category == SettingsCategory::FileView));
-        assert!(rows[12..21].iter().all(|row| row.category == SettingsCategory::Sidebar));
-        assert!(rows[21..23].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[23..25].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[25].category, SettingsCategory::Keys);
+        assert_eq!(rows[3].label, "Transparent background");
+        assert_eq!(rows[4].label, "Icon style");
+        assert_eq!(rows[5].label, "Forced glyphs");
+        assert_eq!(rows[6].label, "Name wrap");
+        assert_eq!(rows[7].label, "Ellipsis position");
+        assert_eq!(rows[8].label, "Tile width");
+        assert_eq!(rows[9].label, "Tile height");
+        assert_eq!(rows[10].label, "Tile gap");
+        assert_eq!(rows[11].label, "Icon size");
+        assert_eq!(rows[12].label, "List row height");
+        assert_eq!(rows[13].label, "Sidebar width");
+        assert_eq!(rows[14].label, "Section titles");
+        assert_eq!(rows[15].label, "Title position");
+        assert_eq!(rows[16].label, "Recent");
+        assert_eq!(rows[17].label, "Starred");
+        assert_eq!(rows[18].label, "Trash");
+        assert_eq!(rows[19].label, "User folders");
+        assert_eq!(rows[20].label, "Bookmarks");
+        assert_eq!(rows[21].label, "Devices");
+        assert_eq!(rows[22].label, "Preview width");
+        assert_eq!(rows[23].label, "Preview on by default");
+        assert_eq!(rows[24].label, "Double-click window");
+        assert_eq!(rows[25].label, "Wheel step");
+        assert_eq!(rows[26].label, "Keymap preset");
+        assert!(rows[..6].iter().all(|row| row.category == SettingsCategory::Appearance));
+        assert!(rows[6..13].iter().all(|row| row.category == SettingsCategory::FileView));
+        assert!(rows[13..22].iter().all(|row| row.category == SettingsCategory::Sidebar));
+        assert!(rows[22..24].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[24..26].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[26].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
-        assert_eq!(rows[3].help, "Choose filled or outline icon artwork.");
-        assert_eq!(rows[4].help, "Use terminal Nerd Font characters instead of raster images.");
-        assert!(rows[..4].iter().all(|row| row.tradeoff.is_none()));
-        assert!(rows[4].tradeoff.is_some());
-        assert_eq!(rows[6].gate, Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }));
+        assert_eq!(rows[3].help, "Let the terminal background show through the workspace.");
+        assert_eq!(rows[4].help, "Choose filled or outline icon artwork.");
+        assert_eq!(rows[5].help, "Use terminal Nerd Font characters instead of raster images.");
+        assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
+        assert!(rows[5].tradeoff.is_some());
+        assert_eq!(rows[7].gate, Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }));
         assert_eq!(
-            rows[14].gate,
+            rows[15].gate,
             Some(SettingGate { key: ConfigKey::Sidebar(super::SidebarKey::SectionTitles), equals: "true" })
         );
     }
@@ -1416,5 +1464,31 @@ mod tests {
 
         let value = Value::Boolean(true);
         assert_eq!(validate(ConfigKey::ForcedGlyphs, &value), Ok(super::SettingValue::ForcedGlyphs(true)));
+    }
+
+    #[test]
+    fn transparent_bg_accepts_canonical_names_and_legacy_aliases() {
+        use super::{SettingValue, TransparentBg};
+
+        for (text, mode) in [
+            ("off", TransparentBg::Off),
+            ("force", TransparentBg::Force),
+            ("opaque", TransparentBg::Off),
+            ("on", TransparentBg::Force),
+            ("transparent", TransparentBg::Force),
+        ] {
+            let value = Value::String(text.to_owned());
+            assert_eq!(validate(ConfigKey::TransparentBg, &value), Ok(SettingValue::TransparentBg(mode)), "{text}");
+        }
+        assert_eq!(
+            validate(ConfigKey::TransparentBg, &Value::Boolean(false)),
+            Ok(SettingValue::TransparentBg(TransparentBg::Off))
+        );
+        assert_eq!(
+            validate(ConfigKey::TransparentBg, &Value::Boolean(true)),
+            Ok(SettingValue::TransparentBg(TransparentBg::Force))
+        );
+        assert!(validate(ConfigKey::TransparentBg, &Value::String("yes".to_owned())).is_err());
+        assert!(validate(ConfigKey::TransparentBg, &Value::Integer(1)).is_err());
     }
 }

@@ -1,7 +1,7 @@
 //! Check config loading, fallback, and startup behavior.
 
 use opentui::prelude::Color as OpenColor;
-use opentui::testing::TestApp;
+use opentui::testing::{Capture, TestApp};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tfm::config::{ConfigEnvironment, UiStyle, load_with_environment};
 use tfm::launch::Target;
+use tfm::theme::{Color, TerminalThemeInput, ThemeSettings, resolve};
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
@@ -203,5 +204,373 @@ fn a_value_warning_is_printed_before_startup_continues() -> Result<(), Box<dyn s
     );
     assert!(stderr.contains("no such file or directory"), "startup continued after the warning:\n{stderr}");
     assert!(!stderr.contains("\u{1b}[?1049h"), "the alternate screen did not open:\n{stderr}");
+    Ok(())
+}
+
+/// A browsable temporary tree with an injected places environment, so the
+/// frame tests never render the machine's real paths.
+struct TempTree {
+    root: PathBuf,
+    places_home: PathBuf,
+}
+
+impl TempTree {
+    fn new(label: &str) -> io::Result<Self> {
+        let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tfm-config-tree-{label}-{}-{sequence}", std::process::id()));
+        let places_home =
+            std::env::temp_dir().join(format!("tfm-config-tree-{label}-{}-{sequence}-home", std::process::id()));
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(places_home.join(".config"))?;
+        Ok(Self { root, places_home })
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        fs::write(self.root.join(name), bytes)
+    }
+
+    fn target(&self) -> Target {
+        Target { directory: self.root.clone(), selected: None, explicit: false }
+    }
+
+    fn places(&self) -> tfm::places::PlacesEnvironment {
+        tfm::places::PlacesEnvironment::new(self.places_home.clone(), self.places_home.join(".config"))
+    }
+}
+
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(&self.places_home);
+    }
+}
+
+/// Two files so the first tile is focused and the second rests.
+fn two_files(label: &str) -> io::Result<TempTree> {
+    let tree = TempTree::new(label)?;
+    tree.file("alpha.txt", b"a")?;
+    tree.file("beta.rs", b"bb")?;
+    Ok(tree)
+}
+
+fn build_loaded(
+    app: &TestApp,
+    file: &TempFile,
+    tree: &TempTree,
+) -> Result<tfm::shell::ShellHandle, Box<dyn std::error::Error>> {
+    let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
+    Ok(tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places())))
+}
+
+/// The background behind one text's first cell, mapping bytes to columns.
+fn text_background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
+    for y in 0..frame.height {
+        if let Some(byte) = frame.row(y).find(needle) {
+            let mut start = 0;
+            for column in 0..frame.width {
+                let cell = frame.cell(column, y).ok_or_else(|| io::Error::other("cell should exist"))?;
+                let end = start + cell.symbol.len();
+                if byte >= start && byte < end {
+                    return Ok(cell.bg);
+                }
+                start = end;
+            }
+        }
+    }
+    Err(io::Error::other(format!("{needle:?} should be visible:\n{}", frame.text())))
+}
+
+/// The first file-area cell whose foreground matches, as `(x, y)`.
+/// The sidebar ends at column 24 in the default 120-cell layout.
+fn find_file_fg(frame: &Capture, fg: OpenColor) -> Option<(u32, u32)> {
+    for y in 0..frame.height {
+        for x in 24..frame.width {
+            if frame.cell(x, y).is_some_and(|cell| cell.fg == fg) {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+/// The raw default palette, for computing expected interaction surfaces.
+fn default_theme() -> Result<tfm::theme::ResolvedTheme, Box<dyn std::error::Error>> {
+    let resolution = resolve(&ThemeSettings::default(), &TerminalThemeInput::new())?;
+    Ok(*resolution.theme())
+}
+
+#[test]
+fn off_solid_publishes_the_bumped_canvas_and_keeps_derived_surfaces_raw() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("off-solid");
+    file.write("")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("off-solid")?;
+    let _shell = build_loaded(&app, &file, &tree)?;
+
+    let frame = app.render();
+    let canvas = frame.cell(24, 0).ok_or_else(|| io::Error::other("the directory bar cell"))?;
+    assert_eq!(canvas.bg, OpenColor::rgb(0x1a, 0x1b, 0x27), "off nudges the canvas one blue step");
+    assert_ne!(canvas.bg, OpenColor::rgb(0x1a, 0x1b, 0x26), "the canvas never byte-equals the raw background");
+    let sidebar = frame.cell(0, 0).ok_or_else(|| io::Error::other("the sidebar header cell"))?;
+    assert_eq!(sidebar.bg, OpenColor::rgb(0x16, 0x16, 0x1e), "derived surfaces stay raw");
+    Ok(())
+}
+
+#[test]
+fn force_solid_clears_chrome_and_keeps_floats_and_selection_filled() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("force-solid");
+    file.write("[appearance]\ntransparent-bg = \"force\"\n")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("force-solid")?;
+    let shell = build_loaded(&app, &file, &tree)?;
+
+    let frame = app.render();
+    assert_eq!(frame.cell(0, 0).ok_or_else(|| io::Error::other("sidebar header"))?.bg, OpenColor::TRANSPARENT);
+    assert_eq!(frame.cell(24, 0).ok_or_else(|| io::Error::other("directory bar"))?.bg, OpenColor::TRANSPARENT);
+    assert_eq!(frame.cell(24, 23).ok_or_else(|| io::Error::other("status bar"))?.bg, OpenColor::TRANSPARENT);
+    assert_eq!(text_background(&frame, "beta.rs")?, OpenColor::TRANSPARENT, "resting tiles stay transparent");
+
+    // The notice row follows the canvas base, so it clears too.
+    shell.set_notice("force notice")?;
+    let frame = app.render();
+    assert_eq!(text_background(&frame, "force notice")?, OpenColor::TRANSPARENT);
+    shell.clear_notice()?;
+
+    // The floating root menu keeps its Solid fill.
+    app.press("escape");
+    let frame = app.render();
+    assert_eq!(
+        frame.cell(42, 8).ok_or_else(|| io::Error::other("root panel corner"))?.bg,
+        OpenColor::rgb(0x16, 0x16, 0x1e),
+        "the open menu panel keeps its fill:\n{}",
+        frame.text()
+    );
+    app.press("escape");
+
+    // Selection keeps the raw accent-derived surface.
+    app.press("space");
+    let frame = app.render();
+    let theme = default_theme()?;
+    let selected = theme.surface_base.blend(theme.accent, 30);
+    assert_eq!(
+        text_background(&frame, "alpha.txt")?,
+        OpenColor::rgb(selected.red(), selected.green(), selected.blue()),
+        "the selected tile keeps its selection fill"
+    );
+    Ok(())
+}
+
+#[test]
+fn force_outline_clears_chrome_and_keeps_the_border_color() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("force-outline");
+    file.write("[appearance]\ntransparent-bg = \"force\"\nui-style = \"outline\"\n")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("force-outline")?;
+    let _shell = build_loaded(&app, &file, &tree)?;
+
+    let frame = app.render();
+    let corner = frame.cell(24, 0).ok_or_else(|| io::Error::other("the file region border corner"))?;
+    assert_eq!(corner.symbol, "╭", "Outline keeps its border ring");
+    assert_eq!(corner.fg, OpenColor::rgb(0x29, 0x2e, 0x42), "the border keeps the theme border color");
+    assert_eq!(corner.bg, OpenColor::TRANSPARENT, "the border cell carries no fill");
+    let bar = frame.cell(25, 1).ok_or_else(|| io::Error::other("the directory bar padding cell"))?;
+    assert_eq!(bar.bg, OpenColor::TRANSPARENT, "file chrome clears under Force");
+    let sidebar = frame.cell(1, 1).ok_or_else(|| io::Error::other("the sidebar header padding cell"))?;
+    assert_eq!(sidebar.bg, OpenColor::TRANSPARENT, "sidebar chrome clears under Force");
+    Ok(())
+}
+
+#[test]
+fn force_resting_icons_flatten_onto_the_detected_terminal_background() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("force-icons");
+    file.write("[appearance]\ntransparent-bg = \"force\"\n")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("force-icons")?;
+    let shell = build_loaded(&app, &file, &tree)?;
+
+    let terminal_bg = Color::from_rgb(0x30, 0x31, 0x32);
+    shell.observe_terminal_palette(TerminalThemeInput::new().with_background(terminal_bg))?;
+    let frame = app.render();
+    // The second tile rests at (41, 1); its centered 4x2 icon slot starts at
+    // (47, 2). The test renderer samples the raster into half blocks, so the
+    // flatten background lands in the cell foreground.
+    let corner = frame.cell(47, 2).ok_or_else(|| io::Error::other("the resting icon corner"))?;
+    assert_eq!(corner.fg, OpenColor::rgb(0x30, 0x31, 0x32), "the resting icon flattens onto the terminal background");
+    assert_ne!(corner.fg, OpenColor::rgb(0x1a, 0x1b, 0x26), "the flatten differs from the theme background");
+    let focused = frame.cell(31, 2).ok_or_else(|| io::Error::other("the focused icon corner"))?;
+    assert_eq!(focused.fg, OpenColor::rgb(0x24, 0x28, 0x3b), "the focused icon keeps its exact focus surface");
+    Ok(())
+}
+
+#[test]
+fn a_late_palette_observation_repaints_force_resting_icons() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("force-late-palette");
+    file.write("[appearance]\ntransparent-bg = \"force\"\n")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("force-late-palette")?;
+    let shell = build_loaded(&app, &file, &tree)?;
+
+    // Without a terminal report, Force falls back to the theme estimate.
+    let frame = app.render();
+    let corner = frame.cell(47, 2).ok_or_else(|| io::Error::other("the resting icon corner"))?;
+    assert_eq!(corner.fg, OpenColor::rgb(0x1a, 0x1b, 0x26), "the fallback is the raw theme background");
+
+    // A preset theme does not re-publish on palette changes; the observation
+    // alone must repaint the resting icons.
+    shell.observe_terminal_palette(TerminalThemeInput::new().with_background(Color::from_rgb(0x40, 0x41, 0x42)))?;
+    let frame = app.render();
+    let corner = frame.cell(47, 2).ok_or_else(|| io::Error::other("the resting icon corner"))?;
+    assert_eq!(corner.fg, OpenColor::rgb(0x40, 0x41, 0x42), "the reported background replaces the estimate");
+    Ok(())
+}
+
+#[test]
+fn cycling_the_settings_row_flips_the_canvas_live_and_saves_it() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("force-live-flip");
+    file.write("")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("force-live-flip")?;
+    let _shell = build_loaded(&app, &file, &tree)?;
+
+    let before = app.render();
+    assert_eq!(before.cell(24, 0).ok_or_else(|| io::Error::other("canvas cell"))?.bg, OpenColor::rgb(0x1a, 0x1b, 0x27));
+    assert_eq!(
+        before.cell(47, 2).ok_or_else(|| io::Error::other("resting icon corner"))?.fg,
+        OpenColor::rgb(0x1a, 0x1b, 0x27),
+        "Solid+off flattens resting icons onto the nudged canvas"
+    );
+
+    // Settings opens on Theme; three downs reach the Transparent background
+    // row, and right cycles Off to Force.
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+    let open = app.render();
+    assert!(open.text().contains("Force"), "the row shows the live value:\n{}", open.text());
+    let saved = fs::read_to_string(&file.path)?;
+    assert!(saved.contains("transparent-bg = \"force\""), "the mode is saved:\n{saved}");
+
+    // Close the menu so the scrim stops covering the canvas, then read the
+    // same cell: the flip is live without a restart.
+    app.press("escape");
+    let after = app.render();
+    assert_eq!(
+        after.cell(24, 0).ok_or_else(|| io::Error::other("canvas cell"))?.bg,
+        OpenColor::TRANSPARENT,
+        "the same canvas cell flips without a restart:\n{}",
+        after.text()
+    );
+    assert_eq!(
+        after.cell(47, 2).ok_or_else(|| io::Error::other("resting icon corner"))?.fg,
+        OpenColor::rgb(0x1a, 0x1b, 0x26),
+        "the flip repaints resting icons onto the Force fallback estimate"
+    );
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("down");
+    app.press("left");
+    app.press("escape");
+    let restored = app.render();
+    assert_eq!(
+        restored.cell(24, 0).ok_or_else(|| io::Error::other("canvas cell"))?.bg,
+        OpenColor::rgb(0x1a, 0x1b, 0x27),
+        "cycling back restores the nudged canvas"
+    );
+    let saved = fs::read_to_string(&file.path)?;
+    assert!(saved.contains("transparent-bg = \"off\""), "the mode round-trips:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn flipping_ui_style_live_repaints_the_resting_file_icon_backdrop() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("style-live-flip");
+    file.write("")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("style-live-flip")?;
+    let _shell = build_loaded(&app, &file, &tree)?;
+
+    let bumped = OpenColor::rgb(0x1a, 0x1b, 0x27);
+    let raw = OpenColor::rgb(0x1a, 0x1b, 0x26);
+
+    // Default Off + Solid: the resting tile flattens onto the nudged canvas,
+    // never the raw theme estimate.
+    let before = app.render();
+    assert!(find_file_fg(&before, bumped).is_some(), "the resting icon flattens onto the Solid canvas");
+    assert!(find_file_fg(&before, raw).is_none(), "no resting icon uses the raw estimate yet");
+
+    // Settings opens on Theme; two downs reach UI style and right cycles
+    // Solid to Outline.
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+    let open = app.render();
+    assert!(open.text().contains("Outline"), "the row shows the live value:\n{}", open.text());
+    let saved = fs::read_to_string(&file.path)?;
+    assert!(saved.contains("ui-style = \"outline\""), "the new style is saved:\n{saved}");
+
+    // Close the menu so the scrim stops covering the canvas, then read the
+    // same file area: the live style change repainted the resting icons.
+    app.press("escape");
+    let after = app.render();
+    assert!(find_file_fg(&after, raw).is_some(), "the resting icon now flattens onto the raw Outline estimate");
+    assert!(find_file_fg(&after, bumped).is_none(), "no resting icon keeps the bumped Solid canvas");
+    Ok(())
+}
+
+#[test]
+fn reset_restores_the_opaque_solid_workspace_live() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("force-reset");
+    file.write("[appearance]\ntransparent-bg = \"force\"\nui-style = \"outline\"\n")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("force-reset")?;
+    let _shell = build_loaded(&app, &file, &tree)?;
+
+    let before = app.render();
+    assert_eq!(before.cell(24, 0).ok_or_else(|| io::Error::other("canvas cell"))?.bg, OpenColor::TRANSPARENT);
+    assert_eq!(before.cell(0, 0).ok_or_else(|| io::Error::other("sidebar corner"))?.symbol, "╭");
+
+    // Settings -> Advanced category -> Reset row.
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    for _ in 0..6 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.press("enter");
+    app.press("escape");
+
+    let frame = app.render();
+    assert!(frame.text().contains("settings reset to defaults"), "the reset is announced:\n{}", frame.text());
+    // The notice row follows the restored canvas base.
+    assert_eq!(
+        text_background(&frame, "settings reset to defaults")?,
+        OpenColor::rgb(0x1a, 0x1b, 0x27),
+        "reset restores the nudged opaque canvas"
+    );
+    // The notice occupies row 0, so the workspace starts at row 1.
+    let corner = frame.cell(0, 1).ok_or_else(|| io::Error::other("sidebar header cell"))?;
+    assert_ne!(corner.symbol, "╭", "reset restores the borderless Solid style");
+    assert_eq!(corner.bg, OpenColor::rgb(0x16, 0x16, 0x1e), "reset refills the sidebar chrome");
+    assert_eq!(
+        frame.cell(24, 1).ok_or_else(|| io::Error::other("directory bar cell"))?.bg,
+        OpenColor::rgb(0x1a, 0x1b, 0x27),
+        "reset refills the file canvas"
+    );
+    let saved = fs::read_to_string(&file.path)?;
+    assert!(saved.contains("transparent-bg = \"off\""), "reset saves the default mode:\n{saved}");
+    assert!(saved.contains("ui-style = \"solid\""), "reset saves the default style:\n{saved}");
     Ok(())
 }

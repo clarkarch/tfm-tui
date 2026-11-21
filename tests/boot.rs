@@ -154,9 +154,11 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     let initial_brand = initial.cell(1, 0).expect("the brand starts in the second column");
     assert_eq!(initial_brand.symbol, "t");
     assert_eq!(initial_brand.fg, OpenColor::rgb(0x7a, 0xa2, 0xf7));
+    // Off nudges the published canvas one blue step above the raw preset
+    // background so kitty opacity compositing cannot turn it see-through.
     assert_eq!(
         initial.cell(24, 0).expect("the file canvas starts after the sidebar").bg,
-        OpenColor::rgb(0x1a, 0x1b, 0x26)
+        OpenColor::rgb(0x1a, 0x1b, 0x27)
     );
     assert_eq!(
         initial.cell(0, 0).expect("the sidebar surface starts at the origin").bg,
@@ -176,7 +178,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     let updated = app.render();
     let updated_brand = updated.cell(1, 0).expect("the brand remains in the second column");
     assert_eq!(updated_brand.fg, OpenColor::rgb(0x58, 0xa6, 0xff));
-    assert_eq!(updated.cell(24, 0).expect("the file canvas remains in place").bg, OpenColor::rgb(0x0d, 0x11, 0x17));
+    assert_eq!(updated.cell(24, 0).expect("the file canvas remains in place").bg, OpenColor::rgb(0x0d, 0x11, 0x18));
     assert_eq!(updated.cell(0, 0).expect("the sidebar surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
     assert_eq!(updated.cell(88, 0).expect("the preview surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
     let preview_column = updated.row(0).find("Preview").expect("the Preview title should remain visible");
@@ -198,7 +200,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     shell.set_notice("theme changed").expect("the notice event is accepted");
     let with_notice = app.render();
     assert_eq!(text_cell(&with_notice, "theme changed")?.fg, OpenColor::rgb(0xe3, 0xb3, 0x41));
-    assert_eq!(text_cell(&with_notice, "theme changed")?.bg, OpenColor::rgb(0x0d, 0x11, 0x17));
+    assert_eq!(text_cell(&with_notice, "theme changed")?.bg, OpenColor::rgb(0x0d, 0x11, 0x18));
 
     app.press("f4");
     let with_terminal = app.render();
@@ -232,7 +234,7 @@ fn changing_the_mode_recolors_existing_widgets() {
     assert_eq!(updated_brand.fg, OpenColor::rgb(0x2e, 0x7d, 0xe9));
     assert_eq!(
         updated.cell(24, 0).expect("the file canvas starts after the sidebar").bg,
-        OpenColor::rgb(0xe1, 0xe2, 0xe7)
+        OpenColor::rgb(0xe1, 0xe2, 0xe8)
     );
     assert_eq!(
         updated.cell(0, 0).expect("the sidebar surface starts at the origin").bg,

@@ -3,7 +3,7 @@
 use super::schema::{
     BehaviorKey, ConfigKey, FileViewKey, PreviewKey, SettingSpec, SettingsCategory, SidebarKey, visible_specs,
 };
-use super::ui::UiStyle;
+use super::ui::{TransparentBg, UiStyle};
 use super::writer::ConfigChange;
 use crate::browser::geometry::{
     BrowserLayout, ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_GAP_RANGE, TILE_HEIGHT_RANGE,
@@ -34,6 +34,8 @@ pub(crate) enum SettingsRowId {
     ThemeMode,
     /// The interface style row.
     UiStyle,
+    /// The transparent background row.
+    TransparentBg,
     /// The icon artwork style row.
     IconStyle,
     /// The forced terminal-glyph row.
@@ -107,6 +109,7 @@ pub(crate) struct SettingsRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SettingsContext {
     ui_style: UiStyle,
+    transparent_bg: TransparentBg,
     icons: IconSettings,
     layout: BrowserLayout,
     sidebar: super::sidebar::SidebarSettings,
@@ -128,6 +131,7 @@ impl SettingsContext {
     #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings carried into the snapshot")]
     pub(crate) fn new(
         ui_style: UiStyle,
+        transparent_bg: TransparentBg,
         icons: IconSettings,
         layout: BrowserLayout,
         sidebar: super::sidebar::SidebarSettings,
@@ -140,6 +144,7 @@ impl SettingsContext {
     ) -> Self {
         Self {
             ui_style,
+            transparent_bg,
             icons,
             layout,
             sidebar,
@@ -223,8 +228,8 @@ pub(crate) struct SettingsAdjustment {
 
 /// The current theme values and their pure filtering and adjustment rules.
 ///
-/// The running interface style is passed as context so this model never owns
-/// a second copy of it.
+/// The running interface style and background mode are passed as context so
+/// this model never owns a second copy of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SettingsModel {
     settings: ThemeSettings,
@@ -348,6 +353,13 @@ impl SettingsModel {
                 let next_index = next_index(current_index, choices.len(), direction);
                 let style = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::UiStyle(style) })
+            }
+            SettingsRowId::TransparentBg => {
+                let choices = [TransparentBg::Off, TransparentBg::Force];
+                let current_index = choices.iter().position(|choice| *choice == context.transparent_bg)?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let mode = *choices.get(next_index)?;
+                Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::TransparentBg(mode) })
             }
             SettingsRowId::IconStyle => {
                 let choices = [IconStyle::Filled, IconStyle::Outline];
@@ -546,6 +558,7 @@ impl SettingsModel {
             ConfigKey::ThemeName => SettingsRowId::ThemeName,
             ConfigKey::ThemeMode => SettingsRowId::ThemeMode,
             ConfigKey::UiStyle => SettingsRowId::UiStyle,
+            ConfigKey::TransparentBg => SettingsRowId::TransparentBg,
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
             ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => return None,
             ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
@@ -601,6 +614,7 @@ impl SettingsModel {
             SettingsRowId::ThemeName => theme_label(self.settings.name()),
             SettingsRowId::ThemeMode => mode_label(self.settings.mode()),
             SettingsRowId::UiStyle => context.ui_style.label().to_owned(),
+            SettingsRowId::TransparentBg => context.transparent_bg.label().to_owned(),
             SettingsRowId::IconStyle => context.icons.style().label().to_owned(),
             SettingsRowId::ForcedGlyphs => on_off(context.icons.forced_glyphs()),
             SettingsRowId::TileWidth => format!("{} cells", context.layout().tile_width()),
@@ -720,7 +734,7 @@ mod tests {
     use crate::browser::geometry::{
         BrowserLayout, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
     };
-    use crate::config::ui::UiStyle;
+    use crate::config::ui::{TransparentBg, UiStyle};
     use crate::icons::{IconMode, IconSettings, IconStyle};
     use crate::keys::config::KeyConfig;
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
@@ -730,8 +744,13 @@ mod tests {
     }
 
     fn context(ui_style: UiStyle) -> SettingsContext {
+        context_with_bg(ui_style, TransparentBg::Off)
+    }
+
+    fn context_with_bg(ui_style: UiStyle, transparent_bg: TransparentBg) -> SettingsContext {
         SettingsContext::new(
             ui_style,
+            transparent_bg,
             IconSettings::default(),
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
@@ -748,33 +767,34 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 91);
+        assert_eq!(rows.len(), 92);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
-        assert_eq!(rows[3].id, SettingsRowId::IconStyle);
-        assert_eq!(rows[4].id, SettingsRowId::ForcedGlyphs);
-        assert_eq!(rows[5].id, SettingsRowId::Wrap);
-        assert_eq!(rows[6].id, SettingsRowId::TruncatePosition);
-        assert_eq!(rows[7].id, SettingsRowId::TileWidth);
-        assert_eq!(rows[8].id, SettingsRowId::TileHeight);
-        assert_eq!(rows[9].id, SettingsRowId::Gap);
-        assert_eq!(rows[10].id, SettingsRowId::IconSize);
-        assert_eq!(rows[11].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[12].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[13].id, SettingsRowId::ShowRecent);
-        assert_eq!(rows[14].id, SettingsRowId::ShowStarred);
-        assert_eq!(rows[15].id, SettingsRowId::ShowTrash);
-        assert_eq!(rows[16].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[17].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[18].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[19].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[20].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[21].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[22].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[23].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[24].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[90].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[3].id, SettingsRowId::TransparentBg);
+        assert_eq!(rows[4].id, SettingsRowId::IconStyle);
+        assert_eq!(rows[5].id, SettingsRowId::ForcedGlyphs);
+        assert_eq!(rows[6].id, SettingsRowId::Wrap);
+        assert_eq!(rows[7].id, SettingsRowId::TruncatePosition);
+        assert_eq!(rows[8].id, SettingsRowId::TileWidth);
+        assert_eq!(rows[9].id, SettingsRowId::TileHeight);
+        assert_eq!(rows[10].id, SettingsRowId::Gap);
+        assert_eq!(rows[11].id, SettingsRowId::IconSize);
+        assert_eq!(rows[12].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[13].id, SettingsRowId::SectionTitles);
+        assert_eq!(rows[14].id, SettingsRowId::ShowRecent);
+        assert_eq!(rows[15].id, SettingsRowId::ShowStarred);
+        assert_eq!(rows[16].id, SettingsRowId::ShowTrash);
+        assert_eq!(rows[17].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[18].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[19].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[20].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[21].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[22].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[23].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[24].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[25].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[91].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 67);
@@ -799,6 +819,7 @@ mod tests {
 
         let list = SettingsContext::new(
             UiStyle::Solid,
+            TransparentBg::Off,
             IconSettings::default(),
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
@@ -818,6 +839,7 @@ mod tests {
     fn the_ellipsis_row_is_gated_by_the_wrap_mode() {
         let wrapped = SettingsContext::new(
             UiStyle::Solid,
+            TransparentBg::Off,
             IconSettings::default(),
             BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
             crate::config::SidebarSettings::default(),
@@ -845,6 +867,7 @@ mod tests {
 
         let max = SettingsContext::new(
             UiStyle::Solid,
+            TransparentBg::Off,
             IconSettings::default(),
             BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
             crate::config::SidebarSettings::default(),
@@ -898,6 +921,7 @@ mod tests {
 
         let on = SettingsContext::new(
             UiStyle::Solid,
+            TransparentBg::Off,
             IconSettings::default(),
             BrowserLayout::default(),
             crate::config::SidebarSettings::new(
@@ -993,7 +1017,7 @@ mod tests {
         let model = model();
 
         assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 2);
-        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 4);
+        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 5);
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
         assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);
@@ -1067,6 +1091,38 @@ mod tests {
     }
 
     #[test]
+    fn transparent_bg_choices_wrap_in_off_force_order() {
+        let model = model();
+
+        let adjustment = model
+            .adjust(SettingsRowId::TransparentBg, SettingDirection::Next, &context(UiStyle::Solid))
+            .expect("the background mode should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::TransparentBg(TransparentBg::Force));
+
+        let adjustment = model
+            .adjust(
+                SettingsRowId::TransparentBg,
+                SettingDirection::Next,
+                &context_with_bg(UiStyle::Solid, TransparentBg::Force),
+            )
+            .expect("the background mode should wrap");
+        assert_eq!(adjustment.change, super::ConfigChange::TransparentBg(TransparentBg::Off));
+
+        let adjustment = model
+            .adjust(SettingsRowId::TransparentBg, SettingDirection::Previous, &context(UiStyle::Solid))
+            .expect("the background mode should wrap down");
+        assert_eq!(adjustment.change, super::ConfigChange::TransparentBg(TransparentBg::Force));
+
+        let rows = model.rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Appearance));
+        let row = rows.iter().find(|row| row.id == SettingsRowId::TransparentBg).expect("the row should exist");
+        assert_eq!(row.label, "Transparent background");
+        assert_eq!(row.value, "Off");
+        let forced = model.rows("", &context_with_bg(UiStyle::Solid, TransparentBg::Force), None);
+        let row = forced.iter().find(|row| row.id == SettingsRowId::TransparentBg).expect("the row should exist");
+        assert_eq!(row.value, "Force");
+    }
+
+    #[test]
     fn icon_choices_use_the_documented_orders() {
         let model = model();
 
@@ -1077,6 +1133,7 @@ mod tests {
 
         let forced = SettingsContext::new(
             UiStyle::Solid,
+            TransparentBg::Off,
             IconSettings::default().with_style(IconStyle::Filled).with_mode(IconMode::ForcedGlyph),
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),

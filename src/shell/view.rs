@@ -3,7 +3,7 @@
 use super::layout::ShellLayout;
 use super::runtime::RuntimeEvent;
 use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
-use crate::config::UiStyle;
+use crate::config::{TransparentBg, UiStyle};
 use crate::launch::Target;
 use opentui::prelude::{App, AppProxy, BorderStyle, Color, Container, ScrollBox, Sides, Text, Theme, View, Widget};
 use std::cell::Cell;
@@ -68,12 +68,19 @@ pub(crate) struct ShellView {
     terminal_empty: Text,
     theme: Theme,
     ui_style: UiStyle,
+    transparent_bg: TransparentBg,
     focus_adapter: ShellFocusAdapter,
 }
 
 impl ShellView {
     /// Build the shell widget tree and attach it to the app root.
-    pub(crate) fn new(app: &App, target: &Target, proxy: &AppProxy, ui_style: UiStyle) -> Self {
+    pub(crate) fn new(
+        app: &App,
+        target: &Target,
+        proxy: &AppProxy,
+        ui_style: UiStyle,
+        transparent_bg: TransparentBg,
+    ) -> Self {
         let theme = app.theme();
         let root = app.root();
         root.clear();
@@ -136,6 +143,7 @@ impl ShellView {
             terminal_empty,
             theme,
             ui_style,
+            transparent_bg,
             focus_adapter: ShellFocusAdapter::new(),
         };
         view.apply_ui_style(ui_style);
@@ -168,14 +176,34 @@ impl ShellView {
         self.apply_surface_style();
     }
 
+    /// Apply the live background mode to every workspace surface.
+    ///
+    /// The caller republishes the theme alongside this so the root,
+    /// workspace, and notice rows follow the mode-aware canvas base.
+    pub(crate) fn apply_transparent_bg(&mut self, transparent_bg: TransparentBg) {
+        self.transparent_bg = transparent_bg;
+        self.apply_surface_style();
+    }
+
     fn apply_surface_style(&self) {
-        let chrome = match self.ui_style {
-            UiStyle::Solid => self.theme.surface,
-            UiStyle::Outline => Color::TRANSPARENT,
+        // Force clears every chrome rest fill in both styles; borders stay
+        // as the style dictates. Floating panels keep their own treatment.
+        let force = self.transparent_bg == TransparentBg::Force;
+        let chrome = if force {
+            Color::TRANSPARENT
+        } else {
+            match self.ui_style {
+                UiStyle::Solid => self.theme.surface,
+                UiStyle::Outline => Color::TRANSPARENT,
+            }
         };
-        let file_surface = match self.ui_style {
-            UiStyle::Solid => self.theme.background,
-            UiStyle::Outline => Color::TRANSPARENT,
+        let file_surface = if force {
+            Color::TRANSPARENT
+        } else {
+            match self.ui_style {
+                UiStyle::Solid => self.theme.background,
+                UiStyle::Outline => Color::TRANSPARENT,
+            }
         };
         let border_sides = match self.ui_style {
             UiStyle::Solid => Sides::NONE,

@@ -3,7 +3,7 @@
 use super::browser::BrowserView;
 use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path};
 use super::schema::{ConfigKey, SettingValue, key, validate};
-use super::ui::{UiSettings, UiStyle};
+use super::ui::{TransparentBg, UiSettings, UiStyle};
 use super::warning::ConfigWarning;
 use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
 use crate::keys::action::Action;
@@ -198,9 +198,11 @@ struct EntryBuckets {
 fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(ConfigKey, String, Value)> {
     match config_key {
         ConfigKey::ThemeName | ConfigKey::ThemeMode | ConfigKey::ThemeOverride(_) => &mut buckets.theme,
-        ConfigKey::UiStyle | ConfigKey::IconStyle | ConfigKey::IconTransparency | ConfigKey::ForcedGlyphs => {
-            &mut buckets.ui
-        }
+        ConfigKey::UiStyle
+        | ConfigKey::TransparentBg
+        | ConfigKey::IconStyle
+        | ConfigKey::IconTransparency
+        | ConfigKey::ForcedGlyphs => &mut buckets.ui,
         ConfigKey::Sidebar(_) => &mut buckets.sidebar,
         ConfigKey::FileView(_) => &mut buckets.file_view,
         ConfigKey::Behavior(_) => &mut buckets.behavior,
@@ -270,6 +272,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut mode = None;
     let mut overrides = ThemeOverrides::default();
     let mut ui_style = None;
+    let mut transparent_bg = None;
     let mut icon_style = None;
     let mut icon_transparency = None;
     let mut forced_glyphs = None;
@@ -297,7 +300,15 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     }
 
     apply_theme(&buckets.theme, &mut name, &mut mode, &mut overrides, &mut warnings);
-    apply_ui(&buckets.ui, &mut ui_style, &mut icon_style, &mut icon_transparency, &mut forced_glyphs, &mut warnings);
+    apply_ui(
+        &buckets.ui,
+        &mut ui_style,
+        &mut transparent_bg,
+        &mut icon_style,
+        &mut icon_transparency,
+        &mut forced_glyphs,
+        &mut warnings,
+    );
     apply_sidebar(&buckets.sidebar, &mut sidebar, &mut warnings);
     apply_browser(&buckets.file_view, &mut browser, &mut warnings);
     apply_behavior(&buckets.behavior, &mut behavior, &mut warnings);
@@ -310,7 +321,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     (
         Config {
             theme: ThemeSettings::new(name.unwrap_or_default(), mode.unwrap_or_default(), overrides),
-            ui: UiSettings::new(ui_style.unwrap_or_default()),
+            ui: UiSettings::new(ui_style.unwrap_or_default(), transparent_bg.unwrap_or_default()),
             sidebar: super::sidebar::SidebarSettings::new(
                 sidebar.width.unwrap_or(crate::config::SIDEBAR_WIDTH_DEFAULT),
                 sidebar.section_titles.unwrap_or(false),
@@ -398,6 +409,7 @@ fn apply_theme(
                     ConfigKey::ThemeName => *name = Some(ThemeName::default()),
                     ConfigKey::ThemeMode => *mode = Some(ThemeMode::default()),
                     ConfigKey::UiStyle
+                    | ConfigKey::TransparentBg
                     | ConfigKey::IconStyle
                     | ConfigKey::IconTransparency
                     | ConfigKey::ForcedGlyphs
@@ -434,6 +446,7 @@ fn apply_theme(
 fn apply_ui(
     entries: &[(ConfigKey, String, Value)],
     style: &mut Option<UiStyle>,
+    transparent_bg: &mut Option<TransparentBg>,
     icon_style: &mut Option<IconStyle>,
     icon_transparency: &mut Option<IconTransparency>,
     forced_glyphs: &mut Option<bool>,
@@ -443,6 +456,7 @@ fn apply_ui(
         let setting = setting.clone();
         match validate(*config_key, value) {
             Ok(SettingValue::UiStyle(parsed)) => *style = Some(parsed),
+            Ok(SettingValue::TransparentBg(parsed)) => *transparent_bg = Some(parsed),
             Ok(SettingValue::IconStyle(parsed)) => *icon_style = Some(parsed),
             Ok(SettingValue::IconTransparency(parsed)) => *icon_transparency = Some(parsed),
             Ok(SettingValue::ForcedGlyphs(parsed)) => *forced_glyphs = Some(parsed),
@@ -456,6 +470,7 @@ fn apply_ui(
                 });
                 match config_key {
                     ConfigKey::UiStyle => *style = Some(UiStyle::default()),
+                    ConfigKey::TransparentBg => *transparent_bg = Some(TransparentBg::default()),
                     ConfigKey::IconStyle => *icon_style = Some(IconStyle::default()),
                     ConfigKey::IconTransparency => *icon_transparency = Some(IconTransparency::default()),
                     ConfigKey::ForcedGlyphs => *forced_glyphs = Some(false),
@@ -850,6 +865,61 @@ mod tests {
         assert_eq!(
             loaded.warnings[0].to_string(),
             "config warning: invalid value for 'appearance.ui-style': 'outline-partial'; expected one of solid, outline; using 'solid'"
+        );
+    }
+
+    #[test]
+    fn the_transparent_bg_loads_independently() {
+        let path = TestPath::new("transparent-bg");
+        let loaded =
+            load_text(&path, "[appearance]\ntransparent-bg = \"force\"\n").expect("the background mode should load");
+
+        assert_eq!(loaded.config.ui.transparent_bg(), crate::config::TransparentBg::Force);
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn legacy_transparent_bg_values_migrate_silently() {
+        for (text, expected) in [
+            ("\"opaque\"", crate::config::TransparentBg::Off),
+            ("false", crate::config::TransparentBg::Off),
+            ("\"on\"", crate::config::TransparentBg::Force),
+            ("\"transparent\"", crate::config::TransparentBg::Force),
+            ("true", crate::config::TransparentBg::Force),
+        ] {
+            let path = TestPath::new("transparent-bg-legacy");
+            let contents = format!("[appearance]\ntransparent-bg = {text}\n");
+            let loaded = load_text(&path, &contents).expect("the legacy value should migrate");
+            assert_eq!(loaded.config.ui.transparent_bg(), expected, "{text} should migrate");
+            assert_eq!(loaded.warnings, Vec::new(), "{text} migrates silently");
+        }
+    }
+
+    #[test]
+    fn an_invalid_transparent_bg_falls_back_to_off_with_an_exact_warning() {
+        let path = TestPath::new("invalid-transparent-bg");
+        let loaded = load_text(&path, "[appearance]\ntransparent-bg = \"yes\"\n").expect("the mode should fall back");
+
+        assert_eq!(loaded.config.ui.transparent_bg(), crate::config::TransparentBg::Off);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "config warning: invalid value for 'appearance.transparent-bg': 'yes'; expected one of off, force; using 'off'"
+        );
+    }
+
+    #[test]
+    fn the_legacy_ui_transparent_bg_loads_with_a_moved_warning() {
+        let path = TestPath::new("transparent-bg-legacy-section");
+        let loaded = load_text(&path, "[ui]\ntransparent-bg = \"on\"\n").expect("the legacy section should load");
+
+        assert_eq!(loaded.config.ui.transparent_bg(), crate::config::TransparentBg::Force);
+        assert_eq!(
+            loaded.warnings,
+            vec![ConfigWarning::MovedSetting {
+                from: "ui.transparent-bg".to_owned(),
+                to: "appearance.transparent-bg".to_owned(),
+            }]
         );
     }
 

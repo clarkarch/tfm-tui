@@ -59,9 +59,12 @@ pub(crate) struct SidebarPaint<'a> {
     pub(crate) section_titles: bool,
     /// Where named section titles sit.
     pub(crate) title_position: crate::config::TitlePosition,
-    /// The surface behind resting rows: sidebar chrome, or the Outline
-    /// backdrop estimate.
+    /// The surface behind resting rows: sidebar chrome, the Outline backdrop
+    /// estimate, or the detected terminal background under Force.
     pub(crate) resting_base: Color,
+    /// The style's surface that selection blends from. Force changes the
+    /// flatten backdrop, not the interaction colors.
+    pub(crate) selection_base: Color,
     /// The usable row width and viewport height.
     pub(crate) area: (u16, u16),
     /// The browser's current location, for the Selected highlight.
@@ -219,7 +222,7 @@ impl SidebarView {
         // Reserve the scrollbar column like the grid does, so a max-width
         // label keeps its ellipsis when the scrollbar is visible.
         let label_width = content_width.saturating_sub(ROW_CHROME + 1).max(1);
-        let selected_surface = paint.resting_base.blend(paint.resolved.accent, 30);
+        let selected_surface = paint.selection_base.blend(paint.resolved.accent, 30);
         let selected_text = paint.resolved.accent.readable_on(selected_surface);
         let generation = paint.icon_runtime.generation();
         let cursor = match places.cursor() {

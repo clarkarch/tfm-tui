@@ -287,6 +287,15 @@ impl ThemeController {
         self.state.last_good()
     }
 
+    /// The latest terminal observation the controller owns.
+    ///
+    /// The shell reads the detected background from here for Force-mode icon
+    /// flattening; the observation stays owned by the theme state.
+    #[must_use]
+    pub const fn terminal(&self) -> &TerminalThemeInput {
+        &self.state.terminal
+    }
+
     /// The generation of the current request.
     #[must_use]
     pub fn generation(&self) -> u64 {
@@ -421,5 +430,20 @@ mod tests {
         let mut controller = ThemeController::new(&settings, TerminalThemeInput::new());
         controller.transition_and_resolve(ThemeEvent::TerminalModeObserved(ResolvedMode::Light));
         assert_eq!(controller.theme().mode(), ResolvedMode::Light);
+    }
+
+    #[test]
+    fn the_terminal_accessor_reports_the_owned_observation() {
+        let mut controller = ThemeController::new(&ThemeSettings::default(), TerminalThemeInput::new());
+        assert_eq!(controller.terminal().background(), None, "no observation yet");
+
+        let terminal = TerminalThemeInput::new().with_background(Color::from_rgb(0x20, 0x21, 0x22));
+        controller.transition_and_resolve(ThemeEvent::TerminalPaletteObserved(terminal));
+        assert_eq!(controller.terminal().background(), Some(Color::from_rgb(0x20, 0x21, 0x22)));
+        assert_eq!(
+            controller.theme().theme().surface_base,
+            Color::from_rgb(0x1a, 0x1b, 0x26),
+            "a preset theme keeps its own background"
+        );
     }
 }

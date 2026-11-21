@@ -91,7 +91,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
             preview: tfm::config::PreviewSettings::default(),
             keys: KeyConfig::default(),
             theme: ThemeSettings::default(),
-            ui: UiSettings::new(ui_style),
+            ui: UiSettings::new(ui_style, tfm::config::TransparentBg::Off),
             sidebar: tfm::config::SidebarSettings::default(),
             icons: IconSettings::default(),
         },
@@ -483,6 +483,7 @@ fn the_settings_footer_wraps_at_the_minimum_width() -> TestResult {
     app.press("down");
     app.press("down");
     app.press("down");
+    app.press("down");
 
     let frame = app.render();
     assert!(!frame.text().contains('ⓘ'), "the description marker should be a runtime image, not terminal text");
@@ -522,6 +523,7 @@ fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestRe
         frame.text()
     );
 
+    app.press("down");
     app.press("down");
     app.press("down");
     app.press("down");
@@ -610,6 +612,7 @@ fn icon_style_and_forced_glyphs_change_the_live_marker() -> TestResult {
     app.press("down");
     app.press("down");
     app.press("down");
+    app.press("down");
     app.press("right");
 
     let outline = footer_marker_signature(&app.render(), "Choose filled or outline icon artwork.")?;
@@ -640,6 +643,7 @@ fn changing_icon_style_changes_the_escape_menu_artwork() -> TestResult {
 
     app.press("down");
     app.press("enter");
+    app.press("down");
     app.press("down");
     app.press("down");
     app.press("down");
@@ -675,6 +679,7 @@ fn changing_icon_settings_updates_the_panel_and_saves_them() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("down");
     app.press("down");
     app.press("down");
     app.press("down");
@@ -1329,7 +1334,7 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     app.press("down");
     app.press("enter");
     let text = app.render().text();
-    assert!(!text.contains("or wheel to scroll"), "five Appearance rows fit without a hint:\n{text}");
+    assert!(!text.contains("or wheel to scroll"), "six Appearance rows fit without a hint:\n{text}");
 
     app.press("tab");
     for _ in 0..5 {
@@ -1380,7 +1385,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
 
 #[test]
 fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
-    let app = TestApp::new(120, 13);
+    let app = TestApp::new(120, 14);
     let config = TempConfig::new("exactfit")?;
     let _shell = build(&app, &config)?;
 
@@ -1388,9 +1393,9 @@ fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
     app.press("down");
     app.press("enter");
     let text = app.render().text();
-    assert!(!text.contains("or wheel to scroll"), "five rows in five slots need no hint:\n{text}");
+    assert!(!text.contains("or wheel to scroll"), "six rows in six slots need no hint:\n{text}");
 
-    let app2 = TestApp::new(120, 12);
+    let app2 = TestApp::new(120, 13);
     let config2 = TempConfig::new("oneover")?;
     let _shell2 = build(&app2, &config2)?;
     app2.press("escape");

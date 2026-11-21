@@ -2,7 +2,7 @@
 
 use super::path::{ConfigLocation, quoted_path};
 use super::schema::{ConfigKey, SettingKind, SettingSpec, SettingValue, specs, validate};
-use super::ui::UiStyle;
+use super::ui::{TransparentBg, UiStyle};
 use crate::icons::IconStyle;
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
@@ -26,6 +26,8 @@ pub(crate) enum ConfigChange {
     ThemeMode(ThemeMode),
     /// Change the selected interface style.
     UiStyle(UiStyle),
+    /// Change the workspace background treatment.
+    TransparentBg(TransparentBg),
     /// Change the selected icon artwork variant.
     IconStyle(IconStyle),
     /// Change whether forced terminal-glyph mode is enabled.
@@ -75,6 +77,7 @@ impl ConfigChange {
             Self::ThemeName(_) => ConfigKey::ThemeName,
             Self::ThemeMode(_) => ConfigKey::ThemeMode,
             Self::UiStyle(_) => ConfigKey::UiStyle,
+            Self::TransparentBg(_) => ConfigKey::TransparentBg,
             Self::IconStyle(_) => ConfigKey::IconStyle,
             Self::ForcedGlyphs(_) => ConfigKey::ForcedGlyphs,
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
@@ -101,6 +104,7 @@ impl ConfigChange {
             Self::ThemeName(name) => Value::String(name.as_str().to_owned()),
             Self::ThemeMode(mode) => Value::String(mode.as_str().to_owned()),
             Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
+            Self::TransparentBg(mode) => Value::String(mode.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
             Self::ForcedGlyphs(enabled)
             | Self::PreviewEnabled(enabled)
@@ -613,7 +617,7 @@ fn add_setting_comments(rendered: &str) -> String {
 mod tests {
     use super::{ConfigChange, ConfigWriter};
     use crate::config::path::{ConfigLocation, ConfigOrigin};
-    use crate::config::ui::UiStyle;
+    use crate::config::ui::{TransparentBg, UiStyle};
     use crate::icons::IconStyle;
     use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
     use std::fs;
@@ -761,6 +765,36 @@ mod tests {
         assert_eq!(table["appearance"]["ui-style"].as_str(), Some("outline"));
         assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
         assert!(contents.contains("# Choose solid or outlined surfaces."));
+    }
+
+    #[test]
+    fn the_transparent_bg_saves_its_canonical_name_under_appearance() {
+        let directory = TestDirectory::new("transparent-bg");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[appearance]\nnotAKey = true\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::TransparentBg(TransparentBg::Force)).expect("the mode should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["appearance"]["transparent-bg"].as_str(), Some("force"));
+        assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
+        assert!(contents.contains("# Let the terminal background show through the workspace."));
+    }
+
+    #[test]
+    fn saving_normalizes_the_legacy_ui_transparent_bg() {
+        let directory = TestDirectory::new("transparent-bg-legacy");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[ui]\ntransparent-bg = true\n").expect("the legacy config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::TransparentBg(TransparentBg::Off)).expect("the save should succeed");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["appearance"]["transparent-bg"].as_str(), Some("off"), "the changed value wins");
+        assert!(table.get("ui").is_none(), "the emptied legacy section is gone");
     }
 
     #[test]

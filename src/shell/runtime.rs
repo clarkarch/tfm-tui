@@ -13,16 +13,16 @@ use super::theme_adapter;
 use super::view::{ShellFocusAdapter, ShellView};
 use crate::browser::geometry::{GridGeometry, tile_metrics};
 use crate::browser::{Browser, Effect as BrowserEffect, Event as BrowserEvent, FocusMove, Phase, ViewMode};
-use crate::config::ConfigLocation;
 use crate::config::browser::BrowserSettings;
 use crate::config::settings::{SettingDirection, SettingsRowId};
 use crate::config::writer::{ConfigChange, ConfigWriter};
+use crate::config::{ConfigLocation, TransparentBg, UiStyle};
 use crate::fs::listing::read_directory;
 use crate::fs::location::Location;
 use crate::fs::virtual_places::{read_recent, read_starred};
 use crate::icons::IconSettings;
 use crate::icons::catalog::{CLOSE_ROLE, INFORMATION_ROLE};
-use crate::icons::runtime::{IconRuntime, IconSemanticRequest, graphics_support_for_session};
+use crate::icons::runtime::{GraphicsSupport, IconRuntime, IconSemanticRequest, graphics_support_for_session};
 use crate::icons::state::ColorChange;
 use crate::keys::action::Action;
 use crate::keys::capture::{CaptureEvent, CaptureState};
@@ -30,7 +30,9 @@ use crate::keys::config::KeyConfig;
 use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
 use crate::places::{self, DeviceProbe, PlaceKey, PlacesEnvironment, PlacesState};
-use crate::theme::{ResolvedMode, ResolvedTheme, ThemeController, ThemeEffect, ThemeEvent, ThemeSettings};
+use crate::theme::{
+    Color, ResolvedMode, ResolvedTheme, TerminalThemeInput, ThemeController, ThemeEffect, ThemeEvent, ThemeSettings,
+};
 use opentui::app::ProxyError;
 use opentui::keymap::Keymap;
 use opentui::prelude::{App, AppProxy, Cx, Modifiers, MouseButton, MouseEventKind, ThemeMode as OpenThemeMode};
@@ -221,6 +223,18 @@ impl ShellHandle {
     pub fn set_binding(&self, action: Action, shortcuts: Vec<String>) -> Result<(), ProxyError> {
         self.proxy.send(RuntimeEvent::KeyChange(ConfigChange::Binding { action, shortcuts }))
     }
+
+    /// Record a terminal palette observation, as an OSC reply would.
+    ///
+    /// Tests use this because a headless app has no terminal to answer
+    /// palette queries. The observation is queued on the app's event loop.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn observe_terminal_palette(&self, terminal: TerminalThemeInput) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalPaletteObserved(terminal)))
+    }
 }
 
 struct ShellStartup<'a> {
@@ -295,10 +309,10 @@ impl ShellRuntime {
         let theme = ThemeController::new(settings, terminal);
         let resolution = theme.theme();
         let resolved = *resolution.theme();
-        let open_theme = theme_adapter::to_opentui(&resolved);
+        let open_theme = theme_adapter::to_opentui(&resolved, state.transparent_bg());
         app.set_theme(open_theme);
 
-        let mut view = ShellView::new(app, target, proxy, ui.style());
+        let mut view = ShellView::new(app, target, proxy, ui.style(), ui.transparent_bg());
         view.apply_theme(open_theme);
         view.apply_layout(ShellLayout::calculate(
             state.viewport(),
@@ -315,9 +329,8 @@ impl ShellRuntime {
         menu.set_visible(false);
 
         let mut icon_runtime = IconRuntime::new();
-        let term = std::env::var("TERM").ok();
-        let capabilities = app.session().capabilities().ok();
-        icon_runtime.set_graphics_support(graphics_support_for_session(term.as_deref(), capabilities.as_ref()));
+        icon_runtime.set_graphics_support(graphics_support_from_app(app));
+        icon_runtime.set_transparent_bg(ui.transparent_bg());
         let pixel_resolution = app.pixel_resolution().map(|resolution| (resolution.width, resolution.height));
         icon_runtime.set_terminal_metrics(app.size().0, app.size().1, pixel_resolution);
 
@@ -668,6 +681,13 @@ impl ShellRuntime {
     /// Restore every setting to its default, live and on disk.
     fn reset_settings(&mut self, cx: &mut Cx<'_>) {
         let defaults = ThemeSettings::default();
+        // The state already restored the defaults. Bring the mounted style
+        // and mode fields along before republishing, or the surfaces keep
+        // the old Outline/Force treatment.
+        self.view.apply_ui_style(self.state.ui_style());
+        self.view.apply_transparent_bg(self.state.transparent_bg());
+        self.menu.apply_ui_style(self.state.ui_style());
+        self.icon_runtime.set_transparent_bg(self.state.transparent_bg());
         for effect in self.theme.transition_and_resolve(ThemeEvent::SettingsChanged(defaults.clone())) {
             if let ThemeEffect::Publish { resolution } = effect {
                 self.publish_theme(cx, resolution.theme());
@@ -912,6 +932,10 @@ impl ShellRuntime {
                 let resolved = self.published_theme;
                 let icons = self.state.icons();
                 let layout = self.state.browser_layout();
+                // Solid tiles sit on the nudged canvas; the helper swaps in
+                // the terminal backdrop under Force and the raw estimate
+                // under Outline.
+                let resting_base = self.resting_icon_base(resolved.surface_base.bumped());
                 let viewport = self.state.viewport();
                 let shell_layout = ShellLayout::calculate(
                     viewport,
@@ -931,6 +955,7 @@ impl ShellRuntime {
                             icons,
                             resolved: &resolved,
                             wheel_step: self.state.wheel_step(),
+                            resting_base,
                         };
                         self.grid.sync(
                             &self.browser,
@@ -947,6 +972,7 @@ impl ShellRuntime {
                             icons,
                             resolved: &resolved,
                             wheel_step: self.state.wheel_step(),
+                            resting_base,
                         };
                         self.list.sync(
                             &self.browser,
@@ -997,12 +1023,13 @@ impl ShellRuntime {
         let area = layout.sidebar_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
         self.sidebar.set_viewport_height(area.1);
         let resolved = self.published_theme;
-        let resting_base = match self.state.ui_style() {
-            crate::config::UiStyle::Solid => resolved.surface_raised,
+        let selection_base = match self.state.ui_style() {
+            UiStyle::Solid => resolved.surface_raised,
             // Outline resting surfaces are transparent; the theme background
             // is the best available backdrop estimate (TD-021).
-            crate::config::UiStyle::Outline => resolved.surface_base,
+            UiStyle::Outline => resolved.surface_base,
         };
+        let resting_base = self.resting_icon_base(selection_base);
         let mut paint = SidebarPaint {
             app,
             icon_runtime: &mut self.icon_runtime,
@@ -1012,23 +1039,64 @@ impl ShellRuntime {
             section_titles: self.state.sidebar().section_titles(),
             title_position: self.state.sidebar().title_position(),
             resting_base,
+            selection_base,
             area,
             current_location: self.browser.location(),
         };
         self.sidebar.sync(&self.places, &mut paint);
     }
 
+    /// The surface resting icons flatten onto.
+    ///
+    /// Force uses the detected terminal background, falling back to the raw
+    /// theme estimate until the terminal reports one. Off keeps the style's
+    /// surface: the caller passes the Solid base (the nudged canvas for
+    /// files, the sidebar chrome for places), and Outline keeps the raw
+    /// theme background estimate (TD-021).
+    fn resting_icon_base(&self, solid_base: Color) -> Color {
+        match self.state.transparent_bg() {
+            TransparentBg::Force => self.theme.terminal().background().unwrap_or(self.published_theme.surface_base),
+            TransparentBg::Off => match self.state.ui_style() {
+                UiStyle::Solid => solid_base,
+                UiStyle::Outline => self.published_theme.surface_base,
+            },
+        }
+    }
+
+    /// Re-read the terminal's image capability and feed the icon runtime.
+    ///
+    /// The startup read happens before terminal setup, so it sees no graphics
+    /// flags. The terminal's geometry reports arrive only after setup has
+    /// processed its replies, so refreshing on those reports is where the
+    /// runtime learns it can keep straight alpha under Force. An unchanged
+    /// capability leaves the generation alone.
+    fn refresh_graphics_support(&mut self, app: &App) {
+        self.icon_runtime.set_graphics_support(graphics_support_from_app(app));
+    }
+
     /// Re-present every icon surface after a metrics, theme, or setting change.
     fn repaint_icon_surfaces(&mut self, app: &App) {
+        self.refresh_graphics_support(app);
         self.sync_menu();
         self.sync_file_area(app);
     }
 
     fn handle_theme(&mut self, cx: &mut Cx<'_>, event: &ThemeEvent) {
+        let mut published = false;
         for effect in self.theme.transition_and_resolve(event.clone()) {
             if let ThemeEffect::Publish { resolution } = effect {
                 self.publish_theme(cx, resolution.theme());
+                published = true;
             }
+        }
+        // A preset theme does not re-publish on palette changes, but Force
+        // flattens resting icons onto the detected terminal background, so
+        // the observation alone must repaint the icon surfaces.
+        if !published
+            && matches!(event, ThemeEvent::TerminalPaletteObserved(_))
+            && self.state.transparent_bg() == TransparentBg::Force
+        {
+            self.repaint_icon_surfaces(cx.app());
         }
         let settings = self.theme.request().settings();
         for effect in self.state.transition(ShellEvent::ThemeSettingsChanged(settings)) {
@@ -1048,8 +1116,22 @@ impl ShellRuntime {
             ConfigChange::UiStyle(style) => {
                 self.view.apply_ui_style(*style);
                 self.menu.apply_ui_style(*style);
-                self.sync_sidebar(cx.app());
+                // The file-area resting icon backdrop and the file geometry
+                // both depend on the style. sync_file_area also resyncs the
+                // sidebar, so one call covers every style-dependent surface.
+                self.sync_file_area(cx.app());
                 self.sync_menu();
+            }
+            ConfigChange::TransparentBg(mode) => {
+                self.view.apply_transparent_bg(*mode);
+                // The mode changes the effective icon transparency, so the
+                // runtime advances its generation and every icon re-presents.
+                self.icon_runtime.set_transparent_bg(*mode);
+                // The canvas base changed, so republish the current theme
+                // through the mode-aware adapter. That also repaints every
+                // icon surface with the new resting flatten base.
+                let resolved = self.published_theme;
+                self.publish_theme(cx, &resolved);
             }
             ConfigChange::IconStyle(_) | ConfigChange::ForcedGlyphs(_) => {
                 self.icon_runtime.invalidate();
@@ -1184,7 +1266,7 @@ impl ShellRuntime {
             .collect::<Vec<_>>();
         self.icon_runtime.theme_changed(&changed_colors);
 
-        let open_theme = theme_adapter::to_opentui(resolved);
+        let open_theme = theme_adapter::to_opentui(resolved, self.state.transparent_bg());
         cx.app().set_theme(open_theme);
         self.view.apply_theme(open_theme);
         self.menu.apply_theme(open_theme);
@@ -1489,6 +1571,18 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
     app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
 
     ShellHandle { proxy, startup_warnings }
+}
+
+/// The icon graphics support the live session reports right now.
+///
+/// The graphics flags settle from terminal setup replies, which only run once
+/// `App::run` takes over the terminal, so a startup snapshot sees none of them.
+/// Reading the live session lets the caller pick up the real capability after
+/// the terminal reports itself.
+fn graphics_support_from_app(app: &App) -> GraphicsSupport {
+    let term = std::env::var("TERM").ok();
+    let capabilities = app.session().capabilities().ok();
+    graphics_support_for_session(term.as_deref(), capabilities.as_ref())
 }
 
 fn install_input_handlers(
@@ -2023,5 +2117,51 @@ mod tests {
             runtime.menu.root_icon_presentation(RootMenuItem::Quit),
             Some(IconSlotPresentation::Glyph('\u{f011}'))
         );
+    }
+
+    #[test]
+    fn the_graphics_refresh_reads_the_live_session_and_only_invalidates_on_change() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                devices_probe: false,
+            },
+        );
+
+        // Startup already fed the live session's capability; a refresh with the
+        // same stable headless capability must not churn the generation.
+        let session_support = super::graphics_support_from_app(&app);
+        assert_eq!(runtime.icon_runtime.graphics_support(), session_support);
+        let stable = runtime.icon_runtime.generation();
+        runtime.refresh_graphics_support(&app);
+        assert_eq!(runtime.icon_runtime.generation(), stable, "an unchanged capability does not re-present");
+
+        // A diverged capability is reconciled back to the live session on the
+        // next refresh, which is how a late setup reply reaches the runtime.
+        let diverged =
+            GraphicsSupport::RasterCapable { capabilities: opentui::native::CapabilityFlags::KITTY_GRAPHICS };
+        runtime.icon_runtime.set_graphics_support(diverged);
+        assert!(runtime.icon_runtime.generation() > stable, "the diverged capability re-presents");
+        runtime.refresh_graphics_support(&app);
+        assert_eq!(runtime.icon_runtime.graphics_support(), session_support, "the refresh feeds the live session");
+        assert!(runtime.icon_runtime.generation() > stable, "reconciling re-presents again");
     }
 }

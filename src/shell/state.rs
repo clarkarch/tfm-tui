@@ -18,8 +18,8 @@
 //!   change the notice.
 //! - Menu events open and close the floating layer, move root and Settings
 //!   cursors, change the search query, and select categories and rows.
-//! - Settings events adjust a validated theme or interface-style value and
-//!   record whether its atomic save succeeded.
+//! - Settings events adjust a validated theme, interface-style, or
+//!   background-mode value and record whether its atomic save succeeded.
 //!
 //! ## Invariants
 //!
@@ -32,22 +32,24 @@
 //!   style before it leaves the state machine.
 //! - The running interface style has one owner. Settings rows receive it as
 //!   context instead of storing a second copy.
+//! - The running transparent-background mode is one validated Off or Force
+//!   value with one owner. Settings rows receive it as context too.
 //! - The live file view is mirrored into `file_view` so view-gated Settings
 //!   rows follow it. Every browser view transition is followed by the
 //!   runtime's file-area sync calling `set_file_view`, which is the mirror's
 //!   only writer; the browser domain stays the source of truth.
-//! - A failed save stays visible without reverting the live theme or
-//!   interface-style change.
+//! - A failed save stays visible without reverting the live theme,
+//!   interface-style, or background-mode change.
 //! - Focus never points to a hidden region after a completed resize transition.
 //! - Closing the terminal restores the workspace region that had focus before it opened.
 //! - A workspace region can take focus while the terminal stays open without losing that restore target.
 //! - The shell never owns filesystem entries, preview data, or terminal process state.
 
 use super::layout::{ShellLayout, ShellViewport};
-use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
 use crate::config::writer::ConfigChange;
+use crate::config::{TransparentBg, UiStyle};
 use crate::icons::catalog::{ABOUT_ROLE, HELP_ROLE, QUIT_ROLE, SETTINGS_ROLE};
 use crate::icons::{IconMode, IconSettings};
 use crate::theme::ThemeSettings;
@@ -377,6 +379,7 @@ pub(crate) struct ShellState {
     viewport: ShellViewport,
     notice: Option<ShellNotice>,
     ui_style: UiStyle,
+    transparent_bg: TransparentBg,
     icons: IconSettings,
     browser_layout: crate::browser::geometry::BrowserLayout,
     sidebar: crate::config::SidebarSettings,
@@ -410,6 +413,7 @@ impl ShellState {
             viewport,
             notice: None,
             ui_style: ui.style(),
+            transparent_bg: ui.transparent_bg(),
             icons,
             browser_layout: browser.layout(),
             sidebar,
@@ -504,6 +508,12 @@ impl ShellState {
         self.ui_style
     }
 
+    /// The authoritative running transparent-background mode.
+    #[must_use]
+    pub(crate) const fn transparent_bg(&self) -> TransparentBg {
+        self.transparent_bg
+    }
+
     /// The authoritative running file-view layout.
     #[must_use]
     pub(crate) const fn browser_layout(&self) -> crate::browser::geometry::BrowserLayout {
@@ -581,6 +591,7 @@ impl ShellState {
     pub(crate) fn settings_context(&self) -> SettingsContext {
         SettingsContext::new(
             self.ui_style,
+            self.transparent_bg,
             self.icons,
             self.browser_layout,
             self.sidebar,
@@ -1085,6 +1096,7 @@ impl ShellState {
         }
         if row == SettingsRowId::ResetDefaults {
             self.ui_style = UiStyle::default();
+            self.transparent_bg = TransparentBg::default();
             self.icons = IconSettings::default();
             self.browser_layout = crate::browser::geometry::BrowserLayout::default();
             self.sidebar = crate::config::SidebarSettings::default();
@@ -1105,6 +1117,7 @@ impl ShellState {
     pub(crate) fn apply_config_change(&mut self, change: ConfigChange) -> Vec<ShellEffect> {
         match &change {
             ConfigChange::UiStyle(style) => self.ui_style = *style,
+            ConfigChange::TransparentBg(mode) => self.transparent_bg = *mode,
             ConfigChange::IconStyle(style) => self.icons = self.icons.with_style(*style),
             ConfigChange::ForcedGlyphs(enabled) => {
                 let mode = if *enabled { IconMode::ForcedGlyph } else { IconMode::Raster };
@@ -1837,6 +1850,11 @@ mod tests {
         state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
         assert!(matches!(
             state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::TransparentBg }, .. })
+        ));
+        state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
+        assert!(matches!(
+            state.menu_view(),
             Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::IconStyle }, .. })
         ));
     }
@@ -1920,6 +1938,52 @@ mod tests {
             settings.rows("", &state.settings_context(), Some(crate::config::schema::SettingsCategory::Appearance));
         let ui_style = rows.iter().find(|row| row.id == SettingsRowId::UiStyle).expect("the UI style row should exist");
         assert_eq!(ui_style.value, "Outline");
+    }
+
+    #[test]
+    fn a_transparent_bg_change_is_live_before_the_save_finishes() {
+        let mut state = state(120, 24);
+        assert_eq!(state.transparent_bg(), crate::config::TransparentBg::Off, "a fresh shell keeps the canvas opaque");
+        open_settings(&mut state);
+
+        let effects = state.transition(ShellEvent::AdjustSetting {
+            row: SettingsRowId::TransparentBg,
+            direction: SettingDirection::Next,
+        });
+
+        let Some(ShellEffect::SettingChanged { change, .. }) =
+            effects.into_iter().find(|effect| matches!(effect, ShellEffect::SettingChanged { .. }))
+        else {
+            panic!("the background mode should produce one setting effect");
+        };
+        assert_eq!(change, ConfigChange::TransparentBg(crate::config::TransparentBg::Force));
+        assert_eq!(state.transparent_bg(), crate::config::TransparentBg::Force);
+
+        state.transition(ShellEvent::SaveFailed("config not saved".to_owned()));
+        assert_eq!(state.transparent_bg(), crate::config::TransparentBg::Force, "a failed save keeps the live mode");
+        let settings = state.menu_settings().expect("the Settings model should remain open");
+        let rows =
+            settings.rows("", &state.settings_context(), Some(crate::config::schema::SettingsCategory::Appearance));
+        let row = rows
+            .iter()
+            .find(|row| row.id == SettingsRowId::TransparentBg)
+            .expect("the background mode row should exist");
+        assert_eq!(row.value, "Force");
+    }
+
+    #[test]
+    fn reset_restores_the_default_transparent_bg() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::TransparentBg(crate::config::TransparentBg::Force));
+        let _ = state.apply_config_change(ConfigChange::UiStyle(UiStyle::Outline));
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert_eq!(state.transparent_bg(), crate::config::TransparentBg::Off);
+        assert_eq!(state.ui_style(), UiStyle::Solid);
     }
 
     #[test]

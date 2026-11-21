@@ -12,6 +12,7 @@
 name = "tokyonight"                    # Choose a built-in theme.
 mode = "dark"                          # Choose dark or light, or let the terminal decide.
 ui-style = "solid"                     # Choose solid or outlined surfaces.
+transparent-bg = "off"                 # Let the terminal background show through the workspace.
 icon-style = "filled"                  # Choose filled or outline icon artwork.
 icon-transparency = "flatten"          # Choose how icon alpha reaches the terminal.
 forced-glyphs = false                  # Use terminal Nerd Font characters instead of raster images.

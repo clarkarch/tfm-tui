@@ -41,8 +41,15 @@
 //! - The `tfm` wordmark sits at the top of the sidebar.
 //! - The directory and selection bars belong to the file browser region.
 //! - The running interface style is one validated Solid or Outline value.
+//! - The running transparent-background mode is one validated Off or Force
+//!   value. Off publishes a canvas base nudged one step above the raw theme
+//!   background; Force publishes a transparent canvas base and clears chrome
+//!   rest fills in both styles. Floating panels keep their style's treatment
+//!   and interaction states keep their theme fills.
+//! - A Force-mode palette observation updates the resting icon backdrop
+//!   without a theme change.
 //! - The running icon settings are one validated style, transparency, and mode snapshot.
-//! - A valid interface-style change stays live if its atomic save fails.
+//! - A valid interface-style or background-mode change stays live if its atomic save fails.
 //!
 //! The default appearance is solid. Loaded configs may select Outline.
 //! Solid regions use filled surfaces without panel borders. Outline regions use
