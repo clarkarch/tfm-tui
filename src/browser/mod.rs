@@ -29,6 +29,7 @@
 //! - One owner applies every transition.
 
 pub mod geometry;
+pub mod history;
 
 use crate::fs::listing::{Entry, EntryKind, ListingError, SymlinkKind};
 use crate::fs::location::Location;

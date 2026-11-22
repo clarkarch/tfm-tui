@@ -21,13 +21,20 @@ const REQUIRED_GLYPHS: &[&str] = &[
     ABOUT_ROLE,
     QUIT_ROLE,
     "folder",
-    "home",
+    HOME_ROLE,
     "bookmark",
-    "harddisk",
+    HARDDISK_ROLE,
     "usb",
     "clock",
     "star",
     "trash",
+    CHEVRON_LEFT_ROLE,
+    CHEVRON_RIGHT_ROLE,
+    SORT_ROLE,
+    SORT_NAME_ROLE,
+    SORT_SIZE_ROLE,
+    SORT_MODIFIED_ROLE,
+    SORT_TYPE_ROLE,
     "code-file",
     "document-file",
     "pdf-file",
@@ -60,6 +67,24 @@ pub const HELP_ROLE: &str = "help";
 pub const ABOUT_ROLE: &str = "about";
 /// The stable semantic role for the Quit menu item.
 pub const QUIT_ROLE: &str = "quit";
+/// The stable semantic role for the top-bar Back button.
+pub const CHEVRON_LEFT_ROLE: &str = "chevron-left";
+/// The stable semantic role for the top-bar Forward button.
+pub const CHEVRON_RIGHT_ROLE: &str = "chevron-right";
+/// The stable semantic role for the top-bar Sort control.
+pub const SORT_ROLE: &str = "sort";
+/// The stable semantic role for the sort mode that orders by name.
+pub const SORT_NAME_ROLE: &str = "sort-name";
+/// The stable semantic role for the sort mode that orders by size.
+pub const SORT_SIZE_ROLE: &str = "sort-size";
+/// The stable semantic role for the sort mode that orders by modified time.
+pub const SORT_MODIFIED_ROLE: &str = "sort-modified";
+/// The stable semantic role for the sort mode that orders by file type.
+pub const SORT_TYPE_ROLE: &str = "sort-type";
+/// The stable semantic role for the Home crumb and the sidebar Home place.
+pub const HOME_ROLE: &str = "home";
+/// The stable semantic role for the Root crumb and disk places.
+pub const HARDDISK_ROLE: &str = "harddisk";
 
 /// A stable semantic icon identity.
 ///

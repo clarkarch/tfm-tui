@@ -22,7 +22,6 @@ struct FileWidgets {
     root: View,
     directory_bar: View,
     body: View,
-    path: Text,
     title: Text,
     message: Text,
     grid: Option<ScrollBox>,
@@ -158,7 +157,6 @@ impl ShellView {
         self.workspace.bg(theme.background);
 
         self.sidebar.brand.fg(theme.accent);
-        self.files.path.fg(theme.foreground);
         self.notice_text.fg(theme.warning);
         self.files.title.fg(theme.muted);
         self.files.message.fg(theme.muted);
@@ -292,9 +290,10 @@ impl ShellView {
         }
     }
 
-    /// Update the directory bar path.
-    pub(crate) fn set_path(&self, text: String) {
-        self.files.path.set_text(text);
+    /// Mount the top-bar widgets inside the directory bar.
+    pub(crate) fn mount_top_bar(&mut self, bar: &View) {
+        self.files.directory_bar.clear();
+        self.files.directory_bar.add(bar);
     }
 
     /// Update the file-region status text.
@@ -326,7 +325,7 @@ impl ShellView {
             FocusTarget::Workspace(WorkspaceRegion::Files) => self.files.root.focus(),
             FocusTarget::Workspace(WorkspaceRegion::Preview) => self.preview.focus(),
             FocusTarget::Terminal => self.terminal.focus(),
-            FocusTarget::Menu => {}
+            FocusTarget::Menu | FocusTarget::Toolbar => {}
         }
     }
 
@@ -345,12 +344,8 @@ fn build_sidebar(app: &App, theme: &Theme) -> SidebarWidgets {
     SidebarWidgets { root, header, body, brand }
 }
 
-fn build_files(app: &App, target: &Target, theme: &Theme) -> FileWidgets {
-    let path = Text::new(app, target.directory.to_string_lossy().into_owned())
-        .fg(theme.foreground)
-        .truncate(true)
-        .selectable(false);
-    let directory_bar = View::new(app).row().height(1).bg(theme.background).padding_x(1).child(&path);
+fn build_files(app: &App, _target: &Target, theme: &Theme) -> FileWidgets {
+    let directory_bar = View::new(app).row().height(1).bg(theme.background).padding_x(1);
     let title = Text::new(app, "Files").fg(theme.muted).selectable(false);
     let empty = Text::new(app, "File browsing is not available yet.").fg(theme.muted).selectable(false);
     let message =
@@ -367,7 +362,7 @@ fn build_files(app: &App, target: &Target, theme: &Theme) -> FileWidgets {
         .child(&body)
         .child(&status);
 
-    FileWidgets { root, directory_bar, body, path, title, message, grid: None, list: None, status, status_text }
+    FileWidgets { root, directory_bar, body, title, message, grid: None, list: None, status, status_text }
 }
 
 fn attach_click_handlers(sidebar: &View, files: &View, preview: &View, terminal: &View, proxy: &AppProxy) {

@@ -66,6 +66,7 @@ mod sidebar;
 mod state;
 mod surfaces;
 mod theme_adapter;
+mod top_bar;
 mod view;
 
 pub use runtime::ShellHandle;
@@ -122,6 +123,7 @@ pub fn build_with_settings_and_warnings(
             startup_warnings,
             config_location: None,
             places: None,
+            root_label: runtime::RootLabel::Machine,
             devices_probe: true,
         },
     )
@@ -165,6 +167,7 @@ pub fn build_with_loaded_config_and_places(
             startup_warnings,
             config_location: Some(loaded.location.clone()),
             devices_probe: places.is_none(),
+            root_label: root_label_for(places.is_some()),
             places,
         },
     )
@@ -174,9 +177,23 @@ pub fn build_with_loaded_config_and_places(
 /// places environment.
 ///
 /// Tests use this so the sidebar renders deterministic places instead of the
-/// machine's real home directories.
+/// machine's real home directories. The root crumb keeps its `Root` label.
 #[must_use]
 pub fn build_with_places(app: &App, target: &Target, places: crate::places::PlacesEnvironment) -> ShellHandle {
+    build_with_places_and_root_label(app, target, places, "Root")
+}
+
+/// Build the persistent app shell with an injected places environment and an
+/// injected root crumb label.
+///
+/// Tests use this so the root crumb never reads the machine's real hostname.
+#[must_use]
+pub fn build_with_places_and_root_label(
+    app: &App,
+    target: &Target,
+    places: crate::places::PlacesEnvironment,
+    root_label: &str,
+) -> ShellHandle {
     runtime::install(
         app,
         target,
@@ -192,6 +209,7 @@ pub fn build_with_places(app: &App, target: &Target, places: crate::places::Plac
             startup_warnings: Vec::new(),
             config_location: None,
             places: Some(places),
+            root_label: runtime::RootLabel::Fixed(root_label.to_owned()),
             devices_probe: false,
         },
     )
@@ -226,7 +244,17 @@ pub fn build_with_settings_and_warnings_and_location(
             startup_warnings,
             config_location: Some(config_location),
             devices_probe: places.is_none(),
+            root_label: root_label_for(places.is_some()),
             places,
         },
     )
+}
+
+/// The root crumb's label source for one launch.
+///
+/// An injected places environment marks a test launch, which keeps the root
+/// crumb on its deterministic `Root` label. Production reads the machine's
+/// hostname.
+fn root_label_for(injected: bool) -> runtime::RootLabel {
+    if injected { runtime::RootLabel::Fixed("Root".to_owned()) } else { runtime::RootLabel::Machine }
 }

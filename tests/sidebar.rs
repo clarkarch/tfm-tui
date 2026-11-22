@@ -138,6 +138,14 @@ fn background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
     Ok(cell.bg)
 }
 
+/// The background behind one sidebar label, scoped to the sidebar columns so
+/// a same-named breadcrumb in the top bar cannot win the search.
+fn sidebar_background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
+    let (x, y) = find_sidebar(frame, needle)?;
+    let cell = frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell should exist"))?;
+    Ok(cell.bg)
+}
+
 fn build(app: &TestApp, tree: &TempTree) -> tfm::shell::ShellHandle {
     tfm::shell::build_with_places(app, &tree.target(), tree.places())
 }
@@ -185,8 +193,7 @@ fn clicking_a_place_navigates_and_focuses_the_sidebar() -> TestResult {
 
     let frame = app.render();
     let text = frame.text();
-    let documents = tree.home.join("Documents").to_string_lossy().to_string();
-    assert!(text.contains(&documents), "the directory bar follows the click:\n{text}");
+    assert!(frame.row(0).contains("Documents"), "the directory bar follows the click:\n{text}");
     assert!(text.contains("0 selected of 1"), "the new listing loads:\n{text}");
 
     // Focus routing without a color cue: the next arrow steers the sidebar
@@ -207,14 +214,14 @@ fn the_current_directory_place_is_highlighted() -> TestResult {
     let _shell = tfm::shell::build_with_places(&app, &tree.home_target(), tree.places());
 
     let frame = app.render();
-    let home_background = background(&frame, "Home")?;
+    let home_background = sidebar_background(&frame, "Home")?;
     let device_background = background(&frame, "This Device")?;
     assert_ne!(home_background, device_background, "the matching place paints the selection surface");
 
     let (x, y) = find_sidebar(&frame, "Documents")?;
     app.click(x, y);
     let frame = app.render();
-    assert_ne!(background(&frame, "Home")?, home_background, "the highlight leaves Home");
+    assert_ne!(sidebar_background(&frame, "Home")?, home_background, "the highlight leaves Home");
     let (x, y) = find_sidebar(&frame, "Documents")?;
     let cell = frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell"))?;
     assert_eq!(cell.bg, home_background, "the highlight follows the location");
@@ -245,8 +252,7 @@ fn tab_focuses_the_sidebar_and_arrows_move_the_cursor() -> TestResult {
 
     app.press("enter");
     let frame = app.render();
-    let documents = tree.home.join("Documents").to_string_lossy().to_string();
-    assert!(frame.text().contains(&documents), "enter opens the cursor place:\n{}", frame.text());
+    assert!(frame.row(0).contains("Documents"), "enter opens the cursor place:\n{}", frame.text());
     assert!(frame.text().contains("0 selected of 2"), "the listing loads:\n{}", frame.text());
 
     app.press("right");
@@ -464,17 +470,16 @@ fn the_sidebar_width_setting_resizes_rows_and_truncates_labels() -> TestResult {
     let text = frame.text();
     assert!(text.contains("a-ver…"), "the label truncates into the 12-cell sidebar minus the scrollbar:\n{text}");
     assert!(!text.contains("a-very-long-bookmark-label"), "the full label cannot fit:\n{text}");
-    let root_text = tree.root.to_string_lossy().to_string();
-    let (path_x, _) = find(&frame, &root_text[..12])?;
-    assert_eq!(path_x, 13, "the file area starts after the 12-cell sidebar plus padding");
+    let (crumb_x, _) = find(&frame, "Root")?;
+    assert_eq!(crumb_x, 22, "the crumbs start after the 12-cell sidebar, padding, nav buttons, and the base icon");
 
     let wide_config = tree.config("[sidebar]\nsidebar-width = 48\n")?;
     let wide = TestApp::new(120, 24);
     let _wide_shell = build_config(&wide, &tree, &wide_config)?;
     let frame = wide.render();
     assert!(frame.text().contains("a-very-long-bookmark-label"), "the wide sidebar fits the label");
-    let (path_x, _) = find(&frame, &root_text[..12])?;
-    assert_eq!(path_x, 49, "the file area starts after the 48-cell sidebar plus padding");
+    let (crumb_x, _) = find(&frame, "Root")?;
+    assert_eq!(crumb_x, 58, "the crumbs start after the 48-cell sidebar, padding, nav buttons, and the base icon");
     Ok(())
 }
 
@@ -510,26 +515,27 @@ fn recent_starred_and_trash_places_render_and_open() -> TestResult {
     app.click(x, y);
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("recent://"), "the directory bar shows the virtual scheme:\n{text}");
+    assert!(frame.row(0).contains("Recent"), "the directory bar shows the Recent crumb:\n{text}");
     assert!(text.contains("recent.txt"), "the recent listing loads from the xbel:\n{text}");
     assert!(text.contains("0 selected of 1"), "the listing counts:\n{text}");
 
     // A virtual place has no filesystem parent; backspace goes home.
     app.press("right");
     app.press("backspace");
-    let text = app.render().text();
-    assert!(text.contains(&tree.home.to_string_lossy().to_string()), "backspace from recent goes home:\n{text}");
+    let frame = app.render();
+    assert!(frame.row(0).contains("Home"), "backspace from recent goes home:\n{}", frame.text());
 
     let (x, y) = find_sidebar(&app.render(), "Starred")?;
     app.click(x, y);
-    let text = app.render().text();
-    assert!(text.contains("starred://"), "the starred scheme shows:\n{text}");
-    assert!(text.contains("starred.txt"), "the starred listing loads:\n{text}");
+    let frame = app.render();
+    assert!(frame.row(0).contains("Starred"), "the Starred crumb shows:\n{}", frame.text());
+    assert!(frame.text().contains("starred.txt"), "the starred listing loads:\n{}", frame.text());
 
     let (x, y) = find_sidebar(&app.render(), "Trash")?;
     app.click(x, y);
-    let text = app.render().text();
-    assert!(text.contains(&trash_files.to_string_lossy().to_string()), "trash opens its files dir:\n{text}");
+    let frame = app.render();
+    let text = frame.text();
+    assert!(frame.row(0).contains("Trash"), "trash opens its files dir:\n{text}");
     assert!(text.contains("trashed.txt"), "the trash listing loads:\n{text}");
     Ok(())
 }
@@ -642,9 +648,8 @@ fn reset_restores_the_sidebar_keys() -> TestResult {
     let text = frame.text();
     assert!(text.contains("Recent"), "reset brings Recent back:\n{text}");
     assert!(text.contains('~'), "reset brings the dividers back:\n{text}");
-    let root_text = tree.root.to_string_lossy().to_string();
-    let (path_x, _) = find(&frame, &root_text[..12])?;
-    assert_eq!(path_x, 25, "reset restores the 24-cell width");
+    let (crumb_x, _) = find(&frame, "Root")?;
+    assert_eq!(crumb_x, 34, "reset restores the 24-cell width");
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("show-recent = true"), "the reset was saved:\n{saved}");
     assert!(saved.contains("sidebar-width = 24"), "the width default was saved:\n{saved}");
@@ -685,8 +690,8 @@ fn alt_home_uses_the_injected_home() -> TestResult {
 
     app.press("alt+home");
 
-    let text = app.render().text();
-    assert!(text.contains(&tree.home.to_string_lossy().to_string()), "alt+home opens the injected home:\n{text}");
+    let frame = app.render();
+    assert!(frame.row(0).contains("Home"), "alt+home opens the injected home:\n{}", frame.text());
     Ok(())
 }
 

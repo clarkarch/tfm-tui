@@ -258,11 +258,199 @@ pub(crate) fn floating_panel_layout(
     }
 }
 
+/// The fixed width of one back or forward navigation button.
+pub(crate) const NAV_BUTTON_WIDTH: u16 = 2;
+/// The gap after each navigation button.
+const NAV_GAP: u16 = 1;
+/// The back and forward block width, gaps included.
+const NAV_BLOCK: u16 = NAV_BUTTON_WIDTH * 2 + NAV_GAP * 2;
+/// The icon-only sort control width. The sort control never shows a label.
+pub(crate) const SORT_ICON_WIDTH: u16 = 2;
+/// The gap before the sort control.
+const SORT_GAP: u16 = 1;
+/// The width of the ` > ` crumb separator.
+pub(crate) const CRUMB_SEPARATOR_WIDTH: u16 = 3;
+/// The width of the leading ellipsis glyph.
+const ELLIPSIS_WIDTH: u16 = 1;
+
+/// Whether a leading ellipsis stands in for omitted older crumbs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ellipsis {
+    /// One leading ellipsis is shown.
+    Leading,
+    /// No ellipsis is shown.
+    None,
+}
+
+impl Ellipsis {
+    /// Whether the ellipsis is shown.
+    #[must_use]
+    pub(crate) const fn is_present(self) -> bool {
+        matches!(self, Self::Leading)
+    }
+}
+
+/// The responsive one-row top-bar layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TopBarLayout {
+    /// The visible crumb indices, in ascending order.
+    pub(crate) visible: Vec<usize>,
+    /// Whether a leading ellipsis stands in for omitted older crumbs.
+    pub(crate) ellipsis: Ellipsis,
+    /// The cell width the current crumb may use, truncated when it must be.
+    pub(crate) current_width: u16,
+}
+
+impl TopBarLayout {
+    /// The crumb area width this layout consumes, separators and ellipsis included.
+    #[must_use]
+    pub(crate) fn crumb_span(&self, crumb_widths: &[u16]) -> u16 {
+        let mut span = 0u16;
+        let mut items = 0u16;
+        if self.ellipsis.is_present() {
+            span = span.saturating_add(ELLIPSIS_WIDTH);
+            items = items.saturating_add(1);
+        }
+        for index in &self.visible {
+            let width = crumb_widths.get(*index).copied().unwrap_or(0);
+            let width =
+                if Some(*index) == crumb_widths.len().checked_sub(1) { self.current_width.min(width) } else { width };
+            span = span.saturating_add(width);
+            items = items.saturating_add(1);
+        }
+        if items > 1 {
+            span = span.saturating_add(CRUMB_SEPARATOR_WIDTH.saturating_mul(items.saturating_sub(1)));
+        }
+        span
+    }
+}
+
+/// Compute the one-row top-bar layout for an available bar width.
+///
+/// Back and forward keep fixed hit areas, and the sort control is always the
+/// icon-only slot. The current crumb is always preferred, the base crumb is
+/// kept when it fits, and trailing crumbs are added from the current location
+/// backward while they fit. Omitted older crumbs earn one leading ellipsis,
+/// and an overlong current crumb is right-truncated. The computed widths never
+/// exceed the available bar width.
+#[must_use]
+pub(crate) fn top_bar_layout(bar_width: u16, crumb_widths: &[u16]) -> TopBarLayout {
+    let budget = bar_width.saturating_sub(NAV_BLOCK + SORT_GAP + SORT_ICON_WIDTH);
+
+    let Some((&current_width, older)) = crumb_widths.split_last() else {
+        return TopBarLayout { visible: Vec::new(), ellipsis: Ellipsis::None, current_width: 0 };
+    };
+    let current_index = older.len();
+    if budget == 0 {
+        return TopBarLayout { visible: Vec::new(), ellipsis: Ellipsis::None, current_width: 0 };
+    }
+    if current_width > budget {
+        return TopBarLayout { visible: vec![current_index], ellipsis: Ellipsis::None, current_width: budget };
+    }
+
+    let mut remaining = budget.saturating_sub(current_width);
+    let mut visible = vec![current_index];
+    if older.is_empty() {
+        return TopBarLayout { visible, ellipsis: Ellipsis::None, current_width };
+    }
+
+    // When every older crumb fits, keep them all with no ellipsis.
+    let older_total: u16 = older.iter().copied().sum();
+    let needed_all = older_total
+        .saturating_add(CRUMB_SEPARATOR_WIDTH.saturating_mul(u16::try_from(older.len()).unwrap_or(u16::MAX)));
+    if needed_all <= remaining {
+        visible = (0..=current_index).collect();
+        return TopBarLayout { visible, ellipsis: Ellipsis::None, current_width };
+    }
+
+    // Some older crumbs must be omitted. Reserve the leading ellipsis when it
+    // fits, then keep the base crumb and as many trailing crumbs as fit.
+    if remaining < ELLIPSIS_WIDTH + CRUMB_SEPARATOR_WIDTH {
+        return TopBarLayout { visible, ellipsis: Ellipsis::None, current_width };
+    }
+    let ellipsis = Ellipsis::Leading;
+    remaining = remaining.saturating_sub(ELLIPSIS_WIDTH + CRUMB_SEPARATOR_WIDTH);
+
+    // The base crumb is kept when it fits, ahead of middle crumbs.
+    let mut base_kept = false;
+    if let Some(&base_width) = older.first()
+        && base_width.saturating_add(CRUMB_SEPARATOR_WIDTH) <= remaining
+    {
+        remaining = remaining.saturating_sub(base_width.saturating_add(CRUMB_SEPARATOR_WIDTH));
+        visible.push(0);
+        base_kept = true;
+    }
+
+    // Trailing crumbs are added from the current location backward while they fit.
+    let start = usize::from(base_kept);
+    let mut index = older.len().saturating_sub(1);
+    while index >= start {
+        let Some(&width) = older.get(index) else {
+            break;
+        };
+        let cost = width.saturating_add(CRUMB_SEPARATOR_WIDTH);
+        if cost > remaining {
+            break;
+        }
+        remaining = remaining.saturating_sub(cost);
+        visible.push(index);
+        if index == 0 {
+            break;
+        }
+        index = index.saturating_sub(1);
+    }
+    visible.sort_unstable();
+    TopBarLayout { visible, ellipsis, current_width }
+}
+
+/// The top-bar content origin and width inside the file region.
+///
+/// Returns `(x, y, width)` in terminal cells. The bar keeps its one-row height
+/// in every layout; only its horizontal room changes.
+#[must_use]
+pub(crate) fn file_bar_geometry(
+    viewport: ShellViewport,
+    layout: ShellLayout,
+    ui_style: UiStyle,
+    notice_visible: bool,
+) -> (u16, u16, u16) {
+    let border = u16::from(matches!(ui_style, UiStyle::Outline));
+    let sidebar_left = if layout.shows_sidebar() { layout.sidebar_width() } else { 0 };
+    let x = sidebar_left.saturating_add(border).saturating_add(1);
+    let y = u16::from(notice_visible).saturating_add(border);
+    let width = layout.file_content_size(viewport, false, ui_style).0;
+    (x, y, width)
+}
+
+/// The anchored sort-popup position, clamped to the viewport.
+///
+/// The popup sits below the sort control when there is room, otherwise above
+/// it, and shifts horizontally to stay inside the viewport. It never changes
+/// the file-area geometry.
+#[must_use]
+pub(crate) fn sort_popup_position(
+    viewport: ShellViewport,
+    layout: ShellLayout,
+    ui_style: UiStyle,
+    notice_visible: bool,
+    sort_width: u16,
+    popup_width: u16,
+    popup_height: u16,
+) -> (u16, u16) {
+    let (x, y, bar_width) = file_bar_geometry(viewport, layout, ui_style, notice_visible);
+    let sort_x = x.saturating_add(bar_width).saturating_sub(sort_width);
+    let left = sort_x.min(viewport.width.saturating_sub(popup_width));
+    let below = y.saturating_add(1);
+    let top =
+        if below.saturating_add(popup_height) <= viewport.height { below } else { y.saturating_sub(popup_height) };
+    let top = top.min(viewport.height.saturating_sub(popup_height));
+    (left, top)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FloatingLayoutProfile, FloatingPanelKind, ShellLayout, ShellViewport, floating_panel_layout};
     use crate::config::UiStyle;
-
     #[test]
     fn portrait_panels_keep_their_width_and_follow_their_content_height() {
         let viewport = ShellViewport { width: 100, height: 30 };
@@ -525,5 +713,111 @@ mod tests {
         let (width, height) = layout.file_content_size(viewport, true, UiStyle::Outline);
         assert_eq!(width, 10 - 4);
         assert_eq!(height, 0);
+    }
+
+    use super::{TopBarLayout, sort_popup_position, top_bar_layout};
+
+    fn span(layout: &TopBarLayout, widths: &[u16]) -> u16 {
+        layout.crumb_span(widths)
+    }
+
+    #[test]
+    fn wide_mode_keeps_every_crumb_with_an_icon_only_sort() {
+        let widths = [4, 4, 7];
+        let layout = top_bar_layout(80, &widths);
+        assert_eq!(layout.visible, vec![0, 1, 2]);
+        assert!(!layout.ellipsis.is_present());
+        assert_eq!(layout.current_width, 7);
+        assert!(6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &widths) <= 80);
+    }
+
+    #[test]
+    fn the_sort_control_is_icon_only_at_every_width() {
+        // The sort budget is the two-cell icon slot at every bar width; a
+        // labeled control would steal five more cells from the crumbs.
+        for bar_width in [10u16, 20, 34, 80, 400] {
+            let layout = top_bar_layout(bar_width, &[4, 7]);
+            let total = 6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &[4, 7]);
+            assert!(total <= bar_width, "bar {bar_width} overflowed to {total}");
+        }
+        let narrow = top_bar_layout(24, &[4, 7]);
+        assert_eq!(narrow.visible, vec![0, 1], "the icon-only budget keeps both crumbs at width 24");
+        assert!(!narrow.ellipsis.is_present());
+    }
+
+    #[test]
+    fn the_current_crumb_survives_overflow() {
+        let widths = [4, 4, 4, 4, 9];
+        let layout = top_bar_layout(24, &widths);
+        assert!(layout.visible.contains(&4), "the current crumb stays visible");
+        assert!(6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &widths) <= 24);
+    }
+
+    #[test]
+    fn middle_omission_produces_one_leading_ellipsis() {
+        let widths = [4, 4, 4, 4, 4, 4];
+        let layout = top_bar_layout(34, &widths);
+        assert!(layout.ellipsis.is_present());
+        assert!(layout.visible.contains(&0), "the base crumb is kept");
+        assert!(layout.visible.contains(&5), "the current crumb is kept");
+        assert!(layout.visible.len() < widths.len(), "some middle crumbs are omitted");
+        assert!(6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &widths) <= 34);
+    }
+
+    #[test]
+    fn an_overlong_current_crumb_is_truncated() {
+        let widths = [4, 40];
+        let layout = top_bar_layout(24, &widths);
+        assert_eq!(layout.visible, vec![1]);
+        assert!(!layout.ellipsis.is_present());
+        assert!(layout.current_width < 40);
+        assert!(layout.current_width > 0);
+        assert!(6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &widths) <= 24);
+    }
+
+    #[test]
+    fn computed_widths_never_exceed_the_available_bar_width() {
+        for bar_width in [0u16, 1, 6, 7, 8, 12, 20, 34, 60, 120, 400] {
+            for widths in [vec![4u16], vec![4, 4, 4, 4, 4], vec![4, 40], vec![20, 20, 20, 20]] {
+                let layout = top_bar_layout(bar_width, &widths);
+                let total = 6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &widths);
+                assert!(total <= bar_width.max(6 + 1 + super::SORT_ICON_WIDTH), "bar {bar_width} widths {widths:?}");
+                if bar_width >= 6 + 1 + super::SORT_ICON_WIDTH {
+                    assert!(total <= bar_width, "bar {bar_width} widths {widths:?} overflowed to {total}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_crumb_needs_no_separator_or_ellipsis() {
+        let widths = [6];
+        let layout = top_bar_layout(60, &widths);
+        assert_eq!(layout.visible, vec![0]);
+        assert!(!layout.ellipsis.is_present());
+        assert_eq!(span(&layout, &widths), 6);
+    }
+
+    #[test]
+    fn the_sort_popup_anchors_below_and_clamps_to_the_viewport() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport, 24, false, 40);
+        let (left, top) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 2, 14, 4);
+        assert_eq!(top, 1, "the popup sits below the one-row bar");
+        assert!(left + 14 <= 120);
+
+        // Four mode rows fit below the bar even in a short viewport; a
+        // viewport shorter than that clamps the popup to the top edge.
+        let short = ShellViewport { width: 120, height: 5 };
+        let (_, top_below) = sort_popup_position(short, layout, UiStyle::Solid, false, 2, 14, 4);
+        assert_eq!(top_below, 1, "the four-row popup still fits below the bar");
+        let tiny = ShellViewport { width: 120, height: 4 };
+        let (_, top_clamped) = sort_popup_position(tiny, layout, UiStyle::Solid, false, 2, 14, 4);
+        assert!(top_clamped + 4 <= 4, "the popup clamps into a tiny viewport");
+
+        let narrow = ShellViewport { width: 30, height: 24 };
+        let narrow_layout = ShellLayout::calculate(narrow, 24, false, 40);
+        let (left_narrow, _) = sort_popup_position(narrow, narrow_layout, UiStyle::Solid, false, 2, 14, 4);
+        assert!(left_narrow + 14 <= 30, "the popup shifts left to stay inside");
     }
 }

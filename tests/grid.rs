@@ -126,7 +126,8 @@ fn the_grid_paints_entries_and_focuses_the_first() -> TestResult {
     assert!(text.contains("alpha.txt"), "entries paint:\n{text}");
     assert!(text.contains("beta.rs"), "entries paint:\n{text}");
     assert!(text.contains("0 selected of 3"), "the status counts the listing:\n{text}");
-    assert!(text.contains(&tree.root.to_string_lossy().to_string()), "the directory bar shows the location:\n{text}");
+    let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+    assert!(text.contains(&base), "the directory bar shows the location crumb:\n{text}");
     let focused = background(&frame, "folder")?;
     let resting = background(&frame, "alpha.txt")?;
     assert_ne!(focused, resting, "the first tile carries the focus surface");
@@ -354,7 +355,8 @@ fn modified_clicks_never_arm_a_double_click_open() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("1 selected of 3"), "the plain click after ctrl+click must not open:\n{text}");
-    assert!(text.contains(&tree.root.to_string_lossy().to_string()), "the location did not change:\n{text}");
+    let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+    assert!(text.contains(&base), "the location did not change:\n{text}");
     Ok(())
 }
 
@@ -473,9 +475,11 @@ fn a_symlink_to_a_directory_navigates() -> TestResult {
     app.click(x, y);
     app.click(x, y);
 
-    let text = app.render().text();
-    let link_path = tree.root.join("link").to_string_lossy().to_string();
-    assert!(text.contains(&link_path), "the symlink target opened as a directory:\n{text}");
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("0 selected of 0"), "the symlink target opened as an empty directory:\n{text}");
+    let (_, crumb_y) = find(&frame, "link")?;
+    assert_eq!(crumb_y, 0, "the current crumb names the opened symlink:\n{text}");
     Ok(())
 }
 
@@ -830,7 +834,8 @@ fn the_double_click_window_config_controls_opening() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("1 selected of 3"), "the second click selected without opening:\n{text}");
-    assert!(text.contains(&tree.root.to_string_lossy().to_string()), "the location did not change:\n{text}");
+    let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+    assert!(text.contains(&base), "the location did not change:\n{text}");
     Ok(())
 }
 
@@ -863,9 +868,9 @@ fn the_sidebar_width_config_moves_the_file_area() -> TestResult {
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
 
     let frame = app.render();
-    let root_text = tree.root.to_string_lossy().to_string();
-    let (path_x, _) = find(&frame, &root_text[..20])?;
-    assert_eq!(path_x, 33, "the directory bar starts after the 32-cell sidebar plus padding");
+    let (crumb_x, crumb_y) = find(&frame, "Root")?;
+    assert_eq!(crumb_y, 0, "the breadcrumb base is in the top bar");
+    assert_eq!(crumb_x, 42, "the crumbs start after the 32-cell sidebar, padding, nav buttons, and the base icon");
     Ok(())
 }
 

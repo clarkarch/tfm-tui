@@ -29,6 +29,29 @@ outline = "F02FD"
 [glyphs.quit]
 filled = "F011"
 
+[glyphs.chevron-left]
+filled = "F0141"
+
+[glyphs.chevron-right]
+filled = "F0142"
+
+[glyphs.sort]
+filled = "F04BA"
+
+[glyphs.sort-name]
+filled = "F002C"
+
+[glyphs.sort-size]
+filled = "F05A1"
+
+[glyphs.sort-modified]
+filled = "F00F0"
+outline = "F16E1"
+
+[glyphs.sort-type]
+filled = "F04F9"
+outline = "F04FC"
+
 [glyphs.folder]
 filled = "F024B"
 outline = "F0256"

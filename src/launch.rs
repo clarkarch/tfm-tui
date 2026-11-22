@@ -70,14 +70,18 @@ impl fmt::Display for ResolveError {
         match self {
             Self::EmptyPath => formatter.write_str("empty path"),
             Self::NotFound { path } => {
-                write!(formatter, "'{}': no such file or directory", path.display())
+                write!(formatter, "'{}': no such file or directory", crate::fs::path_display::encode_path(path))
             }
             Self::UnsupportedFileType { path } => {
-                write!(formatter, "'{}': not a directory or regular file", path.display())
+                write!(formatter, "'{}': not a directory or regular file", crate::fs::path_display::encode_path(path))
             }
-            Self::Access { path, source } => write!(formatter, "'{}': {source}", path.display()),
+            Self::Access { path, source } => {
+                write!(formatter, "'{}': {source}", crate::fs::path_display::encode_path(path))
+            }
             Self::InvalidUri { uri, source } => write!(formatter, "'{uri}': {source}"),
-            Self::InvalidPath { path } => write!(formatter, "'{}': invalid path", path.display()),
+            Self::InvalidPath { path } => {
+                write!(formatter, "'{}': invalid path", crate::fs::path_display::encode_path(path))
+            }
         }
     }
 }

@@ -51,6 +51,29 @@ fn text_cell<'a>(frame: &'a Capture, needle: &str) -> Result<&'a Cell, String> {
     Err(format!("{needle:?} should be visible:\n{}", frame.text()))
 }
 
+/// Map a needle's byte offset in one row to its display column. Half-block
+/// icon fallbacks are multi-byte, so a byte offset is not a column once a row
+/// carries raster artwork.
+fn row_column(frame: &Capture, y: u32, needle: &str) -> Result<u32, String> {
+    let row = frame.row(y);
+    let byte = row.find(needle).ok_or_else(|| format!("{needle:?} should be in row {y}:\n{}", frame.text()))?;
+    let mut start = 0usize;
+    for x in 0..frame.width {
+        let cell = frame.cell(x, y).ok_or_else(|| "cell should exist".to_owned())?;
+        let end = start + cell.symbol.len();
+        if byte >= start && byte < end {
+            return Ok(x);
+        }
+        start = end;
+    }
+    Err(format!("{needle:?} column not found"))
+}
+
+/// The rightmost painted cell of the top row before a column.
+fn rightmost_before(frame: &Capture, limit: u32) -> Option<u32> {
+    (0..limit.min(frame.width)).rev().find(|x| frame.cell(*x, 0).is_some_and(|cell| !cell.symbol.trim().is_empty()))
+}
+
 #[test]
 fn the_wide_shell_renders_its_regions_and_launch_path() {
     let app = TestApp::new(120, 24);
@@ -61,7 +84,16 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
     let frame = app.render();
     let text = frame.text();
     assert!(text.contains("tfm"), "the brand is on the frame:\n{text}");
-    assert!(text.contains(&tree.root.to_string_lossy().to_string()), "the launch directory is on the frame:\n{text}");
+    let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+    assert!(text.contains(&base), "the launch directory crumb is on the frame:\n{text}");
+    assert!(text.contains("Root"), "the breadcrumb base is on the frame:\n{text}");
+    assert!(!text.contains("Sort"), "the sort control is icon-only:\n{text}");
+    let preview_column = row_column(&frame, 0, "Preview").expect("the preview title is on the bar row");
+    let sort_column = rightmost_before(&frame, preview_column).expect("the sort icon should be painted on the bar row");
+    assert!(
+        sort_column + 2 <= preview_column,
+        "the sort control sits at the file area's right edge: {sort_column} < {preview_column}"
+    );
     assert!(text.contains("Home"), "the sidebar places are on the frame:\n{text}");
     assert!(text.contains("This Device"), "the devices group is on the frame:\n{text}");
     assert!(text.contains("0 selected of 0"), "the file area is on the frame:\n{text}");
@@ -79,11 +111,12 @@ fn the_brand_and_browser_bars_live_in_their_regions() {
     let top = frame.row(0);
     let bottom = frame.row(23);
     let brand_column = top.find("tfm").expect("the brand is in the top row");
-    let path_column = top.find(&tree.root.to_string_lossy().to_string()).expect("the directory bar is in the top row");
+    let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+    let crumb_column = row_column(&frame, 0, &base).expect("the current crumb is in the top row");
     let status_column = bottom.find("0 selected").expect("the status bar is in the bottom row");
 
     assert!(brand_column < 24, "the brand belongs to the sidebar: {top:?}");
-    assert!((24..88).contains(&path_column), "the directory bar belongs to the file area: {top:?}");
+    assert!((24..88).contains(&crumb_column), "the directory bar belongs to the file area: {top:?}");
     assert!((24..88).contains(&status_column), "the status bar belongs to the file area: {bottom:?}");
 }
 
@@ -181,9 +214,8 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     assert_eq!(updated.cell(24, 0).expect("the file canvas remains in place").bg, OpenColor::rgb(0x0d, 0x11, 0x18));
     assert_eq!(updated.cell(0, 0).expect("the sidebar surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
     assert_eq!(updated.cell(88, 0).expect("the preview surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
-    let preview_column = updated.row(0).find("Preview").expect("the Preview title should remain visible");
-    let preview_title =
-        updated.cell(u32::try_from(preview_column).expect("the column fits a u32"), 0).expect("the title has a cell");
+    let preview_column = row_column(&updated, 0, "Preview").expect("the Preview title should remain visible");
+    let preview_title = updated.cell(preview_column, 0).expect("the title has a cell");
     assert_eq!(preview_title.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     // The Home label starts after padding, the two-cell icon slot, and the
     // gap. Icon fallback glyphs are multi-byte, so a byte offset is not a
@@ -191,8 +223,13 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     let home_label = updated.cell(4, 1).expect("the Home label has a cell");
     assert_eq!(home_label.symbol, "H");
     assert_eq!(home_label.fg, OpenColor::rgb(0xc9, 0xd1, 0xd9), "sidebar labels follow the sidebar text role");
-    let path = updated.cell(25, 0).expect("the path text starts after the sidebar");
-    assert_eq!(path.fg, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    let crumb_column = row_column(&updated, 0, "Root").expect("the breadcrumb base is visible");
+    let crumb = updated.cell(crumb_column, 0).expect("the crumb has a cell");
+    assert_eq!(crumb.fg, OpenColor::rgb(0x8b, 0x94, 0x9e), "a parent crumb follows the muted text role");
+    let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+    let current_column = row_column(&updated, 0, &base).expect("the current crumb is visible");
+    let current = updated.cell(current_column, 0).expect("the current crumb has a cell");
+    assert_eq!(current.fg, OpenColor::rgb(0xc9, 0xd1, 0xd9), "the current crumb follows the file text role");
     assert_eq!(text_cell(&updated, "0 selected of 0")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_cell(&updated, "No preview.")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_cell(&updated, "0 selected")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
@@ -244,9 +281,8 @@ fn changing_the_mode_recolors_existing_widgets() {
         updated.cell(88, 0).expect("the preview surface starts after the file area").bg,
         OpenColor::rgb(0xd5, 0xd6, 0xdb)
     );
-    let preview_column = updated.row(0).find("Preview").expect("the Preview title should remain visible");
-    let preview_title =
-        updated.cell(u32::try_from(preview_column).expect("the column fits a u32"), 0).expect("the title has a cell");
+    let preview_column = row_column(&updated, 0, "Preview").expect("the Preview title should remain visible");
+    let preview_title = updated.cell(preview_column, 0).expect("the title has a cell");
     assert_eq!(preview_title.fg, OpenColor::rgb(0x89, 0x90, 0xa3));
 }
 

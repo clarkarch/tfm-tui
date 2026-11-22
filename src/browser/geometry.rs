@@ -410,11 +410,12 @@ fn fit_count(content: u16, tile: u16, gap: u16) -> u16 {
 
 /// The display text of one entry name.
 ///
-/// Non-UTF-8 bytes become replacement characters here; the domain keeps the
-/// original bytes. A distinct safe display policy is tracked as TD-005.
+/// The shared safe path policy keeps non-UTF-8 bytes distinct and reversible
+/// instead of collapsing them onto replacement characters. The domain keeps
+/// the original bytes.
 #[must_use]
 pub fn display_name(name: &OsStr) -> String {
-    name.to_string_lossy().into_owned()
+    crate::fs::path_display::encode(name)
 }
 
 #[cfg(test)]

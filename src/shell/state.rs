@@ -11,6 +11,9 @@
 //! - `Terminal` gives focus to the open terminal drawer.
 //! - `Menu` gives focus to one floating root, Settings, Help, or About view.
 //!   It owns the exact focus target to restore when it closes.
+//! - `Toolbar` gives focus to one top-bar control: the in-row path editor or
+//!   the anchored sort popup. It owns the exact focus target to restore when
+//!   it closes, and never owns directory entries, selection, or listing data.
 //!
 //! ## Events
 //!
@@ -20,6 +23,9 @@
 //!   cursors, change the search query, and select categories and rows.
 //! - Settings events adjust a validated theme, interface-style, or
 //!   background-mode value and record whether its atomic save succeeded.
+//! - Toolbar events open the path editor or sort popup from the file region,
+//!   change the draft, move the sort cursor, commit a validated path, cancel,
+//!   and close.
 //!
 //! ## Invariants
 //!
@@ -44,15 +50,28 @@
 //! - Closing the terminal restores the workspace region that had focus before it opened.
 //! - A workspace region can take focus while the terminal stays open without losing that restore target.
 //! - The shell never owns filesystem entries, preview data, or terminal process state.
+//! - The path editor and sort popup are mutually exclusive and open only from
+//!   the file region. The path draft has one owner here; the `Input` is its
+//!   rendered projection.
+//! - Only a validated commit closes the path editor. Cancel, superseding
+//!   navigation, and a click elsewhere close it without navigating.
+//! - Closing a toolbar control restores the exact focus target captured when
+//!   it opened. Opening the global menu supersedes the toolbar first.
+//! - The sort cursor always names one of the four sort modes.
 
 use super::layout::{ShellLayout, ShellViewport};
+use crate::browser::SortMode;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
 use crate::config::writer::ConfigChange;
 use crate::config::{TransparentBg, UiStyle};
+use crate::fs::location::Location;
 use crate::icons::catalog::{ABOUT_ROLE, HELP_ROLE, QUIT_ROLE, SETTINGS_ROLE};
 use crate::icons::{IconMode, IconSettings};
 use crate::theme::ThemeSettings;
+
+/// The sort popup rows, in presentation order.
+pub(crate) const SORT_MODE_ROWS: [SortMode; 4] = [SortMode::Name, SortMode::Size, SortMode::Modified, SortMode::Type];
 
 /// The hover state of the shared floating-panel close button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +153,34 @@ enum RestoreFocus {
         /// The workspace region to restore after the terminal closes.
         return_to: WorkspaceRegion,
     },
+}
+
+/// The active toolbar control inside the file-area top bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ToolbarMode {
+    /// The in-row path editor owns typing.
+    PathEditor {
+        /// The current draft text, owned here and projected into the Input.
+        draft: String,
+    },
+    /// The anchored sort popup owns the cursor.
+    SortMenu {
+        /// The selected sort mode row.
+        selected: SortMode,
+    },
+}
+
+/// The direction of a sort-menu cursor movement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SortMenuMove {
+    /// Move toward the first row.
+    Previous,
+    /// Move toward the last row.
+    Next,
+    /// Move to the first row.
+    First,
+    /// Move to the last row.
+    Last,
 }
 
 /// The focused part of the Settings panel.
@@ -235,6 +282,13 @@ enum ShellMode {
         /// The active key capture, if any. Closing the menu drops it.
         capture: crate::keys::capture::CaptureState,
     },
+    /// A top-bar toolbar control owns focus.
+    Toolbar {
+        /// The active toolbar control.
+        mode: ToolbarMode,
+        /// The focus target to restore when the toolbar closes.
+        return_to: RestoreFocus,
+    },
 }
 
 /// The source of a non-blocking shell notice.
@@ -266,6 +320,8 @@ pub(crate) enum FocusTarget {
     Terminal,
     /// The floating menu has focus.
     Menu,
+    /// A top-bar toolbar control has focus.
+    Toolbar,
 }
 
 /// An event that may change the shell state.
@@ -342,6 +398,34 @@ pub(crate) enum ShellEvent {
     SaveFailed(String),
     /// Synchronize the Settings model with a live theme change.
     ThemeSettingsChanged(ThemeSettings),
+    /// Open the in-row path editor from the file region.
+    OpenPathEditor {
+        /// The initial draft text.
+        draft: String,
+    },
+    /// Replace the path-editor draft.
+    ChangePathDraft {
+        /// The new draft text.
+        draft: String,
+    },
+    /// Close the path editor after a validated commit and restore focus.
+    CommitPathEditor {
+        /// The validated location to open.
+        location: Location,
+    },
+    /// Cancel the path editor without navigating.
+    CancelPathEditor,
+    /// Open the anchored sort popup from the file region.
+    OpenSortMenu {
+        /// The sort mode row to select first.
+        selected: SortMode,
+    },
+    /// Move the sort-menu cursor.
+    MoveSortMenu(SortMenuMove),
+    /// Activate the selected sort-menu row and close the popup.
+    ActivateSortMenu,
+    /// Close whichever toolbar control is open and restore focus.
+    CloseToolbar,
 }
 
 /// An effect that the `OpenTUI` runtime applies after a transition.
@@ -357,6 +441,12 @@ pub(crate) enum ShellEffect {
     Notice(Option<ShellNotice>),
     /// The floating menu content or selection changed.
     MenuChanged,
+    /// The top-bar toolbar mode or draft changed.
+    ToolbarChanged,
+    /// The sort popup chose a mode; the runtime applies the browser transition.
+    SortChosen(SortMode),
+    /// A validated path-editor commit; the runtime navigates through its helper.
+    NavigatePath(Location),
     /// Apply and save one validated Settings change.
     SettingChanged {
         /// The next validated theme settings.
@@ -464,6 +554,14 @@ impl ShellState {
             ShellEvent::SaveSucceeded => self.save_succeeded(),
             ShellEvent::SaveFailed(message) => self.save_failed(message),
             ShellEvent::ThemeSettingsChanged(settings) => self.theme_settings_changed(settings),
+            ShellEvent::OpenPathEditor { draft } => self.open_path_editor(draft),
+            ShellEvent::ChangePathDraft { draft } => self.change_path_draft(draft),
+            ShellEvent::CommitPathEditor { location } => self.commit_path_editor(location),
+            ShellEvent::CancelPathEditor => self.cancel_path_editor(),
+            ShellEvent::OpenSortMenu { selected } => self.open_sort_menu(selected),
+            ShellEvent::MoveSortMenu(direction) => self.move_sort_menu(direction),
+            ShellEvent::ActivateSortMenu => self.activate_sort_menu(),
+            ShellEvent::CloseToolbar => self.close_toolbar(),
         }
     }
 
@@ -474,6 +572,7 @@ impl ShellState {
             ShellMode::Workspace { focus, .. } => FocusTarget::Workspace(focus),
             ShellMode::Terminal { .. } => FocusTarget::Terminal,
             ShellMode::Menu { .. } => FocusTarget::Menu,
+            ShellMode::Toolbar { .. } => FocusTarget::Toolbar,
         }
     }
 
@@ -483,10 +582,19 @@ impl ShellState {
         match self.mode {
             ShellMode::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
             ShellMode::Terminal { .. } => true,
-            ShellMode::Menu { return_to, .. } => match return_to {
+            ShellMode::Menu { return_to, .. } | ShellMode::Toolbar { return_to, .. } => match return_to {
                 RestoreFocus::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
                 RestoreFocus::Terminal { .. } => true,
             },
+        }
+    }
+
+    /// The active toolbar control, when one owns focus.
+    #[must_use]
+    pub(crate) const fn toolbar_mode(&self) -> Option<&ToolbarMode> {
+        match &self.mode {
+            ShellMode::Toolbar { mode, .. } => Some(mode),
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Menu { .. } => None,
         }
     }
 
@@ -576,7 +684,7 @@ impl ShellState {
         const IDLE: crate::keys::capture::CaptureState = crate::keys::capture::CaptureState::Idle;
         match &self.mode {
             ShellMode::Menu { capture, .. } => capture,
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => &IDLE,
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => &IDLE,
         }
     }
 
@@ -584,7 +692,7 @@ impl ShellState {
     fn capture_mut(&mut self) -> Option<&mut crate::keys::capture::CaptureState> {
         match &mut self.mode {
             ShellMode::Menu { capture, .. } => Some(capture),
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => None,
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => None,
         }
     }
 
@@ -609,7 +717,7 @@ impl ShellState {
     pub(crate) fn menu_view(&self) -> Option<&MenuView> {
         match &self.mode {
             ShellMode::Menu { view, .. } => Some(view),
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => None,
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => None,
         }
     }
 
@@ -618,7 +726,7 @@ impl ShellState {
     pub(crate) fn menu_settings(&self) -> Option<&SettingsModel> {
         match &self.mode {
             ShellMode::Menu { settings, .. } => Some(settings),
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => None,
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => None,
         }
     }
 
@@ -636,7 +744,9 @@ impl ShellState {
     pub(crate) fn close_button_state(&self) -> CloseButtonState {
         match &self.mode {
             ShellMode::Menu { close_button, .. } => *close_button,
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => CloseButtonState::Resting,
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => {
+                CloseButtonState::Resting
+            }
         }
     }
 
@@ -649,6 +759,11 @@ impl ShellState {
     }
 
     fn cycle_focus(&mut self, forward: bool) -> Vec<ShellEffect> {
+        // Tab is structural inside the toolbar: it closes the control and
+        // restores file focus instead of cycling workspace regions.
+        if matches!(self.mode, ShellMode::Toolbar { .. }) {
+            return self.close_toolbar();
+        }
         if let ShellMode::Terminal { return_to } = self.mode {
             self.mode = ShellMode::Workspace { focus: return_to, terminal: TerminalDrawer::Open { return_to } };
             return vec![ShellEffect::Focus(FocusTarget::Workspace(return_to))];
@@ -686,34 +801,35 @@ impl ShellState {
             return Vec::new();
         }
 
+        // Clicking another region closes an open toolbar control first.
+        let mut effects = self.close_toolbar();
         let terminal = match self.mode {
             ShellMode::Workspace { terminal, .. } => terminal,
             ShellMode::Terminal { return_to } => TerminalDrawer::Open { return_to },
-            ShellMode::Menu { .. } => return Vec::new(),
+            ShellMode::Menu { .. } | ShellMode::Toolbar { .. } => return effects,
         };
         if self.focus_target() == FocusTarget::Workspace(region) {
-            return Vec::new();
+            return effects;
         }
 
         self.mode = ShellMode::Workspace { focus: region, terminal };
-        vec![ShellEffect::Focus(FocusTarget::Workspace(region))]
+        effects.push(ShellEffect::Focus(FocusTarget::Workspace(region)));
+        effects
     }
 
     fn focus_terminal(&mut self) -> Vec<ShellEffect> {
-        match self.mode {
-            ShellMode::Workspace { focus: _, terminal: TerminalDrawer::Open { return_to } } => {
-                self.mode = ShellMode::Terminal { return_to };
-                vec![ShellEffect::Focus(FocusTarget::Terminal)]
-            }
-            ShellMode::Workspace { terminal: TerminalDrawer::Closed, .. }
-            | ShellMode::Terminal { .. }
-            | ShellMode::Menu { .. } => Vec::new(),
+        let mut effects = self.close_toolbar();
+        if let ShellMode::Workspace { terminal: TerminalDrawer::Open { return_to }, .. } = self.mode {
+            self.mode = ShellMode::Terminal { return_to };
+            effects.push(ShellEffect::Focus(FocusTarget::Terminal));
         }
+        effects
     }
 
     fn toggle_preview(&mut self) -> Vec<ShellEffect> {
         self.preview_open = !self.preview_open;
-        let mut effects = vec![ShellEffect::Layout];
+        let mut effects = self.close_toolbar();
+        effects.push(ShellEffect::Layout);
         if !self.preview_open
             && let ShellMode::Workspace { focus, .. } = &mut self.mode
             && *focus == WorkspaceRegion::Preview
@@ -725,30 +841,50 @@ impl ShellState {
     }
 
     fn toggle_terminal(&mut self) -> Vec<ShellEffect> {
+        let mut effects = self.close_toolbar();
         match self.mode {
             ShellMode::Workspace { focus, terminal: TerminalDrawer::Closed } => {
                 self.mode = ShellMode::Terminal { return_to: focus };
-                vec![ShellEffect::TerminalVisibility(true), ShellEffect::Focus(FocusTarget::Terminal)]
+                effects.push(ShellEffect::TerminalVisibility(true));
+                effects.push(ShellEffect::Focus(FocusTarget::Terminal));
             }
             ShellMode::Workspace { focus, terminal: TerminalDrawer::Open { return_to } } => {
                 self.mode = ShellMode::Workspace { focus: return_to, terminal: TerminalDrawer::Closed };
-                let mut effects = vec![ShellEffect::TerminalVisibility(false)];
+                effects.push(ShellEffect::TerminalVisibility(false));
                 if focus != return_to {
                     effects.push(ShellEffect::Focus(FocusTarget::Workspace(return_to)));
                 }
-                effects
             }
             ShellMode::Terminal { return_to } => {
                 self.mode = ShellMode::Workspace { focus: return_to, terminal: TerminalDrawer::Closed };
-                vec![ShellEffect::TerminalVisibility(false), ShellEffect::Focus(FocusTarget::Workspace(return_to))]
+                effects.push(ShellEffect::TerminalVisibility(false));
+                effects.push(ShellEffect::Focus(FocusTarget::Workspace(return_to)));
             }
-            ShellMode::Menu { .. } => Vec::new(),
+            ShellMode::Menu { .. } | ShellMode::Toolbar { .. } => {}
         }
+        effects
     }
 
     fn open_menu(&mut self, source: MenuOpenSource, settings: ThemeSettings) -> Vec<ShellEffect> {
         match &self.mode {
             ShellMode::Menu { .. } => Vec::new(),
+            ShellMode::Toolbar { return_to, .. } => {
+                // The global menu supersedes the toolbar and restores the
+                // toolbar's own captured target when it later closes.
+                let return_to = *return_to;
+                let view = match source {
+                    MenuOpenSource::Escape => MenuView::Root { selected: None },
+                    MenuOpenSource::Help => MenuView::Help,
+                };
+                self.mode = ShellMode::Menu {
+                    capture: crate::keys::capture::CaptureState::Idle,
+                    return_to,
+                    view,
+                    settings: SettingsModel::new(settings),
+                    close_button: CloseButtonState::Resting,
+                };
+                vec![ShellEffect::ToolbarChanged, ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
+            }
             ShellMode::Workspace { focus, terminal } => {
                 let return_to = RestoreFocus::Workspace { region: *focus, terminal: *terminal };
                 let view = match source {
@@ -783,9 +919,15 @@ impl ShellState {
     fn close_menu(&mut self) -> Vec<ShellEffect> {
         let return_to = match &self.mode {
             ShellMode::Menu { return_to, .. } => *return_to,
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => return Vec::new(),
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => return Vec::new(),
         };
-        let focus = match return_to {
+        let focus = self.apply_restore(return_to);
+        vec![ShellEffect::MenuChanged, ShellEffect::Focus(focus)]
+    }
+
+    /// Restore one captured focus target into the shell mode.
+    fn apply_restore(&mut self, return_to: RestoreFocus) -> FocusTarget {
+        match return_to {
             RestoreFocus::Workspace { region, terminal } => {
                 self.mode = ShellMode::Workspace { focus: region, terminal };
                 FocusTarget::Workspace(region)
@@ -794,8 +936,111 @@ impl ShellState {
                 self.mode = ShellMode::Terminal { return_to };
                 FocusTarget::Terminal
             }
+        }
+    }
+
+    fn open_path_editor(&mut self, draft: String) -> Vec<ShellEffect> {
+        // The path editor opens only from the file region.
+        if self.focus_target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
+            return Vec::new();
+        }
+        let Some(return_to) = self.capture_workspace_return() else {
+            return Vec::new();
         };
-        vec![ShellEffect::MenuChanged, ShellEffect::Focus(focus)]
+        self.mode = ShellMode::Toolbar { mode: ToolbarMode::PathEditor { draft }, return_to };
+        vec![ShellEffect::ToolbarChanged, ShellEffect::Focus(FocusTarget::Toolbar)]
+    }
+
+    fn change_path_draft(&mut self, draft: String) -> Vec<ShellEffect> {
+        let ShellMode::Toolbar { mode: ToolbarMode::PathEditor { draft: current }, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        if *current == draft {
+            return Vec::new();
+        }
+        *current = draft;
+        vec![ShellEffect::ToolbarChanged]
+    }
+
+    fn commit_path_editor(&mut self, location: Location) -> Vec<ShellEffect> {
+        // Only a validated commit reaches here. Close the editor, restore
+        // focus, and hand the target to the runtime's navigation helper.
+        if !matches!(self.mode, ShellMode::Toolbar { mode: ToolbarMode::PathEditor { .. }, .. }) {
+            return Vec::new();
+        }
+        let mut effects = self.close_toolbar();
+        effects.push(ShellEffect::NavigatePath(location));
+        effects
+    }
+
+    fn cancel_path_editor(&mut self) -> Vec<ShellEffect> {
+        if !matches!(self.mode, ShellMode::Toolbar { mode: ToolbarMode::PathEditor { .. }, .. }) {
+            return Vec::new();
+        }
+        self.close_toolbar()
+    }
+
+    fn open_sort_menu(&mut self, selected: SortMode) -> Vec<ShellEffect> {
+        if self.focus_target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
+            return Vec::new();
+        }
+        let Some(return_to) = self.capture_workspace_return() else {
+            return Vec::new();
+        };
+        self.mode = ShellMode::Toolbar { mode: ToolbarMode::SortMenu { selected }, return_to };
+        vec![ShellEffect::ToolbarChanged, ShellEffect::Focus(FocusTarget::Toolbar)]
+    }
+
+    fn move_sort_menu(&mut self, direction: SortMenuMove) -> Vec<ShellEffect> {
+        let ShellMode::Toolbar { mode: ToolbarMode::SortMenu { selected }, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let modes = SORT_MODE_ROWS;
+        let current = modes.iter().position(|mode| mode == selected).unwrap_or(0);
+        let next = match direction {
+            SortMenuMove::Previous => current.checked_sub(1).unwrap_or(modes.len() - 1),
+            SortMenuMove::Next => (current + 1) % modes.len(),
+            SortMenuMove::First => 0,
+            SortMenuMove::Last => modes.len() - 1,
+        };
+        let Some(mode) = modes.get(next).copied() else {
+            return Vec::new();
+        };
+        if mode == *selected {
+            return Vec::new();
+        }
+        *selected = mode;
+        vec![ShellEffect::ToolbarChanged]
+    }
+
+    fn activate_sort_menu(&mut self) -> Vec<ShellEffect> {
+        let ShellMode::Toolbar { mode: ToolbarMode::SortMenu { selected }, .. } = &self.mode else {
+            return Vec::new();
+        };
+        let chosen = *selected;
+        let mut effects = self.close_toolbar();
+        effects.push(ShellEffect::SortChosen(chosen));
+        effects
+    }
+
+    fn close_toolbar(&mut self) -> Vec<ShellEffect> {
+        let ShellMode::Toolbar { return_to, .. } = &self.mode else {
+            return Vec::new();
+        };
+        let return_to = *return_to;
+        let focus = self.apply_restore(return_to);
+        vec![ShellEffect::ToolbarChanged, ShellEffect::Focus(focus)]
+    }
+
+    /// Capture the current workspace focus and drawer state as a restore target.
+    fn capture_workspace_return(&self) -> Option<RestoreFocus> {
+        match &self.mode {
+            ShellMode::Workspace { focus, terminal } => {
+                Some(RestoreFocus::Workspace { region: *focus, terminal: *terminal })
+            }
+            ShellMode::Terminal { return_to } => Some(RestoreFocus::Terminal { return_to: *return_to }),
+            ShellMode::Menu { .. } | ShellMode::Toolbar { .. } => None,
+        }
     }
 
     fn move_root(&mut self, direction: MenuDirection) -> Vec<ShellEffect> {
@@ -1082,7 +1327,7 @@ impl ShellState {
                         .iter()
                         .any(|candidate| candidate.id == row)
                 }),
-                ShellMode::Workspace { .. } | ShellMode::Terminal { .. } => false,
+                ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => false,
             }
         };
         if !visible {
@@ -1388,7 +1633,7 @@ impl ShellState {
                     *return_to = WorkspaceRegion::Files;
                 }
             }
-            ShellMode::Menu { return_to, .. } => {
+            ShellMode::Menu { return_to, .. } | ShellMode::Toolbar { return_to, .. } => {
                 if let RestoreFocus::Workspace { region, terminal } = return_to {
                     if !region_is_visible(*region, layout) {
                         *region = WorkspaceRegion::Files;
@@ -2104,5 +2349,151 @@ mod tests {
             panic!("the menu should restore workspace focus");
         };
         assert!(matches!(terminal, TerminalDrawer::Open { .. }));
+    }
+
+    use super::{SortMenuMove, ToolbarMode};
+    use crate::browser::SortMode;
+    use crate::fs::location::Location;
+    use std::path::PathBuf;
+
+    fn open_editor(state: &mut ShellState) {
+        state.transition(ShellEvent::OpenPathEditor { draft: "/tmp".to_owned() });
+    }
+
+    #[test]
+    fn opening_the_editor_moves_focus_into_the_toolbar_mode() {
+        let mut state = state(120, 24);
+        let effects = state.transition(ShellEvent::OpenPathEditor { draft: "/tmp".to_owned() });
+        assert_eq!(state.focus_target(), FocusTarget::Toolbar);
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::PathEditor { draft }) if draft == "/tmp"));
+        assert!(effects.contains(&ShellEffect::ToolbarChanged));
+        assert!(effects.contains(&ShellEffect::Focus(FocusTarget::Toolbar)));
+    }
+
+    #[test]
+    fn the_editor_and_sort_menu_open_only_from_the_file_region() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        let effects = state.transition(ShellEvent::OpenPathEditor { draft: "/tmp".to_owned() });
+        assert_eq!(effects, Vec::new());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
+
+        let effects = state.transition(ShellEvent::OpenSortMenu { selected: SortMode::Name });
+        assert_eq!(effects, Vec::new());
+    }
+
+    #[test]
+    fn a_draft_change_updates_the_one_owner() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        state.transition(ShellEvent::ChangePathDraft { draft: "/tmp/new".to_owned() });
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::PathEditor { draft }) if draft == "/tmp/new"));
+        let unchanged = state.transition(ShellEvent::ChangePathDraft { draft: "/tmp/new".to_owned() });
+        assert!(unchanged.is_empty(), "an unchanged draft produces no effect");
+    }
+
+    #[test]
+    fn only_a_validated_commit_leaves_the_editor_and_navigates() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        let location = Location::Directory(PathBuf::from("/tmp"));
+        let effects = state.transition(ShellEvent::CommitPathEditor { location: location.clone() });
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(state.toolbar_mode().is_none());
+        assert!(effects.contains(&ShellEffect::NavigatePath(location)));
+    }
+
+    #[test]
+    fn cancel_restores_focus_without_navigating() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        let effects = state.transition(ShellEvent::CancelPathEditor);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(!effects.iter().any(|effect| matches!(effect, ShellEffect::NavigatePath(_))));
+    }
+
+    #[test]
+    fn a_commit_outside_the_editor_is_ignored() {
+        let mut state = state(120, 24);
+        let effects =
+            state.transition(ShellEvent::CommitPathEditor { location: Location::Directory(PathBuf::from("/tmp")) });
+        assert_eq!(effects, Vec::new());
+    }
+
+    #[test]
+    fn superseding_focus_closes_the_editor() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        assert!(state.toolbar_mode().is_none());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
+    }
+
+    #[test]
+    fn tab_closes_the_toolbar_and_restores_file_focus() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        state.transition(ShellEvent::FocusNext);
+        assert!(state.toolbar_mode().is_none());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn the_sort_cursor_stays_inside_the_four_rows() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::OpenSortMenu { selected: SortMode::Name });
+        state.transition(ShellEvent::MoveSortMenu(SortMenuMove::Previous));
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::SortMenu { selected: SortMode::Type })));
+        state.transition(ShellEvent::MoveSortMenu(SortMenuMove::Next));
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::SortMenu { selected: SortMode::Name })));
+        state.transition(ShellEvent::MoveSortMenu(SortMenuMove::Last));
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::SortMenu { selected: SortMode::Type })));
+        state.transition(ShellEvent::MoveSortMenu(SortMenuMove::First));
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::SortMenu { selected: SortMode::Name })));
+    }
+
+    #[test]
+    fn activating_the_sort_menu_chooses_the_mode_and_closes() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::OpenSortMenu { selected: SortMode::Size });
+        let effects = state.transition(ShellEvent::ActivateSortMenu);
+        assert!(effects.contains(&ShellEffect::SortChosen(SortMode::Size)));
+        assert!(state.toolbar_mode().is_none());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn the_editor_and_sort_menu_are_mutually_exclusive() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        let effects = state.transition(ShellEvent::OpenSortMenu { selected: SortMode::Name });
+        assert!(effects.is_empty(), "the sort menu cannot open over the editor");
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::PathEditor { .. })));
+    }
+
+    #[test]
+    fn opening_the_global_menu_supersedes_the_toolbar() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        let effects = state
+            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        assert_eq!(state.focus_target(), FocusTarget::Menu);
+        assert!(state.toolbar_mode().is_none());
+        assert!(effects.contains(&ShellEffect::ToolbarChanged));
+        state.transition(ShellEvent::CloseMenu);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn a_resize_keeps_the_toolbar_restore_target_valid() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        // The editor only opens from Files, so move back first.
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        open_editor(&mut state);
+        state.transition(ShellEvent::ViewportResized { width: 40, height: 10 });
+        state.transition(ShellEvent::CloseToolbar);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
     }
 }
