@@ -36,8 +36,7 @@
 //! - The sort control is always icon-only.
 //! - The sort popup is anchored to the sort control, clamped to the viewport,
 //!   carries no dimming scrim, and is just the four mode rows with the
-//!   direction indicator at the right edge of the active row, at least two
-//!   cells clear of the longest mode label.
+//!   direction indicator at the right edge of the active row.
 //! - Every sort mode row leads with its own mode icon, and the icon follows
 //!   the row: the selected row's icon uses the selected colors, a resting
 //!   row's icon uses the primary colors and the popup's surface.
@@ -73,16 +72,7 @@ const BAR_ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// The gap between a base crumb's icon and its label.
 const CRUMB_ICON_GAP: u16 = 1;
 /// The sort popup content width in cells.
-///
-/// The row budget is one cell of left padding, the two-cell icon slot, a
-/// one-cell icon gap, the longest mode label ("Modified", eight cells), the
-/// arrow gap, and the one-cell indicator.
-const POPUP_CONTENT_WIDTH: u16 = layout::SORT_POPUP_CONTENT_WIDTH;
-/// The cells between a mode label and the direction arrow.
-///
-/// The longest label would otherwise sit one cell away from the arrow, so
-/// the popup keeps a fixed gap and the arrow still owns the right edge.
-const POPUP_ARROW_GAP: u16 = 2;
+const POPUP_CONTENT_WIDTH: u16 = 14;
 /// The sort popup content height: the four mode rows, no title or close row.
 const POPUP_CONTENT_HEIGHT: u16 = 4;
 /// The sort popup z-index, below the floating menu.
@@ -1090,8 +1080,7 @@ fn build_popup_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SortRowW
         let indicator = Text::new(app, " ").width(1).fg(theme.muted).selectable(false);
         let label = Text::new(app, sort_label(mode)).fg(theme.foreground).selectable(false);
         // The icon leads, the label follows, and the indicator sits at the
-        // right edge of the row, so every mode label starts in the same
-        // column. The fixed gap keeps the arrow clear of the longest label.
+        // right edge of the row, so every mode label starts in the same column.
         let root = View::new(app)
             .row()
             .height(1)
@@ -1102,7 +1091,6 @@ fn build_popup_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SortRowW
             .child(&View::new(app).width(1).height(1))
             .child(&label)
             .child(&View::new(app).grow(1.0))
-            .child(&View::new(app).width(POPUP_ARROW_GAP).height(1))
             .child(&indicator);
         let click_proxy = proxy.clone();
         root.on_click(move |cx, _| {
