@@ -592,6 +592,12 @@ fn the_sort_popup_puts_the_direction_arrow_at_the_right_edge() -> TestResult {
         .find(|x| frame.cell(*x, name_row + 1).is_some_and(|cell| cell.symbol == " "))
         .ok_or_else(|| io::Error::other("the inactive row should keep a blank indicator column"))?;
     assert_eq!(blank, arrow, "the blank keeps the indicator column");
+
+    // The longest label stays whole and keeps two clear cells before the
+    // arrow.
+    let (modified_x, _modified_y) = find(&frame, "Modified")?;
+    let modified_end = u32::from(modified_x) + u32::try_from("Modified".len()).unwrap_or(0);
+    assert!(arrow >= modified_end + 2, "the arrow keeps two cells from the longest label: {arrow} < {modified_end}");
     Ok(())
 }
 

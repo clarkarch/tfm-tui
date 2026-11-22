@@ -266,6 +266,12 @@ const NAV_GAP: u16 = 1;
 const NAV_BLOCK: u16 = NAV_BUTTON_WIDTH * 2 + NAV_GAP * 2;
 /// The icon-only sort control width. The sort control never shows a label.
 pub(crate) const SORT_ICON_WIDTH: u16 = 2;
+/// The sort popup content width.
+///
+/// The row budget is one cell of left padding, the two-cell icon slot, a
+/// one-cell icon gap, the longest mode label ("Modified", eight cells), two
+/// cells of arrow gap, and the one-cell indicator.
+pub(crate) const SORT_POPUP_CONTENT_WIDTH: u16 = 15;
 /// The gap before the sort control.
 const SORT_GAP: u16 = 1;
 /// The width of the ` > ` crumb separator.
@@ -715,7 +721,7 @@ mod tests {
         assert_eq!(height, 0);
     }
 
-    use super::{TopBarLayout, sort_popup_position, top_bar_layout};
+    use super::{SORT_POPUP_CONTENT_WIDTH, TopBarLayout, sort_popup_position, top_bar_layout};
 
     fn span(layout: &TopBarLayout, widths: &[u16]) -> u16 {
         layout.crumb_span(widths)
@@ -802,22 +808,23 @@ mod tests {
     fn the_sort_popup_anchors_below_and_clamps_to_the_viewport() {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(viewport, 24, false, 40);
-        let (left, top) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 2, 14, 4);
+        let width = SORT_POPUP_CONTENT_WIDTH;
+        let (left, top) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 2, width, 4);
         assert_eq!(top, 1, "the popup sits below the one-row bar");
-        assert!(left + 14 <= 120);
+        assert!(left + width <= 120);
 
         // Four mode rows fit below the bar even in a short viewport; a
         // viewport shorter than that clamps the popup to the top edge.
         let short = ShellViewport { width: 120, height: 5 };
-        let (_, top_below) = sort_popup_position(short, layout, UiStyle::Solid, false, 2, 14, 4);
+        let (_, top_below) = sort_popup_position(short, layout, UiStyle::Solid, false, 2, width, 4);
         assert_eq!(top_below, 1, "the four-row popup still fits below the bar");
         let tiny = ShellViewport { width: 120, height: 4 };
-        let (_, top_clamped) = sort_popup_position(tiny, layout, UiStyle::Solid, false, 2, 14, 4);
+        let (_, top_clamped) = sort_popup_position(tiny, layout, UiStyle::Solid, false, 2, width, 4);
         assert!(top_clamped + 4 <= 4, "the popup clamps into a tiny viewport");
 
         let narrow = ShellViewport { width: 30, height: 24 };
         let narrow_layout = ShellLayout::calculate(narrow, 24, false, 40);
-        let (left_narrow, _) = sort_popup_position(narrow, narrow_layout, UiStyle::Solid, false, 2, 14, 4);
-        assert!(left_narrow + 14 <= 30, "the popup shifts left to stay inside");
+        let (left_narrow, _) = sort_popup_position(narrow, narrow_layout, UiStyle::Solid, false, 2, width, 4);
+        assert!(left_narrow + width <= 30, "the popup shifts left to stay inside");
     }
 }

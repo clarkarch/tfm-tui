@@ -2732,6 +2732,73 @@ mod tests {
     }
 
     #[test]
+    fn the_sort_popup_keeps_the_longest_label_clear_of_the_arrow() {
+        for style in [crate::config::UiStyle::Solid, crate::config::UiStyle::Outline] {
+            let app = TestApp::new(120, 24);
+            let proxy = app.proxy();
+            let tree = TempTree::new();
+            let settings = ThemeSettings::default();
+            let mut runtime = ShellRuntime::new(
+                &app,
+                &tree.target(),
+                &proxy,
+                ShellStartup {
+                    settings: &settings,
+                    ui: crate::config::UiSettings::new(style, crate::config::TransparentBg::Off),
+                    sidebar: crate::config::SidebarSettings::default(),
+                    icons: IconSettings::default(),
+                    browser: BrowserSettings::default(),
+                    behavior: crate::config::BehaviorSettings::default(),
+                    preview: crate::config::PreviewSettings::default(),
+                    keys: KeyConfig::default(),
+                    startup_notice: None,
+                    config_location: None,
+                    places: Some(tree.places()),
+                    root_label: RootLabel::Fixed("Root".to_owned()),
+                    devices_probe: false,
+                },
+            );
+            runtime.state.transition(ShellEvent::OpenSortMenu { selected: crate::browser::SortMode::Name });
+            runtime.sync_top_bar(&app);
+            assert!(runtime.top_bar.popup_visible(), "the popup opens in {style:?}");
+
+            let frame = app.render();
+            // The longest label stays whole in both styles.
+            assert!(frame.text().contains("Modified"), "the popup keeps the whole label in {style:?}");
+
+            // The arrow owns the right edge of the active row, two cells
+            // clear of the longest label.
+            let name_row =
+                (0..frame.height).find(|row| frame.row(*row).contains("Name")).expect("the name row should be visible");
+            let modified_row = (0..frame.height)
+                .find(|row| frame.row(*row).contains("Modified"))
+                .expect("the modified row should be visible");
+            let modified_x = column_of(&frame, modified_row, "Modified").expect("the label should be visible");
+            let arrow_x = (0..frame.width)
+                .rev()
+                .find(|x| frame.cell(*x, name_row).is_some_and(|cell| cell.symbol == "↑"))
+                .expect("the active row should show the direction arrow");
+            let modified_end = modified_x + u32::try_from("Modified".len()).unwrap_or(0);
+            assert!(arrow_x >= modified_end + 2, "the arrow keeps two cells from the longest label in {style:?}");
+        }
+    }
+
+    /// The display column of one text in a frame row, mapping bytes to cells.
+    fn column_of(frame: &opentui::testing::Capture, row: u32, needle: &str) -> Option<u32> {
+        let byte = frame.row(row).find(needle)?;
+        let mut start = 0;
+        for column in 0..frame.width {
+            let cell = frame.cell(column, row)?;
+            let end = start + cell.symbol.len();
+            if byte >= start && byte < end {
+                return Some(column);
+            }
+            start = end;
+        }
+        None
+    }
+
+    #[test]
     fn the_sort_control_stays_icon_only_at_every_width() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
