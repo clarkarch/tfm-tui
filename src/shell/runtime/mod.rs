@@ -694,6 +694,7 @@ mod tests {
     use super::topbar::RootLabel;
     use super::{ShellRuntime, ShellStartup};
     use crate::config::browser::BrowserSettings;
+    use crate::config::schema::SettingsCategory;
     use crate::icons::runtime::GraphicsSupport;
     use crate::icons::view::IconSlotPresentation;
     use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
@@ -1073,6 +1074,29 @@ mod tests {
         assert_eq!(
             runtime.menu.root_icon_presentation(RootMenuItem::Quit),
             Some(IconSlotPresentation::Glyph('\u{f0425}'))
+        );
+
+        runtime.state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+        runtime.sync_menu();
+        assert_eq!(
+            runtime.menu.category_icon_presentation(SettingsCategory::Appearance),
+            Some(IconSlotPresentation::Glyph('\u{f0e0c}'))
+        );
+        assert_eq!(
+            runtime.menu.category_icon_presentation(SettingsCategory::FileView),
+            Some(IconSlotPresentation::Glyph('\u{f0256}'))
+        );
+        assert_eq!(
+            runtime.menu.category_icon_presentation(SettingsCategory::Sidebar),
+            Some(IconSlotPresentation::Glyph('\u{ec02}'))
+        );
+        assert_eq!(
+            runtime.menu.category_icon_presentation(SettingsCategory::Keys),
+            Some(IconSlotPresentation::Glyph('\u{f097b}'))
+        );
+        assert_eq!(
+            runtime.menu.category_icon_presentation(SettingsCategory::Advanced),
+            Some(IconSlotPresentation::Glyph('\u{f0be0}'))
         );
     }
 

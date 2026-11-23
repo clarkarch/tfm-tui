@@ -150,6 +150,20 @@ impl SettingsCategory {
             Self::Advanced => "Advanced",
         }
     }
+
+    /// The stable semantic role used for this category's runtime icon.
+    #[must_use]
+    pub const fn icon_role(self) -> &'static str {
+        match self {
+            Self::Appearance => crate::icons::catalog::CATEGORY_APPEARANCE_ROLE,
+            Self::FileView => crate::icons::catalog::CATEGORY_FILE_VIEW_ROLE,
+            Self::Sidebar => crate::icons::catalog::CATEGORY_SIDEBAR_ROLE,
+            Self::Preview => crate::icons::catalog::CATEGORY_PREVIEW_ROLE,
+            Self::Behavior => crate::icons::catalog::CATEGORY_BEHAVIOR_ROLE,
+            Self::Keys => crate::icons::catalog::CATEGORY_KEYS_ROLE,
+            Self::Advanced => crate::icons::catalog::CATEGORY_ADVANCED_ROLE,
+        }
+    }
 }
 
 /// The kind of value a setting accepts.

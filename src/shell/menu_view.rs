@@ -366,6 +366,16 @@ impl MenuView {
         self.root_rows.get_mut(index).map(|row| &mut row.icon)
     }
 
+    /// The Settings categories currently mounted in the category column.
+    pub(super) fn categories(&self) -> impl Iterator<Item = SettingsCategory> + '_ {
+        self.category_rows.iter().map(|row| row.category)
+    }
+
+    /// The runtime image mounted beside one Settings category label.
+    pub(super) fn category_icon(&mut self, category: SettingsCategory) -> Option<&mut IconView> {
+        self.category_rows.iter_mut().find(|row| row.category == category).map(|row| &mut row.icon)
+    }
+
     /// Whether the Settings description footer currently contains a raster image.
     #[cfg(test)]
     pub(super) fn footer_icon_has_image(&self) -> bool {
@@ -398,6 +408,15 @@ impl MenuView {
     ) -> Option<crate::icons::view::IconSlotPresentation> {
         let index = RootMenuItem::ALL.iter().position(|candidate| *candidate == item)?;
         self.root_rows.get(index).map(|row| row.icon.presentation())
+    }
+
+    /// The current presentation beside one Settings category label.
+    #[cfg(test)]
+    pub(super) fn category_icon_presentation(
+        &self,
+        category: SettingsCategory,
+    ) -> Option<crate::icons::view::IconSlotPresentation> {
+        self.category_rows.iter().find(|row| row.category == category).map(|row| row.icon.presentation())
     }
 
     /// Synchronize the visible menu with the tagged shell state.
@@ -884,6 +903,7 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
 struct CategoryRowWidgets {
     category: SettingsCategory,
     root: View,
+    icon: IconView,
     text: Text,
 }
 
@@ -893,14 +913,16 @@ fn build_category_row(
     theme: &OpenTheme,
     category: SettingsCategory,
 ) -> CategoryRowWidgets {
+    let icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
+    icon.exempt_from_dim();
     let text = Text::new(app, category.label()).fg(theme.foreground).selectable(false);
-    let root = View::new(app).row().height(1).shrink(0.0).padding_x(1).child(&text);
+    let root = View::new(app).row().height(1).shrink(0.0).gap(1).padding_x(1).child(icon.slot()).child(&text);
     let click_proxy = proxy.clone();
     root.on_click(move |cx, _| {
         cx.stop_propagation();
         let _ = click_proxy.send(RuntimeEvent::State(super::state::ShellEvent::SelectCategory(category)));
     });
-    CategoryRowWidgets { category, root, text }
+    CategoryRowWidgets { category, root, icon, text }
 }
 
 fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: SettingsRowId) -> SettingsRowWidgets {

@@ -30,6 +30,33 @@ outline = "F0DAB" # md-card_account_details_outline
 [glyphs.quit]
 filled = "F0425" # md-power
 
+[glyphs.category-appearance]
+filled = "F03D8" # md-palette
+outline = "F0E0C" # md-palette_outline
+
+[glyphs.category-file-view]
+filled = "F024B" # md-folder
+outline = "F0256" # md-folder_outline
+
+[glyphs.category-sidebar]
+filled = "EBF3" # cod-layout_sidebar_left
+outline = "EC02" # cod-layout_sidebar_left_off
+
+[glyphs.category-preview]
+filled = "F0208" # md-eye
+outline = "F06D0" # md-eye_outline
+
+[glyphs.category-behavior]
+filled = "F062E" # md-tune
+
+[glyphs.category-keys]
+filled = "F030C" # md-keyboard
+outline = "F097B" # md-keyboard_outline
+
+[glyphs.category-advanced]
+filled = "F05B7" # md-wrench
+outline = "F0BE0" # md-wrench_outline
+
 [glyphs.chevron-left]
 filled = "F0141" # md-chevron_left
 

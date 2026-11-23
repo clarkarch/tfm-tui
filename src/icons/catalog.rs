@@ -28,6 +28,13 @@ const REQUIRED_GLYPHS: &[&str] = &[
     "clock",
     "star",
     "trash",
+    CATEGORY_APPEARANCE_ROLE,
+    CATEGORY_FILE_VIEW_ROLE,
+    CATEGORY_SIDEBAR_ROLE,
+    CATEGORY_PREVIEW_ROLE,
+    CATEGORY_BEHAVIOR_ROLE,
+    CATEGORY_KEYS_ROLE,
+    CATEGORY_ADVANCED_ROLE,
     CHEVRON_LEFT_ROLE,
     CHEVRON_RIGHT_ROLE,
     SORT_ROLE,
@@ -67,6 +74,20 @@ pub const HELP_ROLE: &str = "help";
 pub const ABOUT_ROLE: &str = "about";
 /// The stable semantic role for the Quit menu item.
 pub const QUIT_ROLE: &str = "quit";
+/// The stable semantic role for the Settings Appearance category.
+pub const CATEGORY_APPEARANCE_ROLE: &str = "category-appearance";
+/// The stable semantic role for the Settings File view category.
+pub const CATEGORY_FILE_VIEW_ROLE: &str = "category-file-view";
+/// The stable semantic role for the Settings Sidebar category.
+pub const CATEGORY_SIDEBAR_ROLE: &str = "category-sidebar";
+/// The stable semantic role for the Settings Preview category.
+pub const CATEGORY_PREVIEW_ROLE: &str = "category-preview";
+/// The stable semantic role for the Settings Behavior category.
+pub const CATEGORY_BEHAVIOR_ROLE: &str = "category-behavior";
+/// The stable semantic role for the Settings Keys category.
+pub const CATEGORY_KEYS_ROLE: &str = "category-keys";
+/// The stable semantic role for the Settings Advanced category.
+pub const CATEGORY_ADVANCED_ROLE: &str = "category-advanced";
 /// The stable semantic role for the top-bar Back button.
 pub const CHEVRON_LEFT_ROLE: &str = "chevron-left";
 /// The stable semantic role for the top-bar Forward button.
@@ -567,7 +588,10 @@ impl Error for CatalogError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{ABOUT_ROLE, Catalog, CatalogError, EMBEDDED_MANIFEST, HELP_ROLE, INFORMATION_ROLE, SETTINGS_ROLE};
+    use super::{
+        ABOUT_ROLE, CATEGORY_SIDEBAR_ROLE, Catalog, CatalogError, EMBEDDED_MANIFEST, HELP_ROLE, INFORMATION_ROLE,
+        SETTINGS_ROLE,
+    };
 
     #[test]
     fn the_embedded_manifest_parses_and_has_required_roles() {
@@ -628,6 +652,16 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_category_uses_its_codicon_pair() {
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+        let role = catalog.role(CATEGORY_SIDEBAR_ROLE).expect("the sidebar category role should exist");
+        let definition = catalog.glyph(role).expect("the sidebar category glyph should exist");
+
+        assert_eq!(definition.filled(), '\u{ebf3}');
+        assert_eq!(definition.outline(), Some('\u{ec02}'));
+    }
+
+    #[test]
     fn extensions_are_case_insensitive() {
         let catalog = Catalog::embedded().expect("the embedded manifest should parse");
 
@@ -667,12 +701,15 @@ mod tests {
             let definition = catalog.glyph(role).expect("every role should have a glyph");
             let codepoints = std::iter::once(Some(definition.filled())).chain(std::iter::once(definition.outline()));
             let language = role.as_str().starts_with("language-");
+            // The Settings sidebar role wants the codicon layout pair, which
+            // says "sidebar" directly instead of a page split.
+            let codicon = role.as_str() == CATEGORY_SIDEBAR_ROLE;
 
             for codepoint in codepoints.flatten() {
                 let scalar = u32::from(codepoint);
                 let material = (0xF_0001..=0xF_1FFF).contains(&scalar);
                 assert!(
-                    material || (language && (0xE_000..=0xE_FFF).contains(&scalar)),
+                    material || ((language || codicon) && (0xE_000..=0xE_FFF).contains(&scalar)),
                     "{} uses U+{scalar:04X}, which is outside the Material Design range",
                     role.as_str()
                 );

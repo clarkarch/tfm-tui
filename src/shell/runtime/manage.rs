@@ -39,6 +39,10 @@ impl ShellRuntime {
             Some(MenuState::Root { selected }) => *selected,
             _ => None,
         };
+        let active_category = match state.as_ref() {
+            Some(MenuState::Settings { category, .. }) => Some(*category),
+            _ => None,
+        };
         let close_tint = match close_button {
             CloseButtonState::Resting => self.published_theme.text_muted,
             CloseButtonState::Hovered => self.published_theme.text_base,
@@ -62,6 +66,18 @@ impl ShellRuntime {
             let _ = self.icon_runtime.present_semantic(
                 icon,
                 IconSemanticRequest::new(item.icon_role(), MENU_ICON_SLOT, context.icons(), tint, background, true),
+            );
+        }
+        for category in self.menu.categories().collect::<Vec<_>>() {
+            let is_active = active_category == Some(category);
+            let tint = if is_active { paint.selected_text } else { self.published_theme.text_base };
+            let background = if is_active { paint.selected_surface } else { self.published_theme.surface_raised };
+            let Some(icon) = self.menu.category_icon(category) else {
+                continue;
+            };
+            let _ = self.icon_runtime.present_semantic(
+                icon,
+                IconSemanticRequest::new(category.icon_role(), MENU_ICON_SLOT, context.icons(), tint, background, true),
             );
         }
         let _ = self.icon_runtime.present_semantic(
