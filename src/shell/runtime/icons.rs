@@ -1,0 +1,71 @@
+//! Icon presentation: the graphics capability, the flattening backdrop, and
+//! surface repaints.
+//!
+//! The capability read settles from terminal setup replies, so a startup
+//! snapshot sees none of them. Reading the live session after the terminal
+//! reports itself is where the runtime learns it can keep straight alpha.
+
+use super::ShellRuntime;
+use crate::config::{TransparentBg, UiSettings};
+use crate::icons::runtime::{GraphicsSupport, IconRuntime, graphics_support_for_session};
+use crate::theme::Color;
+use opentui::prelude::App;
+
+/// Build the icon runtime with the app's live capabilities and metrics.
+pub(super) fn build_icon_runtime(app: &App, ui: UiSettings) -> IconRuntime {
+    let mut icon_runtime = IconRuntime::new();
+    icon_runtime.set_graphics_support(graphics_support_from_app(app));
+    icon_runtime.set_transparent_bg(ui.transparent_bg());
+    let pixel_resolution = app.pixel_resolution().map(|resolution| (resolution.width, resolution.height));
+    icon_runtime.set_terminal_metrics(app.size().0, app.size().1, pixel_resolution);
+    icon_runtime
+}
+
+/// The icon graphics support the live session reports right now.
+///
+/// The graphics flags settle from terminal setup replies, which only run once
+/// `App::run` takes over the terminal, so a startup snapshot sees none of them.
+/// Reading the live session lets the caller pick up the real capability after
+/// the terminal reports itself.
+pub(super) fn graphics_support_from_app(app: &App) -> GraphicsSupport {
+    let term = std::env::var("TERM").ok();
+    let capabilities = app.session().capabilities().ok();
+    graphics_support_for_session(term.as_deref(), capabilities.as_ref())
+}
+
+impl ShellRuntime {
+    /// The surface resting icons flatten onto.
+    ///
+    /// Force uses the detected terminal background, falling back to the raw
+    /// theme estimate until the terminal reports one. Off keeps the style's
+    /// surface: the caller passes the Solid base (the nudged canvas for
+    /// files, the sidebar chrome for places), and Outline keeps the raw
+    /// theme background estimate (TD-021).
+    pub(super) fn resting_icon_base(&self, solid_base: Color) -> Color {
+        match self.state.transparent_bg() {
+            TransparentBg::Force => self.theme.terminal().background().unwrap_or(self.published_theme.surface_base),
+            TransparentBg::Off => match self.state.ui_style() {
+                crate::config::UiStyle::Solid => solid_base,
+                crate::config::UiStyle::Outline => self.published_theme.surface_base,
+            },
+        }
+    }
+
+    /// Re-read the terminal's image capability and feed the icon runtime.
+    ///
+    /// The startup read happens before terminal setup, so it sees no graphics
+    /// flags. The terminal's geometry reports arrive only after setup has
+    /// processed its replies, so refreshing on those reports is where the
+    /// runtime learns it can keep straight alpha under Force. An unchanged
+    /// capability leaves the generation alone.
+    pub(super) fn refresh_graphics_support(&mut self, app: &App) {
+        self.icon_runtime.set_graphics_support(graphics_support_from_app(app));
+    }
+
+    /// Re-present every icon surface after a metrics, theme, or setting change.
+    pub(super) fn repaint_icon_surfaces(&mut self, app: &App) {
+        self.refresh_graphics_support(app);
+        self.sync_menu();
+        self.sync_file_area(app);
+    }
+}

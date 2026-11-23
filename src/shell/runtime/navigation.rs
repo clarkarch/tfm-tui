@@ -1,0 +1,142 @@
+//! Directory reads, history, and open handling.
+//!
+//! Every navigation source funnels through [`ShellRuntime::navigate_fresh`], so
+//! history recording, scroll resets, and the browser load happen exactly once.
+//! History replay never records a new visit.
+
+use super::ShellRuntime;
+use crate::browser::history::{History, HistoryEffect, HistoryEvent};
+use crate::browser::{Effect as BrowserEffect, Event as BrowserEvent};
+use crate::fs::listing::{Entry, ListingError, read_directory};
+use crate::fs::location::Location;
+use crate::fs::path_display;
+use crate::fs::virtual_places::{read_recent, read_starred};
+use crate::launch::Target;
+use crate::shell::state::ShellEvent;
+use opentui::prelude::App;
+use std::path::PathBuf;
+
+/// Seed the navigation history with the launch location as its first entry.
+pub(super) fn seed_history(target: &Target) -> History {
+    let mut history = History::new();
+    history.transition(HistoryEvent::Visit {
+        location: Location::Directory(target.directory.clone()),
+        selected: target.selected.clone(),
+    });
+    history
+}
+
+impl ShellRuntime {
+    pub(super) fn apply_browser_event(&mut self, app: &App, event: BrowserEvent) {
+        // A changed listing invalidates the hovered index: the same slot can
+        // name a different entry under a stationary pointer.
+        if matches!(
+            event,
+            BrowserEvent::Navigate { .. }
+                | BrowserEvent::Refresh
+                | BrowserEvent::ToggleHiddenFiles
+                | BrowserEvent::ZoomIn
+                | BrowserEvent::ZoomOut
+                | BrowserEvent::SetSort(_)
+                | BrowserEvent::ReverseSort
+                | BrowserEvent::ResetPreferences(_)
+                | BrowserEvent::ListingLoaded { .. }
+                | BrowserEvent::ListingFailed { .. }
+        ) {
+            self.hovered = None;
+        }
+        let effect = self.browser.transition(event);
+        self.sync_file_area(app);
+        self.apply_browser_effect(app, effect);
+    }
+
+    /// Read one location: a real directory, or a virtual place store.
+    ///
+    /// A missing store is an empty listing, not an error. Without a home
+    /// environment the virtual stores have nowhere to live and stay empty.
+    fn read_location(&self, location: &Location) -> Result<Vec<Entry>, ListingError> {
+        match location {
+            Location::Directory(path) => read_directory(path),
+            Location::Recent => {
+                Ok(self.places_environment.as_ref().map(|env| read_recent(env.data_home())).unwrap_or_default())
+            }
+            Location::Starred => {
+                Ok(self.places_environment.as_ref().map(|env| read_starred(env.state_home())).unwrap_or_default())
+            }
+        }
+    }
+
+    pub(super) fn apply_browser_effect(&mut self, app: &App, effect: BrowserEffect) {
+        match effect {
+            BrowserEffect::Load { location, generation } => {
+                let result = self.read_location(&location);
+                match result {
+                    Ok(entries) => self.apply_browser_event(app, BrowserEvent::ListingLoaded { generation, entries }),
+                    Err(error) => self.apply_browser_event(app, BrowserEvent::ListingFailed { generation, error }),
+                }
+            }
+            BrowserEffect::GoHome => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
+                Some(home) => self.navigate_fresh(app, Location::Directory(home), None),
+                None => self.show_notice(app, "the home directory is not set".to_owned()),
+            },
+            BrowserEffect::Navigate { location, selected } => self.navigate_fresh(app, location, selected),
+            BrowserEffect::OpenFile { path } => match std::process::Command::new("xdg-open")
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(child) => {
+                    // The desktop handler is the visible outcome. Reap the
+                    // child on a detached thread so it cannot become a zombie.
+                    let _ = std::thread::Builder::new().name("tfm-open".to_owned()).spawn(move || {
+                        let mut child = child;
+                        let _ = child.wait();
+                    });
+                }
+                Err(error) => {
+                    self.show_notice(app, format!("could not open {}: {error}", path_display::encode_path(&path)));
+                }
+            },
+            BrowserEffect::CannotOpen { path } => {
+                self.show_notice(
+                    app,
+                    format!("cannot open {}: not a file or directory", path_display::encode_path(&path)),
+                );
+            }
+            BrowserEffect::None => {}
+        }
+    }
+
+    /// The single entry point for fresh navigation.
+    ///
+    /// Every navigation source records a history visit through here. An open
+    /// toolbar control is superseded without committing, the file views reset
+    /// their scroll, and the browser loads the new location.
+    pub(super) fn navigate_fresh(&mut self, app: &App, location: Location, selected: Option<PathBuf>) {
+        for effect in self.state.transition(ShellEvent::CloseToolbar) {
+            self.apply_effect(app, effect);
+        }
+        self.history.transition(HistoryEvent::Visit { location: location.clone(), selected: selected.clone() });
+        self.grid.reset_scroll();
+        self.list.reset_scroll();
+        self.click_state = super::ClickState::None;
+        self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
+    }
+
+    /// Replay history without recording a new visit.
+    pub(super) fn navigate_history(&mut self, app: &App, forward: bool) {
+        let event = if forward { HistoryEvent::Forward } else { HistoryEvent::Back };
+        let HistoryEffect::Navigate { location, selected } = self.history.transition(event) else {
+            return;
+        };
+        for effect in self.state.transition(ShellEvent::CloseToolbar) {
+            self.apply_effect(app, effect);
+        }
+        self.grid.reset_scroll();
+        self.list.reset_scroll();
+        self.click_state = super::ClickState::None;
+        self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
+    }
+}

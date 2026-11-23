@@ -1,0 +1,1447 @@
+//! The `OpenTUI` runtime that owns and updates the app shell.
+//!
+//! The runtime is the shell's framework boundary. This module owns the state
+//! struct, construction, the event dispatch table, and the effect sink; the
+//! work an event or effect triggers lives in the submodules below, one per
+//! concern:
+//!
+//! - [`places`]: the sidebar place sources, cursor, and device probe.
+//! - [`topbar`]: the directory bar, breadcrumbs, sort popup, and path editor.
+//! - [`navigation`]: directory reads, history, and open handling.
+//! - [`files`]: the file area, its geometry, and pointer input.
+//! - [`input`]: key capture, action routing, and binding reloads.
+//! - [`settings`]: theme and config application, saves, and reset.
+//! - [`icons`]: icon presentation, graphics capability, and repaint.
+//! - [`manage`]: the floating menu and its Settings rows.
+//!
+//! The runtime owns no invariants of its own beyond "one owner updates the
+//! mounted widgets from one source of truth": every state change goes through
+//! [`ShellState::transition`] and every widget update goes through a `sync`
+//! here or in a submodule.
+
+mod files;
+mod icons;
+mod input;
+mod manage;
+mod navigation;
+mod places;
+mod settings;
+mod topbar;
+
+use super::grid::GridView;
+use super::layout::ShellLayout;
+use super::list::ListView;
+use super::menu_view::{MenuPanelKind, MenuView};
+use super::sidebar::SidebarView;
+use super::state::{
+    FocusTarget, MenuOpenSource, MenuView as MenuState, SettingsPane, ShellEffect, ShellEvent, ShellNotice,
+    ShellNoticeKind, ShellState, WorkspaceRegion,
+};
+use super::theme_adapter;
+use super::top_bar::TopBarView;
+use super::view::ShellView;
+use crate::browser::{Browser, Event as BrowserEvent};
+use crate::config::writer::{ConfigChange, ConfigWriter};
+use crate::config::{ConfigLocation, SidebarSettings, UiSettings};
+use crate::fs::location::Location;
+use crate::icons::IconSettings;
+use crate::icons::runtime::IconRuntime;
+use crate::keys::capture::CaptureEvent;
+use crate::keys::config::KeyConfig;
+use crate::keys::runtime_bindings::KeyBindings;
+use crate::launch::Target;
+use crate::places::{DeviceProbe, PlacesEnvironment, PlacesState};
+use crate::theme::{ResolvedMode, ResolvedTheme, TerminalThemeInput, ThemeController, ThemeEvent};
+use opentui::app::ProxyError;
+use opentui::prelude::{App, AppProxy, Cx, Modifiers, MouseButton, MouseEventKind};
+use std::path::PathBuf;
+use std::time::Instant;
+
+use input::CaptureGate;
+pub(crate) use topbar::RootLabel;
+
+/// A menu key handled by the floating menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuKey {
+    /// Cursor up.
+    Up,
+    /// Cursor down.
+    Down,
+    /// Settings pane left, or the previous value.
+    Left,
+    /// Settings pane right, or the next value.
+    Right,
+    /// Activate the row.
+    Enter,
+    /// Next Settings pane.
+    Tab,
+    /// Previous Settings pane.
+    BackTab,
+}
+
+/// A message sent to the shell runtime.
+#[derive(Debug, Clone)]
+pub(crate) enum RuntimeEvent {
+    /// A pure shell state event.
+    State(ShellEvent),
+    /// A resolved core action.
+    Action(crate::keys::action::Action),
+    /// Persist one keybinding change.
+    KeyChange(ConfigChange),
+    /// One pressed key while a binding capture is active.
+    CapturePress(String),
+    /// Resolve or cancel an active binding capture.
+    Capture(CaptureEvent),
+    /// A file tile or row was clicked.
+    FileClick {
+        /// The index of the entry in the visible listing.
+        index: usize,
+        /// The modifiers held during the click.
+        modifiers: Modifiers,
+    },
+    /// The pointer entered or left a file tile or row.
+    FileHover(Option<usize>),
+    /// The empty file-area background was clicked.
+    FileEmptyClick,
+    /// A sidebar place row was clicked.
+    PlaceClick {
+        /// The index of the place in the flattened place list.
+        index: usize,
+    },
+    /// The pointer entered or left a sidebar place.
+    PlaceHover(Option<crate::places::PlaceKey>),
+    /// One device probe settled.
+    DevicesProbed {
+        /// The generation of the probe that settled.
+        generation: u64,
+        /// The probe outcome.
+        outcome: DeviceProbe,
+    },
+    /// A theme state event.
+    Theme(ThemeEvent),
+    /// Open the floating menu with the current theme settings.
+    OpenMenu(MenuOpenSource),
+    /// Route one key through the floating menu.
+    MenuKey(MenuKey),
+    /// The terminal changed its cell-grid size.
+    TerminalResized {
+        /// The new width in cells.
+        width: u16,
+        /// The new height in cells.
+        height: u16,
+    },
+    /// The terminal reported its physical pixel size.
+    PixelResolution {
+        /// The terminal width in pixels.
+        width: u32,
+        /// The terminal height in pixels.
+        height: u32,
+    },
+    /// A top-bar control was clicked.
+    TopBarClick(super::top_bar::TopBarClick),
+    /// The pointer entered or left a top-bar control.
+    TopBarHover {
+        /// The hovered control.
+        target: super::top_bar::TopBarHover,
+        /// Whether the pointer is over it.
+        hovered: bool,
+    },
+    /// The path editor submitted a draft for validation.
+    PathSubmit(String),
+}
+
+/// A handle for changing the running shell from outside its event loop.
+#[derive(Clone, Debug)]
+pub struct ShellHandle {
+    proxy: AppProxy,
+    startup_warnings: Vec<String>,
+}
+
+impl ShellHandle {
+    /// The complete warning list captured at startup.
+    #[must_use]
+    pub fn startup_warnings(&self) -> &[String] {
+        &self.startup_warnings
+    }
+
+    /// Apply validated theme settings to the mounted shell.
+    ///
+    /// The change is queued on the app's event loop, so existing widgets are
+    /// recolored without restarting tfm.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn set_theme(&self, settings: &crate::theme::ThemeSettings) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::Theme(ThemeEvent::SettingsChanged(settings.clone())))
+    }
+
+    /// Show a non-blocking startup notice.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn set_notice(&self, message: impl Into<String>) -> Result<(), ProxyError> {
+        let notice = ShellNotice { message: message.into(), kind: ShellNoticeKind::Startup };
+        self.proxy.send(RuntimeEvent::State(ShellEvent::NoticeChanged(Some(notice))))
+    }
+
+    /// Clear the startup notice.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn clear_notice(&self) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::State(ShellEvent::NoticeChanged(None)))
+    }
+
+    /// Rebind one action and save the change atomically.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn set_binding(&self, action: crate::keys::action::Action, shortcuts: Vec<String>) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::KeyChange(ConfigChange::Binding { action, shortcuts }))
+    }
+
+    /// Record a terminal palette observation, as an OSC reply would.
+    ///
+    /// Tests use this because a headless app has no terminal to answer
+    /// palette queries. The observation is queued on the app's event loop.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn observe_terminal_palette(&self, terminal: TerminalThemeInput) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalPaletteObserved(terminal)))
+    }
+}
+
+/// The double-click detector state. Only plain clicks arm or compare it.
+#[derive(Debug)]
+enum ClickState {
+    /// No plain click is waiting for a follow-up.
+    None,
+    /// A plain click waits for a second click on the same entry.
+    Armed {
+        /// The clicked path.
+        path: PathBuf,
+        /// When the click landed.
+        at: Instant,
+    },
+}
+
+pub(super) struct ShellStartup<'a> {
+    pub(super) settings: &'a crate::theme::ThemeSettings,
+    pub(super) ui: UiSettings,
+    pub(super) sidebar: SidebarSettings,
+    pub(super) icons: IconSettings,
+    pub(super) browser: crate::config::browser::BrowserSettings,
+    pub(super) behavior: crate::config::BehaviorSettings,
+    pub(super) preview: crate::config::PreviewSettings,
+    pub(super) keys: KeyConfig,
+    pub(super) startup_notice: Option<&'a str>,
+    pub(super) config_location: Option<ConfigLocation>,
+    pub(super) places: Option<PlacesEnvironment>,
+    /// The source of the root crumb's label.
+    pub(super) root_label: RootLabel,
+    /// Whether the device probe runs. Injected test environments stay
+    /// deterministic and skip it.
+    pub(super) devices_probe: bool,
+}
+
+/// The state and mounted widgets owned by one shell runtime.
+struct ShellRuntime {
+    state: ShellState,
+    view: ShellView,
+    menu: MenuView,
+    theme: ThemeController,
+    published_theme: ResolvedTheme,
+    icon_runtime: IconRuntime,
+    writer: Option<ConfigWriter>,
+    browser: Browser,
+    places: PlacesState,
+    places_environment: Option<PlacesEnvironment>,
+    /// The resolved root crumb label, when one is available.
+    root_label: Option<String>,
+    devices_probe: bool,
+    device_generation: u64,
+    grid: GridView,
+    list: ListView,
+    sidebar: SidebarView,
+    keybindings: KeyBindings,
+    click_state: ClickState,
+    capture_gate: CaptureGate,
+    hovered: Option<usize>,
+    history: crate::browser::history::History,
+    top_bar: TopBarView,
+}
+
+impl ShellRuntime {
+    pub(super) fn new(app: &App, target: &Target, proxy: &AppProxy, startup: ShellStartup<'_>) -> Self {
+        let ShellStartup {
+            settings,
+            ui,
+            sidebar,
+            icons,
+            browser,
+            behavior,
+            preview,
+            keys,
+            startup_notice,
+            config_location,
+            places,
+            root_label,
+            devices_probe,
+        } = startup;
+        let state = ShellState::new_with_settings(
+            super::layout::ShellViewport { width: app.size().0, height: app.size().1 },
+            ui,
+            sidebar,
+            icons,
+            browser,
+            behavior,
+            preview,
+            keys.clone(),
+        );
+        let palette = app.palette();
+        let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
+        let theme = ThemeController::new(settings, terminal);
+        let resolution = theme.theme();
+        let resolved = *resolution.theme();
+        let open_theme = theme_adapter::to_opentui(&resolved, state.transparent_bg());
+        app.set_theme(open_theme);
+
+        let mut view = ShellView::new(app, target, proxy, ui.style(), ui.transparent_bg());
+        view.apply_theme(open_theme);
+        view.apply_layout(ShellLayout::calculate(
+            state.viewport(),
+            state.sidebar_width(),
+            state.preview_open(),
+            state.preview_width(),
+        ));
+        view.set_terminal_visible(state.terminal_open());
+        view.set_notice(state.notice());
+        view.set_focus(state.focus_target());
+
+        let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport(), ui.style());
+        menu.apply_theme(open_theme);
+        menu.set_visible(false);
+
+        let icon_runtime = icons::build_icon_runtime(app, ui);
+
+        let grid = GridView::new(app, proxy);
+        let list = ListView::new(app, proxy);
+        view.mount_file_area(grid.widget(), list.widget());
+        let sidebar_view = SidebarView::new(app, proxy);
+        view.mount_sidebar(sidebar_view.widget());
+        let top_bar = TopBarView::new(app, proxy, &open_theme);
+        view.mount_top_bar(top_bar.widget());
+        let (browser_state, effect) = Browser::start_with_selection(
+            Location::Directory(target.directory.clone()),
+            browser.preferences(),
+            target.selected.clone(),
+        );
+        let history = navigation::seed_history(target);
+
+        let (places_state, places_environment) = places::bootstrap_places(places, sidebar.visibility());
+
+        // The root crumb shows the machine's name in production; an injected
+        // label keeps the bar deterministic.
+        let root_label = topbar::resolve_root_label(root_label);
+
+        let writer = config_location.map(ConfigWriter::new);
+        let mut runtime = Self {
+            state,
+            view,
+            menu,
+            theme,
+            published_theme: resolved,
+            icon_runtime,
+            writer,
+            browser: browser_state,
+            places: places_state,
+            places_environment,
+            root_label,
+            devices_probe,
+            device_generation: 0,
+            grid,
+            list,
+            sidebar: sidebar_view,
+            keybindings: KeyBindings::new(proxy, &keys.binding_table()),
+            click_state: ClickState::None,
+            capture_gate: CaptureGate::new(),
+            hovered: None,
+            history,
+            top_bar,
+        };
+        runtime.sync_file_area(app);
+        runtime.apply_browser_effect(app, effect);
+        if runtime.places_environment.is_none() {
+            runtime.show_notice(app, "the home directory is not set; places are unavailable".to_owned());
+        }
+        if let Some(message) = startup_notice {
+            let notice = ShellNotice { message: message.to_owned(), kind: ShellNoticeKind::Startup };
+            for effect in runtime.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
+                runtime.apply_effect(app, effect);
+            }
+        }
+        runtime
+    }
+
+    fn handle(&mut self, cx: &mut Cx<'_>, event: &RuntimeEvent) {
+        match event {
+            RuntimeEvent::Theme(event) => self.handle_theme(cx, event),
+            RuntimeEvent::State(event) => self.apply_state_event(cx, event.clone()),
+            RuntimeEvent::Action(action) => self.dispatch_action(cx, *action),
+            RuntimeEvent::KeyChange(change) => {
+                let effects = self.state.apply_config_change(change.clone());
+                self.apply_shell_effects(cx, effects);
+            }
+            RuntimeEvent::CapturePress(shortcut) => {
+                let effects = self.state.capture_press(shortcut.clone());
+                self.apply_shell_effects(cx, effects);
+            }
+            RuntimeEvent::Capture(event) => {
+                let effects = self.state.capture_resolve(event.clone());
+                self.apply_shell_effects(cx, effects);
+            }
+            RuntimeEvent::FileClick { index, modifiers } => {
+                // Tile and row clicks stop propagation, so the outside-click
+                // fallback never sees them; close any open toolbar control here.
+                self.apply_state_event(cx, ShellEvent::CloseToolbar);
+                self.handle_file_click(cx.app(), *index, *modifiers);
+            }
+            RuntimeEvent::FileHover(index) => {
+                self.hovered = *index;
+                self.sync_file_area(cx.app());
+            }
+            RuntimeEvent::FileEmptyClick => {
+                self.apply_browser_event(cx.app(), BrowserEvent::EmptyAreaClick);
+            }
+            RuntimeEvent::PlaceClick { index } => {
+                self.handle_place_click(cx, *index);
+            }
+            RuntimeEvent::PlaceHover(key) => {
+                let effects = self.places.transition(crate::places::Event::Hover(key.clone()));
+                self.apply_places_effects(cx.app(), effects);
+            }
+            RuntimeEvent::DevicesProbed { generation, outcome } => {
+                self.apply_device_probe(cx.app(), *generation, outcome.clone());
+            }
+            RuntimeEvent::OpenMenu(source) => {
+                let settings = self.theme.request().settings();
+                self.apply_state_event(cx, ShellEvent::OpenMenu { source: *source, settings });
+            }
+            RuntimeEvent::MenuKey(key) => self.handle_menu_key(cx, *key),
+            RuntimeEvent::TerminalResized { width, height } => {
+                self.apply_state_event(cx, ShellEvent::ViewportResized { width: *width, height: *height });
+                self.icon_runtime.set_terminal_cells(*width, *height);
+                self.repaint_icon_surfaces(cx.app());
+            }
+            RuntimeEvent::PixelResolution { width, height } => {
+                let metrics = self.icon_runtime.metrics();
+                self.icon_runtime.set_terminal_metrics(metrics.columns(), metrics.rows(), Some((*width, *height)));
+                self.repaint_icon_surfaces(cx.app());
+            }
+            RuntimeEvent::TopBarClick(click) => self.handle_top_bar_click(cx, click.clone()),
+            RuntimeEvent::TopBarHover { target, hovered } => self.handle_top_bar_hover(cx.app(), *target, *hovered),
+            RuntimeEvent::PathSubmit(text) => self.handle_path_submit(cx, text),
+        }
+    }
+
+    fn apply_state_event(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {
+        let effects = self.state.transition(event);
+        self.apply_shell_effects(cx, effects);
+    }
+
+    fn apply_shell_effects(&mut self, cx: &mut Cx<'_>, effects: Vec<ShellEffect>) {
+        for effect in effects {
+            match effect {
+                ShellEffect::Quit => cx.quit(),
+                ShellEffect::SettingChanged { settings, change } => {
+                    self.apply_setting_change(cx, settings, &change);
+                }
+                ShellEffect::ResetSettings => self.reset_settings(cx),
+                ShellEffect::ConfigChanged(change) => {
+                    if matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_)) {
+                        self.reload_bindings(cx.app());
+                    }
+                    self.save_config(cx, &change);
+                }
+                other => self.apply_effect(cx.app(), other),
+            }
+        }
+        self.capture_gate.sync(self.state.capture());
+    }
+
+    fn apply_effect(&mut self, app: &App, effect: ShellEffect) {
+        match effect {
+            ShellEffect::Focus(target) => {
+                let previous = self.view.focus_adapter().target();
+                self.view.set_focus(target);
+                let sidebar = FocusTarget::Workspace(WorkspaceRegion::Sidebar);
+                if target == sidebar && previous != sidebar {
+                    let current_location = self.browser.location().clone();
+                    let effects = self.places.transition(crate::places::Event::FocusTaken { current_location });
+                    self.apply_places_effects(app, effects);
+                } else if previous == sidebar && target != sidebar {
+                    let effects = self.places.transition(crate::places::Event::FocusLeft);
+                    self.apply_places_effects(app, effects);
+                }
+                if target == FocusTarget::Menu {
+                    self.sync_menu();
+                }
+                if target == FocusTarget::Toolbar {
+                    self.top_bar.focus_toolbar(self.state.toolbar_mode());
+                }
+            }
+            ShellEffect::Layout => {
+                let layout = ShellLayout::calculate(
+                    self.state.viewport(),
+                    self.state.sidebar_width(),
+                    self.state.preview_open(),
+                    self.state.preview_width(),
+                );
+                self.view.apply_layout(layout);
+                self.menu.apply_layout(self.state.viewport(), menu_panel_kind(self.state.menu_view()));
+                self.sync_sidebar(app);
+            }
+            ShellEffect::TerminalVisibility(visible) => {
+                self.view.set_terminal_visible(visible);
+                // The drawer changes the workspace height, so every scroll
+                // viewport must re-derive its explicit height.
+                self.sync_file_area(app);
+            }
+            ShellEffect::Notice(notice) => {
+                self.view.set_notice(notice.as_ref());
+                // The notice row shifts the bar down, so an open sort popup
+                // must re-anchor below the bar's new row.
+                self.sync_top_bar(app);
+            }
+            ShellEffect::MenuChanged => {
+                self.sync_menu();
+            }
+            ShellEffect::ToolbarChanged => self.sync_top_bar(app),
+            ShellEffect::SortChosen(mode) => {
+                let event = if mode == self.browser.preferences().sort {
+                    BrowserEvent::ReverseSort
+                } else {
+                    BrowserEvent::SetSort(mode)
+                };
+                self.apply_browser_event(app, event);
+            }
+            ShellEffect::NavigatePath(location) => self.navigate_fresh(app, location, None),
+            // ResetSettings and ConfigChanged are handled where the Cx is
+            // available; they never reach this widget-only path.
+            ShellEffect::ResetSettings
+            | ShellEffect::ConfigChanged(_)
+            | ShellEffect::SettingChanged { .. }
+            | ShellEffect::Quit => {}
+        }
+    }
+}
+
+fn selected_settings_row(view: &MenuState) -> Option<crate::config::settings::SettingsRowId> {
+    let MenuState::Settings { pane, .. } = view else {
+        return None;
+    };
+    match pane {
+        SettingsPane::Search { selected }
+        | SettingsPane::Category { selected, .. }
+        | SettingsPane::Row { selected } => Some(*selected),
+        SettingsPane::NoResults => None,
+    }
+}
+
+fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
+    match view {
+        Some(MenuState::Root { .. }) | None => MenuPanelKind::Root,
+        Some(MenuState::Settings { .. }) => MenuPanelKind::Settings,
+        Some(MenuState::Help) => MenuPanelKind::Help,
+        Some(MenuState::About) => MenuPanelKind::About,
+    }
+}
+
+/// The startup inputs for installing the shell.
+pub(super) struct ShellInstall<'a> {
+    /// The validated theme settings.
+    pub(super) settings: &'a crate::theme::ThemeSettings,
+    /// The validated interface settings.
+    pub(super) ui: UiSettings,
+    /// The validated places sidebar settings.
+    pub(super) sidebar: SidebarSettings,
+    /// The validated icon settings.
+    pub(super) icons: IconSettings,
+    /// The validated browser settings.
+    pub(super) browser: crate::config::browser::BrowserSettings,
+    /// The validated interaction thresholds.
+    pub(super) behavior: crate::config::BehaviorSettings,
+    /// The validated preview settings.
+    pub(super) preview: crate::config::PreviewSettings,
+    /// The validated keybinding settings.
+    pub(super) keys: KeyConfig,
+    /// The startup warnings.
+    pub(super) startup_warnings: Vec<String>,
+    /// The config location for atomic saves.
+    pub(super) config_location: Option<ConfigLocation>,
+    /// The injected place source environment, when one is selected.
+    pub(super) places: Option<PlacesEnvironment>,
+    /// The source of the root crumb's label.
+    pub(super) root_label: RootLabel,
+    /// Whether the device probe runs; injected environments skip it.
+    pub(super) devices_probe: bool,
+}
+
+/// Install the app shell and return a handle for later runtime changes.
+pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> ShellHandle {
+    let ShellInstall {
+        settings,
+        ui,
+        sidebar,
+        icons,
+        browser,
+        behavior,
+        preview,
+        keys,
+        startup_warnings,
+        config_location,
+        places,
+        root_label,
+        devices_probe,
+    } = options;
+    let proxy = app.proxy();
+    let startup_notice = startup_warnings.first().map(String::as_str);
+    let mut runtime = ShellRuntime::new(
+        app,
+        target,
+        &proxy,
+        ShellStartup {
+            settings,
+            ui,
+            sidebar,
+            icons,
+            browser,
+            behavior,
+            preview,
+            keys,
+            startup_notice,
+            config_location,
+            places,
+            root_label,
+            devices_probe,
+        },
+    );
+    let menu_input = runtime.menu.input_adapter();
+    let toolbar_input = runtime.top_bar.input_adapter();
+    let focus = runtime.view.focus_adapter();
+    let gate = runtime.capture_gate.clone();
+    input::install_input_handlers(app, &proxy, &menu_input, &toolbar_input, focus, runtime.keybindings.keymap(), gate);
+    runtime.reload_bindings(app);
+    if runtime.devices_probe {
+        runtime.probe_devices(&proxy);
+    }
+
+    let mouse_proxy = proxy.clone();
+    let mouse_toolbar = toolbar_input.clone();
+    app.on_mouse(move |_, event| {
+        if event.kind == MouseEventKind::Up(MouseButton::Left) {
+            if menu_input.is_active() {
+                let _ = mouse_proxy.send(RuntimeEvent::State(ShellEvent::CloseMenu));
+            } else if mouse_toolbar.is_active() {
+                // Top-bar widget clicks stop propagation, so a click reaching
+                // this fallback landed outside the toolbar (TD-018).
+                let _ = mouse_proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
+            }
+        }
+    });
+
+    let resize_proxy = proxy.clone();
+    app.on_resize(move |_, width, height| {
+        let _ = resize_proxy.send(RuntimeEvent::TerminalResized { width, height });
+    });
+
+    let resolution_proxy = proxy.clone();
+    app.on_pixel_resolution(move |_, resolution| {
+        let _ =
+            resolution_proxy.send(RuntimeEvent::PixelResolution { width: resolution.width, height: resolution.height });
+    });
+
+    let mode_proxy = proxy.clone();
+    app.on_theme_mode(move |_, mode| {
+        let mode = match mode {
+            opentui::prelude::ThemeMode::Dark => ResolvedMode::Dark,
+            opentui::prelude::ThemeMode::Light => ResolvedMode::Light,
+        };
+        let _ = mode_proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalModeObserved(mode)));
+    });
+
+    let palette_proxy = proxy.clone();
+    app.on_palette(move |_, palette| {
+        let terminal = theme_adapter::terminal_input(Some(palette), None);
+        let _ = palette_proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalPaletteObserved(terminal)));
+    });
+
+    app.on_color_scheme(|cx| cx.app().refresh_palette());
+
+    app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
+
+    ShellHandle { proxy, startup_warnings }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::topbar::RootLabel;
+    use super::{ShellRuntime, ShellStartup};
+    use crate::config::browser::BrowserSettings;
+    use crate::icons::runtime::GraphicsSupport;
+    use crate::icons::view::IconSlotPresentation;
+    use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
+    use crate::keys::config::KeyConfig;
+    use crate::launch::Target;
+    use crate::places;
+    use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent};
+    use crate::theme::ThemeSettings;
+    use opentui::testing::TestApp;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    /// An injected empty directory, so tests never browse the machine's real paths.
+    struct TempTree {
+        root: PathBuf,
+        places_home: PathBuf,
+    }
+
+    impl TempTree {
+        fn new() -> Self {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("tfm-runtime-test-{}-{id}", std::process::id()));
+            let places_home = std::env::temp_dir().join(format!("tfm-runtime-test-{}-{id}-home", std::process::id()));
+            std::fs::create_dir_all(&root).expect("the temporary directory should be created");
+            std::fs::create_dir_all(places_home.join(".config"))
+                .expect("the places config directory should be created");
+            Self { root, places_home }
+        }
+
+        fn places(&self) -> places::PlacesEnvironment {
+            places::PlacesEnvironment::new(self.places_home.clone(), self.places_home.join(".config"))
+        }
+
+        fn target(&self) -> Target {
+            Target { directory: self.root.clone(), selected: None, explicit: false }
+        }
+    }
+
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+            let _ = std::fs::remove_dir_all(&self.places_home);
+        }
+    }
+
+    #[test]
+    fn the_hostname_is_trimmed_and_empty_names_are_absent() {
+        assert_eq!(super::topbar::hostname_from("cachyos\n"), Some("cachyos".to_owned()));
+        assert_eq!(super::topbar::hostname_from("  box  \n"), Some("box".to_owned()));
+        assert_eq!(super::topbar::hostname_from("\n"), None);
+        assert_eq!(super::topbar::hostname_from("   "), None);
+    }
+
+    #[test]
+    fn a_probe_parses_canned_pairs_output() {
+        let sample = concat!(
+            "NAME=\"sdb\" PATH=\"/dev/sdb\" RM=\"0\" TRAN=\"usb\" LABEL=\"\" FSTYPE=\"\" MOUNTPOINTS=\"\" PKNAME=\"\"\n",
+            "NAME=\"sdb1\" PATH=\"/dev/sdb1\" RM=\"0\" TRAN=\"\" LABEL=\"Stick\" FSTYPE=\"exfat\" MOUNTPOINTS=\"/media/stick\" PKNAME=\"sdb\"\n",
+        );
+        let mut command = std::process::Command::new("printf");
+        command.args(["%s", sample]);
+        let outcome = super::places::probe_with(command, Duration::from_secs(5));
+        let places::DeviceProbe::Found(places) = outcome else {
+            panic!("the canned probe should succeed: {outcome:?}");
+        };
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].label, "Stick");
+        assert_eq!(places[0].icon, places::PlaceIcon::Usb);
+    }
+
+    #[test]
+    fn a_failing_or_wedged_probe_is_a_failure_not_an_empty_list() {
+        let failing = super::places::probe_with(std::process::Command::new("false"), Duration::from_secs(5));
+        assert_eq!(failing, places::DeviceProbe::Failed);
+
+        let missing =
+            super::places::probe_with(std::process::Command::new("tfm-no-such-probe-binary"), Duration::from_secs(5));
+        assert_eq!(missing, places::DeviceProbe::Failed);
+
+        let start = Instant::now();
+        let mut wedged_command = std::process::Command::new("sleep");
+        wedged_command.arg("30");
+        let wedged = super::places::probe_with(wedged_command, Duration::from_millis(100));
+        assert_eq!(wedged, places::DeviceProbe::Failed);
+        assert!(start.elapsed() < Duration::from_secs(5), "the deadline kills the wedged helper");
+    }
+
+    #[test]
+    fn a_stale_probe_generation_cannot_replace_newer_devices() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        );
+        runtime.device_generation = 7;
+        let drive = places::Place {
+            label: "Stick".to_owned(),
+            target: places::PlaceTarget::Openable(Location::Directory(PathBuf::from("/media/stick"))),
+            icon: places::PlaceIcon::Usb,
+        };
+
+        runtime.apply_device_probe(&app, 6, places::DeviceProbe::Found(vec![drive.clone()]));
+        assert!(!app.render().text().contains("Stick"), "the stale generation changes nothing");
+
+        runtime.apply_device_probe(&app, 7, places::DeviceProbe::Found(vec![drive]));
+        assert!(app.render().text().contains("Stick"), "the current generation lands");
+
+        runtime.apply_device_probe(&app, 7, places::DeviceProbe::Failed);
+        assert!(app.render().text().contains("Stick"), "a failed probe keeps the previous list");
+    }
+
+    #[test]
+    fn an_unmounted_partition_renders_and_activation_reports_honestly() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        );
+        runtime.device_generation = 1;
+        let partition = places::Place {
+            label: "Windows".to_owned(),
+            target: places::PlaceTarget::Unmounted { device: "/dev/sda4".to_owned() },
+            icon: places::PlaceIcon::HardDisk,
+        };
+        runtime.apply_device_probe(&app, 1, places::DeviceProbe::Found(vec![partition]));
+        assert!(app.render().text().contains("Windows"), "the unmounted partition renders");
+
+        runtime.apply_places_effects(
+            &app,
+            vec![places::Effect::Navigate {
+                target: places::PlaceTarget::Unmounted { device: "/dev/sda4".to_owned() },
+            }],
+        );
+        let text = app.render().text();
+        assert!(text.contains("mounting /dev/sda4 is not available yet"), "activation is honest:\n{text}");
+    }
+
+    #[test]
+    fn the_sidebar_places_use_runtime_rasters() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.sync_sidebar(&app);
+
+        let text = app.render().text();
+        assert!(text.contains("Home"), "the home place is on the frame:\n{text}");
+        assert!(text.contains("This Device"), "the root device place is on the frame:\n{text}");
+        assert!(!text.contains("Places are not loaded"), "the placeholder is gone:\n{text}");
+        assert_eq!(runtime.sidebar.place_icon_presentation(0), Some(IconSlotPresentation::Raster));
+        assert_eq!(runtime.sidebar.place_icon_presentation(1), Some(IconSlotPresentation::Raster));
+    }
+
+    #[test]
+    fn the_settings_description_marker_is_a_runtime_raster() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
+        runtime.state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+        runtime.sync_menu();
+
+        assert!(runtime.menu.footer_icon_has_image());
+        assert_eq!(runtime.menu.footer_icon_presentation(), IconSlotPresentation::Raster);
+        assert_eq!(runtime.menu.footer_icon_raster_size(), Some((16, 16)));
+        assert!(!app.render().text().contains('ⓘ'));
+    }
+
+    #[test]
+    fn the_escape_menu_uses_runtime_rasters_for_the_close_button_and_root_items() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
+        runtime.sync_menu();
+
+        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Raster);
+        for item in RootMenuItem::ALL {
+            assert_eq!(runtime.menu.root_icon_presentation(item), Some(IconSlotPresentation::Raster));
+        }
+        assert!(!app.render().text().contains('X'));
+    }
+
+    #[test]
+    fn forced_glyph_mode_explicitly_mounts_the_settings_marker_as_a_glyph() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons,
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
+        runtime.state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+        runtime.sync_menu();
+
+        assert!(!runtime.menu.footer_icon_has_image());
+        assert_eq!(runtime.menu.footer_icon_presentation(), IconSlotPresentation::Glyph('\u{f05a}'));
+    }
+
+    #[test]
+    fn outline_style_changes_the_restyleable_escape_menu_glyphs() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let icons = IconSettings::new(IconStyle::Outline, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons,
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
+        runtime.sync_menu();
+
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Settings),
+            Some(IconSlotPresentation::Glyph('\u{f423}'))
+        );
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Help),
+            Some(IconSlotPresentation::Glyph('\u{f29c}'))
+        );
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::About),
+            Some(IconSlotPresentation::Glyph('\u{f02fd}'))
+        );
+        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Glyph('\u{f467}'));
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Quit),
+            Some(IconSlotPresentation::Glyph('\u{f011}'))
+        );
+    }
+
+    #[test]
+    fn forced_glyph_mode_explicitly_mounts_the_menu_icons_as_glyphs() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons,
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        );
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
+        runtime.sync_menu();
+
+        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Glyph('\u{f467}'));
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Settings),
+            Some(IconSlotPresentation::Glyph('\u{f013}'))
+        );
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Help),
+            Some(IconSlotPresentation::Glyph('\u{f059}'))
+        );
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::About),
+            Some(IconSlotPresentation::Glyph('\u{f05a}'))
+        );
+        assert_eq!(
+            runtime.menu.root_icon_presentation(RootMenuItem::Quit),
+            Some(IconSlotPresentation::Glyph('\u{f011}'))
+        );
+    }
+
+    #[test]
+    fn the_graphics_refresh_reads_the_live_session_and_only_invalidates_on_change() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        );
+
+        // Startup already fed the live session's capability; a refresh with the
+        // same stable headless capability must not churn the generation.
+        let session_support = super::icons::graphics_support_from_app(&app);
+        assert_eq!(runtime.icon_runtime.graphics_support(), session_support);
+        let stable = runtime.icon_runtime.generation();
+        runtime.refresh_graphics_support(&app);
+        assert_eq!(runtime.icon_runtime.generation(), stable, "an unchanged capability does not re-present");
+
+        // A diverged capability is reconciled back to the live session on the
+        // next refresh, which is how a late setup reply reaches the runtime.
+        let diverged =
+            GraphicsSupport::RasterCapable { capabilities: opentui::native::CapabilityFlags::KITTY_GRAPHICS };
+        runtime.icon_runtime.set_graphics_support(diverged);
+        assert!(runtime.icon_runtime.generation() > stable, "the diverged capability re-presents");
+        runtime.refresh_graphics_support(&app);
+        assert_eq!(runtime.icon_runtime.graphics_support(), session_support, "the refresh feeds the live session");
+        assert!(runtime.icon_runtime.generation() > stable, "reconciling re-presents again");
+    }
+
+    use crate::fs::location::Location;
+    use crate::shell::layout::SORT_ICON_WIDTH;
+    use crate::shell::top_bar::{CrumbEmphasis, NavButton};
+
+    fn top_bar_runtime(app: &TestApp, tree: &TempTree) -> ShellRuntime {
+        let settings = ThemeSettings::default();
+        ShellRuntime::new(
+            app,
+            &tree.target(),
+            &app.proxy(),
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        )
+    }
+
+    #[test]
+    fn the_top_bar_renders_navigation_crumbs_and_sort() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let mut runtime = top_bar_runtime(&app, &tree);
+        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+        runtime.sync_top_bar(&app);
+
+        assert_eq!(runtime.top_bar.nav_presentation(NavButton::Back), IconSlotPresentation::Raster);
+        assert_eq!(runtime.top_bar.nav_presentation(NavButton::Forward), IconSlotPresentation::Raster);
+        let labels = runtime.top_bar.visible_crumb_labels();
+        let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+        assert!(labels.iter().any(|label| label == &base), "the current crumb shows: {labels:?}");
+        assert_eq!(runtime.top_bar.sort_control_width(), SORT_ICON_WIDTH, "the sort control is icon-only");
+        assert!(!runtime.top_bar.popup_visible());
+    }
+
+    #[test]
+    fn the_base_crumb_carries_its_icon_and_the_current_crumb_stays_lit() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let child = tree.root.join("child");
+        std::fs::create_dir(&child).expect("the child directory should be created");
+        let mut runtime = top_bar_runtime(&app, &tree);
+        runtime.sync_top_bar(&app);
+
+        // The tree lives outside the injected home, so the base crumb is the
+        // root crumb and it keeps the machine icon.
+        assert!(runtime.top_bar.crumb_has_icon(0), "the root crumb carries its icon");
+        assert_eq!(runtime.top_bar.crumb_emphasis(0), Some(CrumbEmphasis::Parent));
+
+        // The home directory is one crumb, and it keeps its home icon even
+        // though it is also the current location.
+        runtime.navigate_fresh(&app, Location::Directory(tree.places_home.clone()), None);
+        assert_eq!(runtime.top_bar.crumb_count(), 1, "the home directory is one crumb");
+        assert!(runtime.top_bar.crumb_has_icon(0), "the home crumb keeps its icon as the current crumb");
+        assert_eq!(runtime.top_bar.crumb_emphasis(0), Some(CrumbEmphasis::Current));
+
+        // A path below home keeps the home crumb muted and the leaf lit.
+        runtime.navigate_fresh(&app, Location::Directory(child), None);
+        let last = runtime.top_bar.crumb_count().saturating_sub(1);
+        assert_eq!(runtime.top_bar.crumb_emphasis(0), Some(CrumbEmphasis::Parent));
+        assert_eq!(runtime.top_bar.crumb_emphasis(last), Some(CrumbEmphasis::Current));
+        assert!(!runtime.top_bar.crumb_has_icon(last), "a path segment stays text-only");
+    }
+
+    #[test]
+    fn back_and_forward_follow_the_live_history() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let child = tree.root.join("child");
+        std::fs::create_dir(&child).expect("the child directory should be created");
+        let mut runtime = top_bar_runtime(&app, &tree);
+
+        assert!(!runtime.top_bar.nav_enabled(NavButton::Back), "back starts disabled");
+        assert!(!runtime.top_bar.nav_enabled(NavButton::Forward), "forward starts disabled");
+
+        runtime.navigate_fresh(&app, Location::Directory(child.clone()), None);
+        assert!(runtime.top_bar.nav_enabled(NavButton::Back), "a fresh visit enables back");
+        assert!(!runtime.top_bar.nav_enabled(NavButton::Forward));
+
+        runtime.navigate_history(&app, false);
+        assert!(!runtime.top_bar.nav_enabled(NavButton::Back), "back at the start disables again");
+        assert!(runtime.top_bar.nav_enabled(NavButton::Forward), "back enables forward");
+        assert_eq!(runtime.browser.location(), &Location::Directory(tree.root.clone()));
+
+        runtime.navigate_history(&app, true);
+        assert_eq!(runtime.browser.location(), &Location::Directory(child));
+        assert!(runtime.top_bar.nav_enabled(NavButton::Back));
+        assert!(!runtime.top_bar.nav_enabled(NavButton::Forward));
+    }
+
+    #[test]
+    fn a_fresh_visit_after_back_forks_the_history() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let mut runtime = top_bar_runtime(&app, &tree);
+        for name in ["a", "b", "c"] {
+            let dir = tree.root.join(name);
+            std::fs::create_dir(&dir).expect("the directory should be created");
+            runtime.navigate_fresh(&app, Location::Directory(dir), None);
+        }
+        runtime.navigate_history(&app, false);
+        runtime.navigate_history(&app, false);
+
+        let fork = tree.root.join("fork");
+        std::fs::create_dir(&fork).expect("the fork directory should be created");
+        runtime.navigate_fresh(&app, Location::Directory(fork), None);
+
+        assert!(!runtime.history.can_forward(), "the forward branch is truncated");
+        assert!(runtime.history.can_back());
+    }
+
+    #[test]
+    fn the_path_editor_projects_the_draft_and_a_commit_navigates() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let child = tree.root.join("child");
+        std::fs::create_dir(&child).expect("the child directory should be created");
+        let mut runtime = top_bar_runtime(&app, &tree);
+
+        runtime.state.transition(ShellEvent::OpenPathEditor { draft: tree.root.to_string_lossy().into_owned() });
+        runtime.sync_top_bar(&app);
+        assert_eq!(runtime.top_bar.input_value(), tree.root.to_string_lossy().into_owned());
+
+        runtime.state.transition(ShellEvent::ChangePathDraft { draft: child.to_string_lossy().into_owned() });
+        runtime.sync_top_bar(&app);
+        assert_eq!(runtime.top_bar.input_value(), child.to_string_lossy().into_owned());
+
+        let effects =
+            runtime.state.transition(ShellEvent::CommitPathEditor { location: Location::Directory(child.clone()) });
+        assert!(effects.iter().any(|effect| matches!(effect, super::ShellEffect::NavigatePath(_))));
+        assert!(runtime.state.toolbar_mode().is_none());
+    }
+
+    #[test]
+    fn the_sort_popup_opens_and_chooses_a_mode() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let mut runtime = top_bar_runtime(&app, &tree);
+
+        runtime.state.transition(ShellEvent::OpenSortMenu { selected: crate::browser::SortMode::Name });
+        runtime.sync_top_bar(&app);
+        assert!(runtime.top_bar.popup_visible());
+
+        let effects = runtime.state.transition(ShellEvent::ActivateSortMenu);
+        assert!(effects.contains(&super::ShellEffect::SortChosen(crate::browser::SortMode::Name)));
+        runtime.sync_top_bar(&app);
+        assert!(!runtime.top_bar.popup_visible());
+    }
+
+    #[test]
+    fn every_sort_mode_row_carries_its_own_icon() {
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let settings = ThemeSettings::default();
+        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &tree.target(),
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons,
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        );
+
+        runtime.state.transition(ShellEvent::OpenSortMenu { selected: crate::browser::SortMode::Name });
+        runtime.sync_top_bar(&app);
+        assert!(runtime.top_bar.popup_visible());
+
+        // Forced glyph mode shows the exact codepoint of every row's icon.
+        let expected = [
+            (crate::browser::SortMode::Name, '\u{f002c}'),
+            (crate::browser::SortMode::Size, '\u{f05a1}'),
+            (crate::browser::SortMode::Modified, '\u{f00f0}'),
+            (crate::browser::SortMode::Type, '\u{f04f9}'),
+        ];
+        for (mode, glyph) in expected {
+            assert_eq!(
+                runtime.top_bar.sort_row_presentation(mode),
+                IconSlotPresentation::Glyph(glyph),
+                "the row presents its own icon"
+            );
+        }
+    }
+
+    #[test]
+    fn the_sort_popup_icons_follow_their_row() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let mut runtime = top_bar_runtime(&app, &tree);
+
+        runtime.state.transition(ShellEvent::OpenSortMenu { selected: crate::browser::SortMode::Name });
+        runtime.sync_top_bar(&app);
+        assert!(runtime.top_bar.popup_visible());
+
+        // The selected row and the resting row carry their own tint and their
+        // own surface.
+        let theme = runtime.published_theme;
+        let (selected_tint, selected_flatten, _) =
+            runtime.top_bar.sort_row_icon(crate::browser::SortMode::Name).expect("the selected row has an icon");
+        assert_eq!(selected_tint, theme.text_selected, "the selected icon uses the selected text color");
+        assert_eq!(selected_flatten, theme.surface_selected, "the selected icon flattens onto the selection");
+        let (resting_tint, resting_flatten, _) =
+            runtime.top_bar.sort_row_icon(crate::browser::SortMode::Size).expect("the resting row has an icon");
+        assert_eq!(resting_tint, theme.text_base, "a resting icon uses the primary text color");
+        assert_eq!(resting_flatten, theme.surface_raised, "a resting icon flattens onto the popup surface");
+    }
+
+    #[test]
+    fn the_sort_control_stays_icon_only_at_every_width() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let mut runtime = top_bar_runtime(&app, &tree);
+        assert_eq!(runtime.top_bar.sort_control_width(), SORT_ICON_WIDTH);
+
+        runtime.state.transition(ShellEvent::ViewportResized { width: 20, height: 24 });
+        runtime.sync_top_bar(&app);
+        assert_eq!(runtime.top_bar.sort_control_width(), SORT_ICON_WIDTH, "the narrow bar keeps the icon-only sort");
+        assert_eq!(runtime.top_bar.nav_presentation(NavButton::Back), IconSlotPresentation::Raster);
+    }
+
+    #[test]
+    fn a_stale_crumb_hover_cannot_paint_a_rebuilt_crumb() {
+        use crate::shell::top_bar::TopBarHover;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let child = tree.root.join("child");
+        std::fs::create_dir(&child).expect("the child directory should be created");
+        let mut runtime = top_bar_runtime(&app, &tree);
+        runtime.sync_top_bar(&app);
+
+        // The first sync builds generation 1; its hover lands.
+        runtime.handle_top_bar_hover(&app, TopBarHover::Crumb { generation: 1, index: 0 }, true);
+        assert!(runtime.top_bar.crumb_hovered(0), "the current generation hovers");
+
+        // A rebuild resets every crumb to resting and advances the generation.
+        runtime.navigate_fresh(&app, Location::Directory(child), None);
+        assert!(!runtime.top_bar.crumb_hovered(0), "rebuilt crumbs start resting");
+
+        // A late hover from the old generation must not paint a replacement.
+        runtime.handle_top_bar_hover(&app, TopBarHover::Crumb { generation: 1, index: 2 }, true);
+        assert!(!runtime.top_bar.crumb_hovered(2), "a stale hover changes nothing");
+
+        // The new generation still hovers its own crumb.
+        runtime.handle_top_bar_hover(&app, TopBarHover::Crumb { generation: 2, index: 2 }, true);
+        assert!(runtime.top_bar.crumb_hovered(2), "the current generation still hovers");
+    }
+}

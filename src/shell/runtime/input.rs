@@ -1,0 +1,374 @@
+//! Key capture, action routing, and binding reloads.
+//!
+//! Capture and toolbar routing run before the workspace because they are
+//! modal: a capture owns every key, an open toolbar control owns every key.
+//! Workspace actions then route by focused region, so a sidebar focus never
+//! reaches a file-area action.
+
+use super::ShellRuntime;
+use super::files::MoveDirection;
+use super::{MenuKey, RuntimeEvent};
+use crate::browser::{Event as BrowserEvent, FocusMove};
+use crate::fs::location::Location;
+use crate::keys::action::Action;
+use crate::keys::capture::{CaptureEvent, CaptureState};
+use crate::keys::presets::canonical_shortcut;
+use crate::places;
+use crate::shell::menu_view::MenuInputAdapter;
+use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
+use crate::shell::top_bar::{ToolbarInputAdapter, sort_move_for_key};
+use crate::shell::view::ShellFocusAdapter;
+use opentui::keymap::Keymap;
+use opentui::prelude::{App, AppProxy, Cx, KeyCode, KeyEvent};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// The capture mode projected for the key-capture closure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureMode {
+    /// No capture is active.
+    Off,
+    /// A shortcut capture consumes the next key.
+    Capturing,
+    /// A captured shortcut conflicts and waits for a resolution key.
+    Conflict,
+}
+
+/// Framework-boundary gate so the key closure knows a capture is active.
+#[derive(Debug, Clone)]
+pub(super) struct CaptureGate(Rc<Cell<CaptureMode>>);
+
+impl CaptureGate {
+    pub(super) fn new() -> Self {
+        Self(Rc::new(Cell::new(CaptureMode::Off)))
+    }
+
+    fn mode(&self) -> CaptureMode {
+        self.0.get()
+    }
+
+    fn set(&self, mode: CaptureMode) {
+        self.0.set(mode);
+    }
+
+    pub(super) fn sync(&self, capture: &CaptureState) {
+        self.set(match capture {
+            CaptureState::Idle => CaptureMode::Off,
+            CaptureState::Capturing { .. } => CaptureMode::Capturing,
+            CaptureState::Conflict { .. } => CaptureMode::Conflict,
+        });
+    }
+}
+
+impl ShellRuntime {
+    /// Reload the keymap layer and publish the live app-level shortcuts.
+    pub(super) fn reload_bindings(&mut self, app: &App) {
+        let table = self.state.key_config().binding_table();
+        self.keybindings.reload(&app.proxy(), &table);
+        let app_keys = table
+            .entries()
+            .filter(|(action, _)| action.is_app_level())
+            .flat_map(|(action, shortcuts)| {
+                shortcuts.iter().filter_map(move |shortcut| canonical_shortcut(shortcut).map(|s| (s, action)))
+            })
+            .collect();
+        self.menu.set_app_keys(app_keys);
+    }
+
+    pub(super) fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
+        let app = cx.app();
+        let focus = self.state.focus_target();
+        // Reloading places works from any workspace region, not just the grid.
+        if action == Action::ReloadPlaces {
+            if matches!(focus, FocusTarget::Workspace(_)) {
+                self.reload_places(app);
+            }
+            return;
+        }
+        // History and toolbar actions work from the file region; history also
+        // works while a toolbar control owns focus, superseding it.
+        match action {
+            Action::HistoryBack => {
+                if matches!(focus, FocusTarget::Workspace(WorkspaceRegion::Files) | FocusTarget::Toolbar) {
+                    self.navigate_history(app, false);
+                }
+                return;
+            }
+            Action::HistoryForward => {
+                if matches!(focus, FocusTarget::Workspace(WorkspaceRegion::Files) | FocusTarget::Toolbar) {
+                    self.navigate_history(app, true);
+                }
+                return;
+            }
+            Action::PathEditor => {
+                if focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
+                    let draft = self.browser.location().label();
+                    self.apply_state_event(cx, ShellEvent::OpenPathEditor { draft });
+                }
+                return;
+            }
+            Action::Sort => {
+                if focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
+                    let selected = self.browser.preferences().sort;
+                    self.apply_state_event(cx, ShellEvent::OpenSortMenu { selected });
+                }
+                return;
+            }
+            _ => {}
+        }
+        if !action.is_app_level() {
+            match focus {
+                FocusTarget::Workspace(WorkspaceRegion::Files) => {}
+                FocusTarget::Workspace(WorkspaceRegion::Sidebar) => {
+                    self.dispatch_sidebar_action(cx, action);
+                    return;
+                }
+                _ => return,
+            }
+        }
+        match action {
+            Action::Quit => cx.quit(),
+            Action::Menu | Action::Help => {
+                let source =
+                    if action == Action::Help { super::MenuOpenSource::Help } else { super::MenuOpenSource::Escape };
+                let settings = self.theme.request().settings();
+                self.apply_state_event(cx, ShellEvent::OpenMenu { source, settings });
+            }
+            Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
+            Action::TogglePreview => self.apply_state_event(cx, ShellEvent::TogglePreview),
+            Action::MoveUp => self.dispatch_move(app, MoveDirection::Up, false),
+            Action::MoveDown => self.dispatch_move(app, MoveDirection::Down, false),
+            Action::MoveLeft => self.dispatch_move(app, MoveDirection::Left, false),
+            Action::MoveRight => self.dispatch_move(app, MoveDirection::Right, false),
+            Action::MoveFirst => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::First)),
+            Action::MoveLast => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::Last)),
+            Action::PageUp => {
+                let count = self.page_size();
+                self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::ByCount { count, backwards: true }));
+            }
+            Action::PageDown => {
+                let count = self.page_size();
+                self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::ByCount { count, backwards: false }));
+            }
+            Action::RangeUp => self.dispatch_move(app, MoveDirection::Up, true),
+            Action::RangeDown => self.dispatch_move(app, MoveDirection::Down, true),
+            Action::RangeLeft => self.dispatch_move(app, MoveDirection::Left, true),
+            Action::RangeRight => self.dispatch_move(app, MoveDirection::Right, true),
+            Action::RangeFirst => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::First)),
+            Action::RangeLast => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Last)),
+            Action::Open => self.apply_browser_event(app, BrowserEvent::OpenFocused),
+            Action::ToggleSelection => self.apply_browser_event(app, BrowserEvent::ToggleSelection),
+            Action::SelectAll => self.apply_browser_event(app, BrowserEvent::SelectAll),
+            Action::Parent => self.apply_browser_event(app, BrowserEvent::GoToParent),
+            Action::Home => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
+                Some(home) => self.navigate_fresh(app, Location::Directory(home), None),
+                None => self.show_notice(app, "the home directory is not set".to_owned()),
+            },
+            Action::ToggleHidden => self.apply_browser_event(app, BrowserEvent::ToggleHiddenFiles),
+            Action::SwitchView => self.apply_browser_event(app, BrowserEvent::ToggleView),
+            Action::RefreshListing => self.apply_browser_event(app, BrowserEvent::Refresh),
+            Action::ZoomIn => self.apply_browser_event(app, BrowserEvent::ZoomIn),
+            Action::ZoomOut => self.apply_browser_event(app, BrowserEvent::ZoomOut),
+            Action::ReverseSort => self.apply_browser_event(app, BrowserEvent::ReverseSort),
+            other => self.show_notice(app, format!("{} is not available yet", other.label())),
+        }
+    }
+
+    /// Route one action while the sidebar owns focus.
+    ///
+    /// The shared movement bindings steer the place cursor; left and right
+    /// hand focus back to the file area. Selection-only actions are consumed
+    /// as no-ops: the sidebar has no selection model.
+    fn dispatch_sidebar_action(&mut self, cx: &mut Cx<'_>, action: Action) {
+        let app = cx.app();
+        let movement = match action {
+            Action::MoveUp | Action::RangeUp => Some(places::MoveCursor::Previous),
+            Action::MoveDown | Action::RangeDown => Some(places::MoveCursor::Next),
+            Action::MoveFirst | Action::RangeFirst => Some(places::MoveCursor::First),
+            Action::MoveLast | Action::RangeLast => Some(places::MoveCursor::Last),
+            Action::PageUp => Some(places::MoveCursor::Page { count: self.sidebar_page_size(), backwards: true }),
+            Action::PageDown => Some(places::MoveCursor::Page { count: self.sidebar_page_size(), backwards: false }),
+            _ => None,
+        };
+        if let Some(movement) = movement {
+            let effects = self.places.transition(places::Event::Move(movement));
+            self.apply_places_effects(app, effects);
+            return;
+        }
+        match action {
+            Action::Open => {
+                let effects = self.places.transition(places::Event::Activate);
+                self.apply_places_effects(app, effects);
+            }
+            Action::MoveLeft | Action::MoveRight | Action::RangeLeft | Action::RangeRight => {
+                self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn install_input_handlers(
+    app: &App,
+    proxy: &AppProxy,
+    menu_input: &MenuInputAdapter,
+    toolbar_input: &ToolbarInputAdapter,
+    focus: ShellFocusAdapter,
+    keymap: Keymap<()>,
+    gate: CaptureGate,
+) {
+    let key_proxy = proxy.clone();
+    let key_menu_input = menu_input.clone();
+    let key_toolbar = toolbar_input.clone();
+    app.on_key_capture(move |cx, key| {
+        match gate.mode() {
+            CaptureMode::Capturing => {
+                cx.prevent_default();
+                if key.matches("escape") {
+                    let _ = key_proxy.send(RuntimeEvent::Capture(CaptureEvent::Cancel));
+                } else if !matches!(
+                    key.code,
+                    KeyCode::Other(_) | KeyCode::CapsLock | KeyCode::ScrollLock | KeyCode::NumLock
+                ) {
+                    let shortcut = opentui::keymap::Stroke::from_event(key).to_string();
+                    let _ = key_proxy.send(RuntimeEvent::CapturePress(shortcut));
+                }
+                return;
+            }
+            CaptureMode::Conflict => {
+                cx.prevent_default();
+                let event = if key.matches("escape") {
+                    Some(CaptureEvent::Cancel)
+                } else if key.matches("s") {
+                    Some(CaptureEvent::Swap)
+                } else if key.matches("k") {
+                    Some(CaptureEvent::KeepBoth)
+                } else {
+                    None
+                };
+                if let Some(event) = event {
+                    let _ = key_proxy.send(RuntimeEvent::Capture(event));
+                }
+                return;
+            }
+            CaptureMode::Off => {}
+        }
+        // The active toolbar mode owns input before the global menu and the
+        // workspace routing.
+        if handle_toolbar_key(cx, key, &key_toolbar, &key_menu_input, &key_proxy) {
+            return;
+        }
+        if key_menu_input.is_active() {
+            if key.matches("escape") {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::CloseMenu));
+            } else if let Some(menu_key) = menu_key(key) {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::MenuKey(menu_key));
+            } else if let Some(action) =
+                key_menu_input.app_action(&opentui::keymap::Stroke::from_event(key).to_string())
+            {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::Action(action));
+            }
+            return;
+        }
+
+        if key.matches("escape") {
+            if focus.target() != FocusTarget::Terminal {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::OpenMenu(super::MenuOpenSource::Escape));
+            }
+            return;
+        }
+
+        // Region cycling stays structural; every other key, including quit,
+        // help, and terminal, resolves through the live binding table.
+        let event = if key.matches("shift+tab") {
+            Some(ShellEvent::FocusPrevious)
+        } else if key.matches("tab") {
+            Some(ShellEvent::FocusNext)
+        } else {
+            None
+        };
+        if let Some(event) = event {
+            cx.prevent_default();
+            let _ = key_proxy.send(RuntimeEvent::State(event));
+            return;
+        }
+
+        let result = keymap.handle_key(key);
+        if result.prevent_default {
+            cx.prevent_default();
+        }
+    });
+}
+
+/// Route one key while a toolbar control owns input. Returns whether the
+/// toolbar consumed the key path. The path editor delegates typing to the
+/// focused Input; the sort popup owns its cursor keys.
+fn handle_toolbar_key(
+    cx: &mut Cx<'_>,
+    key: &KeyEvent,
+    toolbar: &ToolbarInputAdapter,
+    menu_input: &MenuInputAdapter,
+    proxy: &AppProxy,
+) -> bool {
+    if !toolbar.is_active() {
+        return false;
+    }
+    let stroke = opentui::keymap::Stroke::from_event(key).to_string();
+    if toolbar.path_editor() {
+        if key.matches("escape") {
+            cx.prevent_default();
+            let _ = proxy.send(RuntimeEvent::State(ShellEvent::CancelPathEditor));
+        } else if key.matches("tab") {
+            cx.prevent_default();
+            let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
+        } else if let Some(action) = menu_input.app_action(&stroke) {
+            cx.prevent_default();
+            let _ = proxy.send(RuntimeEvent::Action(action));
+        }
+        // Every other key reaches the focused Input untouched.
+        return true;
+    }
+    if key.matches("escape") {
+        cx.prevent_default();
+        let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
+    } else if key.matches("enter") {
+        cx.prevent_default();
+        let _ = proxy.send(RuntimeEvent::State(ShellEvent::ActivateSortMenu));
+    } else if let Some(direction) = sort_move_for_key(key) {
+        cx.prevent_default();
+        let _ = proxy.send(RuntimeEvent::State(ShellEvent::MoveSortMenu(direction)));
+    } else if key.matches("tab") {
+        cx.prevent_default();
+        let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
+    } else if let Some(action) = menu_input.app_action(&stroke) {
+        cx.prevent_default();
+        let _ = proxy.send(RuntimeEvent::Action(action));
+    } else {
+        cx.prevent_default();
+    }
+    true
+}
+
+fn menu_key(key: &KeyEvent) -> Option<MenuKey> {
+    if key.matches("up") {
+        Some(MenuKey::Up)
+    } else if key.matches("down") {
+        Some(MenuKey::Down)
+    } else if key.matches("left") {
+        Some(MenuKey::Left)
+    } else if key.matches("right") {
+        Some(MenuKey::Right)
+    } else if key.matches("enter") {
+        Some(MenuKey::Enter)
+    } else if key.matches("shift+tab") {
+        Some(MenuKey::BackTab)
+    } else if key.matches("tab") {
+        Some(MenuKey::Tab)
+    } else {
+        None
+    }
+}
