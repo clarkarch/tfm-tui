@@ -32,6 +32,9 @@ pub(crate) struct Surfaces {
     /// The secondary text color.
     pub(crate) meta_fg: OpenColor,
     /// The matched-character color, contrast-repaired against the surface.
+    ///
+    /// Every emphasis shares the warm warning tint, so a match never changes
+    /// color between rows and never collides with the accent selection text.
     pub(crate) match_fg: OpenColor,
 }
 
@@ -83,13 +86,7 @@ pub(crate) fn surfaces(
     };
     let text = if emphasis == Emphasis::Selected { selected_text } else { resolved.text_base };
     let meta = if emphasis == Emphasis::Selected { selected_text } else { resolved.text_muted };
-    let matched = if emphasis == Emphasis::Selected {
-        // The selected text is already the accent color, so the accent would
-        // vanish into it. A warm tint stays distinct on the selected surface.
-        resolved.feedback_warning.readable_on(surface)
-    } else {
-        resolved.accent.readable_on(surface)
-    };
+    let matched = resolved.feedback_warning.readable_on(surface);
     Surfaces {
         background,
         flatten: surface,

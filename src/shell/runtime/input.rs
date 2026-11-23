@@ -152,7 +152,7 @@ impl ShellRuntime {
             }
             Action::Search => {
                 let search_box = self.state.toolbar_mode() == Some(&crate::shell::state::ToolbarMode::Search);
-                if focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
+                if focus.accepts_type_search() {
                     if search_box {
                         self.close_search(cx);
                     } else {
@@ -168,9 +168,25 @@ impl ShellRuntime {
         true
     }
 
+    /// Focus the first entry when the listing has no focus at all.
+    ///
+    /// Launch, a sidebar navigation, and an empty-area click all leave the
+    /// listing unfocused on purpose. A file action that needs an entry calls
+    /// this first instead of showing a highlight before the user touched one.
+    fn seed_file_focus(&mut self, app: &App) {
+        if matches!(self.browser.focus(), crate::browser::Focus::None) {
+            self.apply_browser_event(app, crate::browser::Event::FocusFirst);
+        }
+    }
+
     /// Route one action while the file area owns focus.
     fn dispatch_file_action(&mut self, cx: &mut Cx<'_>, action: Action) {
         let app = cx.app();
+        // A launch or an empty-area click leaves the listing unfocused. The
+        // entry actions seed the first entry so they have something to act on.
+        if matches!(action, Action::Open | Action::ToggleSelection) {
+            self.seed_file_focus(app);
+        }
         match action {
             Action::Quit => cx.quit(),
             Action::Menu | Action::Help => {
@@ -247,6 +263,10 @@ impl ShellRuntime {
             }
             Action::MoveLeft | Action::MoveRight | Action::RangeLeft | Action::RangeRight => {
                 self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+                // A place click left the listing unfocused. Handing the keyboard
+                // to the file area seeds its first entry so the file keys have a
+                // start, while a click on empty space keeps it unfocused.
+                self.seed_file_focus(app);
             }
             _ => {}
         }
@@ -348,8 +368,9 @@ pub(super) fn install_input_handlers(
         if result.prevent_default {
             cx.prevent_default();
         }
+        let searchable = focus.target().accepts_type_search();
         if !result.handled
-            && focus.target() == FocusTarget::Workspace(WorkspaceRegion::Files)
+            && searchable
             && type_search.enabled()
             && !key.modifiers.contains(Modifiers::CTRL)
             && !key.modifiers.contains(Modifiers::ALT)

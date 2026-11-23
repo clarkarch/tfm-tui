@@ -16,8 +16,9 @@
 //!
 //! ## Events
 //!
-//! Workspace events navigate, refresh, move focus, change selection, open the
-//! focused entry, toggle hidden files, switch views, sort, and zoom. Search
+//! Workspace events navigate (with or without a focus target), refresh, move
+//! focus, change selection, open the focused entry, toggle hidden files,
+//! switch views, sort, and zoom. Search
 //! events open, replace, close, schedule, load, and activate the query. Listing
 //! events complete a load with a matching generation.
 //!
@@ -30,6 +31,8 @@
 //! - The generation matches the newest load request; stale results change nothing.
 //! - Navigation never keeps a selection from another directory.
 //! - An empty-area click leaves no selection and no focus highlight.
+//! - An unfocused navigation leaves no focus highlight, since its own cursor
+//!   keeps the keyboard elsewhere.
 //! - Hidden-file, sort, and refresh changes keep focus and selection by path.
 //! - One owner applies every transition.
 //! - Search never mutates the listing phase; recursive hits live in the search.
@@ -119,6 +122,8 @@ pub enum Phase {
 pub enum FocusRequest {
     /// Focus the first visible entry.
     None,
+    /// Focus nothing, leaving the listing without a focus highlight.
+    Skip,
     /// Keep the current focused path when it is still visible.
     Preserve,
     /// Focus this path when it is visible.
@@ -308,6 +313,14 @@ pub enum Event {
         /// The entry to focus after loading.
         selected: Option<PathBuf>,
     },
+    /// Move to another location and leave no entry focused.
+    ///
+    /// The sidebar navigates this way: its own cursor keeps the keyboard, so a
+    /// file-area focus highlight would point at a file the user never chose.
+    NavigateUnfocused {
+        /// The new location.
+        location: Location,
+    },
     /// A directory read succeeded.
     ListingLoaded {
         /// The generation of the completed read.
@@ -324,6 +337,8 @@ pub enum Event {
     },
     /// Move the focused entry and select it.
     MoveFocus(FocusMove),
+    /// Focus the first visible entry without changing the selection.
+    FocusFirst,
     /// Move the focused entry and extend the selection from the anchor.
     ExtendFocus(FocusMove),
     /// Focus one entry and select only it.
@@ -477,7 +492,10 @@ pub struct Browser {
 }
 
 impl Browser {
-    /// Start browsing a directory with no selected entry.
+    /// Start browsing a directory with no focused or selected entry.
+    ///
+    /// A launch still paints the listing, but nothing is focused until the
+    /// first move, so no file looks chosen before the user touched one.
     #[must_use]
     pub fn start(location: Location, preferences: Preferences) -> (Self, Effect) {
         Self::start_with_selection(location, preferences, None)
@@ -490,7 +508,7 @@ impl Browser {
         preferences: Preferences,
         selected: Option<PathBuf>,
     ) -> (Self, Effect) {
-        let focus = selected.map_or(FocusRequest::None, FocusRequest::PathAndSelect);
+        let focus = selected.map_or(FocusRequest::Skip, FocusRequest::PathAndSelect);
         let generation = 1;
         let browser = Self {
             location,
@@ -510,10 +528,18 @@ impl Browser {
     /// Apply one event and return the effect to run.
     pub fn transition(&mut self, event: Event) -> Effect {
         match event {
-            Event::Navigate { location, selected } => self.navigate(location, selected),
+            Event::Navigate { location, selected } => {
+                let focus = selected.as_ref().map_or(FocusRequest::None, |path| FocusRequest::Path(path.clone()));
+                self.navigate(location, focus)
+            }
+            Event::NavigateUnfocused { location } => self.navigate(location, FocusRequest::Skip),
             Event::ListingLoaded { generation, entries } => self.listing_loaded(generation, entries),
             Event::ListingFailed { generation, error } => self.listing_failed(generation, error),
             Event::MoveFocus(move_) => self.move_focus(move_, false),
+            Event::FocusFirst => {
+                self.restore_focus(FocusRequest::None);
+                Effect::None
+            }
             Event::ExtendFocus(move_) => self.move_focus(move_, true),
             Event::Click { path } => self.click(path),
             Event::ToggleAt { path } => self.toggle_at(path),
@@ -663,13 +689,12 @@ impl Browser {
         self.visible = visible;
     }
 
-    fn navigate(&mut self, location: Location, selected: Option<PathBuf>) -> Effect {
+    fn navigate(&mut self, location: Location, focus: FocusRequest) -> Effect {
         self.close_search_scope();
         self.location = location;
         self.selection.clear();
         self.focus = Focus::None;
         self.generation = self.generation.saturating_add(1);
-        let focus = selected.map_or(FocusRequest::None, FocusRequest::Path);
         self.phase = Phase::Loading { focus };
         Effect::Load { location: self.location.clone(), generation: self.generation }
     }
@@ -1101,6 +1126,7 @@ impl Browser {
         let paths = self.visible_paths();
         let selected = match request {
             FocusRequest::None => paths.first().cloned(),
+            FocusRequest::Skip => None,
             FocusRequest::Preserve => self.focused_path().filter(|path| paths.contains(path)).or_else(|| {
                 self.selection_anchor().filter(|path| paths.contains(path)).or_else(|| paths.first().cloned())
             }),
@@ -1228,6 +1254,9 @@ mod tests {
             other => panic!("unexpected effect {other:?}"),
         };
         browser.transition(Event::ListingLoaded { generation, entries });
+        // Move and selection tests start from a focused first entry; a bare
+        // launch itself leaves the listing unfocused.
+        browser.transition(Event::FocusFirst);
         browser
     }
 
@@ -1256,6 +1285,18 @@ mod tests {
         assert!(matches!(browser.phase(), Phase::Loading { .. }));
         assert_eq!(browser.location(), &Location::Directory(PathBuf::from("/dir")));
         assert_eq!(generation_of(&effect), 1);
+    }
+
+    #[test]
+    fn a_launch_leaves_the_listing_unfocused() {
+        let (mut browser, effect) = Browser::start(Location::Directory(PathBuf::from("/dir")), prefs());
+        assert!(matches!(browser.phase(), Phase::Loading { focus: FocusRequest::Skip }));
+        let generation = generation_of(&effect);
+
+        browser.transition(Event::ListingLoaded { generation, entries: vec![entry("a", EntryKind::File, None)] });
+
+        assert_eq!(browser.focus(), &Focus::None, "the launch paints the listing without a focus");
+        assert!(browser.selection().is_empty());
     }
 
     #[test]
@@ -1324,6 +1365,39 @@ mod tests {
             matches!(browser.phase(), Phase::Loading { focus: FocusRequest::Path(path) } if path.as_os_str() == "b")
         );
         assert_eq!(generation_of(&effect), 2);
+    }
+
+    #[test]
+    fn an_unfocused_navigation_leaves_no_focus_highlight() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None)]);
+        let effect =
+            browser.transition(Event::NavigateUnfocused { location: Location::Directory(PathBuf::from("/other")) });
+
+        assert!(matches!(browser.phase(), Phase::Loading { focus: FocusRequest::Skip }));
+        let generation = generation_of(&effect);
+        browser.transition(Event::ListingLoaded { generation, entries: vec![entry("b", EntryKind::File, None)] });
+
+        assert_eq!(browser.focus(), &Focus::None, "no entry is focused");
+        assert!(browser.selection().is_empty());
+        assert_eq!(browser.visible_entries().len(), 1, "the listing still shows every entry");
+    }
+
+    #[test]
+    fn focus_first_seeds_a_focus_without_selecting() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
+        let effect =
+            browser.transition(Event::NavigateUnfocused { location: Location::Directory(PathBuf::from("/other")) });
+        let generation = generation_of(&effect);
+        browser.transition(Event::ListingLoaded {
+            generation,
+            entries: vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)],
+        });
+        assert_eq!(browser.focus(), &Focus::None);
+
+        browser.transition(Event::FocusFirst);
+
+        assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("a"), anchor: None });
+        assert!(browser.selection().is_empty(), "seeding focuses, it does not select");
     }
 
     #[test]

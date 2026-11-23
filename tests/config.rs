@@ -390,6 +390,10 @@ fn force_resting_icons_flatten_onto_the_detected_terminal_background() -> Result
 
     let terminal_bg = Color::from_rgb(0x30, 0x31, 0x32);
     shell.observe_terminal_palette(TerminalThemeInput::new().with_background(terminal_bg))?;
+    // A launch leaves the listing unfocused; the sidebar handoff seeds the
+    // first entry with a focus so this can compare the two icon treatments.
+    app.press("tab");
+    app.press("right");
     let frame = app.render();
     // The second tile rests at (45, 1); its centered 6x3 icon slot starts at
     // (52, 1). The test renderer samples the raster into half blocks, so the

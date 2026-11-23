@@ -25,11 +25,13 @@ use std::time::Duration;
 const DEBOUNCE: Duration = Duration::from_millis(150);
 
 impl ShellRuntime {
-    /// Open the search box from the file area with a seed query.
+    /// Open the search box from any workspace region with a seed query.
+    ///
+    /// Every workspace region can start a search: a place click leaves the
+    /// keyboard on the sidebar, and closing the box returns focus to wherever
+    /// it came from.
     pub(super) fn open_search(&mut self, cx: &mut Cx<'_>, query: String, recursive: bool) {
-        if self.state.focus_target()
-            != crate::shell::state::FocusTarget::Workspace(crate::shell::state::WorkspaceRegion::Files)
-        {
+        if !self.state.focus_target().accepts_type_search() {
             return;
         }
         for effect in self.state.transition(ShellEvent::OpenSearch) {

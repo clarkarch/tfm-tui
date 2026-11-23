@@ -11,6 +11,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tfm::launch::Target;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -185,16 +186,25 @@ fn clicking_a_place_navigates_and_focuses_the_sidebar() -> TestResult {
     let tree = TempTree::new("click")?;
     tree.write_sources()?;
     fs::write(tree.home.join("Documents/one.txt"), b"hello")?;
+    fs::write(tree.root.join("root.txt"), b"root")?;
     let app = TestApp::new(120, 24);
     let _shell = build(&app, &tree);
 
-    let (x, y) = find(&app.render(), "Documents")?;
+    // A file-area handoff focuses a tile without selecting it; capture that
+    // surface. The launch itself paints the listing unfocused.
+    app.press("tab");
+    app.press("right");
+    let startup = app.render();
+    let focused_surface = background(&startup, "root.txt")?;
+
+    let (x, y) = find(&startup, "Documents")?;
     app.click(x, y);
 
     let frame = app.render();
     let text = frame.text();
     assert!(frame.row(0).contains("Documents"), "the directory bar follows the click:\n{text}");
     assert!(text.contains("0 selected of 1"), "the new listing loads:\n{text}");
+    assert_ne!(background(&frame, "one.txt")?, focused_surface, "the newly opened listing focuses no file:\n{text}");
 
     // Focus routing without a color cue: the next arrow steers the sidebar
     // cursor, not the grid selection.
@@ -203,6 +213,48 @@ fn clicking_a_place_navigates_and_focuses_the_sidebar() -> TestResult {
     let frame = app.render();
     assert_ne!(background(&frame, "Downloads")?, resting, "down moves the sidebar cursor after a place click");
     assert!(frame.text().contains("0 selected of 1"), "the grid selection stays untouched:\n{}", frame.text());
+
+    // Returning to the file area seeds its first entry again.
+    app.press("right");
+    let frame = app.render();
+    assert_eq!(
+        background(&frame, "one.txt")?,
+        focused_surface,
+        "the file area focuses its first entry when it takes the keyboard back"
+    );
+    Ok(())
+}
+
+#[test]
+fn typing_after_a_place_click_searches_the_opened_folder() -> TestResult {
+    let tree = TempTree::new("type-search")?;
+    tree.write_sources()?;
+    fs::write(tree.home.join("Documents/one.txt"), b"1")?;
+    fs::write(tree.home.join("Documents/two.txt"), b"2")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    let (x, y) = find(&app.render(), "Documents")?;
+    app.click(x, y);
+    assert!(app.render().text().contains("one.txt"), "the click opens the folder");
+
+    app.type_text("one");
+    app.advance(Duration::from_millis(200));
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("one.txt"), "the typed query filters the opened folder:\n{text}");
+    assert!(!text.contains("two.txt"), "the miss hides:\n{text}");
+
+    // Escape closes the box and hands the keyboard back to the sidebar.
+    app.press("escape");
+    let frame = app.render();
+    let resting = background(&frame, "Downloads")?;
+    app.press("down");
+    assert_ne!(
+        background(&app.render(), "Downloads")?,
+        resting,
+        "the sidebar still owns the arrows after the search closes"
+    );
     Ok(())
 }
 

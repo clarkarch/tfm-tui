@@ -145,12 +145,12 @@ fn typing_filters_the_listing_and_the_status_counts_matches() -> TestResult {
     let text = frame.text();
     assert!(text.contains("cat.txt"), "the match shows:\n{text}");
     assert!(!text.contains("dog.txt"), "the miss hides:\n{text}");
-    assert!(text.contains("0 selected of 1"), "the status counts matches:\n{text}");
+    assert!(text.contains("1 selected of 1"), "the status counts matches and preselects the first:\n{text}");
     Ok(())
 }
 
 #[test]
-fn matched_characters_keep_a_distinct_tint_on_every_emphasis() -> TestResult {
+fn matched_characters_keep_one_warm_tint_on_every_emphasis() -> TestResult {
     let tree = TempTree::new("tint")?;
     tree.file("cat.txt")?;
     tree.file("aa-cat.txt")?;
@@ -163,24 +163,33 @@ fn matched_characters_keep_a_distinct_tint_on_every_emphasis() -> TestResult {
     app.type_text("cat");
     app.advance(Duration::from_millis(200));
 
-    let check = |frame: &Capture, label: &str, matched_offset: u16, plain_offset: u16| -> TestResult {
+    // The tint must stay one color everywhere, so it never drifts with the
+    // emphasis state and never collides with the accent selection text.
+    let check = |frame: &Capture,
+                 label: &str,
+                 matched_offset: u16,
+                 plain_offset: u16|
+     -> Result<OpenColor, Box<dyn std::error::Error>> {
         let (x, y) = find(frame, label)?;
         let matched = color_at(frame, x.saturating_add(matched_offset), y)?;
         let plain = color_at(frame, x.saturating_add(plain_offset), y)?;
         assert_ne!(matched, plain, "{label} tints its matched character");
-        Ok(())
+        Ok(matched)
     };
 
     let resting = app.render();
-    check(&resting, "aa-cat.txt", 3, 6)?;
+    let resting_tint = check(&resting, "aa-cat.txt", 3, 6)?;
 
     let (hover_x, hover_y) = find(&resting, "aa-cat.txt")?;
     app.hover(hover_x, hover_y);
     let hovered = app.render();
-    check(&hovered, "aa-cat.txt", 3, 6)?;
+    let hovered_tint = check(&hovered, "aa-cat.txt", 3, 6)?;
 
     let selected = app.render();
-    check(&selected, "cat.txt", 0, 3)?;
+    let selected_tint = check(&selected, "cat.txt", 0, 3)?;
+
+    assert_eq!(resting_tint, hovered_tint, "the hover tint matches the resting tint");
+    assert_eq!(resting_tint, selected_tint, "the selected tint matches the resting tint");
     Ok(())
 }
 

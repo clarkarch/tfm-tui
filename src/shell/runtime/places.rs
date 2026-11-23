@@ -91,7 +91,7 @@ impl ShellRuntime {
             match effect {
                 places::Effect::Changed => self.sync_sidebar(app),
                 places::Effect::Navigate { target } => match target {
-                    places::PlaceTarget::Openable(location) => self.navigate_fresh(app, location, None),
+                    places::PlaceTarget::Openable(location) => self.navigate_unfocused(app, location),
                     places::PlaceTarget::Unmounted { device } => {
                         self.show_notice(app, format!("mounting {device} is not available yet"));
                     }

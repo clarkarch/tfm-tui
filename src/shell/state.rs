@@ -326,6 +326,17 @@ pub(crate) enum FocusTarget {
     Toolbar,
 }
 
+impl FocusTarget {
+    /// Whether a bare printable key may start a search from here.
+    ///
+    /// Every workspace region qualifies: a place click leaves the keyboard on
+    /// the sidebar and the preview is read-only, so neither may swallow the
+    /// key that the file area would use to search.
+    pub(crate) const fn accepts_type_search(self) -> bool {
+        matches!(self, Self::Workspace(_))
+    }
+}
+
 /// An event that may change the shell state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShellEvent {
@@ -980,8 +991,10 @@ impl ShellState {
     }
 
     fn open_search(&mut self) -> Vec<ShellEffect> {
-        // The search box opens only from the file region.
-        if self.focus_target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
+        // The search box opens from the file region and the sidebar. A place
+        // click leaves the keyboard on the sidebar, so typing there must still
+        // start a search; closing restores the region it came from.
+        if !self.focus_target().accepts_type_search() {
             return Vec::new();
         }
         if matches!(self.mode, ShellMode::Toolbar { mode: ToolbarMode::Search, .. }) {
@@ -1792,21 +1805,41 @@ mod tests {
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
     #[test]
-    fn the_search_toolbar_opens_only_from_the_files_and_restores_focus() {
-        let mut state = state(120, 24);
-        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
-        assert_eq!(state.transition(ShellEvent::OpenSearch), Vec::new(), "the sidebar cannot open it");
+    fn the_search_toolbar_opens_from_every_workspace_region_and_restores_focus() {
+        let cases =
+            [(WorkspaceRegion::Sidebar, false), (WorkspaceRegion::Preview, true), (WorkspaceRegion::Files, false)];
+        for (region, preview) in cases {
+            let mut state = state(120, 24);
+            if preview {
+                state.transition(ShellEvent::TogglePreview);
+            }
+            state.transition(ShellEvent::FocusRegion(region));
+            assert_eq!(state.focus_target(), FocusTarget::Workspace(region), "{region:?} takes focus");
 
-        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
-        let effects = state.transition(ShellEvent::OpenSearch);
-        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::Search)));
-        assert!(effects.contains(&ShellEffect::ToolbarChanged));
-        assert_eq!(state.focus_target(), FocusTarget::Toolbar);
+            let effects = state.transition(ShellEvent::OpenSearch);
+            assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::Search)), "{region:?} opens the box");
+            assert!(effects.contains(&ShellEffect::ToolbarChanged));
+            assert_eq!(state.focus_target(), FocusTarget::Toolbar);
 
-        let effects = state.transition(ShellEvent::CloseToolbar);
-        assert!(state.toolbar_mode().is_none());
-        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
-        assert!(effects.contains(&ShellEffect::ToolbarChanged));
+            let effects = state.transition(ShellEvent::CloseToolbar);
+            assert!(state.toolbar_mode().is_none());
+            assert_eq!(
+                state.focus_target(),
+                FocusTarget::Workspace(region),
+                "closing returns the keyboard to {region:?}"
+            );
+            assert!(effects.contains(&ShellEffect::ToolbarChanged));
+        }
+    }
+
+    #[test]
+    fn only_workspace_regions_accept_type_search() {
+        for region in [WorkspaceRegion::Sidebar, WorkspaceRegion::Files, WorkspaceRegion::Preview] {
+            assert!(FocusTarget::Workspace(region).accepts_type_search(), "{region:?} accepts it");
+        }
+        assert!(!FocusTarget::Terminal.accepts_type_search(), "the terminal owns its keys");
+        assert!(!FocusTarget::Menu.accepts_type_search(), "the menu owns its keys");
+        assert!(!FocusTarget::Toolbar.accepts_type_search(), "the field owns its keys");
     }
 
     #[test]

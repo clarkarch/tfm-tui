@@ -26,6 +26,16 @@ pub(super) fn seed_history(target: &Target) -> History {
     history
 }
 
+/// What one fresh navigation should focus once its listing lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FreshFocus {
+    /// Focus the selected path, or the first entry when no path is given.
+    Entry,
+    /// Focus nothing. The sidebar navigates this way: its cursor keeps the
+    /// keyboard, so highlighting the first file would point at an unchosen file.
+    None,
+}
+
 impl ShellRuntime {
     pub(super) fn apply_browser_event(&mut self, app: &App, event: BrowserEvent) {
         // A changed listing invalidates the hovered index: the same slot can
@@ -127,6 +137,18 @@ impl ShellRuntime {
     /// toolbar control is superseded without committing, the file views reset
     /// their scroll, and the browser loads the new location.
     pub(super) fn navigate_fresh(&mut self, app: &App, location: Location, selected: Option<PathBuf>) {
+        self.navigate_with(app, location, selected, FreshFocus::Entry);
+    }
+
+    /// Navigate from the sidebar, leaving no entry focused.
+    ///
+    /// The sidebar keeps the keyboard after a place click or Enter, so the
+    /// listing shows no focus highlight until the file area takes over.
+    pub(super) fn navigate_unfocused(&mut self, app: &App, location: Location) {
+        self.navigate_with(app, location, None, FreshFocus::None);
+    }
+
+    fn navigate_with(&mut self, app: &App, location: Location, selected: Option<PathBuf>, focus: FreshFocus) {
         for effect in self.state.transition(ShellEvent::CloseToolbar) {
             self.apply_effect(app, effect);
         }
@@ -134,7 +156,11 @@ impl ShellRuntime {
         self.grid.reset_scroll();
         self.list.reset_scroll();
         self.click_state = super::ClickState::None;
-        self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
+        let event = match focus {
+            FreshFocus::Entry => BrowserEvent::Navigate { location, selected },
+            FreshFocus::None => BrowserEvent::NavigateUnfocused { location },
+        };
+        self.apply_browser_event(app, event);
     }
 
     /// Replay history without recording a new visit.

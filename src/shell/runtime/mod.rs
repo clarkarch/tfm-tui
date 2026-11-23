@@ -459,8 +459,12 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
             }
             RuntimeEvent::FileEmptyClick => {
+                // Claim the file region here, before clearing, so the empty click
+                // also works when another region still owns the keyboard.
+                self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
                 self.apply_browser_event(cx.app(), BrowserEvent::EmptyAreaClick);
             }
+
             RuntimeEvent::PlaceClick { index } => {
                 self.handle_place_click(cx, *index);
             }

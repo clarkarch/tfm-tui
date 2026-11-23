@@ -87,6 +87,15 @@ fn find(frame: &Capture, needle: &str) -> io::Result<(u16, u16)> {
     Err(io::Error::other(format!("{needle:?} should be visible:\n{}", frame.text())))
 }
 
+/// Give the file area a focused first entry without selecting it.
+///
+/// A launch leaves the listing unfocused, so tests that start from a focused
+/// entry take the sidebar handoff: tab out and `right` back.
+fn seed_focus(app: &TestApp) {
+    app.press("tab");
+    app.press("right");
+}
+
 /// The background behind one text's first cell: the tile or row surface.
 fn background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
     let (x, y) = find(frame, needle)?;
@@ -116,7 +125,7 @@ fn config_file(label: &str, text: &str) -> io::Result<(TempTree, PathBuf)> {
 }
 
 #[test]
-fn the_grid_paints_entries_and_focuses_the_first() -> TestResult {
+fn the_grid_paints_entries_without_a_launch_focus() -> TestResult {
     let tree = three_entries("paint")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
@@ -128,9 +137,12 @@ fn the_grid_paints_entries_and_focuses_the_first() -> TestResult {
     assert!(text.contains("0 selected of 3"), "the status counts the listing:\n{text}");
     let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
     assert!(text.contains(&base), "the directory bar shows the location crumb:\n{text}");
-    let focused = background(&frame, "folder")?;
-    let resting = background(&frame, "alpha.txt")?;
-    assert_ne!(focused, resting, "the first tile carries the focus surface");
+    let resting = background(&frame, "beta.rs")?;
+    assert_eq!(background(&frame, "folder")?, resting, "no tile looks focused at launch");
+
+    seed_focus(&app);
+    let frame = app.render();
+    assert_ne!(background(&frame, "folder")?, resting, "a file-area handoff focuses the first tile");
     Ok(())
 }
 
@@ -199,6 +211,7 @@ fn left_at_the_left_edge_clamps_without_leaving_the_grid() -> TestResult {
     let tree = three_entries("edge")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    seed_focus(&app);
     let frame = app.render();
     let resting_home = background(&frame, "Home")?;
     let focused = background(&frame, "folder")?;
@@ -216,6 +229,7 @@ fn shift_arrows_extend_the_range_from_the_anchor() -> TestResult {
     let tree = three_entries("range")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    seed_focus(&app);
 
     app.press("shift+right");
     app.press("shift+right");
@@ -229,6 +243,7 @@ fn space_toggles_without_moving() -> TestResult {
     let tree = three_entries("space")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    seed_focus(&app);
     app.press("right");
 
     app.press("space");
@@ -256,6 +271,7 @@ fn the_icon_flatten_background_matches_the_tile_surface() -> TestResult {
     // centered on the first row, so the slot's top-left corner cell is (32, 1).
     // The test renderer samples the raster into half blocks: the corner's
     // foreground carries the flatten background behind the artwork.
+    seed_focus(&app);
     let frame = app.render();
     let corner = frame.cell(32, 1).ok_or_else(|| io::Error::other("icon corner cell"))?;
     assert_eq!(corner.fg, background(&frame, "folder")?, "the focused icon flattens onto the focus surface");
@@ -442,6 +458,7 @@ fn page_down_moves_one_geometry_page() -> TestResult {
     }
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    seed_focus(&app);
 
     app.press("pagedown");
 
@@ -669,6 +686,24 @@ fn an_empty_area_click_clears_the_selection() -> TestResult {
 }
 
 #[test]
+fn an_empty_area_click_from_the_sidebar_leaves_the_listing_unfocused() -> TestResult {
+    let tree = three_entries("emptyfromsidebar")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    app.press("tab");
+    // The click hit-tests the last frame, so render the new focus first.
+    let _ = app.render();
+
+    // Below the three tiles, inside the file body background.
+    app.click(60, 10);
+
+    let frame = app.render();
+    let resting = background(&frame, "beta.rs")?;
+    assert_eq!(background(&frame, "folder")?, resting, "no focus highlight lingers after the empty click");
+    Ok(())
+}
+
+#[test]
 fn a_tile_click_does_not_clear_the_selection() -> TestResult {
     let tree = three_entries("tileclick")?;
     let app = TestApp::new(120, 24);
@@ -687,6 +722,7 @@ fn hover_focus_and_selection_use_distinct_surfaces() -> TestResult {
     let tree = three_entries("surfaces")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    seed_focus(&app);
     let frame = app.render();
     let resting = background(&frame, "alpha.txt")?;
     let focused = background(&frame, "folder")?;
