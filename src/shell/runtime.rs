@@ -3,7 +3,9 @@
 use super::grid::GridView;
 use super::layout::{ShellLayout, ShellViewport};
 use super::list::{ListView, human_bytes};
-use super::menu_view::{MENU_ICON_SLOT, MenuInputAdapter, MenuPanelKind, MenuView, SETTINGS_FOOTER_ICON_SLOT};
+use super::menu_view::{
+    MENU_ICON_SLOT, MenuInputAdapter, MenuPaint, MenuPanelKind, MenuView, SETTINGS_FOOTER_ICON_SLOT,
+};
 use super::sidebar::{SidebarPaint, SidebarView};
 use super::state::{
     CloseButtonState, FocusTarget, MenuDirection, MenuOpenSource, MenuView as MenuState, RootMenuItem, SettingsPane,
@@ -1247,12 +1249,10 @@ impl ShellRuntime {
         let area = layout.sidebar_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
         self.sidebar.set_viewport_height(area.1);
         let resolved = self.published_theme;
-        let selection_base = match self.state.ui_style() {
-            UiStyle::Solid => resolved.surface_raised,
-            // Outline resting surfaces are transparent; the theme background
-            // is the best available backdrop estimate (TD-021).
-            UiStyle::Outline => resolved.surface_base,
-        };
+        // Outline resting surfaces are transparent; the theme background is
+        // the best available backdrop estimate (TD-021). The selected blend
+        // uses the same base as the Settings category column.
+        let selection_base = super::surfaces::selection_base(&resolved, self.state.ui_style());
         let resting_base = self.resting_icon_base(selection_base);
         let mut paint = SidebarPaint {
             app,
@@ -1429,14 +1429,18 @@ impl ShellRuntime {
         let context = self.state.settings_context();
         let save_error = self.state.save_error().map(str::to_owned);
         let close_button = self.state.close_button_state();
-        self.menu.sync(
-            state.as_ref(),
-            settings.as_ref(),
-            &context,
-            save_error.as_deref(),
+        let resolved = self.published_theme;
+        let selection_base = super::surfaces::selection_base(&resolved, self.state.ui_style());
+        let (selected_surface, selected_text) = super::surfaces::selected_colors(&resolved, selection_base);
+        let paint = MenuPaint {
+            context: &context,
+            selected_surface,
+            selected_text,
+            save_error: save_error.as_deref(),
             close_button,
-            self.state.capture(),
-        );
+            capture: self.state.capture(),
+        };
+        self.menu.sync(state.as_ref(), settings.as_ref(), &paint);
 
         let selected = match state.as_ref() {
             Some(MenuState::Root { selected }) => *selected,

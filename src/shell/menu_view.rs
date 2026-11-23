@@ -9,12 +9,29 @@ use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, 
 use crate::icons::runtime::IconSlotSize;
 use crate::icons::view::IconView;
 use crate::keys::action::Action;
+use crate::theme::Color as ThemeColor;
 use opentui::prelude::{
     Align, App, AppProxy, BorderStyle, Color, Container, Edge, FlexDirection, Input, Justify, MousePointer, ScrollBox,
     Sides, Text, Theme as OpenTheme, View, Widget, WrapMode,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+/// The framework inputs for one menu sync pass.
+pub(crate) struct MenuPaint<'a> {
+    /// The live settings context.
+    pub(crate) context: &'a SettingsContext,
+    /// The accent-derived selected surface.
+    pub(crate) selected_surface: ThemeColor,
+    /// The readable accent text on the selected surface.
+    pub(crate) selected_text: ThemeColor,
+    /// The save error shown above the footer.
+    pub(crate) save_error: Option<&'a str>,
+    /// The close button's current state.
+    pub(crate) close_button: CloseButtonState,
+    /// The live key-capture state.
+    pub(crate) capture: &'a crate::keys::capture::CaptureState,
+}
 
 /// The fixed opacity for the shared floating-panel scrim.
 const SCRIM_ALPHA: u8 = 89;
@@ -384,23 +401,15 @@ impl MenuView {
     }
 
     /// Synchronize the visible menu with the tagged shell state.
-    pub(crate) fn sync(
-        &mut self,
-        state: Option<&MenuState>,
-        settings: Option<&SettingsModel>,
-        context: &SettingsContext,
-        save_error: Option<&str>,
-        close_button: CloseButtonState,
-        capture: &crate::keys::capture::CaptureState,
-    ) {
+    pub(crate) fn sync(&mut self, state: Option<&MenuState>, settings: Option<&SettingsModel>, paint: &MenuPaint<'_>) {
         let Some(state) = state else {
             self.set_visible(false);
             return;
         };
         self.set_visible(true);
-        self.settings_wheel_stride.set(context.wheel_step());
-        self.category_wheel_stride.set(context.wheel_step());
-        self.set_close_button_state(close_button);
+        self.settings_wheel_stride.set(paint.context.wheel_step());
+        self.category_wheel_stride.set(paint.context.wheel_step());
+        self.set_close_button_state(paint.close_button);
         match state {
             MenuState::Root { selected } => {
                 self.set_view(MenuPanelKind::Root, "Menu");
@@ -411,14 +420,14 @@ impl MenuView {
                 self.set_view(MenuPanelKind::Settings, "Settings");
                 self.set_search_value(query);
                 let filter = if query.trim().is_empty() { Some(*category) } else { None };
-                let rows = settings.map(|model| model.rows(query, context, filter)).unwrap_or_default();
+                let rows = settings.map(|model| model.rows(query, paint.context, filter)).unwrap_or_default();
                 let base = self
                     .settings_content_height
-                    .saturating_sub(SETTINGS_BASE_CHROME + if save_error.is_some() { 2 } else { 0 });
+                    .saturating_sub(SETTINGS_BASE_CHROME + if paint.save_error.is_some() { 2 } else { 0 });
                 let overflow = rows.len() > usize::from(base);
                 // The hint only earns its row when at least one row survives it.
                 let hint = overflow && base >= 2;
-                self.chrome = match (save_error.is_some(), hint) {
+                self.chrome = match (paint.save_error.is_some(), hint) {
                     (false, false) => SettingsChrome::Plain,
                     (true, false) => SettingsChrome::SaveError,
                     (false, true) => SettingsChrome::Hint,
@@ -429,14 +438,14 @@ impl MenuView {
                 self.apply_rows_height();
                 let selected = selected_settings_row(state);
                 self.set_settings_rows(&rows, selected);
-                self.set_category_state(*category, matches!(pane, SettingsPane::Category { .. }));
+                self.set_category_state(*category, paint);
                 self.set_search_focus(matches!(pane, SettingsPane::Search { .. } | SettingsPane::NoResults));
-                self.set_footer(rows.iter().find(|row| Some(row.id) == selected), capture);
+                self.set_footer(rows.iter().find(|row| Some(row.id) == selected), paint.capture);
             }
             MenuState::Help => {
                 self.set_view(MenuPanelKind::Help, "Help");
                 self.set_search_focus(false);
-                let table = context.keys().binding_table();
+                let table = paint.context.keys().binding_table();
                 for (control, action) in self.help.controls.iter().zip(HELP_ACTIONS) {
                     let shortcuts = table.get(action);
                     let keys = if shortcuts.is_empty() { "unbound".to_owned() } else { shortcuts.join(", ") };
@@ -448,7 +457,7 @@ impl MenuView {
                 self.set_search_focus(false);
             }
         }
-        self.set_save_error(save_error);
+        self.set_save_error(paint.save_error);
     }
 
     /// Apply the current `OpenTUI` theme to every menu widget.
@@ -633,22 +642,17 @@ impl MenuView {
         }
     }
 
-    /// Paint the category column: the active category, and which pane owns focus.
-    fn set_category_state(&self, active: SettingsCategory, category_focused: bool) {
+    /// Paint the active category with the workspace selection treatment.
+    fn set_category_state(&self, active: SettingsCategory, paint: &MenuPaint<'_>) {
         if let Some(index) = self.category_rows.iter().position(|row| row.category == active) {
             super::surfaces::scroll_row_into_view(&self.category_scroll, index, 1, self.rows_height());
         }
+        let selected_surface = super::theme_adapter::to_open_color(paint.selected_surface);
+        let selected_text = super::theme_adapter::to_open_color(paint.selected_text);
         for row in &self.category_rows {
             let is_active = row.category == active;
-            let bg = if is_active && category_focused { self.theme.selection_bg } else { self.resting_surface() };
-            row.root.bg(bg);
-            row.text.fg(if is_active && category_focused {
-                self.theme.selection_fg
-            } else if is_active {
-                self.theme.accent
-            } else {
-                self.theme.foreground
-            });
+            row.root.bg(if is_active { selected_surface } else { self.resting_surface() });
+            row.text.fg(if is_active { selected_text } else { self.theme.foreground });
         }
     }
 

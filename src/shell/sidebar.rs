@@ -222,8 +222,7 @@ impl SidebarView {
         // Reserve the scrollbar column like the grid does, so a max-width
         // label keeps its ellipsis when the scrollbar is visible.
         let label_width = content_width.saturating_sub(ROW_CHROME + 1).max(1);
-        let selected_surface = paint.selection_base.blend(paint.resolved.accent, 30);
-        let selected_text = paint.resolved.accent.readable_on(selected_surface);
+        let (selected_surface, selected_text) = surfaces::selected_colors(paint.resolved, paint.selection_base);
         let generation = paint.icon_runtime.generation();
         let cursor = match places.cursor() {
             Cursor::At(index) => Some(index),

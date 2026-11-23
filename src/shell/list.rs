@@ -202,8 +202,7 @@ impl ListView {
             Focus::None => None,
         };
         let selection = browser.selection();
-        let selected_surface = resolved.surface_base.blend(resolved.accent, 30);
-        let selected_text = resolved.accent.readable_on(selected_surface);
+        let (selected_surface, selected_text) = surfaces::selected_colors(resolved, resolved.surface_base);
         let generation = icon_runtime.generation();
         let mut context = RowContext {
             app,

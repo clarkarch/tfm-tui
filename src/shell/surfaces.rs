@@ -1,8 +1,10 @@
 //! Shared tile and row emphasis surfaces and scroll geometry.
 //!
-//! The grid and the list paint the same four emphasis states and scroll
-//! whole rows into view, so both live here instead of being copy-pasted.
+//! The grid, list, Places sidebar, and Settings category column share the
+//! selected color derivation. The grid and list also paint the same four
+//! emphasis states and scroll whole rows into view.
 
+use crate::config::UiStyle;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{Color as OpenColor, ScrollBox};
 
@@ -29,6 +31,28 @@ pub(crate) struct Surfaces {
     pub(crate) text_fg: OpenColor,
     /// The secondary text color.
     pub(crate) meta_fg: OpenColor,
+}
+
+/// The base color behind an accent-derived selected surface.
+///
+/// The Places sidebar and Settings category column share this base. Solid
+/// mode starts from the raised panel color, while Outline mode starts from
+/// the workspace color behind the transparent surface.
+pub(crate) fn selection_base(resolved: &ResolvedTheme, ui_style: UiStyle) -> Color {
+    match ui_style {
+        UiStyle::Solid => resolved.surface_raised,
+        UiStyle::Outline => resolved.surface_base,
+    }
+}
+
+/// Derive the selected surface and text from one base color.
+///
+/// Every selected workspace row and Settings category uses this accent blend
+/// so selection does not drift into the weaker hover surface.
+pub(crate) fn selected_colors(resolved: &ResolvedTheme, base: Color) -> (Color, Color) {
+    let surface = base.blend(resolved.accent, 30);
+    let text = resolved.accent.readable_on(surface);
+    (surface, text)
 }
 
 /// Derive the five colors for one emphasis state.

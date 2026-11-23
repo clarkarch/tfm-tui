@@ -12,7 +12,7 @@ use tfm::config::{BrowserSettings, Config, ConfigLocation, ConfigOrigin, LoadedC
 use tfm::icons::IconSettings;
 use tfm::keys::config::KeyConfig;
 use tfm::launch::Target;
-use tfm::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
+use tfm::theme::{TerminalThemeInput, ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
@@ -866,6 +866,63 @@ fn hovering_a_settings_row_selects_it() -> TestResult {
 }
 
 #[test]
+fn the_active_settings_category_keeps_the_workspace_selected_style() -> TestResult {
+    let click_app = TestApp::new(120, 24);
+    let click_config = TempConfig::new("category-click-style")?;
+    let _click_shell = build(&click_app, &click_config)?;
+
+    click_app.press("escape");
+    click_app.press("down");
+    click_app.press("enter");
+    let frame = click_app.render();
+    let (column, row) = find_text(&frame, "File view")?;
+    click_app.click(column, row);
+    let clicked = click_app.render();
+    let clicked_style = (text_foreground(&clicked, "File view")?, text_background(&clicked, "File view")?);
+
+    let resolution = tfm::theme::resolve(&ThemeSettings::default(), &TerminalThemeInput::new())?;
+    let resolved = *resolution.theme();
+    let selected_surface = resolved.surface_raised.blend(resolved.accent, 30);
+    let selected_text = resolved.accent.readable_on(selected_surface);
+    let expected_style = (
+        OpenColor::rgb(selected_text.red(), selected_text.green(), selected_text.blue()),
+        OpenColor::rgb(selected_surface.red(), selected_surface.green(), selected_surface.blue()),
+    );
+    assert_eq!(clicked_style, expected_style, "a clicked category uses the workspace selected colors");
+
+    click_app.press("shift+tab");
+    let search_focused = click_app.render();
+    let search_style = (text_foreground(&search_focused, "File view")?, text_background(&search_focused, "File view")?);
+    assert_eq!(search_style, clicked_style, "moving focus to search keeps the category selected");
+
+    click_app.press("tab");
+    click_app.press("enter");
+    let entered = click_app.render();
+    let entered_style = (text_foreground(&entered, "File view")?, text_background(&entered, "File view")?);
+    assert_eq!(entered_style, clicked_style, "moving into the rows keeps the category selected");
+
+    let keyboard_app = TestApp::new(120, 24);
+    let keyboard_config = TempConfig::new("category-keyboard-style")?;
+    let _keyboard_shell = build(&keyboard_app, &keyboard_config)?;
+    keyboard_app.press("escape");
+    keyboard_app.press("down");
+    keyboard_app.press("enter");
+    keyboard_app.press("tab");
+    keyboard_app.press("down");
+    let keyboard_selected = keyboard_app.render();
+    let keyboard_style =
+        (text_foreground(&keyboard_selected, "File view")?, text_background(&keyboard_selected, "File view")?);
+    assert_eq!(keyboard_style, clicked_style, "pointer and keyboard selection use the same colors");
+
+    keyboard_app.press("enter");
+    let keyboard_entered = keyboard_app.render();
+    let keyboard_entered_style =
+        (text_foreground(&keyboard_entered, "File view")?, text_background(&keyboard_entered, "File view")?);
+    assert_eq!(keyboard_entered_style, clicked_style, "keyboard entry keeps the category selected");
+    Ok(())
+}
+
+#[test]
 fn clicking_the_previous_chevron_selects_the_previous_value() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("previous-chevron-click")?;
@@ -1038,7 +1095,7 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     assert_eq!(text_foreground(&settings_panel, "Search")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_foreground(&settings_panel, "Search settings")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_foreground(&settings_panel, "Appearance")?, OpenColor::rgb(0x58, 0xa6, 0xff));
-    assert_eq!(text_background(&settings_panel, "Appearance")?, OpenColor::rgb(0x01, 0x04, 0x09));
+    assert_eq!(text_background(&settings_panel, "Appearance")?, OpenColor::rgb(0x1b, 0x34, 0x52));
     assert_eq!(text_foreground(&settings_panel, "Theme")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
     assert_eq!(text_background(&settings_panel, "Theme")?, OpenColor::rgb(0x16, 0x1b, 0x22));
     assert_eq!(text_foreground(&settings_panel, "Theme mode")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
