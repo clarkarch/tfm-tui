@@ -23,6 +23,10 @@ path = "scripts/icon-benchmark.rs"
 name = "screenshot"
 path = "scripts/screenshot.rs"
 
+[[example]]
+name = "dump-grid"
+path = "scripts/dump-grid.rs"
+
 [lints.rust]
 warnings = "deny"
 unsafe_code = "forbid"

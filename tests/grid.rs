@@ -181,7 +181,7 @@ fn up_and_down_move_by_grid_rows() -> TestResult {
 
     app.press("down");
     let frame = app.render();
-    assert_eq!(background(&frame, "f.txt")?, selected, "down moved one full row:\n{}", frame.text());
+    assert_eq!(background(&frame, "e.txt")?, selected, "down moved one full row:\n{}", frame.text());
     assert!(frame.text().contains("1 selected of 6"));
 
     app.press("up");
@@ -190,7 +190,7 @@ fn up_and_down_move_by_grid_rows() -> TestResult {
 
     app.press("shift+down");
     let frame = app.render();
-    assert!(frame.text().contains("6 selected of 6"), "shift+down extended a full row:\n{}", frame.text());
+    assert!(frame.text().contains("5 selected of 6"), "shift+down extended a full row:\n{}", frame.text());
     Ok(())
 }
 
@@ -252,18 +252,32 @@ fn the_icon_flatten_background_matches_the_tile_surface() -> TestResult {
     let tree = three_entries("flatten")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
-    // The first tile starts at (25, 1) and is 16x4; its 4x2 icon slot is
-    // centered, so the slot's top-left corner cell is (31, 2). The test
-    // renderer samples the raster into half blocks: the corner's foreground
-    // carries the flatten background behind the artwork.
+    // The first tile starts at (25, 1) and is 20x5; its 6x3 icon slot is
+    // centered on the first row, so the slot's top-left corner cell is (32, 1).
+    // The test renderer samples the raster into half blocks: the corner's
+    // foreground carries the flatten background behind the artwork.
     let frame = app.render();
-    let corner = frame.cell(31, 2).ok_or_else(|| io::Error::other("icon corner cell"))?;
+    let corner = frame.cell(32, 1).ok_or_else(|| io::Error::other("icon corner cell"))?;
     assert_eq!(corner.fg, background(&frame, "folder")?, "the focused icon flattens onto the focus surface");
 
     app.press("space");
     let frame = app.render();
-    let corner = frame.cell(31, 2).ok_or_else(|| io::Error::other("icon corner cell"))?;
+    let corner = frame.cell(32, 1).ok_or_else(|| io::Error::other("icon corner cell"))?;
     assert_eq!(corner.fg, background(&frame, "folder")?, "the selected icon flattens onto the selected surface");
+    Ok(())
+}
+
+#[test]
+fn the_icon_sits_at_the_tile_top_above_the_label() -> TestResult {
+    let tree = three_entries("icontop")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    // The first tile spans rows 1 to 5. Its 6x3 icon slot starts on row 1 and
+    // the label follows on row 4, leaving the spare row at the bottom.
+    let frame = app.render();
+    let icon_row = frame.cell(32, 1).ok_or_else(|| io::Error::other("icon top row"))?;
+    assert_eq!(icon_row.fg, background(&frame, "folder")?, "the icon starts on the tile's first row");
+    assert_eq!(find(&frame, "folder")?.1, 4, "the label sits directly under the icon");
     Ok(())
 }
 
@@ -390,7 +404,7 @@ fn zoom_rebuilds_the_tile_layout() -> TestResult {
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
     let frame = app.render();
     let row = find(&frame, "a.txt")?.1;
-    assert!(frame.row(u32::from(row)).contains("c.txt"), "three 16-cell tiles fit before zoom");
+    assert!(frame.row(u32::from(row)).contains("c.txt"), "three 20-cell tiles fit before zoom");
 
     for _ in 0..4 {
         app.press("ctrl+=");
@@ -433,15 +447,15 @@ fn page_down_moves_one_geometry_page() -> TestResult {
 
     let frame = app.render();
     let text = frame.text();
-    // 120x24 with the preview closed fits five columns of 16x4 tiles, five rows: a 25-entry page.
-    assert!(text.contains("f026.txt"), "the focus moved one page:\n{text}");
+    // 120x24 with the preview closed fits four columns of 20x5 tiles, four rows: a 16-entry page.
+    assert!(text.contains("f016.txt"), "the focus moved one page:\n{text}");
     assert!(text.contains("1 selected of 60"));
-    let focused = background(&frame, "f026.txt")?;
-    assert_ne!(focused, background(&frame, "f025.txt")?, "the focus landed exactly on entry 26");
+    let focused = background(&frame, "f016.txt")?;
+    assert_ne!(focused, background(&frame, "f015.txt")?, "the focus landed exactly on entry 16");
 
     app.press("pagedown");
     let text = app.render().text();
-    assert!(text.contains("f051.txt"), "the second page advanced:\n{text}");
+    assert!(text.contains("f032.txt"), "the second page advanced:\n{text}");
     assert!(!text.contains("f000.txt"), "the first row scrolled out:\n{text}");
     Ok(())
 }
@@ -900,7 +914,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     assert!(text.contains("settings reset to defaults"), "the reset is announced:\n{text}");
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("name = \"tokyonight\""), "the default theme is saved:\n{saved}");
-    assert!(saved.contains("tile-width = 16"), "the default layout is saved:\n{saved}");
+    assert!(saved.contains("tile-width = 20"), "the default layout is saved:\n{saved}");
     assert!(saved.contains("double-click-ms = 300"), "the default window is saved:\n{saved}");
     assert!(saved.contains("tile-gap = 0"), "the default gap is saved:\n{saved}");
     Ok(())
@@ -1310,7 +1324,7 @@ fn the_tile_gap_config_spreads_the_rows() -> TestResult {
     let frame = app.render();
     let a = find(&frame, "a.txt")?;
     let f = find(&frame, "f.txt")?;
-    assert_eq!(f.1 - a.1, 4, "gap 0 packs rows at the tile height:\n{}", frame.text());
+    assert_eq!(f.1 - a.1, 5, "gap 0 packs rows at the tile height:\n{}", frame.text());
 
     let (_cfg, config) = config_file("tilegap-cfg", "[file-view]\ntile-gap = 2\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
@@ -1319,7 +1333,7 @@ fn the_tile_gap_config_spreads_the_rows() -> TestResult {
     let frame = app2.render();
     let a = find(&frame, "a.txt")?;
     let f = find(&frame, "f.txt")?;
-    assert_eq!(f.1 - a.1, 6, "gap 2 adds two cells between rows:\n{}", frame.text());
+    assert_eq!(f.1 - a.1, 7, "gap 2 adds two cells between rows:\n{}", frame.text());
     Ok(())
 }
 
@@ -1336,7 +1350,7 @@ fn the_tile_gap_config_counts_toward_columns() -> TestResult {
 
     let frame = app.render();
     let row = find(&frame, "a.txt")?.1;
-    assert!(frame.row(u32::from(row)).contains("d.txt"), "four 16-cell tiles plus 4-cell gaps fit");
+    assert!(frame.row(u32::from(row)).contains("d.txt"), "four 20-cell tiles plus 4-cell gaps fit");
     assert!(!frame.row(u32::from(row)).contains("e.txt"), "the fifth wraps:\n{}", frame.text());
     Ok(())
 }

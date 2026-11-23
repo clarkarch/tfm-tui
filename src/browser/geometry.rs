@@ -126,10 +126,10 @@ pub const TILE_GAP_RANGE: (u16, u16) = (0, 4);
 impl Default for BrowserLayout {
     fn default() -> Self {
         Self {
-            tile_width: 16,
-            tile_height: 4,
+            tile_width: 20,
+            tile_height: 5,
             gap: 0,
-            icon_size: 2,
+            icon_size: 3,
             list_row_height: 1,
             wrap: WrapMode::None,
             truncate: TruncatePosition::Right,
@@ -430,8 +430,8 @@ mod tests {
         let metrics = tile_metrics(BrowserLayout::default(), 0);
         // Nominal cells are 8x16 pixels: physical width is twice the height.
         assert_eq!(u32::from(metrics.width()) * 8, 2 * u32::from(metrics.height()) * 16);
-        assert_eq!(metrics.width(), 16);
-        assert_eq!(metrics.height(), 4);
+        assert_eq!(metrics.width(), 20);
+        assert_eq!(metrics.height(), 5);
     }
 
     #[test]

@@ -355,7 +355,7 @@ impl GridView {
                 .column()
                 .width(metrics.width())
                 .height(metrics.height())
-                .justify(Justify::Center)
+                .justify(Justify::Start)
                 .align_items(Align::Center)
                 .child(icon.slot())
                 .child(&label);

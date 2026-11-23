@@ -391,13 +391,13 @@ fn force_resting_icons_flatten_onto_the_detected_terminal_background() -> Result
     let terminal_bg = Color::from_rgb(0x30, 0x31, 0x32);
     shell.observe_terminal_palette(TerminalThemeInput::new().with_background(terminal_bg))?;
     let frame = app.render();
-    // The second tile rests at (41, 1); its centered 4x2 icon slot starts at
-    // (47, 2). The test renderer samples the raster into half blocks, so the
+    // The second tile rests at (45, 1); its centered 6x3 icon slot starts at
+    // (52, 1). The test renderer samples the raster into half blocks, so the
     // flatten background lands in the cell foreground.
-    let corner = frame.cell(47, 2).ok_or_else(|| io::Error::other("the resting icon corner"))?;
+    let corner = frame.cell(52, 1).ok_or_else(|| io::Error::other("the resting icon corner"))?;
     assert_eq!(corner.fg, OpenColor::rgb(0x30, 0x31, 0x32), "the resting icon flattens onto the terminal background");
     assert_ne!(corner.fg, OpenColor::rgb(0x1a, 0x1b, 0x26), "the flatten differs from the theme background");
-    let focused = frame.cell(31, 2).ok_or_else(|| io::Error::other("the focused icon corner"))?;
+    let focused = frame.cell(32, 1).ok_or_else(|| io::Error::other("the focused icon corner"))?;
     assert_eq!(focused.fg, OpenColor::rgb(0x24, 0x28, 0x3b), "the focused icon keeps its exact focus surface");
     Ok(())
 }
@@ -412,14 +412,14 @@ fn a_late_palette_observation_repaints_force_resting_icons() -> Result<(), Box<d
 
     // Without a terminal report, Force falls back to the theme estimate.
     let frame = app.render();
-    let corner = frame.cell(47, 2).ok_or_else(|| io::Error::other("the resting icon corner"))?;
+    let corner = frame.cell(52, 1).ok_or_else(|| io::Error::other("the resting icon corner"))?;
     assert_eq!(corner.fg, OpenColor::rgb(0x1a, 0x1b, 0x26), "the fallback is the raw theme background");
 
     // A preset theme does not re-publish on palette changes; the observation
     // alone must repaint the resting icons.
     shell.observe_terminal_palette(TerminalThemeInput::new().with_background(Color::from_rgb(0x40, 0x41, 0x42)))?;
     let frame = app.render();
-    let corner = frame.cell(47, 2).ok_or_else(|| io::Error::other("the resting icon corner"))?;
+    let corner = frame.cell(52, 1).ok_or_else(|| io::Error::other("the resting icon corner"))?;
     assert_eq!(corner.fg, OpenColor::rgb(0x40, 0x41, 0x42), "the reported background replaces the estimate");
     Ok(())
 }
@@ -435,7 +435,7 @@ fn cycling_the_settings_row_flips_the_canvas_live_and_saves_it() -> Result<(), B
     let before = app.render();
     assert_eq!(before.cell(24, 0).ok_or_else(|| io::Error::other("canvas cell"))?.bg, OpenColor::rgb(0x1a, 0x1b, 0x27));
     assert_eq!(
-        before.cell(47, 2).ok_or_else(|| io::Error::other("resting icon corner"))?.fg,
+        before.cell(52, 1).ok_or_else(|| io::Error::other("resting icon corner"))?.fg,
         OpenColor::rgb(0x1a, 0x1b, 0x27),
         "Solid+off flattens resting icons onto the nudged canvas"
     );
@@ -465,7 +465,7 @@ fn cycling_the_settings_row_flips_the_canvas_live_and_saves_it() -> Result<(), B
         after.text()
     );
     assert_eq!(
-        after.cell(47, 2).ok_or_else(|| io::Error::other("resting icon corner"))?.fg,
+        after.cell(52, 1).ok_or_else(|| io::Error::other("resting icon corner"))?.fg,
         OpenColor::rgb(0x1a, 0x1b, 0x26),
         "the flip repaints resting icons onto the Force fallback estimate"
     );

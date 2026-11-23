@@ -61,10 +61,10 @@ sort-direction = "ascending"           # Reverse the natural direction of the so
 zoom = 0                               # Scale grid tiles from -2 to 4.
 wrap = "none"                          # Wrap file names by character or word, or keep one line.
 truncate-position = "right"            # Where the ellipsis sits when a name is cut: left, middle, or right.
-tile-width = 16                        # Grid tile width in cells, from 8 to 32. Zoom scales it.
-tile-height = 4                        # Grid tile height in cells, from 3 to 16. Zoom scales it.
+tile-width = 20                        # Grid tile width in cells, from 8 to 32. Zoom scales it.
+tile-height = 5                        # Grid tile height in cells, from 3 to 16. Zoom scales it.
 tile-gap = 0                           # Space between grid tiles in cells, from 0 to 4.
-icon-size = 2                          # Grid icon height in cells, from 1 to 8. The slot is twice as wide.
+icon-size = 3                          # Grid icon height in cells, from 1 to 8. The slot is twice as wide.
 list-row-height = 1                    # List row height in cells, from 1 to 4.
 
 [sidebar]

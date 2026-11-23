@@ -1282,7 +1282,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 4);
         assert_eq!(loaded.config.browser.sort(), crate::browser::SortMode::Name);
         assert_eq!(loaded.config.browser.zoom(), 0);
-        assert_eq!(loaded.config.browser.layout().tile_width(), 16);
+        assert_eq!(loaded.config.browser.layout().tile_width(), 20);
         assert_eq!(loaded.config.browser.layout().wrap(), crate::browser::geometry::WrapMode::None);
     }
 

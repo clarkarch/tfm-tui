@@ -110,9 +110,9 @@ mod tests {
         assert_eq!(settings.view(), BrowserView::Grid);
         assert_eq!(settings.layout().wrap(), WrapMode::None);
         assert_eq!(settings.layout().truncate(), TruncatePosition::Right);
-        assert_eq!(settings.layout().tile_width(), 16);
-        assert_eq!(settings.layout().tile_height(), 4);
-        assert_eq!(settings.layout().icon_size(), 2);
+        assert_eq!(settings.layout().tile_width(), 20);
+        assert_eq!(settings.layout().tile_height(), 5);
+        assert_eq!(settings.layout().icon_size(), 3);
         assert_eq!(settings.layout().list_row_height(), 1);
     }
 

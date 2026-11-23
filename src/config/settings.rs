@@ -863,7 +863,7 @@ mod tests {
         let adjustment = model
             .adjust(SettingsRowId::TileWidth, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the tile width should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::TileWidth(17)));
+        assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::TileWidth(21)));
 
         let max = SettingsContext::new(
             UiStyle::Solid,
