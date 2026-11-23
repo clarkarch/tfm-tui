@@ -73,6 +73,8 @@ pub(crate) enum ConfigChange {
     TypeToSearch(bool),
     /// Change whether a search walks the subtree.
     RecursiveSearch(bool),
+    /// Change whether matched characters are highlighted.
+    MatchHighlight(bool),
 }
 
 impl ConfigChange {
@@ -102,6 +104,7 @@ impl ConfigChange {
             Self::PreviewEnabled(_) => ConfigKey::Preview(super::schema::PreviewKey::Enabled),
             Self::TypeToSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::TypeToSearch),
             Self::RecursiveSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::RecursiveSearch),
+            Self::MatchHighlight(_) => ConfigKey::FileView(super::schema::FileViewKey::MatchHighlight),
         }
     }
 
@@ -122,7 +125,8 @@ impl ConfigChange {
             | Self::SidebarShowBookmarks(enabled)
             | Self::SidebarShowDevices(enabled)
             | Self::TypeToSearch(enabled)
-            | Self::RecursiveSearch(enabled) => Value::Boolean(*enabled),
+            | Self::RecursiveSearch(enabled)
+            | Self::MatchHighlight(enabled) => Value::Boolean(*enabled),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::SidebarTitlePosition(position) => Value::String(position.as_str().to_owned()),
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),

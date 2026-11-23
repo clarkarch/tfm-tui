@@ -91,10 +91,17 @@ const fn back_cell() -> (u16, u16) {
     (25, 0)
 }
 
+/// The search control's cell: the bar's last content column is 118 in the
+/// 120-column tests, so the two-cell control owns 117 and 118.
+const fn search_cell() -> (u16, u16) {
+    (117, 0)
+}
+
 /// The sort control's cell in the bar row.
 ///
-/// The sort control is icon-only and the last element of the file-area bar,
-/// so the rightmost painted cell of the bar row belongs to it.
+/// The search control is the rightmost icon-only tool, so the sort control is
+/// the second painted run from the right edge. A one-cell gap always separates
+/// them.
 fn sort_cell(frame: &Capture) -> io::Result<(u16, u16)> {
     sort_cell_in_row(frame, 0, frame.width)
 }
@@ -107,17 +114,23 @@ fn sort_cell_before(frame: &Capture, limit: u32) -> io::Result<(u16, u16)> {
     sort_cell_in_row(frame, 0, limit)
 }
 
-/// The rightmost painted cell of one bar row, left of a column.
+/// The second painted run's cell from the right, left of a column.
 fn sort_cell_in_row(frame: &Capture, row: u32, limit: u32) -> io::Result<(u16, u16)> {
+    let mut runs: Vec<u32> = Vec::new();
+    let mut in_run = false;
     for x in (0..limit.min(frame.width)).rev() {
         let cell = frame.cell(x, row).ok_or_else(|| io::Error::other("cell should exist"))?;
-        if !cell.symbol.trim().is_empty() {
-            let x = u16::try_from(x).map_err(io::Error::other)?;
-            let y = u16::try_from(row).map_err(io::Error::other)?;
-            return Ok((x, y));
+        if cell.symbol.trim().is_empty() {
+            in_run = false;
+        } else {
+            if !in_run {
+                runs.push(x);
+            }
+            in_run = true;
         }
     }
-    Err(io::Error::other("the bar should paint the sort control"))
+    let x = runs.get(1).copied().ok_or_else(|| io::Error::other("the bar should paint the sort control"))?;
+    Ok((u16::try_from(x).map_err(io::Error::other)?, u16::try_from(row).map_err(io::Error::other)?))
 }
 
 #[test]
@@ -233,6 +246,30 @@ fn ctrl_l_opens_the_path_input_in_the_same_row() -> TestResult {
 }
 
 #[test]
+fn the_path_editor_takes_the_crumb_area_and_keeps_the_tools_at_the_right_edge() -> TestResult {
+    let tree = TempTree::new("editorplace")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    app.press("ctrl+l");
+    let frame = app.render();
+    let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+    let (draft_x, draft_y) = find(&frame, &base)?;
+    assert_eq!(draft_y, 0, "the editor stays on the bar row");
+    assert!(draft_x < 40, "the editor starts where the crumbs were: {draft_x}");
+    assert!(!frame.row(0).contains("Root"), "the crumbs give way:\n{}", frame.text());
+
+    // The search field stays closed while the path editor owns the bar, so the
+    // two tools keep the last four cells and nothing follows them.
+    let (sort_x, sort_y) = sort_cell(&frame)?;
+    assert_eq!(sort_y, 0);
+    assert_eq!(sort_x, 115, "the sort control stays at the edge");
+    let search = frame.cell(u32::from(search_cell().0), 0).ok_or_else(|| io::Error::other("search cell"))?;
+    assert!(!search.symbol.trim().is_empty(), "the search control stays at the edge");
+    Ok(())
+}
+
+#[test]
 fn a_valid_path_commits_and_navigates() -> TestResult {
     let tree = TempTree::new("commit")?;
     let child = TempTree::dir(&tree.root, "child")?;
@@ -311,6 +348,44 @@ fn an_app_level_shortcut_still_works_while_editing() -> TestResult {
     app.press("ctrl+l");
     app.press("ctrl+q");
     assert!(app.is_quitting(), "ctrl+q quits while the editor owns input");
+    Ok(())
+}
+
+#[test]
+fn the_search_button_opens_a_trailing_fixed_box_and_crumbs_stay_clickable() -> TestResult {
+    let tree = TempTree::new("searchplace")?;
+    let app = TestApp::new(120, 24);
+    let _shell = build(&app, &tree);
+
+    let before = app.render();
+    let empty = before.cell(60, 0).ok_or_else(|| io::Error::other("empty cell"))?.bg;
+    // Closed, the two tools own the last four cells and no field follows.
+    let (sort_x, sort_y) = sort_cell(&before)?;
+    assert_eq!(sort_y, 0);
+    assert_eq!(sort_x, 115, "the closed bar keeps the tools at the right edge");
+    assert_eq!(search_cell().0, 117, "the search control owns the last two cells");
+
+    let (x, y) = search_cell();
+    app.click(x, y);
+    let frame = app.render();
+    let (placeholder_x, _) = find(&frame, "Search")?;
+    assert_eq!(placeholder_x, 103, "the field follows the control after both tools");
+    let (sort_x, _) = sort_cell(&frame)?;
+    assert!(sort_x < 101, "both tools shift left by the field width: sort at {sort_x}");
+    let control = frame.cell(101, 0).ok_or_else(|| io::Error::other("control cell"))?;
+    assert!(!control.symbol.trim().is_empty(), "the control sits just before the field");
+    let field = frame.cell(u32::from(placeholder_x), 0).ok_or_else(|| io::Error::other("field cell"))?;
+    assert_ne!(field.bg, empty, "the open field paints its own surface");
+    assert!(frame.row(0).contains("Root"), "the crumbs stay visible:\n{}", frame.text());
+
+    // A parent crumb is still a live target: clicking it closes the box and
+    // navigates, exactly as the crumbs did while the box was closed.
+    let (parent_x, parent_y) = find(&frame, "tmp")?;
+    app.click(parent_x, parent_y);
+    let after = app.render();
+    let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+    assert!(!after.row(0).contains("Search"), "the crumb click closes the box:\n{}", after.text());
+    assert!(!after.row(0).contains(&base), "the crumb click navigated:\n{}", after.text());
     Ok(())
 }
 

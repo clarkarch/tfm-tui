@@ -76,7 +76,7 @@ fn content_from_flagged(chars: &[(char, bool)], match_fg: Color) -> Content {
 }
 
 fn span(text: String, matched: bool, match_fg: Color) -> Span<'static> {
-    if matched { Span::styled(text, Style::new().fg(match_fg)) } else { Span::raw(text) }
+    if matched { Span::styled(text, Style::new().fg(match_fg).bold()) } else { Span::raw(text) }
 }
 
 /// Truncate flagged characters to a cell width, keeping the ellipsis position.

@@ -84,6 +84,8 @@ pub(crate) enum SettingsRowId {
     TypeToSearch,
     /// Whether a search walks the subtree.
     RecursiveSearch,
+    /// Whether matched characters are highlighted.
+    MatchHighlight,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The keymap preset row.
@@ -125,6 +127,7 @@ pub(crate) struct SettingsContext {
     preview_enabled: bool,
     type_to_search: bool,
     recursive_search: bool,
+    match_highlight: bool,
     keys: KeyConfig,
 }
 
@@ -149,6 +152,7 @@ impl SettingsContext {
         preview_enabled: bool,
         type_to_search: bool,
         recursive_search: bool,
+        match_highlight: bool,
         keys: KeyConfig,
     ) -> Self {
         Self {
@@ -164,6 +168,7 @@ impl SettingsContext {
             preview_enabled,
             type_to_search,
             recursive_search,
+            match_highlight,
             keys,
         }
     }
@@ -225,6 +230,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn recursive_search(&self) -> bool {
         self.recursive_search
+    }
+
+    /// Whether matched characters are highlighted.
+    #[must_use]
+    pub(crate) const fn match_highlight(&self) -> bool {
+        self.match_highlight
     }
 
     /// The current icon presentation settings.
@@ -423,6 +434,7 @@ impl SettingsModel {
             | SettingsRowId::PreviewEnabled
             | SettingsRowId::TypeToSearch
             | SettingsRowId::RecursiveSearch
+            | SettingsRowId::MatchHighlight
             | SettingsRowId::Wrap
             | SettingsRowId::TruncatePosition => self.adjust_layout(id, direction, context),
             SettingsRowId::KeymapPreset => {
@@ -540,6 +552,10 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::RecursiveSearch(!context.recursive_search()),
             }),
+            SettingsRowId::MatchHighlight => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::MatchHighlight(!context.match_highlight()),
+            }),
             SettingsRowId::TruncatePosition => {
                 let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
                 let current_index = choices.iter().position(|choice| *choice == context.layout().truncate())?;
@@ -620,6 +636,7 @@ impl SettingsModel {
                 FileViewKey::TruncatePosition => SettingsRowId::TruncatePosition,
                 FileViewKey::TypeToSearch => SettingsRowId::TypeToSearch,
                 FileViewKey::RecursiveSearch => SettingsRowId::RecursiveSearch,
+                FileViewKey::MatchHighlight => SettingsRowId::MatchHighlight,
                 FileViewKey::View
                 | FileViewKey::ShowHidden
                 | FileViewKey::Sort
@@ -677,6 +694,7 @@ impl SettingsModel {
             SettingsRowId::PreviewEnabled => on_off(context.preview_enabled()),
             SettingsRowId::TypeToSearch => on_off(context.type_to_search()),
             SettingsRowId::RecursiveSearch => on_off(context.recursive_search()),
+            SettingsRowId::MatchHighlight => on_off(context.match_highlight()),
             // Reset and binding rows are built inline in rows(); this arm
             // only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
@@ -801,6 +819,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             KeyConfig::default(),
         )
     }
@@ -809,7 +828,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 95);
+        assert_eq!(rows.len(), 96);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -824,21 +843,22 @@ mod tests {
         assert_eq!(rows[11].id, SettingsRowId::IconSize);
         assert_eq!(rows[12].id, SettingsRowId::TypeToSearch);
         assert_eq!(rows[13].id, SettingsRowId::RecursiveSearch);
-        assert_eq!(rows[14].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[15].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[16].id, SettingsRowId::ShowRecent);
-        assert_eq!(rows[17].id, SettingsRowId::ShowStarred);
-        assert_eq!(rows[18].id, SettingsRowId::ShowTrash);
-        assert_eq!(rows[19].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[20].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[21].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[22].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[23].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[24].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[25].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[26].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[27].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[94].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[14].id, SettingsRowId::MatchHighlight);
+        assert_eq!(rows[15].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[16].id, SettingsRowId::SectionTitles);
+        assert_eq!(rows[17].id, SettingsRowId::ShowRecent);
+        assert_eq!(rows[18].id, SettingsRowId::ShowStarred);
+        assert_eq!(rows[19].id, SettingsRowId::ShowTrash);
+        assert_eq!(rows[20].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[21].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[22].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[23].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[24].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[25].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[26].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[27].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[28].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[95].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 68);
@@ -874,6 +894,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             KeyConfig::default(),
         );
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
@@ -896,6 +917,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             KeyConfig::default(),
         );
         let rows = model().rows("", &wrapped, None);
@@ -926,6 +948,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             KeyConfig::default(),
         );
         let adjustment =
@@ -987,6 +1010,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             KeyConfig::default(),
         );
         let rows = model.rows("", &on, Some(super::SettingsCategory::Sidebar));
@@ -1085,6 +1109,9 @@ mod tests {
         let recursive_row =
             rows.iter().find(|row| row.id == SettingsRowId::RecursiveSearch).expect("the recursive row shows");
         assert_eq!(recursive_row.value, "Off");
+        let highlight_row =
+            rows.iter().find(|row| row.id == SettingsRowId::MatchHighlight).expect("the highlight row shows");
+        assert_eq!(highlight_row.value, "On");
 
         let adjustment = model
             .adjust(SettingsRowId::TypeToSearch, SettingDirection::Next, &context)
@@ -1094,6 +1121,10 @@ mod tests {
             .adjust(SettingsRowId::RecursiveSearch, SettingDirection::Next, &context)
             .expect("the recursive row should adjust");
         assert_eq!(adjustment.change, super::ConfigChange::RecursiveSearch(true));
+        let adjustment = model
+            .adjust(SettingsRowId::MatchHighlight, SettingDirection::Next, &context)
+            .expect("the highlight row should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::MatchHighlight(false));
     }
 
     #[test]
@@ -1217,6 +1248,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             KeyConfig::default(),
         );
         let adjustment = model

@@ -263,7 +263,7 @@ pub(crate) const NAV_BUTTON_WIDTH: u16 = 2;
 /// The gap after each navigation button.
 const NAV_GAP: u16 = 1;
 /// The back and forward block width, gaps included.
-const NAV_BLOCK: u16 = NAV_BUTTON_WIDTH * 2 + NAV_GAP * 2;
+pub(crate) const NAV_BLOCK: u16 = NAV_BUTTON_WIDTH * 2 + NAV_GAP * 2;
 /// The icon-only sort control width. The sort control never shows a label.
 pub(crate) const SORT_ICON_WIDTH: u16 = 2;
 /// The gap before the sort control.
@@ -431,20 +431,35 @@ pub(crate) fn file_bar_geometry(
 /// The anchored sort-popup position, clamped to the viewport.
 ///
 /// The popup sits below the sort control when there is room, otherwise above
-/// it, and shifts horizontally to stay inside the viewport. It never changes
-/// the file-area geometry.
+/// it, and shifts horizontally to stay inside the viewport. `search_box_width`
+/// is the open search field at the right edge (zero while it is closed); the
+/// sort control always sits left of it. It never changes the file-area
+/// geometry.
 #[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a pure geometry call: the viewport, layout, style, notice, control, box, and popup sizes"
+)]
 pub(crate) fn sort_popup_position(
     viewport: ShellViewport,
     layout: ShellLayout,
     ui_style: UiStyle,
     notice_visible: bool,
     sort_width: u16,
+    search_box_width: u16,
     popup_width: u16,
     popup_height: u16,
 ) -> (u16, u16) {
     let (x, y, bar_width) = file_bar_geometry(viewport, layout, ui_style, notice_visible);
-    let sort_x = x.saturating_add(bar_width).saturating_sub(sort_width);
+    // The search control is the rightmost tool, so the sort control sits one
+    // gap and one icon slot in from the right edge, plus the search box while
+    // it is open.
+    let sort_x = x
+        .saturating_add(bar_width)
+        .saturating_sub(search_box_width)
+        .saturating_sub(SEARCH_ICON_WIDTH)
+        .saturating_sub(SORT_GAP)
+        .saturating_sub(sort_width);
     let left = sort_x.min(viewport.width.saturating_sub(popup_width));
     let below = y.saturating_add(1);
     let top =
@@ -808,22 +823,37 @@ mod tests {
     fn the_sort_popup_anchors_below_and_clamps_to_the_viewport() {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(viewport, 24, false, 40);
-        let (left, top) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 2, 14, 4);
+        let (left, top) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 2, 0, 14, 4);
         assert_eq!(top, 1, "the popup sits below the one-row bar");
         assert!(left + 14 <= 120);
 
         // Four mode rows fit below the bar even in a short viewport; a
         // viewport shorter than that clamps the popup to the top edge.
         let short = ShellViewport { width: 120, height: 5 };
-        let (_, top_below) = sort_popup_position(short, layout, UiStyle::Solid, false, 2, 14, 4);
+        let (_, top_below) = sort_popup_position(short, layout, UiStyle::Solid, false, 2, 0, 14, 4);
         assert_eq!(top_below, 1, "the four-row popup still fits below the bar");
         let tiny = ShellViewport { width: 120, height: 4 };
-        let (_, top_clamped) = sort_popup_position(tiny, layout, UiStyle::Solid, false, 2, 14, 4);
+        let (_, top_clamped) = sort_popup_position(tiny, layout, UiStyle::Solid, false, 2, 0, 14, 4);
         assert!(top_clamped + 4 <= 4, "the popup clamps into a tiny viewport");
 
         let narrow = ShellViewport { width: 30, height: 24 };
         let narrow_layout = ShellLayout::calculate(narrow, 24, false, 40);
-        let (left_narrow, _) = sort_popup_position(narrow, narrow_layout, UiStyle::Solid, false, 2, 14, 4);
+        let (left_narrow, _) = sort_popup_position(narrow, narrow_layout, UiStyle::Solid, false, 2, 0, 14, 4);
         assert!(left_narrow + 14 <= 30, "the popup shifts left to stay inside");
+    }
+
+    #[test]
+    fn the_sort_popup_follows_its_control_left_of_an_open_search_box() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport, 24, false, 40);
+        // A narrow popup keeps the viewport clamp out of the way so the
+        // anchor itself is measured.
+        let (closed, _) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 2, 0, 4, 4);
+        let (open, _) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 2, 16, 4, 4);
+
+        // The box owns the right edge, so the sort control (and its popup)
+        // move left by exactly the box width.
+        assert_eq!(closed.saturating_sub(open), 16, "the anchor follows the control");
+        assert!(open + 4 <= 120, "the popup still fits the viewport");
     }
 }

@@ -89,10 +89,10 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
     assert!(text.contains("Root"), "the breadcrumb base is on the frame:\n{text}");
     assert!(!text.contains("Sort"), "the sort control is icon-only:\n{text}");
     let preview_column = row_column(&frame, 0, "Preview").expect("the preview title is on the bar row");
-    let sort_column = rightmost_before(&frame, preview_column).expect("the sort icon should be painted on the bar row");
+    let tools_column = rightmost_before(&frame, preview_column).expect("the tools should be painted on the bar row");
     assert!(
-        sort_column + 2 <= preview_column,
-        "the sort control sits at the file area's right edge: {sort_column} < {preview_column}"
+        tools_column + 2 <= preview_column,
+        "the tools sit at the file area's right edge: {tools_column} < {preview_column}"
     );
     assert!(text.contains("Home"), "the sidebar places are on the frame:\n{text}");
     assert!(text.contains("This Device"), "the devices group is on the frame:\n{text}");

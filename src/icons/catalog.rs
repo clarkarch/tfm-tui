@@ -107,6 +107,14 @@ pub const SORT_MODIFIED_ROLE: &str = "sort-modified";
 pub const SORT_TYPE_ROLE: &str = "sort-type";
 /// The stable semantic role for the Home crumb and the sidebar Home place.
 pub const HOME_ROLE: &str = "home";
+/// The stable semantic role for folders and the empty-folder state.
+pub const FOLDER_ROLE: &str = "folder";
+/// The stable semantic role for the Recent place and the empty-recent state.
+pub const CLOCK_ROLE: &str = "clock";
+/// The stable semantic role for the Starred place and the empty-starred state.
+pub const STAR_ROLE: &str = "star";
+/// The stable semantic role for the Trash place and the empty-trash state.
+pub const TRASH_ROLE: &str = "trash";
 /// The stable semantic role for the Root crumb and disk places.
 pub const HARDDISK_ROLE: &str = "harddisk";
 

@@ -84,7 +84,9 @@ pub(crate) fn surfaces(
     let text = if emphasis == Emphasis::Selected { selected_text } else { resolved.text_base };
     let meta = if emphasis == Emphasis::Selected { selected_text } else { resolved.text_muted };
     let matched = if emphasis == Emphasis::Selected {
-        resolved.text_base.readable_on(surface)
+        // The selected text is already the accent color, so the accent would
+        // vanish into it. A warm tint stays distinct on the selected surface.
+        resolved.feedback_warning.readable_on(surface)
     } else {
         resolved.accent.readable_on(surface)
     };

@@ -141,7 +141,10 @@ impl ShellRuntime {
                 self.sync_menu();
             }
             ConfigChange::DoubleClickMs(_) | ConfigChange::TypeToSearch(_) => self.sync_menu(),
-            ConfigChange::WheelStep(_) | ConfigChange::PreviewWidth(_) | ConfigChange::PreviewEnabled(_) => {
+            ConfigChange::WheelStep(_)
+            | ConfigChange::PreviewWidth(_)
+            | ConfigChange::PreviewEnabled(_)
+            | ConfigChange::MatchHighlight(_) => {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }

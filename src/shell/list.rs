@@ -65,6 +65,8 @@ pub(crate) struct ListPaint<'a> {
     /// The surface behind resting rows: the canvas base, or the detected
     /// terminal background under Force.
     pub(crate) resting_base: Color,
+    /// Whether matched characters are tinted.
+    pub(crate) match_highlight: bool,
 }
 
 /// The shared presentation inputs for one sync pass.
@@ -80,6 +82,7 @@ struct RowContext<'a> {
     selected_surface: Color,
     selected_text: Color,
     resting_base: Color,
+    match_highlight: bool,
 }
 
 /// What one row was last mounted with.
@@ -206,6 +209,7 @@ impl ListView {
         let selection = browser.selection();
         let (selected_surface, selected_text) = surfaces::selected_colors(resolved, resolved.surface_base);
         let generation = icon_runtime.generation();
+        let highlight = paint.match_highlight;
         let mut context = RowContext {
             app,
             layout,
@@ -218,6 +222,7 @@ impl ListView {
             selected_surface,
             selected_text,
             resting_base: paint.resting_base,
+            match_highlight: highlight,
         };
         let mut focused_index = None;
         for index in 0..self.rows.len() {
@@ -266,6 +271,7 @@ impl ListView {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
+        let ranges: &[std::ops::Range<usize>] = if context.match_highlight { ranges } else { &[] };
         if !row.visible {
             row.root.visible(true);
             row.visible = true;

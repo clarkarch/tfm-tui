@@ -486,6 +486,7 @@ pub(crate) struct ShellState {
     key_config: crate::keys::config::KeyConfig,
     type_to_search: bool,
     recursive_search: bool,
+    match_highlight: bool,
 }
 
 impl ShellState {
@@ -522,6 +523,7 @@ impl ShellState {
             key_config: keys,
             type_to_search: browser.type_to_search(),
             recursive_search: browser.recursive_search(),
+            match_highlight: browser.match_highlight(),
         }
     }
 
@@ -674,7 +676,7 @@ impl ShellState {
         self.preview_width
     }
 
-    /// The running file view.
+    /// Whether a bare printable key starts a search.
     #[must_use]
     pub(crate) const fn type_to_search(&self) -> bool {
         self.type_to_search
@@ -684,6 +686,12 @@ impl ShellState {
     #[must_use]
     pub(crate) const fn recursive_search(&self) -> bool {
         self.recursive_search
+    }
+
+    /// Whether matched characters are highlighted.
+    #[must_use]
+    pub(crate) const fn match_highlight(&self) -> bool {
+        self.match_highlight
     }
 
     /// Track the live file view so view-gated Settings rows follow it.
@@ -732,6 +740,7 @@ impl ShellState {
             self.preview_open,
             self.type_to_search,
             self.recursive_search,
+            self.match_highlight,
             self.key_config.clone(),
         )
     }
@@ -825,8 +834,15 @@ impl ShellState {
             return Vec::new();
         }
 
-        // Clicking another region closes an open toolbar control first.
-        let mut effects = self.close_toolbar();
+        // Clicking another region closes an open toolbar control first. The
+        // file area is the search box's own surface, so a click there keeps the
+        // box open and the keyboard with it.
+        let search_open = matches!(self.mode, ShellMode::Toolbar { mode: ToolbarMode::Search, .. });
+        let mut effects =
+            if region == WorkspaceRegion::Files && search_open { Vec::new() } else { self.close_toolbar() };
+        if search_open && region == WorkspaceRegion::Files {
+            return effects;
+        }
         let terminal = match self.mode {
             ShellMode::Workspace { terminal, .. } => terminal,
             ShellMode::Terminal { return_to } => TerminalDrawer::Open { return_to },
@@ -1390,6 +1406,7 @@ impl ShellState {
             self.preview_width = crate::config::PREVIEW_WIDTH_DEFAULT;
             self.type_to_search = true;
             self.recursive_search = false;
+            self.match_highlight = true;
             self.key_config = crate::keys::config::KeyConfig::default();
             if let Some(capture) = self.capture_mut() {
                 *capture = crate::keys::capture::CaptureState::Idle;
@@ -1425,6 +1442,7 @@ impl ShellState {
             ConfigChange::PreviewEnabled(enabled) => self.preview_open = *enabled,
             ConfigChange::TypeToSearch(enabled) => self.type_to_search = *enabled,
             ConfigChange::RecursiveSearch(enabled) => self.recursive_search = *enabled,
+            ConfigChange::MatchHighlight(enabled) => self.match_highlight = *enabled,
             ConfigChange::KeymapPreset(preset) => {
                 self.type_to_search = !preset.disables_type_to_search();
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
@@ -1792,15 +1810,33 @@ mod tests {
     }
 
     #[test]
+    fn a_file_region_click_keeps_an_open_search_box_and_other_regions_close_it() {
+        let mut state = state(120, 24);
+        let _ = state.transition(ShellEvent::OpenSearch);
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::Search)));
+
+        let effects = state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        assert!(effects.is_empty(), "the file area is the search surface");
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::Search)));
+
+        let effects = state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        assert!(effects.contains(&ShellEffect::ToolbarChanged));
+        assert!(state.toolbar_mode().is_none());
+    }
+
+    #[test]
     fn the_search_settings_apply_live_and_the_yazi_preset_turns_type_to_search_off() {
         let mut state = state(120, 24);
         assert!(state.type_to_search());
         assert!(!state.recursive_search());
+        assert!(state.match_highlight());
 
         let _ = state.apply_config_change(ConfigChange::TypeToSearch(false));
         let _ = state.apply_config_change(ConfigChange::RecursiveSearch(true));
+        let _ = state.apply_config_change(ConfigChange::MatchHighlight(false));
         assert!(!state.type_to_search());
         assert!(state.recursive_search());
+        assert!(!state.match_highlight());
 
         let _ = state.apply_config_change(ConfigChange::KeymapPreset(crate::keys::presets::KeymapPreset::Yazi));
         assert!(!state.type_to_search(), "the yazi preset disables bare-key search");
@@ -1811,6 +1847,7 @@ mod tests {
         let mut state = state(120, 24);
         let _ = state.apply_config_change(ConfigChange::TypeToSearch(false));
         let _ = state.apply_config_change(ConfigChange::RecursiveSearch(true));
+        let _ = state.apply_config_change(ConfigChange::MatchHighlight(false));
         open_settings(&mut state);
         let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
 
@@ -1818,6 +1855,7 @@ mod tests {
 
         assert!(state.type_to_search());
         assert!(!state.recursive_search());
+        assert!(state.match_highlight());
     }
 
     #[test]

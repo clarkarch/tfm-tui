@@ -159,6 +159,8 @@ pub(crate) enum RuntimeEvent {
     SearchTyped(char),
     /// The search box submitted.
     SearchSubmit,
+    /// One spinner frame elapsed.
+    SpinnerTick,
     /// A debounced search came due.
     SearchDue {
         /// The stamped generation.
@@ -299,6 +301,8 @@ struct ShellRuntime {
     proxy: AppProxy,
     search_timer: Option<TimerId>,
     search_cancel: Option<Arc<AtomicBool>>,
+    spinner_timer: Option<TimerId>,
+    spinner_frame: u8,
     hovered: Option<usize>,
     history: crate::browser::history::History,
     top_bar: TopBarView,
@@ -403,6 +407,8 @@ impl ShellRuntime {
             proxy: proxy.clone(),
             search_timer: None,
             search_cancel: None,
+            spinner_timer: None,
+            spinner_frame: 0,
             hovered: None,
             history,
             top_bar,
@@ -440,9 +446,13 @@ impl ShellRuntime {
             }
             RuntimeEvent::FileClick { index, modifiers } => {
                 // Tile and row clicks stop propagation, so the outside-click
-                // fallback never sees them; close any open toolbar control here.
-                self.apply_state_event(cx, ShellEvent::CloseToolbar);
-                self.handle_file_click(cx.app(), *index, *modifiers);
+                // fallback never sees them. Close a path editor or sort popup
+                // here, but keep an open search box so result clicks and
+                // typing can carry on.
+                if self.state.toolbar_mode() != Some(&crate::shell::state::ToolbarMode::Search) {
+                    self.apply_state_event(cx, ShellEvent::CloseToolbar);
+                }
+                self.handle_file_click(cx, *index, *modifiers);
             }
             RuntimeEvent::FileHover(index) => {
                 self.hovered = *index;
@@ -482,6 +492,11 @@ impl ShellRuntime {
             RuntimeEvent::ToolbarSubmit(value) => self.handle_toolbar_submit(cx, value),
             RuntimeEvent::SearchTyped(character) => self.type_search(cx, *character),
             RuntimeEvent::SearchSubmit => self.activate_search(cx),
+            RuntimeEvent::SpinnerTick => {
+                self.spinner_timer = None;
+                self.spinner_frame = self.spinner_frame.wrapping_add(1);
+                self.sync_file_area(cx.app());
+            }
             RuntimeEvent::SearchDue { generation } => {
                 self.apply_browser_event(cx.app(), BrowserEvent::SearchDue { generation: *generation });
             }
@@ -1388,6 +1403,35 @@ mod tests {
 
         assert!(!runtime.history.can_forward(), "the forward branch is truncated");
         assert!(runtime.history.can_back());
+    }
+
+    #[test]
+    fn the_open_search_box_keeps_the_crumbs_and_hides_for_the_path_editor() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let mut runtime = top_bar_runtime(&app, &tree);
+        runtime.sync_top_bar(&app);
+        assert!(!runtime.top_bar.search_visible(), "the field starts closed");
+        assert_eq!(runtime.top_bar.search_input_width(), 0, "a closed field takes no room");
+        assert!(runtime.top_bar.crumbs_visible());
+        assert!(runtime.top_bar.crumb_count() > 0);
+
+        let _ = runtime.state.transition(ShellEvent::OpenSearch);
+        runtime.sync_top_bar(&app);
+        assert!(runtime.top_bar.search_visible(), "the field opens with the search");
+        assert_eq!(runtime.top_bar.search_input_width(), 16, "the field keeps its fixed width");
+        assert_eq!(runtime.top_bar.search_value(), "", "the field starts empty");
+        assert!(runtime.top_bar.crumbs_visible(), "the crumbs stay while the box is open");
+
+        let _ = runtime.state.transition(ShellEvent::CloseToolbar);
+        runtime.sync_top_bar(&app);
+        assert!(!runtime.top_bar.search_visible());
+
+        runtime.state.transition(ShellEvent::OpenPathEditor { draft: String::new() });
+        runtime.sync_top_bar(&app);
+        assert!(!runtime.top_bar.search_visible(), "the search field stays closed");
+        assert_eq!(runtime.top_bar.search_input_width(), 0);
+        assert!(!runtime.top_bar.crumbs_visible(), "the path editor takes the crumb area");
     }
 
     #[test]

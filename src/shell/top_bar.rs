@@ -34,6 +34,11 @@
 //! - The root crumb's label comes from the injected root label, and the
 //!   builder never reads the machine's hostname itself.
 //! - The sort control is always icon-only.
+//! - The path editor replaces the crumb trail between the navigation buttons
+//!   and the tools; the crumbs stay hidden until it closes.
+//! - The search box is a fixed-width field at the far right of the bar, after
+//!   both tools. While it is open the crumbs stay visible and clickable and
+//!   lose only the box's width; while it is closed its field takes no room.
 //! - The sort popup is anchored to the sort control, clamped to the viewport,
 //!   carries no dimming scrim, and is just the four mode rows with the
 //!   direction indicator at the right edge of the active row.
@@ -79,6 +84,8 @@ const POPUP_CONTENT_WIDTH: u16 = 14;
 const POPUP_CONTENT_HEIGHT: u16 = 4;
 /// The sort popup z-index, below the floating menu.
 const POPUP_Z_INDEX: i32 = 90;
+/// The fixed search box width, matching the old top bar's 16-cell field.
+const SEARCH_INPUT_WIDTH: u16 = 16;
 
 /// One top-bar navigation button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,7 +369,8 @@ pub(crate) struct TopBarView {
     crumbs: Vec<CrumbWidgets>,
     separators: Vec<Text>,
     ellipsis: Text,
-    input: opentui::prelude::Input,
+    path_input: opentui::prelude::Input,
+    search_input: opentui::prelude::Input,
     sort_control: View,
     sort_icon: IconView,
     sort_phase: ButtonPhase,
@@ -372,6 +380,7 @@ pub(crate) struct TopBarView {
     search_icon: IconView,
     search_phase: ButtonPhase,
     search_mounted: Option<IconMounted>,
+    search_width: u16,
     popup: View,
     popup_rows: [SortRowWidgets; 4],
     input_adapter: ToolbarInputAdapter,
@@ -391,10 +400,13 @@ impl TopBarView {
 
         let crumb_container = View::new(app).row().shrink(0.0);
         let ellipsis = Text::new(app, "…").fg(theme.muted).selectable(false);
-        let input =
+        // The path editor replaces the crumb trail between the navigation
+        // buttons and the tools. It is a separate field from the search box so
+        // both keep their own place in the bar.
+        let path_input =
             opentui::prelude::Input::new(app).placeholder("Go to path").max_length(4096).grow(1.0).visible(false);
-        attach_input_handlers(&input, proxy);
-        let middle = View::new(app).row().grow(1.0).child(&crumb_container).child(&input);
+        attach_input_handlers(&path_input, proxy);
+        let middle = View::new(app).row().grow(1.0).child(&crumb_container).child(&path_input);
 
         let sort_icon = IconView::new(app, BAR_ICON_SLOT.width(), BAR_ICON_SLOT.height());
         let sort_control = View::new(app)
@@ -434,6 +446,10 @@ impl TopBarView {
             let _ = search_hover_proxy.send(RuntimeEvent::TopBarHover { target: TopBarHover::Search, hovered });
         });
 
+        // The search field sits at the far right, directly after its control.
+        // It is fixed-width and takes no room while closed.
+        let search_input = build_search_field(app, proxy);
+
         let spacer = || View::new(app).width(1).height(1);
         let root = View::new(app)
             .row()
@@ -446,9 +462,10 @@ impl TopBarView {
             .child(&spacer())
             .child(&middle)
             .child(&spacer())
-            .child(&search_control)
+            .child(&sort_control)
             .child(&spacer())
-            .child(&sort_control);
+            .child(&search_control)
+            .child(&search_input);
 
         let popup = build_popup(app, theme);
         let popup_rows = build_popup_rows(app, proxy, theme);
@@ -469,7 +486,8 @@ impl TopBarView {
             crumbs: Vec::new(),
             separators: Vec::new(),
             ellipsis,
-            input,
+            path_input,
+            search_input,
             sort_control,
             sort_icon,
             sort_phase: ButtonPhase::Resting,
@@ -479,6 +497,7 @@ impl TopBarView {
             search_icon,
             search_phase: ButtonPhase::Resting,
             search_mounted: None,
+            search_width: 0,
             popup,
             popup_rows,
             input_adapter: ToolbarInputAdapter::new(),
@@ -505,12 +524,12 @@ impl TopBarView {
     pub(crate) fn focus_toolbar(&self, mode: Option<&ToolbarMode>) {
         match mode {
             Some(ToolbarMode::PathEditor { .. }) => {
-                self.input.focus();
+                self.path_input.focus();
                 // Select the prefilled path after focus settles so the first
                 // keystroke replaces it, as a browser's location bar does.
-                self.input.perform(opentui::prelude::EditorAction::SelectAll);
+                self.path_input.perform(opentui::prelude::EditorAction::SelectAll);
             }
-            Some(ToolbarMode::Search) => self.input.focus(),
+            Some(ToolbarMode::Search) => self.search_input.focus(),
             Some(ToolbarMode::SortMenu { .. }) => self.popup.focus(),
             None => {}
         }
@@ -582,10 +601,15 @@ impl TopBarView {
 
         let (_, _, bar_width) =
             layout::file_bar_geometry(model.viewport, model.layout, model.ui_style, model.notice_visible);
-        let bar_layout = layout::top_bar_layout(bar_width, &self.last_widths);
         let editing = matches!(model.toolbar, Some(ToolbarMode::PathEditor { .. }));
         let searching = matches!(model.toolbar, Some(ToolbarMode::Search));
-        let sort_open = matches!(model.toolbar, Some(ToolbarMode::SortMenu { .. }));
+        // The box owns the right edge, after both tools, so only its real
+        // width comes out of the crumb budget. The crumbs themselves stay.
+        let search_width = if searching { search_input_width(bar_width) } else { 0 };
+        self.search_width = search_width;
+        let crumb_width = bar_width.saturating_sub(search_width);
+        let bar_layout = layout::top_bar_layout(crumb_width, &self.last_widths);
+        let sort_open = model.toolbar.is_some_and(|toolbar| matches!(toolbar, ToolbarMode::SortMenu { .. }));
 
         self.input_adapter.set(match model.toolbar {
             Some(ToolbarMode::PathEditor { .. }) => ToolbarPhase::PathEditor,
@@ -595,11 +619,12 @@ impl TopBarView {
         });
 
         self.sync_nav_buttons(model.history, paint);
-        self.sync_search_control(searching, paint);
+        self.sync_search_control(paint);
         self.sync_sort_control(sort_open, paint);
-        self.sync_crumbs(&crumbs, &bar_layout, bar_width, editing || searching, paint);
-        self.sync_input(model.toolbar, editing, searching, model.search, &theme);
-        self.sync_popup(model, sort_open, paint);
+        self.sync_crumbs(&crumbs, &bar_layout, bar_width, editing, paint);
+        self.sync_path_input(model.toolbar, editing, &theme);
+        self.sync_search_input(searching, model.search, search_width, &theme);
+        self.sync_popup(model, sort_open, search_width, paint);
 
         // The bar root keeps the directory bar's surface; only controls paint.
         self.root.bg(OpenColor::TRANSPARENT);
@@ -674,9 +699,11 @@ impl TopBarView {
         }
     }
 
-    fn sync_search_control(&mut self, search_open: bool, paint: &mut TopBarPaint<'_>) {
+    fn sync_search_control(&mut self, paint: &mut TopBarPaint<'_>) {
         self.search_control.width(SEARCH_ICON_WIDTH);
-        let hovered = self.search_phase == ButtonPhase::Hovered || search_open;
+        // The old button paints the hover surface from the pointer only; an
+        // open box does not keep the control lit.
+        let hovered = self.search_phase == ButtonPhase::Hovered;
         let (tint, flatten, background) = if hovered {
             (
                 paint.resolved.text_base,
@@ -821,42 +848,49 @@ impl TopBarView {
         }
     }
 
-    /// Present one crumb's base icon with the crumb's own emphasis.
+    /// Paint the path editor's colors and project the live draft.
     ///
-    /// The icon follows the label: the current crumb's icon is lit, a parent
-    /// crumb's icon is muted. It is re-presented only when the role, the
-    /// colors, or the icon generation changed.
-    #[allow(clippy::too_many_arguments, reason = "one method projects both toolbar input owners")]
-    #[allow(clippy::fn_params_excessive_bools, reason = "the two modes are independent live states")]
-    fn sync_input(
-        &mut self,
-        toolbar: Option<&ToolbarMode>,
-        editing: bool,
-        searching: bool,
-        search: Option<&str>,
-        theme: &OpenTheme,
-    ) {
-        self.input.visible(editing || searching);
-        self.input
+    /// The path editor replaces the crumbs between the navigation buttons and
+    /// the tools, and grows into the whole crumb area while it is open.
+    fn sync_path_input(&mut self, toolbar: Option<&ToolbarMode>, editing: bool, theme: &OpenTheme) {
+        self.path_input.visible(editing);
+        self.path_input
             .colors(theme.foreground, theme.input_bg)
             .focused_colors(theme.foreground, theme.input_focused_bg)
             .placeholder_color(theme.muted)
             .cursor_color(theme.cursor);
-        if searching {
-            self.input.placeholder("Search");
-            let query = search.unwrap_or_default();
-            if self.input.value() != query {
-                self.input.set_value(query);
-            }
-        } else if let Some(ToolbarMode::PathEditor { draft }) = toolbar {
-            self.input.placeholder("Go to path");
-            if self.input.value() != *draft {
-                self.input.set_value(draft);
+        if let Some(ToolbarMode::PathEditor { draft }) = toolbar {
+            self.path_input.placeholder("Go to path");
+            if self.path_input.value() != *draft {
+                self.path_input.set_value(draft);
             }
         }
     }
 
-    fn sync_popup(&mut self, model: &TopBarModel<'_>, sort_open: bool, paint: &mut TopBarPaint<'_>) {
+    /// Present the search box: a fixed-width field at the far right, after the
+    /// tools, shown only while the search owns input.
+    ///
+    /// The crumbs stay mounted and visible; only the fixed width comes out of
+    /// their budget, exactly as the old bar's trailing search wrap did.
+    fn sync_search_input(&mut self, searching: bool, search: Option<&str>, width: u16, theme: &OpenTheme) {
+        self.search_input.visible(searching);
+        self.search_input
+            .width(width.max(1))
+            .colors(theme.foreground, theme.input_bg)
+            .focused_colors(theme.foreground, theme.input_focused_bg)
+            .placeholder_color(theme.muted)
+            .cursor_color(theme.cursor);
+        if !searching {
+            return;
+        }
+        self.search_input.placeholder("Search");
+        let query = search.unwrap_or_default();
+        if self.search_input.value() != query {
+            self.search_input.set_value(query);
+        }
+    }
+
+    fn sync_popup(&mut self, model: &TopBarModel<'_>, sort_open: bool, search_width: u16, paint: &mut TopBarPaint<'_>) {
         self.popup.visible(sort_open);
         if !sort_open {
             return;
@@ -871,6 +905,7 @@ impl TopBarView {
             model.ui_style,
             model.notice_visible,
             SORT_ICON_WIDTH,
+            search_width,
             popup_width,
             popup_height,
         );
@@ -996,6 +1031,12 @@ impl TopBarView {
         self.crumbs.len()
     }
 
+    /// Whether the crumb trail is currently shown.
+    #[cfg(test)]
+    pub(crate) fn crumbs_visible(&self) -> bool {
+        self.crumb_container.is_visible()
+    }
+
     /// The emphasis of one mounted crumb.
     #[cfg(test)]
     pub(crate) fn crumb_emphasis(&self, index: usize) -> Option<CrumbEmphasis> {
@@ -1040,7 +1081,25 @@ impl TopBarView {
     /// The current path-editor draft text.
     #[cfg(test)]
     pub(crate) fn input_value(&self) -> String {
-        self.input.value()
+        self.path_input.value()
+    }
+
+    /// The current search box text.
+    #[cfg(test)]
+    pub(crate) fn search_value(&self) -> String {
+        self.search_input.value()
+    }
+
+    /// Whether the search box is currently shown.
+    #[cfg(test)]
+    pub(crate) fn search_visible(&self) -> bool {
+        self.search_input.is_visible()
+    }
+
+    /// The mounted search box width in cells.
+    #[cfg(test)]
+    pub(crate) fn search_input_width(&self) -> u16 {
+        self.search_width
     }
 }
 
@@ -1145,6 +1204,21 @@ fn build_nav_button(app: &App, proxy: &AppProxy, button: NavButton) -> NavButton
     NavButtonWidgets { root, icon, phase: NavPhase::DisabledResting, mounted: None }
 }
 
+/// Build the trailing search field.
+///
+/// It is a fixed-width field at the far right, after both tools, and starts
+/// hidden so a closed search reserves no bar cells.
+fn build_search_field(app: &App, proxy: &AppProxy) -> opentui::prelude::Input {
+    let input = opentui::prelude::Input::new(app)
+        .placeholder("Search")
+        .max_length(4096)
+        .width(SEARCH_INPUT_WIDTH)
+        .grow(0.0)
+        .visible(false);
+    attach_input_handlers(&input, proxy);
+    input
+}
+
 fn attach_input_handlers(input: &opentui::prelude::Input, proxy: &AppProxy) {
     let change_proxy = proxy.clone();
     input.on_change(move |_, value| {
@@ -1206,6 +1280,13 @@ fn build_popup_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SortRowW
     })
 }
 
+/// The search box width for the current bar: the fixed width, clamped so the
+/// navigation and tool controls keep their hit areas.
+fn search_input_width(bar_width: u16) -> u16 {
+    let available = bar_width.saturating_sub(layout::NAV_BLOCK + layout::TOOLS_BLOCK).max(1);
+    SEARCH_INPUT_WIDTH.min(available)
+}
+
 /// The semantic icon role for one sort mode.
 fn sort_mode_role(mode: SortMode) -> &'static str {
     match mode {
@@ -1238,5 +1319,21 @@ pub(crate) fn sort_move_for_key(key: &opentui::prelude::KeyEvent) -> Option<Sort
         Some(SortMenuMove::Last)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SEARCH_INPUT_WIDTH, search_input_width};
+
+    #[test]
+    fn the_search_field_is_fixed_until_the_bar_runs_out_of_room() {
+        assert_eq!(search_input_width(94), SEARCH_INPUT_WIDTH, "a wide bar keeps the fixed field");
+        assert_eq!(search_input_width(400), SEARCH_INPUT_WIDTH, "extra room never grows the field");
+        // Below the navigation and tool blocks the field gives way so the
+        // controls keep their hit areas.
+        assert_eq!(search_input_width(20), 8);
+        assert_eq!(search_input_width(6), 1);
+        assert_eq!(search_input_width(0), 1);
     }
 }

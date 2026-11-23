@@ -73,6 +73,8 @@ pub(crate) struct GridPaint<'a> {
     /// The surface behind resting tiles: the canvas base, or the detected
     /// terminal background under Force.
     pub(crate) resting_base: Color,
+    /// Whether matched characters are tinted.
+    pub(crate) match_highlight: bool,
 }
 
 /// The shared presentation inputs for one sync pass.
@@ -86,6 +88,7 @@ struct TileContext<'a> {
     selected_surface: Color,
     selected_text: Color,
     resting_base: Color,
+    match_highlight: bool,
 }
 
 /// What one tile was last mounted with.
@@ -208,6 +211,7 @@ impl GridView {
         };
         let selection = browser.selection();
         let generation = icon_runtime.generation();
+        let highlight = paint.match_highlight;
         let (selected_surface, selected_text) = surfaces::selected_colors(resolved, resolved.surface_base);
         let mut context = TileContext {
             app,
@@ -219,6 +223,7 @@ impl GridView {
             selected_surface,
             selected_text,
             resting_base: paint.resting_base,
+            match_highlight: highlight,
         };
         let mut focused_index = None;
         for index in 0..self.tiles.len() {
@@ -283,6 +288,7 @@ impl GridView {
         let Some(tile) = self.tiles.get_mut(index) else {
             return;
         };
+        let ranges: &[std::ops::Range<usize>] = if context.match_highlight { ranges } else { &[] };
         if !tile.visible {
             tile.root.visible(true);
             tile.visible = true;

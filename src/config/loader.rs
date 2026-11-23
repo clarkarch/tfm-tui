@@ -182,6 +182,7 @@ struct BrowserLoading {
     layout: crate::browser::geometry::BrowserLayout,
     type_to_search: Option<bool>,
     recursive_search: Option<bool>,
+    match_highlight: Option<bool>,
 }
 
 /// The per-domain entry buckets one config document routes into.
@@ -351,6 +352,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 browser.layout,
                 browser.type_to_search.unwrap_or_else(|| !preset.disables_type_to_search()),
                 browser.recursive_search.unwrap_or_default(),
+                browser.match_highlight.unwrap_or(true),
             ),
             behavior: super::behavior::BehaviorSettings::new(
                 behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
@@ -557,6 +559,7 @@ fn apply_browser(
             Ok(SettingValue::Zoom(parsed)) => browser.zoom = Some(parsed),
             Ok(SettingValue::TypeToSearch(parsed)) => browser.type_to_search = Some(parsed),
             Ok(SettingValue::RecursiveSearch(parsed)) => browser.recursive_search = Some(parsed),
+            Ok(SettingValue::MatchHighlight(parsed)) => browser.match_highlight = Some(parsed),
             Ok(SettingValue::Wrap(parsed)) => {
                 browser.layout = browser.layout.apply(crate::browser::geometry::LayoutChange::Wrap(parsed));
             }

@@ -78,6 +78,8 @@ pub enum FileViewKey {
     TypeToSearch,
     /// Whether a search walks the subtree.
     RecursiveSearch,
+    /// Whether matched characters are highlighted.
+    MatchHighlight,
 }
 
 /// One places sidebar setting.
@@ -548,6 +550,20 @@ const FILE_RECURSIVE_SEARCH_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const FILE_MATCH_HIGHLIGHT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::MatchHighlight),
+    section: "file-view",
+    toml_key: "match-highlight",
+    kind: SettingKind::Boolean,
+    label: "Match highlight",
+    category: SettingsCategory::FileView,
+    default_text: "true",
+    help: "Tint the matched characters in search results.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 const SIDEBAR_WIDTH_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Sidebar(SidebarKey::Width),
     section: "sidebar",
@@ -784,6 +800,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         FILE_VIEW_LIST_ROW_HEIGHT_SPEC,
         FILE_TYPE_TO_SEARCH_SPEC,
         FILE_RECURSIVE_SEARCH_SPEC,
+        FILE_MATCH_HIGHLIGHT_SPEC,
         SIDEBAR_WIDTH_SPEC,
         SIDEBAR_SECTION_TITLES_SPEC,
         SIDEBAR_TITLE_POSITION_SPEC,
@@ -1076,6 +1093,12 @@ fn validate_browser(key: FileViewKey, value: &Value) -> Result<SettingValue, Val
             };
             Ok(SettingValue::RecursiveSearch(enabled))
         }
+        FileViewKey::MatchHighlight => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::match_highlight());
+            };
+            Ok(SettingValue::MatchHighlight(enabled))
+        }
     }
 }
 
@@ -1155,6 +1178,8 @@ pub enum SettingValue {
     TypeToSearch(bool),
     /// Whether a search walks the subtree.
     RecursiveSearch(bool),
+    /// Whether matched characters are highlighted.
+    MatchHighlight(bool),
     /// A validated sidebar title position.
     TitlePosition(super::sidebar::TitlePosition),
     /// A validated boolean.
@@ -1277,6 +1302,10 @@ impl ValidationError {
         Self { expected: "true or false", fallback: "false" }
     }
 
+    fn match_highlight() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
     fn sidebar_width() -> Self {
         Self { expected: "an integer from 12 to 48", fallback: "24" }
     }
@@ -1356,7 +1385,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 134);
+        assert_eq!(rows.len(), 135);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1380,7 +1409,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 29);
+        assert_eq!(rows.len(), 30);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -1396,26 +1425,27 @@ mod tests {
         assert_eq!(rows[12].label, "List row height");
         assert_eq!(rows[13].label, "Type to search");
         assert_eq!(rows[14].label, "Recursive search");
-        assert_eq!(rows[15].label, "Sidebar width");
-        assert_eq!(rows[16].label, "Section titles");
-        assert_eq!(rows[17].label, "Title position");
-        assert_eq!(rows[18].label, "Recent");
-        assert_eq!(rows[19].label, "Starred");
-        assert_eq!(rows[20].label, "Trash");
-        assert_eq!(rows[21].label, "User folders");
-        assert_eq!(rows[22].label, "Bookmarks");
-        assert_eq!(rows[23].label, "Devices");
-        assert_eq!(rows[24].label, "Preview width");
-        assert_eq!(rows[25].label, "Preview on by default");
-        assert_eq!(rows[26].label, "Double-click window");
-        assert_eq!(rows[27].label, "Wheel step");
-        assert_eq!(rows[28].label, "Keymap preset");
+        assert_eq!(rows[15].label, "Match highlight");
+        assert_eq!(rows[16].label, "Sidebar width");
+        assert_eq!(rows[17].label, "Section titles");
+        assert_eq!(rows[18].label, "Title position");
+        assert_eq!(rows[19].label, "Recent");
+        assert_eq!(rows[20].label, "Starred");
+        assert_eq!(rows[21].label, "Trash");
+        assert_eq!(rows[22].label, "User folders");
+        assert_eq!(rows[23].label, "Bookmarks");
+        assert_eq!(rows[24].label, "Devices");
+        assert_eq!(rows[25].label, "Preview width");
+        assert_eq!(rows[26].label, "Preview on by default");
+        assert_eq!(rows[27].label, "Double-click window");
+        assert_eq!(rows[28].label, "Wheel step");
+        assert_eq!(rows[29].label, "Keymap preset");
         assert!(rows[..6].iter().all(|row| row.category == SettingsCategory::Appearance));
-        assert!(rows[6..15].iter().all(|row| row.category == SettingsCategory::FileView));
-        assert!(rows[15..24].iter().all(|row| row.category == SettingsCategory::Sidebar));
-        assert!(rows[24..26].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[26..28].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[28].category, SettingsCategory::Keys);
+        assert!(rows[6..16].iter().all(|row| row.category == SettingsCategory::FileView));
+        assert!(rows[16..25].iter().all(|row| row.category == SettingsCategory::Sidebar));
+        assert!(rows[25..27].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[27..29].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[29].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
@@ -1426,7 +1456,7 @@ mod tests {
         assert!(rows[5].tradeoff.is_some());
         assert_eq!(rows[7].gate, Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }));
         assert_eq!(
-            rows[17].gate,
+            rows[18].gate,
             Some(SettingGate { key: ConfigKey::Sidebar(super::SidebarKey::SectionTitles), equals: "true" })
         );
     }
@@ -1440,6 +1470,10 @@ mod tests {
         assert_eq!(
             validate(ConfigKey::FileView(FileViewKey::RecursiveSearch), &Value::Boolean(false)),
             Ok(super::SettingValue::RecursiveSearch(false))
+        );
+        assert_eq!(
+            validate(ConfigKey::FileView(FileViewKey::MatchHighlight), &Value::Boolean(true)),
+            Ok(super::SettingValue::MatchHighlight(true))
         );
         assert_eq!(
             validate(ConfigKey::FileView(FileViewKey::TypeToSearch), &Value::String("yes".to_owned())),

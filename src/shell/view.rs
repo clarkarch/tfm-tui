@@ -4,10 +4,20 @@ use super::layout::ShellLayout;
 use super::runtime::RuntimeEvent;
 use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
 use crate::config::{TransparentBg, UiStyle};
+use crate::icons::IconSettings;
+use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
+use crate::icons::view::IconView;
 use crate::launch::Target;
-use opentui::prelude::{App, AppProxy, BorderStyle, Color, Container, ScrollBox, Sides, Text, Theme, View, Widget};
+use crate::theme::{Color, ResolvedTheme};
+use opentui::prelude::{
+    Align, App, AppProxy, BorderStyle, Color as OpenColor, Container, Justify, ScrollBox, Sides, Text, Theme, View,
+    Widget, WrapMode,
+};
 use std::cell::Cell;
 use std::rc::Rc;
+
+/// The empty-state icon slot: the size the centered placeholder paints.
+const MESSAGE_ICON_SLOT: IconSlotSize = IconSlotSize::new(16, 8);
 
 /// The widgets mounted in the places sidebar.
 struct SidebarWidgets {
@@ -23,11 +33,52 @@ struct FileWidgets {
     directory_bar: View,
     body: View,
     title: Text,
-    message: Text,
+    message: MessageWidgets,
     grid: Option<ScrollBox>,
     list: Option<ScrollBox>,
     status: View,
     status_text: Text,
+}
+
+/// One centered file-area state.
+pub(crate) struct FileMessage<'a> {
+    /// The semantic icon role in the slot above the caption.
+    pub role: &'static str,
+    /// The main muted line.
+    pub caption: &'a str,
+    /// The optional faint second line.
+    pub detail: Option<&'a str>,
+    /// Whether the caption uses the danger color.
+    pub danger: bool,
+}
+
+/// The framework inputs for one centered state repaint.
+pub(crate) struct FileMessagePaint<'a> {
+    /// The shared icon engine.
+    pub icon_runtime: &'a mut IconRuntime,
+    /// The icon presentation settings.
+    pub icons: IconSettings,
+    /// The published theme.
+    pub resolved: &'a ResolvedTheme,
+    /// The surface the icon flattens onto.
+    pub resting_base: Color,
+}
+
+/// The mounted centered state and its last icon presentation.
+struct MessageWidgets {
+    root: View,
+    icon: IconView,
+    caption: Text,
+    detail: Text,
+    mounted: Option<MessageMounted>,
+}
+
+/// What the state icon slot was last presented with.
+struct MessageMounted {
+    role: &'static str,
+    tint: Color,
+    flatten: Color,
+    generation: u64,
 }
 
 /// Framework-owned focus state for global input routing.
@@ -159,7 +210,8 @@ impl ShellView {
         self.sidebar.brand.fg(theme.accent);
         self.notice_text.fg(theme.warning);
         self.files.title.fg(theme.muted);
-        self.files.message.fg(theme.muted);
+        self.files.message.caption.fg(theme.muted);
+        self.files.message.detail.fg(theme.muted);
         self.preview_title.fg(theme.muted);
         self.preview_empty.fg(theme.muted);
         self.terminal_title.fg(theme.muted);
@@ -188,19 +240,19 @@ impl ShellView {
         // as the style dictates. Floating panels keep their own treatment.
         let force = self.transparent_bg == TransparentBg::Force;
         let chrome = if force {
-            Color::TRANSPARENT
+            OpenColor::TRANSPARENT
         } else {
             match self.ui_style {
                 UiStyle::Solid => self.theme.surface,
-                UiStyle::Outline => Color::TRANSPARENT,
+                UiStyle::Outline => OpenColor::TRANSPARENT,
             }
         };
         let file_surface = if force {
-            Color::TRANSPARENT
+            OpenColor::TRANSPARENT
         } else {
             match self.ui_style {
                 UiStyle::Solid => self.theme.background,
-                UiStyle::Outline => Color::TRANSPARENT,
+                UiStyle::Outline => OpenColor::TRANSPARENT,
             }
         };
         let border_sides = match self.ui_style {
@@ -254,7 +306,7 @@ impl ShellView {
     /// Mount the grid and list containers in place of the file-region placeholder.
     pub(crate) fn mount_file_area(&mut self, grid: &ScrollBox, list: &ScrollBox) {
         self.files.body.clear();
-        self.files.body.add(&self.files.message);
+        self.files.body.add(&self.files.message.root);
         self.files.body.add(grid);
         self.files.body.add(list);
         self.files.grid = Some(grid.clone());
@@ -271,21 +323,42 @@ impl ShellView {
         }
     }
 
-    /// Show a loading or error message instead of the file views.
-    pub(crate) fn set_file_message(&self, message: Option<&str>) {
-        match message {
-            Some(text) => {
-                self.files.message.set_text(text.to_owned());
-                self.files.message.visible(true);
-                if let Some(grid) = &self.files.grid {
-                    grid.visible(false);
-                }
-                if let Some(list) = &self.files.list {
-                    list.visible(false);
-                }
-            }
-            None => {
-                self.files.message.visible(false);
+    /// Show a centered state instead of the file views.
+    pub(crate) fn set_file_message(&mut self, state: Option<FileMessage<'_>>, paint: &mut FileMessagePaint<'_>) {
+        let Some(state) = state else {
+            self.files.message.root.visible(false);
+            self.files.message.mounted = None;
+            return;
+        };
+        self.files.message.root.visible(true);
+        if let Some(grid) = &self.files.grid {
+            grid.visible(false);
+        }
+        if let Some(list) = &self.files.list {
+            list.visible(false);
+        }
+        self.files.message.caption.set_text(state.caption.to_owned());
+        let caption_color = if state.danger { paint.resolved.text_danger } else { paint.resolved.text_muted };
+        self.files.message.caption.fg(crate::shell::theme_adapter::to_open_color(caption_color));
+        self.files.message.detail.set_text(state.detail.unwrap_or_default().to_owned());
+        self.files.message.detail.visible(state.detail.is_some());
+        self.files.message.detail.fg(crate::shell::theme_adapter::to_open_color(paint.resolved.text_faint));
+
+        let tint = caption_color;
+        let flatten = paint.resting_base;
+        let generation = paint.icon_runtime.generation();
+        let needs_present = self.files.message.mounted.as_ref().is_none_or(|mounted| {
+            mounted.role != state.role
+                || mounted.tint != tint
+                || mounted.flatten != flatten
+                || mounted.generation != generation
+        });
+        if needs_present {
+            let request = IconSemanticRequest::new(state.role, MESSAGE_ICON_SLOT, paint.icons, tint, flatten, false);
+            if paint.icon_runtime.present_semantic(&mut self.files.message.icon, request).is_ok() {
+                self.files.message.mounted = Some(MessageMounted { role: state.role, tint, flatten, generation });
+            } else {
+                self.files.message.mounted = None;
             }
         }
     }
@@ -348,8 +421,7 @@ fn build_files(app: &App, _target: &Target, theme: &Theme) -> FileWidgets {
     let directory_bar = View::new(app).row().height(1).bg(theme.background).padding_x(1);
     let title = Text::new(app, "Files").fg(theme.muted).selectable(false);
     let empty = Text::new(app, "File browsing is not available yet.").fg(theme.muted).selectable(false);
-    let message =
-        Text::new(app, "").fg(theme.muted).wrap(opentui::prelude::WrapMode::Word).selectable(false).visible(false);
+    let message = build_message(app, theme);
     let body = View::new(app).column().grow(1.0).bg(theme.background).padding_x(1).gap(1).child(&title).child(&empty);
     let status_text = Text::new(app, "0 selected").fg(theme.muted).selectable(false);
     let status = View::new(app).row().height(1).bg(theme.background).padding_x(1).child(&status_text);
@@ -363,6 +435,33 @@ fn build_files(app: &App, _target: &Target, theme: &Theme) -> FileWidgets {
         .child(&status);
 
     FileWidgets { root, directory_bar, body, title, message, grid: None, list: None, status, status_text }
+}
+
+fn build_message(app: &App, theme: &Theme) -> MessageWidgets {
+    let icon = IconView::new(app, MESSAGE_ICON_SLOT.width(), MESSAGE_ICON_SLOT.height());
+    let caption = Text::new(app, "")
+        .fg(theme.muted)
+        .wrap(WrapMode::Word)
+        .max_width(60)
+        .align(opentui::prelude::Alignment::Center)
+        .selectable(false);
+    let detail = Text::new(app, "")
+        .fg(theme.muted)
+        .wrap(WrapMode::Word)
+        .max_width(60)
+        .align(opentui::prelude::Alignment::Center)
+        .selectable(false)
+        .visible(false);
+    let root = View::new(app)
+        .column()
+        .grow(1.0)
+        .justify(Justify::Center)
+        .align_items(Align::Center)
+        .child(icon.slot())
+        .child(&View::new(app).height(1))
+        .child(&caption)
+        .child(&detail);
+    MessageWidgets { root, icon, caption, detail, mounted: None }
 }
 
 fn attach_click_handlers(sidebar: &View, files: &View, preview: &View, terminal: &View, proxy: &AppProxy) {

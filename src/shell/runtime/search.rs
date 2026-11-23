@@ -126,8 +126,8 @@ impl ShellRuntime {
         }
     }
 
-    /// The file-area message for the current search phase.
-    pub(super) fn search_message(&self) -> Option<String> {
+    /// The centered state for the current search phase.
+    pub(super) fn search_state(&self) -> Option<super::files::FileState> {
         use crate::browser::{FilterPhase, Search, SearchPhase, SearchScope};
         let Search::Open { query, scope } = self.browser.search() else {
             return None;
@@ -135,13 +135,41 @@ impl ShellRuntime {
         if query.is_empty() {
             return None;
         }
+        let detail = Some(format!("«{query}»"));
         match scope {
-            // A filtered rebuild keeps the previous tiles visible; only the
-            // heavier subtree walk needs a running message.
-            SearchScope::Filter(FilterPhase::Pending) => None,
-            SearchScope::Recursive(SearchPhase::Pending | SearchPhase::Walking) => Some("Searching…".to_owned()),
-            SearchScope::Recursive(SearchPhase::Failed { error }) => Some(error.to_string()),
-            _ if self.browser.visible_entries().is_empty() => Some(format!("No matches for «{query}»")),
+            // A filtered rebuild keeps the previous tiles visible. With no
+            // previous tiles to keep, the no-match state stays put instead of
+            // flashing the empty-folder pane.
+            SearchScope::Filter(FilterPhase::Pending) => {
+                (self.browser.visible_entries().is_empty()).then(|| super::files::FileState {
+                    role: crate::icons::catalog::SEARCH_ROLE,
+                    caption: "No matches".to_owned(),
+                    detail,
+                    danger: false,
+                    spinning: false,
+                })
+            }
+            SearchScope::Recursive(SearchPhase::Pending | SearchPhase::Walking) => Some(super::files::FileState {
+                role: crate::icons::catalog::SEARCH_ROLE,
+                caption: format!("{} Searching…", super::files::spinner_frame(self.spinner_frame)),
+                detail,
+                danger: false,
+                spinning: true,
+            }),
+            SearchScope::Recursive(SearchPhase::Failed { error }) => Some(super::files::FileState {
+                role: crate::icons::catalog::INFORMATION_ROLE,
+                caption: error.to_string(),
+                detail,
+                danger: true,
+                spinning: false,
+            }),
+            _ if self.browser.visible_entries().is_empty() => Some(super::files::FileState {
+                role: crate::icons::catalog::SEARCH_ROLE,
+                caption: "No matches".to_owned(),
+                detail,
+                danger: false,
+                spinning: false,
+            }),
             SearchScope::Filter(FilterPhase::Ready) | SearchScope::Recursive(SearchPhase::Ready { .. }) => None,
         }
     }

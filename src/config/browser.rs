@@ -19,6 +19,7 @@ pub struct BrowserSettings {
     layout: BrowserLayout,
     type_to_search: bool,
     recursive_search: bool,
+    match_highlight: bool,
 }
 
 impl Default for BrowserSettings {
@@ -32,6 +33,7 @@ impl Default for BrowserSettings {
             layout: BrowserLayout::default(),
             type_to_search: true,
             recursive_search: false,
+            match_highlight: true,
         }
     }
 }
@@ -50,8 +52,9 @@ impl BrowserSettings {
         layout: BrowserLayout,
         type_to_search: bool,
         recursive_search: bool,
+        match_highlight: bool,
     ) -> Self {
-        Self { show_hidden, sort, direction, zoom, view, layout, type_to_search, recursive_search }
+        Self { show_hidden, sort, direction, zoom, view, layout, type_to_search, recursive_search, match_highlight }
     }
 
     /// Project into the pure browser preferences.
@@ -113,6 +116,12 @@ impl BrowserSettings {
     pub const fn recursive_search(self) -> bool {
         self.recursive_search
     }
+
+    /// Whether matched characters are highlighted.
+    #[must_use]
+    pub const fn match_highlight(self) -> bool {
+        self.match_highlight
+    }
 }
 
 #[cfg(test)]
@@ -135,6 +144,7 @@ mod tests {
         assert_eq!(settings.layout().tile_height(), 5);
         assert_eq!(settings.layout().icon_size(), 3);
         assert_eq!(settings.layout().list_row_height(), 1);
+        assert!(settings.match_highlight(), "highlighting starts on");
     }
 
     #[test]
@@ -154,6 +164,7 @@ mod tests {
             BrowserLayout::default(),
             true,
             false,
+            true,
         );
         assert_eq!(settings.preferences().view, BrowserView::List);
     }

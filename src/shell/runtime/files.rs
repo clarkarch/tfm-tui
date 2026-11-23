@@ -8,11 +8,40 @@
 use super::{ClickState, ShellRuntime};
 use crate::browser::geometry::{GridGeometry, tile_metrics};
 use crate::browser::{Event as BrowserEvent, FocusMove, Phase, ViewMode};
+use crate::fs::location::Location;
+use crate::fs::virtual_places::trash_files_dir;
+use crate::icons::catalog::{CLOCK_ROLE, FOLDER_ROLE, INFORMATION_ROLE, STAR_ROLE, TRASH_ROLE};
 use crate::shell::grid::GridPaint;
 use crate::shell::layout::ShellLayout;
 use crate::shell::list::{ListPaint, human_bytes};
+use crate::shell::view::{FileMessage, FileMessagePaint};
 use opentui::prelude::{App, Modifiers};
 use std::time::{Duration, Instant, SystemTime};
+
+/// The braille frames of the running-search indicator.
+const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// The quiet interval between two spinner frames.
+const SPIN_INTERVAL: Duration = Duration::from_millis(110);
+
+/// One spinner frame for the running-search caption.
+pub(super) fn spinner_frame(index: u8) -> &'static str {
+    SPINNER_FRAMES.get(usize::from(index) % SPINNER_FRAMES.len()).copied().unwrap_or("⠋")
+}
+
+/// One centered file-area state.
+#[allow(clippy::struct_excessive_bools, reason = "danger and spinning are independent paints")]
+pub(super) struct FileState {
+    /// The semantic icon role above the caption.
+    pub(super) role: &'static str,
+    /// The main caption line.
+    pub(super) caption: String,
+    /// The optional faint query line.
+    pub(super) detail: Option<String>,
+    /// Whether the caption uses the danger color.
+    pub(super) danger: bool,
+    /// Whether the caption leads with an animated spinner frame.
+    pub(super) spinning: bool,
+}
 
 /// One directional movement key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,10 +100,17 @@ impl ShellRuntime {
         .max(1)
     }
 
-    pub(super) fn handle_file_click(&mut self, app: &App, index: usize, modifiers: Modifiers) {
+    pub(super) fn handle_file_click(&mut self, cx: &mut opentui::prelude::Cx<'_>, index: usize, modifiers: Modifiers) {
         let Some(path) = self.browser.visible_entries().get(index).map(|entry| entry.path.clone()) else {
             return;
         };
+        // A tile click stops propagation, so the file region must claim focus
+        // itself or a later bare key never reaches type-to-search.
+        self.apply_state_event(
+            cx,
+            crate::shell::state::ShellEvent::FocusRegion(crate::shell::state::WorkspaceRegion::Files),
+        );
+        let app = cx.app();
         if modifiers.contains(Modifiers::CTRL) {
             self.click_state = ClickState::None;
             self.apply_browser_event(app, BrowserEvent::ToggleAt { path });
@@ -97,6 +133,12 @@ impl ShellRuntime {
             self.apply_browser_event(app, BrowserEvent::OpenFocused);
         } else {
             self.click_state = ClickState::Armed { path, at: now };
+            // The click moved native focus to the tile; hand it back so the
+            // search box keeps owning the typing.
+            let mode = self.state.toolbar_mode().cloned();
+            if mode == Some(crate::shell::state::ToolbarMode::Search) {
+                self.top_bar.focus_toolbar(mode.as_ref());
+            }
         }
     }
 
@@ -165,6 +207,7 @@ impl ShellRuntime {
                     resolved: &resolved,
                     wheel_step: self.state.wheel_step(),
                     resting_base,
+                    match_highlight: self.state.match_highlight(),
                 };
                 self.grid.sync(&self.browser, layout, self.hovered, (content_width, content_height), &mut paint);
             }
@@ -176,6 +219,7 @@ impl ShellRuntime {
                     resolved: &resolved,
                     wheel_step: self.state.wheel_step(),
                     resting_base,
+                    match_highlight: self.state.match_highlight(),
                 };
                 self.list.sync(
                     &self.browser,
@@ -193,17 +237,34 @@ impl ShellRuntime {
     pub(super) fn sync_file_area(&mut self, app: &App) {
         let mode = self.browser.preferences().view;
         self.state.set_file_view(mode);
-        match self.browser.phase() {
-            Phase::Loading { .. } => self.view.set_file_message(Some("Loading…")),
-            Phase::Failed { error } => self.view.set_file_message(Some(&error.to_string())),
-            Phase::Ready { .. } => {
-                match self.search_message() {
-                    Some(message) => self.view.set_file_message(Some(&message)),
-                    None => self.view.set_file_message(None),
+        let state = self.file_state();
+        let resolved = self.published_theme;
+        let resting_base = self.resting_icon_base(resolved.surface_base.bumped());
+        let icons = self.state.icons();
+        {
+            let mut paint =
+                FileMessagePaint { icon_runtime: &mut self.icon_runtime, icons, resolved: &resolved, resting_base };
+            match &state {
+                Some(state) => {
+                    let message = FileMessage {
+                        role: state.role,
+                        caption: &state.caption,
+                        detail: state.detail.as_deref(),
+                        danger: state.danger,
+                    };
+                    self.view.set_file_message(Some(message), &mut paint);
                 }
-                self.view.set_active_view(mode);
-                self.sync_grid_view(app, mode);
+                None => self.view.set_file_message(None, &mut paint),
             }
+        }
+        if state.as_ref().is_some_and(|state| state.spinning) {
+            self.ensure_spinner(app);
+        } else {
+            self.stop_spinner(app);
+        }
+        if matches!(self.browser.phase(), Phase::Ready { .. }) && state.is_none() {
+            self.view.set_active_view(mode);
+            self.sync_grid_view(app, mode);
         }
 
         self.sync_top_bar(app);
@@ -225,5 +286,68 @@ impl ShellRuntime {
         }
         self.view.set_status(label);
         self.sync_sidebar(app);
+    }
+
+    /// The centered state the file area shows for the current phase.
+    fn file_state(&self) -> Option<FileState> {
+        match self.browser.phase() {
+            Phase::Loading { .. } => Some(FileState {
+                role: FOLDER_ROLE,
+                caption: "Loading…".to_owned(),
+                detail: None,
+                danger: false,
+                spinning: false,
+            }),
+            Phase::Failed { error } => Some(FileState {
+                role: INFORMATION_ROLE,
+                caption: error.to_string(),
+                detail: None,
+                danger: true,
+                spinning: false,
+            }),
+            Phase::Ready { .. } => {
+                if let Some(state) = self.search_state() {
+                    return Some(state);
+                }
+                // A pending search keeps the old tiles on screen; falling
+                // through here would flash "This folder is empty" whenever the
+                // previous result set was empty.
+                if self.browser.searching() || !self.browser.visible_entries().is_empty() {
+                    return None;
+                }
+                let (role, caption) = match self.browser.location() {
+                    Location::Recent => (CLOCK_ROLE, "No recent files"),
+                    Location::Starred => (STAR_ROLE, "Nothing starred yet"),
+                    Location::Directory(path)
+                        if self
+                            .places_environment
+                            .as_ref()
+                            .is_some_and(|env| *path == trash_files_dir(env.data_home())) =>
+                    {
+                        (TRASH_ROLE, "Trash is empty")
+                    }
+                    Location::Directory(_) => (FOLDER_ROLE, "This folder is empty"),
+                };
+                Some(FileState { role, caption: caption.to_owned(), detail: None, danger: false, spinning: false })
+            }
+        }
+    }
+
+    /// Keep one spinner timer alive while a search is running.
+    fn ensure_spinner(&mut self, app: &App) {
+        if self.spinner_timer.is_some() {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        self.spinner_timer = Some(app.set_timeout(SPIN_INTERVAL, move |_| {
+            let _ = proxy.send(super::RuntimeEvent::SpinnerTick);
+        }));
+    }
+
+    /// Stop the spinner timer, if one is running.
+    pub(super) fn stop_spinner(&mut self, app: &App) {
+        if let Some(timer) = self.spinner_timer.take() {
+            app.cancel_timer(timer);
+        }
     }
 }

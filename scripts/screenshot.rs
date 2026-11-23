@@ -5,6 +5,7 @@
 
 use opentui::testing::TestApp;
 use std::fs;
+use std::time::Duration;
 use tfm::launch::Target;
 use tiny_skia::{Color, Paint, Pixmap, Rect, Transform};
 
@@ -164,6 +165,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     keys.press("down");
     keys.press("enter");
     save(&keys, "/tmp/opencode/shot-keys-capture.ppm")?;
+
+    let search = TestApp::new(120, 24);
+    let _search_shell = tfm::shell::build_with_places(&search, &target, places.clone());
+    search.press("/");
+    search.type_text("rep");
+    search.advance(Duration::from_millis(200));
+    save(&search, "/tmp/opencode/shot-search-hit.ppm")?;
+    search.press("escape");
+
+    let empty = TestApp::new(120, 24);
+    let _empty_shell = tfm::shell::build_with_places(&empty, &target, places.clone());
+    empty.press("/");
+    empty.type_text("zz");
+    empty.advance(Duration::from_millis(200));
+    save(&empty, "/tmp/opencode/shot-search-empty.ppm")?;
 
     let short = TestApp::new(120, 16);
     let _short_shell = tfm::shell::build_with_places(&short, &target, places.clone());
