@@ -44,7 +44,9 @@
 //!   input gate and hover phases stay in this adapter.
 
 use super::label;
-use super::layout::{self, NAV_BUTTON_WIDTH, SORT_ICON_WIDTH, ShellLayout, ShellViewport, TopBarLayout};
+use super::layout::{
+    self, NAV_BUTTON_WIDTH, SEARCH_ICON_WIDTH, SORT_ICON_WIDTH, ShellLayout, ShellViewport, TopBarLayout,
+};
 use super::runtime::RuntimeEvent;
 use super::state::{SortMenuMove, ToolbarMode};
 use crate::browser::{SortDirection, SortMode};
@@ -53,8 +55,8 @@ use crate::fs::breadcrumbs::{self, Crumb, CrumbIcon, CrumbKind};
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
 use crate::icons::catalog::{
-    CHEVRON_LEFT_ROLE, CHEVRON_RIGHT_ROLE, HARDDISK_ROLE, HOME_ROLE, SORT_MODIFIED_ROLE, SORT_NAME_ROLE, SORT_ROLE,
-    SORT_SIZE_ROLE, SORT_TYPE_ROLE,
+    CHEVRON_LEFT_ROLE, CHEVRON_RIGHT_ROLE, HARDDISK_ROLE, HOME_ROLE, SEARCH_ROLE, SORT_MODIFIED_ROLE, SORT_NAME_ROLE,
+    SORT_ROLE, SORT_SIZE_ROLE, SORT_TYPE_ROLE,
 };
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
@@ -96,6 +98,8 @@ pub(crate) enum TopBarClick {
     Forward,
     /// The sort control.
     Sort,
+    /// The search control.
+    Search,
     /// One breadcrumb's typed target, captured when the crumb was built so a
     /// queued click cannot resolve against a rebuilt crumb list.
     Crumb(Location),
@@ -112,6 +116,8 @@ pub(crate) enum TopBarHover {
     Forward,
     /// The sort control.
     Sort,
+    /// The search control.
+    Search,
     /// One breadcrumb, guarded by its rebuild generation.
     Crumb {
         /// The generation the crumb was built with.
@@ -182,6 +188,8 @@ enum ToolbarPhase {
     PathEditor,
     /// The sort popup owns the cursor.
     SortMenu,
+    /// The search box owns typing.
+    Search,
 }
 
 /// Framework-only input gate so the key closure knows the toolbar phase.
@@ -203,6 +211,11 @@ impl ToolbarInputAdapter {
     /// Whether the path editor currently owns typing.
     pub(crate) fn path_editor(&self) -> bool {
         self.phase.get() == ToolbarPhase::PathEditor
+    }
+
+    /// Whether the search box currently owns typing.
+    pub(crate) fn search(&self) -> bool {
+        self.phase.get() == ToolbarPhase::Search
     }
 
     fn set(&self, phase: ToolbarPhase) {
@@ -309,6 +322,8 @@ pub(crate) struct TopBarModel<'a> {
     pub direction: SortDirection,
     /// The active toolbar control, when one owns focus.
     pub toolbar: Option<&'a ToolbarMode>,
+    /// The open search query, when one is open.
+    pub search: Option<&'a str>,
     /// The running interface style.
     pub ui_style: UiStyle,
     /// The running transparent-background mode.
@@ -353,6 +368,10 @@ pub(crate) struct TopBarView {
     sort_phase: ButtonPhase,
     sort_mounted: Option<IconMounted>,
     sort_width: u16,
+    search_control: View,
+    search_icon: IconView,
+    search_phase: ButtonPhase,
+    search_mounted: Option<IconMounted>,
     popup: View,
     popup_rows: [SortRowWidgets; 4],
     input_adapter: ToolbarInputAdapter,
@@ -396,6 +415,25 @@ impl TopBarView {
             let _ = sort_hover_proxy.send(RuntimeEvent::TopBarHover { target: TopBarHover::Sort, hovered });
         });
 
+        let search_icon = IconView::new(app, BAR_ICON_SLOT.width(), BAR_ICON_SLOT.height());
+        let search_control = View::new(app)
+            .row()
+            .width(SEARCH_ICON_WIDTH)
+            .height(1)
+            .justify(Justify::Center)
+            .align_items(Align::Center)
+            .mouse_pointer(MousePointer::POINTER)
+            .child(search_icon.slot());
+        let search_proxy = proxy.clone();
+        search_control.on_click(move |cx, _| {
+            cx.stop_propagation();
+            let _ = search_proxy.send(RuntimeEvent::TopBarClick(TopBarClick::Search));
+        });
+        let search_hover_proxy = proxy.clone();
+        search_control.on_hover(move |_, hovered| {
+            let _ = search_hover_proxy.send(RuntimeEvent::TopBarHover { target: TopBarHover::Search, hovered });
+        });
+
         let spacer = || View::new(app).width(1).height(1);
         let root = View::new(app)
             .row()
@@ -407,6 +445,8 @@ impl TopBarView {
             .child(&forward.root)
             .child(&spacer())
             .child(&middle)
+            .child(&spacer())
+            .child(&search_control)
             .child(&spacer())
             .child(&sort_control);
 
@@ -435,6 +475,10 @@ impl TopBarView {
             sort_phase: ButtonPhase::Resting,
             sort_mounted: None,
             sort_width: SORT_ICON_WIDTH,
+            search_control,
+            search_icon,
+            search_phase: ButtonPhase::Resting,
+            search_mounted: None,
             popup,
             popup_rows,
             input_adapter: ToolbarInputAdapter::new(),
@@ -466,6 +510,7 @@ impl TopBarView {
                 // keystroke replaces it, as a browser's location bar does.
                 self.input.perform(opentui::prelude::EditorAction::SelectAll);
             }
+            Some(ToolbarMode::Search) => self.input.focus(),
             Some(ToolbarMode::SortMenu { .. }) => self.popup.focus(),
             None => {}
         }
@@ -493,6 +538,11 @@ impl TopBarView {
     /// Record a sort-control hover.
     pub(crate) fn set_sort_hover(&mut self, hovered: bool) {
         self.sort_phase = if hovered { ButtonPhase::Hovered } else { ButtonPhase::Resting };
+    }
+
+    /// Record a search-control hover.
+    pub(crate) fn set_search_hover(&mut self, hovered: bool) {
+        self.search_phase = if hovered { ButtonPhase::Hovered } else { ButtonPhase::Resting };
     }
 
     /// Record a sort-popup row hover.
@@ -534,18 +584,21 @@ impl TopBarView {
             layout::file_bar_geometry(model.viewport, model.layout, model.ui_style, model.notice_visible);
         let bar_layout = layout::top_bar_layout(bar_width, &self.last_widths);
         let editing = matches!(model.toolbar, Some(ToolbarMode::PathEditor { .. }));
+        let searching = matches!(model.toolbar, Some(ToolbarMode::Search));
         let sort_open = matches!(model.toolbar, Some(ToolbarMode::SortMenu { .. }));
 
         self.input_adapter.set(match model.toolbar {
             Some(ToolbarMode::PathEditor { .. }) => ToolbarPhase::PathEditor,
             Some(ToolbarMode::SortMenu { .. }) => ToolbarPhase::SortMenu,
+            Some(ToolbarMode::Search) => ToolbarPhase::Search,
             None => ToolbarPhase::Off,
         });
 
         self.sync_nav_buttons(model.history, paint);
+        self.sync_search_control(searching, paint);
         self.sync_sort_control(sort_open, paint);
-        self.sync_crumbs(&crumbs, &bar_layout, bar_width, editing, paint);
-        self.sync_input(model.toolbar, editing, &theme);
+        self.sync_crumbs(&crumbs, &bar_layout, bar_width, editing || searching, paint);
+        self.sync_input(model.toolbar, editing, searching, model.search, &theme);
         self.sync_popup(model, sort_open, paint);
 
         // The bar root keeps the directory bar's surface; only controls paint.
@@ -617,6 +670,33 @@ impl TopBarView {
                 } else {
                     widgets.mounted = None;
                 }
+            }
+        }
+    }
+
+    fn sync_search_control(&mut self, search_open: bool, paint: &mut TopBarPaint<'_>) {
+        self.search_control.width(SEARCH_ICON_WIDTH);
+        let hovered = self.search_phase == ButtonPhase::Hovered || search_open;
+        let (tint, flatten, background) = if hovered {
+            (
+                paint.resolved.text_base,
+                paint.resolved.surface_high,
+                crate::shell::theme_adapter::to_open_color(paint.resolved.surface_high),
+            )
+        } else {
+            (paint.resolved.text_base, paint.resting_base, OpenColor::TRANSPARENT)
+        };
+        self.search_control.bg(background);
+        let generation = paint.icon_runtime.generation();
+        let stale = self.search_mounted.is_none_or(|mounted| {
+            mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
+        });
+        if stale {
+            let request = IconSemanticRequest::new(SEARCH_ROLE, BAR_ICON_SLOT, paint.icons, tint, flatten, false);
+            if paint.icon_runtime.present_semantic(&mut self.search_icon, request).is_ok() {
+                self.search_mounted = Some(IconMounted { tint, flatten, generation, role: SEARCH_ROLE });
+            } else {
+                self.search_mounted = None;
             }
         }
     }
@@ -746,17 +826,33 @@ impl TopBarView {
     /// The icon follows the label: the current crumb's icon is lit, a parent
     /// crumb's icon is muted. It is re-presented only when the role, the
     /// colors, or the icon generation changed.
-    fn sync_input(&mut self, toolbar: Option<&ToolbarMode>, editing: bool, theme: &OpenTheme) {
-        self.input.visible(editing);
+    #[allow(clippy::too_many_arguments, reason = "one method projects both toolbar input owners")]
+    #[allow(clippy::fn_params_excessive_bools, reason = "the two modes are independent live states")]
+    fn sync_input(
+        &mut self,
+        toolbar: Option<&ToolbarMode>,
+        editing: bool,
+        searching: bool,
+        search: Option<&str>,
+        theme: &OpenTheme,
+    ) {
+        self.input.visible(editing || searching);
         self.input
             .colors(theme.foreground, theme.input_bg)
             .focused_colors(theme.foreground, theme.input_focused_bg)
             .placeholder_color(theme.muted)
             .cursor_color(theme.cursor);
-        if let Some(ToolbarMode::PathEditor { draft }) = toolbar
-            && self.input.value() != *draft
-        {
-            self.input.set_value(draft);
+        if searching {
+            self.input.placeholder("Search");
+            let query = search.unwrap_or_default();
+            if self.input.value() != query {
+                self.input.set_value(query);
+            }
+        } else if let Some(ToolbarMode::PathEditor { draft }) = toolbar {
+            self.input.placeholder("Go to path");
+            if self.input.value() != *draft {
+                self.input.set_value(draft);
+            }
         }
     }
 
@@ -881,6 +977,12 @@ impl TopBarView {
     #[cfg(test)]
     pub(crate) fn sort_control_width(&self) -> u16 {
         self.sort_width
+    }
+
+    /// The mounted search control's icon presentation.
+    #[cfg(test)]
+    pub(crate) fn search_presentation(&self) -> crate::icons::view::IconSlotPresentation {
+        self.search_icon.presentation()
     }
     /// Whether one mounted crumb carries a base icon.
     #[cfg(test)]
@@ -1046,12 +1148,11 @@ fn build_nav_button(app: &App, proxy: &AppProxy, button: NavButton) -> NavButton
 fn attach_input_handlers(input: &opentui::prelude::Input, proxy: &AppProxy) {
     let change_proxy = proxy.clone();
     input.on_change(move |_, value| {
-        let _ = change_proxy
-            .send(RuntimeEvent::State(super::state::ShellEvent::ChangePathDraft { draft: value.to_owned() }));
+        let _ = change_proxy.send(RuntimeEvent::ToolbarChanged(value.to_owned()));
     });
     let submit_proxy = proxy.clone();
     input.on_submit(move |_, value| {
-        let _ = submit_proxy.send(RuntimeEvent::PathSubmit(value.to_owned()));
+        let _ = submit_proxy.send(RuntimeEvent::ToolbarSubmit(value.to_owned()));
     });
     input.on_click(|cx, _| cx.stop_propagation());
 }

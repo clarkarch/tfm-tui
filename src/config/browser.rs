@@ -9,6 +9,7 @@ pub use crate::browser::ViewMode as BrowserView;
 
 /// The validated browser preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent file-view setting")]
 pub struct BrowserSettings {
     show_hidden: bool,
     sort: SortMode,
@@ -16,6 +17,8 @@ pub struct BrowserSettings {
     zoom: i8,
     view: BrowserView,
     layout: BrowserLayout,
+    type_to_search: bool,
+    recursive_search: bool,
 }
 
 impl Default for BrowserSettings {
@@ -27,6 +30,8 @@ impl Default for BrowserSettings {
             zoom: 0,
             view: BrowserView::Grid,
             layout: BrowserLayout::default(),
+            type_to_search: true,
+            recursive_search: false,
         }
     }
 }
@@ -34,6 +39,8 @@ impl Default for BrowserSettings {
 impl BrowserSettings {
     /// Build one validated browser snapshot.
     #[must_use]
+    #[allow(clippy::too_many_arguments, reason = "one validated field per file-view setting")]
+    #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings")]
     pub fn new(
         show_hidden: bool,
         sort: SortMode,
@@ -41,8 +48,10 @@ impl BrowserSettings {
         zoom: i8,
         view: BrowserView,
         layout: BrowserLayout,
+        type_to_search: bool,
+        recursive_search: bool,
     ) -> Self {
-        Self { show_hidden, sort, direction, zoom, view, layout }
+        Self { show_hidden, sort, direction, zoom, view, layout, type_to_search, recursive_search }
     }
 
     /// Project into the pure browser preferences.
@@ -92,6 +101,18 @@ impl BrowserSettings {
     pub const fn layout(self) -> BrowserLayout {
         self.layout
     }
+
+    /// Whether a bare printable key starts a search.
+    #[must_use]
+    pub const fn type_to_search(self) -> bool {
+        self.type_to_search
+    }
+
+    /// Whether a search walks the subtree.
+    #[must_use]
+    pub const fn recursive_search(self) -> bool {
+        self.recursive_search
+    }
 }
 
 #[cfg(test)]
@@ -131,6 +152,8 @@ mod tests {
             0,
             BrowserView::List,
             BrowserLayout::default(),
+            true,
+            false,
         );
         assert_eq!(settings.preferences().view, BrowserView::List);
     }

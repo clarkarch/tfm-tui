@@ -38,6 +38,7 @@ const REQUIRED_GLYPHS: &[&str] = &[
     CHEVRON_LEFT_ROLE,
     CHEVRON_RIGHT_ROLE,
     SORT_ROLE,
+    SEARCH_ROLE,
     SORT_NAME_ROLE,
     SORT_SIZE_ROLE,
     SORT_MODIFIED_ROLE,
@@ -94,6 +95,8 @@ pub const CHEVRON_LEFT_ROLE: &str = "chevron-left";
 pub const CHEVRON_RIGHT_ROLE: &str = "chevron-right";
 /// The stable semantic role for the top-bar Sort control.
 pub const SORT_ROLE: &str = "sort";
+/// The stable semantic role for the top-bar Search control.
+pub const SEARCH_ROLE: &str = "search";
 /// The stable semantic role for the sort mode that orders by name.
 pub const SORT_NAME_ROLE: &str = "sort-name";
 /// The stable semantic role for the sort mode that orders by size.

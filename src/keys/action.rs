@@ -127,6 +127,7 @@ define_actions! {
     (Run, "Run an executable.", "file.run", "Run", "Run the selected executable.", &["f11"]),
     (RunInTerminal, "Run in the terminal.", "file.run-terminal", "Run in terminal", "Run an executable in the shell.", &["f12"]),
     (Sort, "Choose a sort mode.", "listing.sort", "Sort", "Change the sort mode.", &[]),
+    (Search, "Search the listing.", "listing.search", "Search", "Filter or search the listing.", &["/"]),
     (ReverseSort, "Reverse the sort order.", "listing.reverse-sort", "Reverse sort", "Flip the sort direction.", &[]),
     (RefreshListing, "Refresh this listing.", "listing.refresh", "Refresh listing", "Reload the current folder.", &[]),
     (InvertSelection, "Invert the selection.", "select.invert", "Invert selection", "Flip every selected entry.", &[]),
@@ -144,7 +145,7 @@ mod tests {
     #[test]
     fn every_action_has_a_stable_unique_name() {
         let names: Vec<_> = Action::all().map(Action::command_name).collect();
-        assert_eq!(names.len(), 66);
+        assert_eq!(names.len(), 67);
         for name in &names {
             assert_eq!(names.iter().filter(|candidate| **candidate == *name).count(), 1);
             assert_eq!(Action::from_name(name).map(Action::command_name), Some(*name));

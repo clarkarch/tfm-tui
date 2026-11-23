@@ -180,6 +180,8 @@ struct BrowserLoading {
     direction: Option<crate::browser::SortDirection>,
     zoom: Option<i8>,
     layout: crate::browser::geometry::BrowserLayout,
+    type_to_search: Option<bool>,
+    recursive_search: Option<bool>,
 }
 
 /// The per-domain entry buckets one config document routes into.
@@ -347,6 +349,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 browser.zoom.unwrap_or_default(),
                 view,
                 browser.layout,
+                browser.type_to_search.unwrap_or_else(|| !preset.disables_type_to_search()),
+                browser.recursive_search.unwrap_or_default(),
             ),
             behavior: super::behavior::BehaviorSettings::new(
                 behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
@@ -551,6 +555,8 @@ fn apply_browser(
             Ok(SettingValue::Sort(parsed)) => browser.sort = Some(parsed),
             Ok(SettingValue::SortDirection(parsed)) => browser.direction = Some(parsed),
             Ok(SettingValue::Zoom(parsed)) => browser.zoom = Some(parsed),
+            Ok(SettingValue::TypeToSearch(parsed)) => browser.type_to_search = Some(parsed),
+            Ok(SettingValue::RecursiveSearch(parsed)) => browser.recursive_search = Some(parsed),
             Ok(SettingValue::Wrap(parsed)) => {
                 browser.layout = browser.layout.apply(crate::browser::geometry::LayoutChange::Wrap(parsed));
             }
@@ -1271,6 +1277,41 @@ mod tests {
                 ("ui.sidebar-show-user-dirs", "sidebar.show-user-dirs"),
             ]
         );
+    }
+
+    #[test]
+    fn legacy_ui_search_flags_move_and_the_yazi_preset_disables_type_to_search() {
+        let path = TestPath::new("search-legacy");
+        let loaded = load_text(&path, "[ui]\ntype-to-search = false\nrecursive-search = true\n")
+            .expect("the legacy search flags should load");
+        assert!(!loaded.config.browser.type_to_search());
+        assert!(loaded.config.browser.recursive_search());
+        let moved: Vec<_> = loaded
+            .warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                ConfigWarning::MovedSetting { from, to } => Some((from.as_str(), to.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            moved,
+            vec![
+                ("ui.recursive-search", "file-view.recursive-search"),
+                ("ui.type-to-search", "file-view.type-to-search"),
+            ]
+        );
+
+        let yazi = load_text(&TestPath::new("search-yazi"), "[keys]\npreset = \"yazi\"\n")
+            .expect("the yazi preset should load");
+        assert!(!yazi.config.browser.type_to_search());
+
+        let explicit = load_text(
+            &TestPath::new("search-yazi-explicit"),
+            "[keys]\npreset = \"yazi\"\n[file-view]\ntype-to-search = true\n",
+        )
+        .expect("the explicit flag should win");
+        assert!(explicit.config.browser.type_to_search());
     }
 
     #[test]

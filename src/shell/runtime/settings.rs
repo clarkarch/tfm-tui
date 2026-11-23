@@ -34,7 +34,7 @@ impl ShellRuntime {
             self.apply_effect(cx.app(), effect);
         }
         let preset = KeymapPreset::default();
-        self.browser.transition(BrowserEvent::ResetPreferences(preset.default_preferences()));
+        self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(preset.default_preferences()));
         self.reload_bindings(cx.app());
         let effects = self.places.transition(places::Event::VisibilityChanged(self.state.sidebar().visibility()));
         self.apply_places_effects(cx.app(), effects);
@@ -140,18 +140,25 @@ impl ShellRuntime {
                 self.apply_places_effects(cx.app(), effects);
                 self.sync_menu();
             }
-            ConfigChange::DoubleClickMs(_) => self.sync_menu(),
+            ConfigChange::DoubleClickMs(_) | ConfigChange::TypeToSearch(_) => self.sync_menu(),
             ConfigChange::WheelStep(_) | ConfigChange::PreviewWidth(_) | ConfigChange::PreviewEnabled(_) => {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
             ConfigChange::KeymapPreset(preset) => {
                 self.reload_bindings(cx.app());
-                self.browser.transition(BrowserEvent::SetView(preset.browser_view()));
-                self.sync_file_area(cx.app());
+                self.apply_browser_event(cx.app(), BrowserEvent::SetView(preset.browser_view()));
                 self.sync_menu();
             }
             ConfigChange::Binding { .. } => self.reload_bindings(cx.app()),
+            ConfigChange::RecursiveSearch(_) => {
+                // The scope uses the live flag directly; close an open box so
+                // its displayed scope can never contradict the setting.
+                if matches!(self.browser.search(), crate::browser::Search::Open { .. }) {
+                    self.close_search(cx);
+                }
+                self.sync_menu();
+            }
         }
 
         self.save_config(cx, change);

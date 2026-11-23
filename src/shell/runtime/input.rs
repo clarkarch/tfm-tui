@@ -19,7 +19,7 @@ use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
 use crate::shell::top_bar::{ToolbarInputAdapter, sort_move_for_key};
 use crate::shell::view::ShellFocusAdapter;
 use opentui::keymap::Keymap;
-use opentui::prelude::{App, AppProxy, Cx, KeyCode, KeyEvent};
+use opentui::prelude::{App, AppProxy, Cx, KeyCode, KeyEvent, Modifiers};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -32,6 +32,25 @@ enum CaptureMode {
     Capturing,
     /// A captured shortcut conflicts and waits for a resolution key.
     Conflict,
+}
+
+/// Framework-boundary gate so the key closure knows whether a bare printable
+/// key starts a search. The live config flag is its only source.
+#[derive(Debug, Clone)]
+pub(super) struct TypeSearchGate(Rc<Cell<bool>>);
+
+impl TypeSearchGate {
+    pub(super) fn new(enabled: bool) -> Self {
+        Self(Rc::new(Cell::new(enabled)))
+    }
+
+    fn enabled(&self) -> bool {
+        self.0.get()
+    }
+
+    pub(super) fn sync(&self, enabled: bool) {
+        self.0.set(enabled);
+    }
 }
 
 /// Framework-boundary gate so the key closure knows a capture is active.
@@ -76,14 +95,35 @@ impl ShellRuntime {
     }
 
     pub(super) fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
-        let app = cx.app();
         let focus = self.state.focus_target();
+        if self.dispatch_contextual(cx, action, focus) {
+            return;
+        }
+        if !action.is_app_level() {
+            match focus {
+                FocusTarget::Workspace(WorkspaceRegion::Files) => {}
+                FocusTarget::Toolbar
+                    if self.state.toolbar_mode() == Some(&crate::shell::state::ToolbarMode::Search) => {}
+                FocusTarget::Workspace(WorkspaceRegion::Sidebar) => {
+                    self.dispatch_sidebar_action(cx, action);
+                    return;
+                }
+                _ => return,
+            }
+        }
+        self.dispatch_file_action(cx, action);
+    }
+
+    /// Route the actions that have their own focus rule. Returns whether the
+    /// action was handled here.
+    fn dispatch_contextual(&mut self, cx: &mut Cx<'_>, action: Action, focus: FocusTarget) -> bool {
+        let app = cx.app();
         // Reloading places works from any workspace region, not just the grid.
         if action == Action::ReloadPlaces {
             if matches!(focus, FocusTarget::Workspace(_)) {
                 self.reload_places(app);
             }
-            return;
+            return true;
         }
         // History and toolbar actions work from the file region; history also
         // works while a toolbar control owns focus, superseding it.
@@ -92,40 +132,45 @@ impl ShellRuntime {
                 if matches!(focus, FocusTarget::Workspace(WorkspaceRegion::Files) | FocusTarget::Toolbar) {
                     self.navigate_history(app, false);
                 }
-                return;
             }
             Action::HistoryForward => {
                 if matches!(focus, FocusTarget::Workspace(WorkspaceRegion::Files) | FocusTarget::Toolbar) {
                     self.navigate_history(app, true);
                 }
-                return;
             }
             Action::PathEditor => {
                 if focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
                     let draft = self.browser.location().label();
                     self.apply_state_event(cx, ShellEvent::OpenPathEditor { draft });
                 }
-                return;
             }
             Action::Sort => {
                 if focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
                     let selected = self.browser.preferences().sort;
                     self.apply_state_event(cx, ShellEvent::OpenSortMenu { selected });
                 }
-                return;
             }
-            _ => {}
-        }
-        if !action.is_app_level() {
-            match focus {
-                FocusTarget::Workspace(WorkspaceRegion::Files) => {}
-                FocusTarget::Workspace(WorkspaceRegion::Sidebar) => {
-                    self.dispatch_sidebar_action(cx, action);
-                    return;
+            Action::Search => {
+                let search_box = self.state.toolbar_mode() == Some(&crate::shell::state::ToolbarMode::Search);
+                if focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
+                    if search_box {
+                        self.close_search(cx);
+                    } else {
+                        let recursive = self.state.recursive_search();
+                        self.open_search(cx, String::new(), recursive);
+                    }
+                } else if focus == FocusTarget::Toolbar && search_box {
+                    self.close_search(cx);
                 }
-                _ => return,
             }
+            _ => return false,
         }
+        true
+    }
+
+    /// Route one action while the file area owns focus.
+    fn dispatch_file_action(&mut self, cx: &mut Cx<'_>, action: Action) {
+        let app = cx.app();
         match action {
             Action::Quit => cx.quit(),
             Action::Menu | Action::Help => {
@@ -208,6 +253,7 @@ impl ShellRuntime {
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "the key closure needs every framework gate and router")]
 pub(super) fn install_input_handlers(
     app: &App,
     proxy: &AppProxy,
@@ -216,6 +262,7 @@ pub(super) fn install_input_handlers(
     focus: ShellFocusAdapter,
     keymap: Keymap<()>,
     gate: CaptureGate,
+    type_search: TypeSearchGate,
 ) {
     let key_proxy = proxy.clone();
     let key_menu_input = menu_input.clone();
@@ -301,6 +348,17 @@ pub(super) fn install_input_handlers(
         if result.prevent_default {
             cx.prevent_default();
         }
+        if !result.handled
+            && focus.target() == FocusTarget::Workspace(WorkspaceRegion::Files)
+            && type_search.enabled()
+            && !key.modifiers.contains(Modifiers::CTRL)
+            && !key.modifiers.contains(Modifiers::ALT)
+            && let KeyCode::Char(character) = key.code
+            && !character.is_control()
+        {
+            cx.prevent_default();
+            let _ = key_proxy.send(RuntimeEvent::SearchTyped(character));
+        }
     });
 }
 
@@ -322,6 +380,29 @@ fn handle_toolbar_key(
         if key.matches("escape") {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::State(ShellEvent::CancelPathEditor));
+        } else if key.matches("tab") {
+            cx.prevent_default();
+            let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
+        } else if let Some(action) = menu_input.app_action(&stroke) {
+            cx.prevent_default();
+            let _ = proxy.send(RuntimeEvent::Action(action));
+        }
+        // Every other key reaches the focused Input untouched.
+        return true;
+    }
+    if toolbar.search() {
+        if key.matches("escape") {
+            cx.prevent_default();
+            let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
+        } else if key.matches("enter") {
+            cx.prevent_default();
+            let _ = proxy.send(RuntimeEvent::SearchSubmit);
+        } else if key.matches("up") {
+            cx.prevent_default();
+            let _ = proxy.send(RuntimeEvent::Action(Action::MoveUp));
+        } else if key.matches("down") {
+            cx.prevent_default();
+            let _ = proxy.send(RuntimeEvent::Action(Action::MoveDown));
         } else if key.matches("tab") {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));

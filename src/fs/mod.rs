@@ -5,5 +5,6 @@ pub mod filetype;
 pub mod listing;
 pub mod location;
 pub mod path_display;
+pub mod search;
 pub mod uri;
 pub mod virtual_places;

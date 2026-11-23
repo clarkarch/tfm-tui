@@ -42,11 +42,23 @@ impl ShellRuntime {
                 | BrowserEvent::ResetPreferences(_)
                 | BrowserEvent::ListingLoaded { .. }
                 | BrowserEvent::ListingFailed { .. }
+                | BrowserEvent::OpenSearch { .. }
+                | BrowserEvent::ReplaceSearch { .. }
+                | BrowserEvent::SearchLoaded { .. }
+                | BrowserEvent::CloseSearch
+                | BrowserEvent::ActivateSearch
         ) {
             self.hovered = None;
         }
+        let generation = self.browser.search_generation();
         let effect = self.browser.transition(event);
+        // A new query and a close both bump the generation; anything stamped
+        // with the old one must not land.
+        if self.browser.search_generation() != generation {
+            self.cancel_search_work(app);
+        }
         self.sync_file_area(app);
+        self.apply_search_effect(app, &effect);
         self.apply_browser_effect(app, effect);
     }
 
@@ -105,7 +117,7 @@ impl ShellRuntime {
                     format!("cannot open {}: not a file or directory", path_display::encode_path(&path)),
                 );
             }
-            BrowserEffect::None => {}
+            BrowserEffect::None | BrowserEffect::ScheduleSearch { .. } | BrowserEffect::Walk { .. } => {}
         }
     }
 

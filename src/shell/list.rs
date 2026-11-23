@@ -24,6 +24,7 @@
 //! - Row clicks stop propagation; only empty-area clicks clear the selection.
 
 use super::entry_cache::EntryCache;
+use super::label;
 use super::runtime::RuntimeEvent;
 use super::surfaces::{self, Emphasis};
 use crate::browser::geometry::{BrowserLayout, WrapMode};
@@ -85,6 +86,7 @@ struct RowContext<'a> {
 struct Mounted {
     role: String,
     name: String,
+    ranges: Vec<(usize, usize)>,
     size: String,
     modified: String,
     background: OpenColor,
@@ -241,7 +243,7 @@ impl ListView {
             } else {
                 Emphasis::Resting
             };
-            self.sync_row(index, entry, emphasis, &mut context);
+            self.sync_row(index, entry, &browser.match_ranges(entry).unwrap_or_default(), emphasis, &mut context);
         }
 
         if focused_index != self.focused_index {
@@ -253,7 +255,14 @@ impl ListView {
     }
 
     /// Diff one row against its mounted descriptor.
-    fn sync_row(&mut self, index: usize, entry: &Entry, emphasis: Emphasis, context: &mut RowContext<'_>) {
+    fn sync_row(
+        &mut self,
+        index: usize,
+        entry: &Entry,
+        ranges: &[std::ops::Range<usize>],
+        emphasis: Emphasis,
+        context: &mut RowContext<'_>,
+    ) {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
@@ -278,10 +287,23 @@ impl ListView {
         let tint = paint.tint;
         let name_fg = paint.text_fg;
         let meta_fg = paint.meta_fg;
+        let match_fg = paint.match_fg;
+        let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();
 
         let mounted = row.mounted.as_ref();
-        if mounted.is_none_or(|m| m.name != name) {
-            row.name.set_text(name.clone());
+        if mounted.is_none_or(|m| m.name != name || m.ranges != signature) {
+            if ranges.is_empty() {
+                row.name.set_text(name.clone());
+            } else {
+                row.name.set_text(label::render_content(
+                    context.app,
+                    &entry.name,
+                    context.name_width,
+                    context.layout,
+                    ranges,
+                    match_fg,
+                ));
+            }
         }
         if mounted.is_none_or(|m| m.size != size) {
             row.size.set_text(size.clone());
@@ -308,6 +330,7 @@ impl ListView {
                 row.mounted = Some(Mounted {
                     role,
                     name,
+                    ranges: signature,
                     size,
                     modified,
                     background,
@@ -322,6 +345,7 @@ impl ListView {
             }
         } else if let Some(mounted) = &mut row.mounted {
             mounted.name = name;
+            mounted.ranges = signature;
             mounted.size = size;
             mounted.modified = modified;
             mounted.background = background;

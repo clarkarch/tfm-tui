@@ -136,6 +136,59 @@ impl ShellRuntime {
         self.apply_browser_event(app, event);
     }
 
+    /// Sync the active file view from the browser projection.
+    fn sync_grid_view(&mut self, app: &App, mode: ViewMode) {
+        let resolved = self.published_theme;
+        let icons = self.state.icons();
+        let layout = self.state.browser_layout();
+        // Solid tiles sit on the nudged canvas; the helper swaps in
+        // the terminal backdrop under Force and the raw estimate
+        // under Outline.
+        let resting_base = self.resting_icon_base(resolved.surface_base.bumped());
+        let viewport = self.state.viewport();
+        let shell_layout = ShellLayout::calculate(
+            viewport,
+            self.state.sidebar_width(),
+            self.state.preview_open(),
+            self.state.preview_width(),
+        );
+        let (content_width, content_height) =
+            shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        self.grid.set_viewport_height(content_height);
+        self.list.set_viewport_height(content_height);
+        match mode {
+            ViewMode::Grid => {
+                let mut paint = GridPaint {
+                    app,
+                    icon_runtime: &mut self.icon_runtime,
+                    icons,
+                    resolved: &resolved,
+                    wheel_step: self.state.wheel_step(),
+                    resting_base,
+                };
+                self.grid.sync(&self.browser, layout, self.hovered, (content_width, content_height), &mut paint);
+            }
+            ViewMode::List => {
+                let mut paint = ListPaint {
+                    app,
+                    icon_runtime: &mut self.icon_runtime,
+                    icons,
+                    resolved: &resolved,
+                    wheel_step: self.state.wheel_step(),
+                    resting_base,
+                };
+                self.list.sync(
+                    &self.browser,
+                    layout,
+                    self.hovered,
+                    (content_width, content_height),
+                    &mut paint,
+                    SystemTime::now(),
+                );
+            }
+        }
+    }
+
     /// Sync the active file view, the directory bar, and the status bar.
     pub(super) fn sync_file_area(&mut self, app: &App) {
         let mode = self.browser.preferences().view;
@@ -144,63 +197,12 @@ impl ShellRuntime {
             Phase::Loading { .. } => self.view.set_file_message(Some("Loading…")),
             Phase::Failed { error } => self.view.set_file_message(Some(&error.to_string())),
             Phase::Ready { .. } => {
-                self.view.set_file_message(None);
-                self.view.set_active_view(mode);
-                let resolved = self.published_theme;
-                let icons = self.state.icons();
-                let layout = self.state.browser_layout();
-                // Solid tiles sit on the nudged canvas; the helper swaps in
-                // the terminal backdrop under Force and the raw estimate
-                // under Outline.
-                let resting_base = self.resting_icon_base(resolved.surface_base.bumped());
-                let viewport = self.state.viewport();
-                let shell_layout = ShellLayout::calculate(
-                    viewport,
-                    self.state.sidebar_width(),
-                    self.state.preview_open(),
-                    self.state.preview_width(),
-                );
-                let (content_width, content_height) =
-                    shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
-                self.grid.set_viewport_height(content_height);
-                self.list.set_viewport_height(content_height);
-                match mode {
-                    ViewMode::Grid => {
-                        let mut paint = GridPaint {
-                            app,
-                            icon_runtime: &mut self.icon_runtime,
-                            icons,
-                            resolved: &resolved,
-                            wheel_step: self.state.wheel_step(),
-                            resting_base,
-                        };
-                        self.grid.sync(
-                            &self.browser,
-                            layout,
-                            self.hovered,
-                            (content_width, content_height),
-                            &mut paint,
-                        );
-                    }
-                    ViewMode::List => {
-                        let mut paint = ListPaint {
-                            app,
-                            icon_runtime: &mut self.icon_runtime,
-                            icons,
-                            resolved: &resolved,
-                            wheel_step: self.state.wheel_step(),
-                            resting_base,
-                        };
-                        self.list.sync(
-                            &self.browser,
-                            layout,
-                            self.hovered,
-                            (content_width, content_height),
-                            &mut paint,
-                            SystemTime::now(),
-                        );
-                    }
+                match self.search_message() {
+                    Some(message) => self.view.set_file_message(Some(&message)),
+                    None => self.view.set_file_message(None),
                 }
+                self.view.set_active_view(mode);
+                self.sync_grid_view(app, mode);
             }
         }
 

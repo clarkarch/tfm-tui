@@ -69,6 +69,10 @@ pub(crate) enum ConfigChange {
     PreviewWidth(u16),
     /// Change whether the preview starts open.
     PreviewEnabled(bool),
+    /// Change whether a bare printable key starts a search.
+    TypeToSearch(bool),
+    /// Change whether a search walks the subtree.
+    RecursiveSearch(bool),
 }
 
 impl ConfigChange {
@@ -96,6 +100,8 @@ impl ConfigChange {
             Self::WheelStep(_) => ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep),
             Self::PreviewWidth(_) => ConfigKey::Preview(super::schema::PreviewKey::Width),
             Self::PreviewEnabled(_) => ConfigKey::Preview(super::schema::PreviewKey::Enabled),
+            Self::TypeToSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::TypeToSearch),
+            Self::RecursiveSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::RecursiveSearch),
         }
     }
 
@@ -114,7 +120,9 @@ impl ConfigChange {
             | Self::SidebarShowTrash(enabled)
             | Self::SidebarShowUserDirs(enabled)
             | Self::SidebarShowBookmarks(enabled)
-            | Self::SidebarShowDevices(enabled) => Value::Boolean(*enabled),
+            | Self::SidebarShowDevices(enabled)
+            | Self::TypeToSearch(enabled)
+            | Self::RecursiveSearch(enabled) => Value::Boolean(*enabled),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::SidebarTitlePosition(position) => Value::String(position.as_str().to_owned()),
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
@@ -181,6 +189,11 @@ impl ConfigWriter {
         let mut table = Self::read_table(path)?;
         normalize_legacy_sections(&mut table);
         patch_table(path, &mut table, change)?;
+        // A preset also sets the live type-to-search default, so a restart
+        // with the same preset keeps the same behavior.
+        if let ConfigChange::KeymapPreset(preset) = change {
+            patch_table(path, &mut table, &ConfigChange::TypeToSearch(!preset.disables_type_to_search()))?;
+        }
         self.write_table(&table)
     }
 
@@ -841,6 +854,29 @@ mod tests {
         assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(30));
         assert_eq!(table["sidebar"]["notAKey"].as_bool(), Some(true));
         assert!(contents.contains("# Name each sidebar group instead of using dividers."));
+    }
+
+    #[test]
+    fn saving_the_search_flags_and_a_preset_writes_both_search_values() {
+        let directory = TestDirectory::new("search-flags");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "").expect("write");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::TypeToSearch(false)).expect("the flag should save");
+        writer.save(&ConfigChange::RecursiveSearch(true)).expect("the flag should save");
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["file-view"]["type-to-search"].as_bool(), Some(false));
+        assert_eq!(table["file-view"]["recursive-search"].as_bool(), Some(true));
+
+        writer.save(&ConfigChange::KeymapPreset(crate::keys::presets::KeymapPreset::Yazi)).expect("the preset saves");
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["keys"]["preset"].as_str(), Some("yazi"));
+        assert_eq!(table["file-view"]["type-to-search"].as_bool(), Some(false), "the preset turns it off");
+
+        writer.save(&ConfigChange::KeymapPreset(crate::keys::presets::KeymapPreset::Tfm)).expect("the preset saves");
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["file-view"]["type-to-search"].as_bool(), Some(true), "the tfm preset turns it on");
     }
 
     #[test]

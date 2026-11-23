@@ -74,6 +74,7 @@ impl ShellRuntime {
             sort: self.browser.preferences().sort,
             direction: self.browser.preferences().direction,
             toolbar: toolbar.as_ref(),
+            search: self.browser.query(),
             ui_style: self.state.ui_style(),
             transparent_bg: self.state.transparent_bg(),
             viewport,
@@ -95,6 +96,7 @@ impl ShellRuntime {
             TopBarClick::Back => self.navigate_history(cx.app(), false),
             TopBarClick::Forward => self.navigate_history(cx.app(), true),
             TopBarClick::Sort => self.open_sort_menu(cx),
+            TopBarClick::Search => self.toggle_search(cx),
             TopBarClick::Crumb(target) => self.handle_crumb_click(cx, target),
             TopBarClick::SortRow(mode) => self.activate_sort_row(cx, mode),
         }
@@ -105,10 +107,28 @@ impl ShellRuntime {
             TopBarHover::Back => self.top_bar.set_nav_hover(NavButton::Back, hovered),
             TopBarHover::Forward => self.top_bar.set_nav_hover(NavButton::Forward, hovered),
             TopBarHover::Sort => self.top_bar.set_sort_hover(hovered),
+            TopBarHover::Search => self.top_bar.set_search_hover(hovered),
             TopBarHover::Crumb { generation, index } => self.top_bar.set_crumb_hover(generation, index, hovered),
             TopBarHover::SortRow(mode) => self.top_bar.set_row_hover(mode, hovered),
         }
         self.sync_top_bar(app);
+    }
+
+    /// Toggle the search box from the search control.
+    fn toggle_search(&mut self, cx: &mut Cx<'_>) {
+        if self.state.toolbar_mode() == Some(&ToolbarMode::Search) {
+            self.close_search(cx);
+            return;
+        }
+        // Any other toolbar control closes before the box opens.
+        for effect in self.state.transition(ShellEvent::CloseToolbar) {
+            self.apply_effect(cx.app(), effect);
+        }
+        for effect in self.state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files)) {
+            self.apply_effect(cx.app(), effect);
+        }
+        let recursive = self.state.recursive_search();
+        self.open_search(cx, String::new(), recursive);
     }
 
     /// Open the sort popup, superseding an open path editor first.
@@ -147,6 +167,26 @@ impl ShellRuntime {
         match resolve_target(text, &current, home.as_deref()) {
             Ok(location) => self.apply_state_event(cx, ShellEvent::CommitPathEditor { location }),
             Err(error) => self.show_notice(cx.app(), error.to_string()),
+        }
+    }
+
+    /// Route one toolbar Input change to the active toolbar owner.
+    pub(super) fn handle_toolbar_changed(&mut self, cx: &mut Cx<'_>, value: &str) {
+        match self.state.toolbar_mode() {
+            Some(ToolbarMode::PathEditor { .. }) => {
+                self.apply_state_event(cx, ShellEvent::ChangePathDraft { draft: value.to_owned() });
+            }
+            Some(ToolbarMode::Search) => self.replace_search(cx.app(), value.to_owned()),
+            Some(ToolbarMode::SortMenu { .. }) | None => {}
+        }
+    }
+
+    /// Route one toolbar Input submit to the active toolbar owner.
+    pub(super) fn handle_toolbar_submit(&mut self, cx: &mut Cx<'_>, value: &str) {
+        match self.state.toolbar_mode() {
+            Some(ToolbarMode::PathEditor { .. }) => self.handle_path_submit(cx, value),
+            Some(ToolbarMode::Search) => self.activate_search(cx),
+            Some(ToolbarMode::SortMenu { .. }) | None => {}
         }
     }
 }

@@ -163,6 +163,8 @@ pub(crate) enum ToolbarMode {
         /// The current draft text, owned here and projected into the Input.
         draft: String,
     },
+    /// The search box owns typing. The browser owns its query.
+    Search,
     /// The anchored sort popup owns the cursor.
     SortMenu {
         /// The selected sort mode row.
@@ -398,6 +400,8 @@ pub(crate) enum ShellEvent {
     SaveFailed(String),
     /// Synchronize the Settings model with a live theme change.
     ThemeSettingsChanged(ThemeSettings),
+    /// Open the search box from the file region.
+    OpenSearch,
     /// Open the in-row path editor from the file region.
     OpenPathEditor {
         /// The initial draft text.
@@ -464,6 +468,7 @@ pub(crate) enum ShellEffect {
 
 /// The complete mutable shell state.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent live setting")]
 pub(crate) struct ShellState {
     mode: ShellMode,
     viewport: ShellViewport,
@@ -479,6 +484,8 @@ pub(crate) struct ShellState {
     preview_width: u16,
     file_view: crate::config::BrowserView,
     key_config: crate::keys::config::KeyConfig,
+    type_to_search: bool,
+    recursive_search: bool,
 }
 
 impl ShellState {
@@ -513,6 +520,8 @@ impl ShellState {
             preview_width: preview.width(),
             file_view: browser.preferences().view,
             key_config: keys,
+            type_to_search: browser.type_to_search(),
+            recursive_search: browser.recursive_search(),
         }
     }
 
@@ -554,6 +563,7 @@ impl ShellState {
             ShellEvent::SaveSucceeded => self.save_succeeded(),
             ShellEvent::SaveFailed(message) => self.save_failed(message),
             ShellEvent::ThemeSettingsChanged(settings) => self.theme_settings_changed(settings),
+            ShellEvent::OpenSearch => self.open_search(),
             ShellEvent::OpenPathEditor { draft } => self.open_path_editor(draft),
             ShellEvent::ChangePathDraft { draft } => self.change_path_draft(draft),
             ShellEvent::CommitPathEditor { location } => self.commit_path_editor(location),
@@ -664,6 +674,18 @@ impl ShellState {
         self.preview_width
     }
 
+    /// The running file view.
+    #[must_use]
+    pub(crate) const fn type_to_search(&self) -> bool {
+        self.type_to_search
+    }
+
+    /// The running recursive-search flag.
+    #[must_use]
+    pub(crate) const fn recursive_search(&self) -> bool {
+        self.recursive_search
+    }
+
     /// Track the live file view so view-gated Settings rows follow it.
     pub(crate) const fn set_file_view(&mut self, view: crate::config::BrowserView) {
         self.file_view = view;
@@ -708,6 +730,8 @@ impl ShellState {
             self.file_view,
             self.preview_width,
             self.preview_open,
+            self.type_to_search,
+            self.recursive_search,
             self.key_config.clone(),
         )
     }
@@ -937,6 +961,21 @@ impl ShellState {
                 FocusTarget::Terminal
             }
         }
+    }
+
+    fn open_search(&mut self) -> Vec<ShellEffect> {
+        // The search box opens only from the file region.
+        if self.focus_target() != FocusTarget::Workspace(WorkspaceRegion::Files) {
+            return Vec::new();
+        }
+        if matches!(self.mode, ShellMode::Toolbar { mode: ToolbarMode::Search, .. }) {
+            return Vec::new();
+        }
+        let Some(return_to) = self.capture_workspace_return() else {
+            return Vec::new();
+        };
+        self.mode = ShellMode::Toolbar { mode: ToolbarMode::Search, return_to };
+        vec![ShellEffect::ToolbarChanged, ShellEffect::Focus(FocusTarget::Toolbar)]
     }
 
     fn open_path_editor(&mut self, draft: String) -> Vec<ShellEffect> {
@@ -1349,6 +1388,8 @@ impl ShellState {
             self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
             self.preview_open = false;
             self.preview_width = crate::config::PREVIEW_WIDTH_DEFAULT;
+            self.type_to_search = true;
+            self.recursive_search = false;
             self.key_config = crate::keys::config::KeyConfig::default();
             if let Some(capture) = self.capture_mut() {
                 *capture = crate::keys::capture::CaptureState::Idle;
@@ -1382,7 +1423,10 @@ impl ShellState {
             ConfigChange::WheelStep(step) => self.wheel_step = *step,
             ConfigChange::PreviewWidth(width) => self.preview_width = *width,
             ConfigChange::PreviewEnabled(enabled) => self.preview_open = *enabled,
+            ConfigChange::TypeToSearch(enabled) => self.type_to_search = *enabled,
+            ConfigChange::RecursiveSearch(enabled) => self.recursive_search = *enabled,
             ConfigChange::KeymapPreset(preset) => {
+                self.type_to_search = !preset.disables_type_to_search();
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
             }
             ConfigChange::Binding { action, shortcuts } => {
@@ -1720,7 +1764,7 @@ fn region_is_visible(region: WorkspaceRegion, layout: ShellLayout) -> bool {
 mod tests {
     use super::{
         FocusTarget, MenuDirection, MenuOpenSource, MenuView, RestoreFocus, RootMenuItem, SettingsPane, ShellEffect,
-        ShellEvent, ShellMode, ShellNotice, ShellNoticeKind, ShellState, TerminalDrawer, WorkspaceRegion,
+        ShellEvent, ShellMode, ShellNotice, ShellNoticeKind, ShellState, TerminalDrawer, ToolbarMode, WorkspaceRegion,
     };
     use crate::config::UiStyle;
     use crate::config::settings::{SettingDirection, SettingsRowId};
@@ -1728,6 +1772,53 @@ mod tests {
     use crate::icons::{IconSettings, IconStyle};
     use crate::shell::layout::ShellViewport;
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
+
+    #[test]
+    fn the_search_toolbar_opens_only_from_the_files_and_restores_focus() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        assert_eq!(state.transition(ShellEvent::OpenSearch), Vec::new(), "the sidebar cannot open it");
+
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        let effects = state.transition(ShellEvent::OpenSearch);
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::Search)));
+        assert!(effects.contains(&ShellEffect::ToolbarChanged));
+        assert_eq!(state.focus_target(), FocusTarget::Toolbar);
+
+        let effects = state.transition(ShellEvent::CloseToolbar);
+        assert!(state.toolbar_mode().is_none());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::ToolbarChanged));
+    }
+
+    #[test]
+    fn the_search_settings_apply_live_and_the_yazi_preset_turns_type_to_search_off() {
+        let mut state = state(120, 24);
+        assert!(state.type_to_search());
+        assert!(!state.recursive_search());
+
+        let _ = state.apply_config_change(ConfigChange::TypeToSearch(false));
+        let _ = state.apply_config_change(ConfigChange::RecursiveSearch(true));
+        assert!(!state.type_to_search());
+        assert!(state.recursive_search());
+
+        let _ = state.apply_config_change(ConfigChange::KeymapPreset(crate::keys::presets::KeymapPreset::Yazi));
+        assert!(!state.type_to_search(), "the yazi preset disables bare-key search");
+    }
+
+    #[test]
+    fn resetting_settings_restores_the_search_defaults() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::TypeToSearch(false));
+        let _ = state.apply_config_change(ConfigChange::RecursiveSearch(true));
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+
+        let _ = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(state.type_to_search());
+        assert!(!state.recursive_search());
+    }
 
     #[test]
     fn a_queued_reset_after_the_menu_closed_does_nothing() {
@@ -2351,7 +2442,7 @@ mod tests {
         assert!(matches!(terminal, TerminalDrawer::Open { .. }));
     }
 
-    use super::{SortMenuMove, ToolbarMode};
+    use super::SortMenuMove;
     use crate::browser::SortMode;
     use crate::fs::location::Location;
     use std::path::PathBuf;

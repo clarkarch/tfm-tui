@@ -66,6 +66,9 @@ filled = "F0142" # md-chevron_right
 [glyphs.sort]
 filled = "F04BA" # md-sort
 
+[glyphs.search]
+filled = "F0349" # md-magnify
+
 [glyphs.sort-name]
 filled = "F002C" # md-alphabetical
 

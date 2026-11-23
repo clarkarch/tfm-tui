@@ -118,6 +118,8 @@ impl BindingTable {
             (Action::MoveDown, &["j"]),
             (Action::HistoryBack, &["h"]),
             (Action::Open, &["l"]),
+            (Action::Search, &["s", "/", "f"]),
+            (Action::ToggleSelection, &["space"]),
         ];
         for (action, shortcuts) in overrides {
             table.set(*action, string_list(shortcuts));
@@ -189,6 +191,8 @@ mod tests {
         assert_eq!(table.get(Action::MoveDown), ["j"]);
         assert_eq!(KeymapPreset::Yazi.browser_view(), BrowserView::List);
         assert!(KeymapPreset::Yazi.disables_type_to_search());
+        assert_eq!(table.get(Action::Search), ["s", "/", "f"]);
+        assert_eq!(table.get(Action::ToggleSelection), ["space"]);
     }
 
     #[test]

@@ -25,6 +25,7 @@
 //! - Tile clicks stop propagation; only empty-area clicks clear the selection.
 
 use super::entry_cache::EntryCache;
+use super::label;
 use super::runtime::RuntimeEvent;
 use super::surfaces::{self, Emphasis};
 use crate::browser::geometry::{BrowserLayout, TileMetrics, WrapMode, tile_metrics};
@@ -91,6 +92,7 @@ struct TileContext<'a> {
 struct Mounted {
     role: String,
     label: String,
+    ranges: Vec<(usize, usize)>,
     background: OpenColor,
     flatten: Color,
     tint: Color,
@@ -242,7 +244,7 @@ impl GridView {
             } else {
                 Emphasis::Resting
             };
-            self.sync_tile(index, entry, emphasis, &mut context);
+            self.sync_tile(index, entry, &browser.match_ranges(entry).unwrap_or_default(), emphasis, &mut context);
         }
 
         if focused_index != self.focused_index {
@@ -274,6 +276,7 @@ impl GridView {
         &mut self,
         index: usize,
         entry: &crate::fs::listing::Entry,
+        ranges: &[std::ops::Range<usize>],
         emphasis: Emphasis,
         context: &mut TileContext<'_>,
     ) {
@@ -298,10 +301,23 @@ impl GridView {
         let flatten = paint.flatten;
         let tint = paint.tint;
         let label_fg = paint.text_fg;
+        let match_fg = paint.match_fg;
+        let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();
 
         let mounted = tile.mounted.as_ref();
-        if mounted.is_none_or(|m| m.label != label) {
-            tile.label.set_text(label.clone());
+        if mounted.is_none_or(|m| m.label != label || m.ranges != signature) {
+            if ranges.is_empty() {
+                tile.label.set_text(label.clone());
+            } else {
+                tile.label.set_text(label::render_content(
+                    context.app,
+                    &entry.name,
+                    self.metrics.label_width(),
+                    context.layout,
+                    ranges,
+                    match_fg,
+                ));
+            }
         }
         if mounted.is_none_or(|m| m.background != background) {
             tile.root.bg(background);
@@ -322,14 +338,23 @@ impl GridView {
                 false,
             );
             if context.icon_runtime.present_semantic(&mut tile.icon, request).is_ok() {
-                tile.mounted =
-                    Some(Mounted { role, label, background, flatten, tint, label_fg, generation: context.generation });
+                tile.mounted = Some(Mounted {
+                    role,
+                    label,
+                    ranges: signature,
+                    background,
+                    flatten,
+                    tint,
+                    label_fg,
+                    generation: context.generation,
+                });
             } else {
                 // Leave the descriptor unset so the next sync retries.
                 tile.mounted = None;
             }
         } else if let Some(mounted) = &mut tile.mounted {
             mounted.label = label;
+            mounted.ranges = signature;
             mounted.background = background;
             mounted.label_fg = label_fg;
         }

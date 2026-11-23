@@ -8,6 +8,7 @@
 //! - [`places`]: the sidebar place sources, cursor, and device probe.
 //! - [`topbar`]: the directory bar, breadcrumbs, sort popup, and path editor.
 //! - [`navigation`]: directory reads, history, and open handling.
+//! - [`search`]: the debounced query, the subtree worker, and its cancellation.
 //! - [`files`]: the file area, its geometry, and pointer input.
 //! - [`input`]: key capture, action routing, and binding reloads.
 //! - [`settings`]: theme and config application, saves, and reset.
@@ -25,6 +26,7 @@ mod input;
 mod manage;
 mod navigation;
 mod places;
+mod search;
 mod settings;
 mod topbar;
 
@@ -53,8 +55,11 @@ use crate::launch::Target;
 use crate::places::{DeviceProbe, PlacesEnvironment, PlacesState};
 use crate::theme::{ResolvedMode, ResolvedTheme, TerminalThemeInput, ThemeController, ThemeEvent};
 use opentui::app::ProxyError;
+use opentui::app::TimerId;
 use opentui::prelude::{App, AppProxy, Cx, Modifiers, MouseButton, MouseEventKind};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use input::CaptureGate;
@@ -146,8 +151,26 @@ pub(crate) enum RuntimeEvent {
         /// Whether the pointer is over it.
         hovered: bool,
     },
-    /// The path editor submitted a draft for validation.
-    PathSubmit(String),
+    /// The toolbar input changed its value.
+    ToolbarChanged(String),
+    /// The toolbar input submitted its value.
+    ToolbarSubmit(String),
+    /// A printable key started or extended the search.
+    SearchTyped(char),
+    /// The search box submitted.
+    SearchSubmit,
+    /// A debounced search came due.
+    SearchDue {
+        /// The stamped generation.
+        generation: u64,
+    },
+    /// A search worker settled.
+    SearchSettled {
+        /// The stamped generation.
+        generation: u64,
+        /// The walk outcome.
+        outcome: crate::fs::search::SearchOutcome,
+    },
 }
 
 /// A handle for changing the running shell from outside its event loop.
@@ -272,12 +295,17 @@ struct ShellRuntime {
     keybindings: KeyBindings,
     click_state: ClickState,
     capture_gate: CaptureGate,
+    type_search_gate: input::TypeSearchGate,
+    proxy: AppProxy,
+    search_timer: Option<TimerId>,
+    search_cancel: Option<Arc<AtomicBool>>,
     hovered: Option<usize>,
     history: crate::browser::history::History,
     top_bar: TopBarView,
 }
 
 impl ShellRuntime {
+    #[allow(clippy::too_many_lines, reason = "one startup sequence keeps every mount and guard in order")]
     pub(super) fn new(app: &App, target: &Target, proxy: &AppProxy, startup: ShellStartup<'_>) -> Self {
         let ShellStartup {
             settings,
@@ -371,6 +399,10 @@ impl ShellRuntime {
             keybindings: KeyBindings::new(proxy, &keys.binding_table()),
             click_state: ClickState::None,
             capture_gate: CaptureGate::new(),
+            type_search_gate: input::TypeSearchGate::new(browser.type_to_search()),
+            proxy: proxy.clone(),
+            search_timer: None,
+            search_cancel: None,
             hovered: None,
             history,
             top_bar,
@@ -446,7 +478,19 @@ impl ShellRuntime {
             }
             RuntimeEvent::TopBarClick(click) => self.handle_top_bar_click(cx, click.clone()),
             RuntimeEvent::TopBarHover { target, hovered } => self.handle_top_bar_hover(cx.app(), *target, *hovered),
-            RuntimeEvent::PathSubmit(text) => self.handle_path_submit(cx, text),
+            RuntimeEvent::ToolbarChanged(value) => self.handle_toolbar_changed(cx, value),
+            RuntimeEvent::ToolbarSubmit(value) => self.handle_toolbar_submit(cx, value),
+            RuntimeEvent::SearchTyped(character) => self.type_search(cx, *character),
+            RuntimeEvent::SearchSubmit => self.activate_search(cx),
+            RuntimeEvent::SearchDue { generation } => {
+                self.apply_browser_event(cx.app(), BrowserEvent::SearchDue { generation: *generation });
+            }
+            RuntimeEvent::SearchSettled { generation, outcome } => {
+                self.apply_browser_event(
+                    cx.app(),
+                    BrowserEvent::SearchLoaded { generation: *generation, outcome: outcome.clone() },
+                );
+            }
         }
     }
 
@@ -458,7 +502,10 @@ impl ShellRuntime {
     fn apply_shell_effects(&mut self, cx: &mut Cx<'_>, effects: Vec<ShellEffect>) {
         for effect in effects {
             match effect {
-                ShellEffect::Quit => cx.quit(),
+                ShellEffect::Quit => {
+                    self.cancel_search_work(cx.app());
+                    cx.quit();
+                }
                 ShellEffect::SettingChanged { settings, change } => {
                     self.apply_setting_change(cx, settings, &change);
                 }
@@ -473,6 +520,7 @@ impl ShellRuntime {
             }
         }
         self.capture_gate.sync(self.state.capture());
+        self.type_search_gate.sync(self.state.type_to_search());
     }
 
     fn apply_effect(&mut self, app: &App, effect: ShellEffect) {
@@ -522,7 +570,15 @@ impl ShellRuntime {
             ShellEffect::MenuChanged => {
                 self.sync_menu();
             }
-            ShellEffect::ToolbarChanged => self.sync_top_bar(app),
+            ShellEffect::ToolbarChanged => {
+                self.sync_top_bar(app);
+                // Leaving Search mode always closes its browser query, so the
+                // box and the results can never drift apart.
+                let searching = self.state.toolbar_mode() == Some(&crate::shell::state::ToolbarMode::Search);
+                if !searching && matches!(self.browser.search(), crate::browser::Search::Open { .. }) {
+                    self.apply_browser_event(app, BrowserEvent::CloseSearch);
+                }
+            }
             ShellEffect::SortChosen(mode) => {
                 let event = if mode == self.browser.preferences().sort {
                     BrowserEvent::ReverseSort
@@ -636,7 +692,17 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
     let toolbar_input = runtime.top_bar.input_adapter();
     let focus = runtime.view.focus_adapter();
     let gate = runtime.capture_gate.clone();
-    input::install_input_handlers(app, &proxy, &menu_input, &toolbar_input, focus, runtime.keybindings.keymap(), gate);
+    let type_search = runtime.type_search_gate.clone();
+    input::install_input_handlers(
+        app,
+        &proxy,
+        &menu_input,
+        &toolbar_input,
+        focus,
+        runtime.keybindings.keymap(),
+        gate,
+        type_search,
+    );
     runtime.reload_bindings(app);
     if runtime.devices_probe {
         runtime.probe_devices(&proxy);
@@ -1240,6 +1306,11 @@ mod tests {
         let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
         assert!(labels.iter().any(|label| label == &base), "the current crumb shows: {labels:?}");
         assert_eq!(runtime.top_bar.sort_control_width(), SORT_ICON_WIDTH, "the sort control is icon-only");
+        assert_eq!(
+            runtime.top_bar.search_presentation(),
+            IconSlotPresentation::Raster,
+            "the search control is a raster"
+        );
         assert!(!runtime.top_bar.popup_visible());
     }
 

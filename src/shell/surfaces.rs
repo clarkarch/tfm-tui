@@ -31,6 +31,8 @@ pub(crate) struct Surfaces {
     pub(crate) text_fg: OpenColor,
     /// The secondary text color.
     pub(crate) meta_fg: OpenColor,
+    /// The matched-character color, contrast-repaired against the surface.
+    pub(crate) match_fg: OpenColor,
 }
 
 /// The base color behind an accent-derived selected surface.
@@ -81,12 +83,18 @@ pub(crate) fn surfaces(
     };
     let text = if emphasis == Emphasis::Selected { selected_text } else { resolved.text_base };
     let meta = if emphasis == Emphasis::Selected { selected_text } else { resolved.text_muted };
+    let matched = if emphasis == Emphasis::Selected {
+        resolved.text_base.readable_on(surface)
+    } else {
+        resolved.accent.readable_on(surface)
+    };
     Surfaces {
         background,
         flatten: surface,
         tint,
         text_fg: crate::shell::theme_adapter::to_open_color(text),
         meta_fg: crate::shell::theme_adapter::to_open_color(meta),
+        match_fg: crate::shell::theme_adapter::to_open_color(matched),
     }
 }
 

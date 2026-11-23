@@ -268,6 +268,12 @@ const NAV_BLOCK: u16 = NAV_BUTTON_WIDTH * 2 + NAV_GAP * 2;
 pub(crate) const SORT_ICON_WIDTH: u16 = 2;
 /// The gap before the sort control.
 const SORT_GAP: u16 = 1;
+/// The icon-only search control width.
+pub(crate) const SEARCH_ICON_WIDTH: u16 = 2;
+/// The gap before the tools block.
+const TOOLS_GAP: u16 = 1;
+/// The tools block: search, sort, and their gaps.
+pub(crate) const TOOLS_BLOCK: u16 = TOOLS_GAP + SEARCH_ICON_WIDTH + SORT_GAP + SORT_ICON_WIDTH;
 /// The width of the ` > ` crumb separator.
 pub(crate) const CRUMB_SEPARATOR_WIDTH: u16 = 3;
 /// The width of the leading ellipsis glyph.
@@ -335,7 +341,7 @@ impl TopBarLayout {
 /// exceed the available bar width.
 #[must_use]
 pub(crate) fn top_bar_layout(bar_width: u16, crumb_widths: &[u16]) -> TopBarLayout {
-    let budget = bar_width.saturating_sub(NAV_BLOCK + SORT_GAP + SORT_ICON_WIDTH);
+    let budget = bar_width.saturating_sub(NAV_BLOCK + TOOLS_BLOCK);
 
     let Some((&current_width, older)) = crumb_widths.split_last() else {
         return TopBarLayout { visible: Vec::new(), ellipsis: Ellipsis::None, current_width: 0 };
@@ -728,20 +734,20 @@ mod tests {
         assert_eq!(layout.visible, vec![0, 1, 2]);
         assert!(!layout.ellipsis.is_present());
         assert_eq!(layout.current_width, 7);
-        assert!(6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &widths) <= 80);
+        assert!(6 + super::TOOLS_BLOCK + span(&layout, &widths) <= 80);
     }
 
     #[test]
     fn the_sort_control_is_icon_only_at_every_width() {
         // The sort budget is the two-cell icon slot at every bar width; a
         // labeled control would steal five more cells from the crumbs.
-        for bar_width in [10u16, 20, 34, 80, 400] {
+        for bar_width in [12u16, 20, 34, 80, 400] {
             let layout = top_bar_layout(bar_width, &[4, 7]);
-            let total = 6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &[4, 7]);
+            let total = 6 + super::TOOLS_BLOCK + span(&layout, &[4, 7]);
             assert!(total <= bar_width, "bar {bar_width} overflowed to {total}");
         }
-        let narrow = top_bar_layout(24, &[4, 7]);
-        assert_eq!(narrow.visible, vec![0, 1], "the icon-only budget keeps both crumbs at width 24");
+        let narrow = top_bar_layout(30, &[4, 7]);
+        assert_eq!(narrow.visible, vec![0, 1], "the icon-only budget keeps both crumbs at width 30");
         assert!(!narrow.ellipsis.is_present());
     }
 
@@ -750,7 +756,7 @@ mod tests {
         let widths = [4, 4, 4, 4, 9];
         let layout = top_bar_layout(24, &widths);
         assert!(layout.visible.contains(&4), "the current crumb stays visible");
-        assert!(6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &widths) <= 24);
+        assert!(6 + super::TOOLS_BLOCK + span(&layout, &widths) <= 24);
     }
 
     #[test]
@@ -761,7 +767,7 @@ mod tests {
         assert!(layout.visible.contains(&0), "the base crumb is kept");
         assert!(layout.visible.contains(&5), "the current crumb is kept");
         assert!(layout.visible.len() < widths.len(), "some middle crumbs are omitted");
-        assert!(6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &widths) <= 34);
+        assert!(6 + super::TOOLS_BLOCK + span(&layout, &widths) <= 34);
     }
 
     #[test]
@@ -772,7 +778,7 @@ mod tests {
         assert!(!layout.ellipsis.is_present());
         assert!(layout.current_width < 40);
         assert!(layout.current_width > 0);
-        assert!(6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &widths) <= 24);
+        assert!(6 + super::TOOLS_BLOCK + span(&layout, &widths) <= 24);
     }
 
     #[test]
@@ -780,9 +786,9 @@ mod tests {
         for bar_width in [0u16, 1, 6, 7, 8, 12, 20, 34, 60, 120, 400] {
             for widths in [vec![4u16], vec![4, 4, 4, 4, 4], vec![4, 40], vec![20, 20, 20, 20]] {
                 let layout = top_bar_layout(bar_width, &widths);
-                let total = 6 + 1 + super::SORT_ICON_WIDTH + span(&layout, &widths);
-                assert!(total <= bar_width.max(6 + 1 + super::SORT_ICON_WIDTH), "bar {bar_width} widths {widths:?}");
-                if bar_width >= 6 + 1 + super::SORT_ICON_WIDTH {
+                let total = 6 + super::TOOLS_BLOCK + span(&layout, &widths);
+                assert!(total <= bar_width.max(6 + super::TOOLS_BLOCK), "bar {bar_width} widths {widths:?}");
+                if bar_width >= 6 + super::TOOLS_BLOCK {
                     assert!(total <= bar_width, "bar {bar_width} widths {widths:?} overflowed to {total}");
                 }
             }

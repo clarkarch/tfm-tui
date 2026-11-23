@@ -1430,7 +1430,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
         app.press("down");
     }
     app.press("enter");
-    for _ in 0..66 {
+    for _ in 0..67 {
         app.press("down");
     }
 

@@ -80,6 +80,10 @@ pub(crate) enum SettingsRowId {
     PreviewWidth,
     /// Whether the preview starts open.
     PreviewEnabled,
+    /// Whether a bare printable key starts a search.
+    TypeToSearch,
+    /// Whether a search walks the subtree.
+    RecursiveSearch,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The keymap preset row.
@@ -107,6 +111,7 @@ pub(crate) struct SettingsRow {
 
 /// The live values that Settings rows read without owning them.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent live setting")]
 pub(crate) struct SettingsContext {
     ui_style: UiStyle,
     transparent_bg: TransparentBg,
@@ -118,6 +123,8 @@ pub(crate) struct SettingsContext {
     view: crate::config::BrowserView,
     preview_width: u16,
     preview_enabled: bool,
+    type_to_search: bool,
+    recursive_search: bool,
     keys: KeyConfig,
 }
 
@@ -140,6 +147,8 @@ impl SettingsContext {
         view: crate::config::BrowserView,
         preview_width: u16,
         preview_enabled: bool,
+        type_to_search: bool,
+        recursive_search: bool,
         keys: KeyConfig,
     ) -> Self {
         Self {
@@ -153,6 +162,8 @@ impl SettingsContext {
             view,
             preview_width,
             preview_enabled,
+            type_to_search,
+            recursive_search,
             keys,
         }
     }
@@ -202,6 +213,18 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn preview_enabled(&self) -> bool {
         self.preview_enabled
+    }
+
+    /// Whether a bare printable key starts a search.
+    #[must_use]
+    pub(crate) const fn type_to_search(&self) -> bool {
+        self.type_to_search
+    }
+
+    /// Whether a search walks the subtree.
+    #[must_use]
+    pub(crate) const fn recursive_search(&self) -> bool {
+        self.recursive_search
     }
 
     /// The current icon presentation settings.
@@ -270,6 +293,7 @@ impl SettingsModel {
     /// A non-empty query searches every category; an empty query shows the
     /// selected category only.
     #[must_use]
+    #[allow(clippy::too_many_lines, reason = "one exhaustive builder for every visible row shape")]
     pub(crate) fn rows(
         &self,
         query: &str,
@@ -319,6 +343,7 @@ impl SettingsModel {
 
     /// Produce the next validated settings and the exact config change.
     #[must_use]
+    #[allow(clippy::too_many_lines, reason = "one exhaustive dispatch for every adjustable row")]
     pub(crate) fn adjust(
         &self,
         id: SettingsRowId,
@@ -396,6 +421,8 @@ impl SettingsModel {
             | SettingsRowId::WheelStep
             | SettingsRowId::PreviewWidth
             | SettingsRowId::PreviewEnabled
+            | SettingsRowId::TypeToSearch
+            | SettingsRowId::RecursiveSearch
             | SettingsRowId::Wrap
             | SettingsRowId::TruncatePosition => self.adjust_layout(id, direction, context),
             SettingsRowId::KeymapPreset => {
@@ -412,6 +439,7 @@ impl SettingsModel {
     }
 
     /// Adjust one layout, behavior, or wrap row.
+    #[allow(clippy::too_many_lines, reason = "one exhaustive dispatch for every derived row")]
     fn adjust_layout(
         &self,
         id: SettingsRowId,
@@ -504,6 +532,14 @@ impl SettingsModel {
                     change: ConfigChange::PreviewEnabled(enabled),
                 })
             }
+            SettingsRowId::TypeToSearch => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::TypeToSearch(!context.type_to_search()),
+            }),
+            SettingsRowId::RecursiveSearch => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::RecursiveSearch(!context.recursive_search()),
+            }),
             SettingsRowId::TruncatePosition => {
                 let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
                 let current_index = choices.iter().position(|choice| *choice == context.layout().truncate())?;
@@ -582,6 +618,8 @@ impl SettingsModel {
                 FileViewKey::ListRowHeight => SettingsRowId::ListRowHeight,
                 FileViewKey::Wrap => SettingsRowId::Wrap,
                 FileViewKey::TruncatePosition => SettingsRowId::TruncatePosition,
+                FileViewKey::TypeToSearch => SettingsRowId::TypeToSearch,
+                FileViewKey::RecursiveSearch => SettingsRowId::RecursiveSearch,
                 FileViewKey::View
                 | FileViewKey::ShowHidden
                 | FileViewKey::Sort
@@ -637,6 +675,8 @@ impl SettingsModel {
             SettingsRowId::WheelStep => format!("{} rows", context.wheel_step()),
             SettingsRowId::PreviewWidth => format!("{} cells", context.preview_width()),
             SettingsRowId::PreviewEnabled => on_off(context.preview_enabled()),
+            SettingsRowId::TypeToSearch => on_off(context.type_to_search()),
+            SettingsRowId::RecursiveSearch => on_off(context.recursive_search()),
             // Reset and binding rows are built inline in rows(); this arm
             // only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
@@ -759,6 +799,8 @@ mod tests {
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
+            true,
+            false,
             KeyConfig::default(),
         )
     }
@@ -767,7 +809,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 92);
+        assert_eq!(rows.len(), 95);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -780,24 +822,26 @@ mod tests {
         assert_eq!(rows[9].id, SettingsRowId::TileHeight);
         assert_eq!(rows[10].id, SettingsRowId::Gap);
         assert_eq!(rows[11].id, SettingsRowId::IconSize);
-        assert_eq!(rows[12].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[13].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[14].id, SettingsRowId::ShowRecent);
-        assert_eq!(rows[15].id, SettingsRowId::ShowStarred);
-        assert_eq!(rows[16].id, SettingsRowId::ShowTrash);
-        assert_eq!(rows[17].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[18].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[19].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[20].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[21].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[22].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[23].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[24].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[25].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[91].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[12].id, SettingsRowId::TypeToSearch);
+        assert_eq!(rows[13].id, SettingsRowId::RecursiveSearch);
+        assert_eq!(rows[14].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[15].id, SettingsRowId::SectionTitles);
+        assert_eq!(rows[16].id, SettingsRowId::ShowRecent);
+        assert_eq!(rows[17].id, SettingsRowId::ShowStarred);
+        assert_eq!(rows[18].id, SettingsRowId::ShowTrash);
+        assert_eq!(rows[19].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[20].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[21].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[22].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[23].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[24].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[25].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[26].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[27].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[94].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
-        assert_eq!(keys.len(), 67);
+        assert_eq!(keys.len(), 68);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
     }
 
@@ -828,6 +872,8 @@ mod tests {
             crate::config::BrowserView::List,
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
+            true,
+            false,
             KeyConfig::default(),
         );
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
@@ -847,6 +893,8 @@ mod tests {
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
+            true,
             false,
             KeyConfig::default(),
         );
@@ -875,6 +923,8 @@ mod tests {
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
+            true,
             false,
             KeyConfig::default(),
         );
@@ -934,6 +984,8 @@ mod tests {
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
+            true,
             false,
             KeyConfig::default(),
         );
@@ -1021,6 +1073,27 @@ mod tests {
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
         assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);
+    }
+
+    #[test]
+    fn the_search_rows_toggle_their_flags() {
+        let model = model();
+        let context = context(UiStyle::Solid);
+        let rows = model.rows("", &context, Some(super::SettingsCategory::FileView));
+        let type_row = rows.iter().find(|row| row.id == SettingsRowId::TypeToSearch).expect("the type row shows");
+        assert_eq!(type_row.value, "On");
+        let recursive_row =
+            rows.iter().find(|row| row.id == SettingsRowId::RecursiveSearch).expect("the recursive row shows");
+        assert_eq!(recursive_row.value, "Off");
+
+        let adjustment = model
+            .adjust(SettingsRowId::TypeToSearch, SettingDirection::Next, &context)
+            .expect("the type row should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::TypeToSearch(false));
+        let adjustment = model
+            .adjust(SettingsRowId::RecursiveSearch, SettingDirection::Next, &context)
+            .expect("the recursive row should adjust");
+        assert_eq!(adjustment.change, super::ConfigChange::RecursiveSearch(true));
     }
 
     #[test]
@@ -1141,6 +1214,8 @@ mod tests {
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
+            true,
             false,
             KeyConfig::default(),
         );

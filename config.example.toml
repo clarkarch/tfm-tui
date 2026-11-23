@@ -66,6 +66,8 @@ tile-height = 5                        # Grid tile height in cells, from 3 to 16
 tile-gap = 0                           # Space between grid tiles in cells, from 0 to 4.
 icon-size = 3                          # Grid icon height in cells, from 1 to 8. The slot is twice as wide.
 list-row-height = 1                    # List row height in cells, from 1 to 4.
+type-to-search = true                  # Start a search by typing a printable key in the file area.
+recursive-search = false               # Search the whole subtree instead of the open folder.
 
 [sidebar]
 # Places sidebar settings.
@@ -166,6 +168,7 @@ preset = "tfm"                         # Choose the TfM or Yazi key bindings.
 "file.run-terminal" = ["f12"]          # Run an executable in the shell.
 # listing actions
 "listing.sort" = []                    # Change the sort mode.
+"listing.search" = ["/"]               # Filter or search the listing.
 "listing.reverse-sort" = []            # Flip the sort direction.
 "listing.refresh" = []                 # Reload the current folder.
 # select actions
