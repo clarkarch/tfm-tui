@@ -1022,7 +1022,7 @@ mod tests {
         runtime.sync_menu();
 
         assert!(!runtime.menu.footer_icon_has_image());
-        assert_eq!(runtime.menu.footer_icon_presentation(), IconSlotPresentation::Glyph('\u{f05a}'));
+        assert_eq!(runtime.menu.footer_icon_presentation(), IconSlotPresentation::Glyph('\u{f02fc}'));
     }
 
     #[test]
@@ -1059,20 +1059,20 @@ mod tests {
 
         assert_eq!(
             runtime.menu.root_icon_presentation(RootMenuItem::Settings),
-            Some(IconSlotPresentation::Glyph('\u{f423}'))
+            Some(IconSlotPresentation::Glyph('\u{f08bb}'))
         );
         assert_eq!(
             runtime.menu.root_icon_presentation(RootMenuItem::Help),
-            Some(IconSlotPresentation::Glyph('\u{f29c}'))
+            Some(IconSlotPresentation::Glyph('\u{f0625}'))
         );
         assert_eq!(
             runtime.menu.root_icon_presentation(RootMenuItem::About),
-            Some(IconSlotPresentation::Glyph('\u{f02fd}'))
+            Some(IconSlotPresentation::Glyph('\u{f0dab}'))
         );
-        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Glyph('\u{f467}'));
+        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Glyph('\u{f06c9}'));
         assert_eq!(
             runtime.menu.root_icon_presentation(RootMenuItem::Quit),
-            Some(IconSlotPresentation::Glyph('\u{f011}'))
+            Some(IconSlotPresentation::Glyph('\u{f0425}'))
         );
     }
 
@@ -1108,22 +1108,22 @@ mod tests {
         runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
         runtime.sync_menu();
 
-        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Glyph('\u{f467}'));
+        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Glyph('\u{f0156}'));
         assert_eq!(
             runtime.menu.root_icon_presentation(RootMenuItem::Settings),
-            Some(IconSlotPresentation::Glyph('\u{f013}'))
+            Some(IconSlotPresentation::Glyph('\u{f0493}'))
         );
         assert_eq!(
             runtime.menu.root_icon_presentation(RootMenuItem::Help),
-            Some(IconSlotPresentation::Glyph('\u{f059}'))
+            Some(IconSlotPresentation::Glyph('\u{f02d7}'))
         );
         assert_eq!(
             runtime.menu.root_icon_presentation(RootMenuItem::About),
-            Some(IconSlotPresentation::Glyph('\u{f05a}'))
+            Some(IconSlotPresentation::Glyph('\u{f05d2}'))
         );
         assert_eq!(
             runtime.menu.root_icon_presentation(RootMenuItem::Quit),
-            Some(IconSlotPresentation::Glyph('\u{f011}'))
+            Some(IconSlotPresentation::Glyph('\u{f0425}'))
         );
     }
 

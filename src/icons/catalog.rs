@@ -644,16 +644,50 @@ mod tests {
 
     #[test]
     fn an_invalid_codepoint_is_rejected() {
-        let source = EMBEDDED_MANIFEST.replace("filled = \"E7A8\"", "filled = \"110000\"");
+        let source = EMBEDDED_MANIFEST.replace("filled = \"F0214\"", "filled = \"110000\"");
 
         assert!(matches!(Catalog::parse(&source), Err(CatalogError::InvalidCodepoint { .. })));
     }
 
     #[test]
     fn a_missing_required_role_is_rejected() {
-        let source = EMBEDDED_MANIFEST.replace("[glyphs.folder]\nfilled = \"F024B\"\noutline = \"F0256\"\n", "");
+        let source = EMBEDDED_MANIFEST.replace(
+            "[glyphs.folder]\nfilled = \"F024B\" # md-folder\noutline = \"F0256\" # md-folder_outline\n\n",
+            "",
+        );
 
         assert!(matches!(Catalog::parse(&source), Err(CatalogError::MissingRequiredGlyph { .. })));
+    }
+
+    #[test]
+    fn non_language_glyphs_are_material_design_artwork() {
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+
+        for role in catalog.roles() {
+            let definition = catalog.glyph(role).expect("every role should have a glyph");
+            let codepoints = std::iter::once(Some(definition.filled())).chain(std::iter::once(definition.outline()));
+            let language = role.as_str().starts_with("language-");
+
+            for codepoint in codepoints.flatten() {
+                let scalar = u32::from(codepoint);
+                let material = (0xF_0001..=0xF_1FFF).contains(&scalar);
+                assert!(
+                    material || (language && (0xE_000..=0xE_FFF).contains(&scalar)),
+                    "{} uses U+{scalar:04X}, which is outside the Material Design range",
+                    role.as_str()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn language_roles_without_material_design_artwork_use_one_named_glyph() {
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+        let tom = catalog.role("language-toml").expect("the TOML role should exist");
+        let definition = catalog.glyph(tom).expect("the TOML glyph should exist");
+
+        assert_eq!(definition.filled(), '\u{e6b2}');
+        assert_eq!(definition.outline(), None);
     }
 
     #[test]

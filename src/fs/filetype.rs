@@ -29,8 +29,11 @@ const CATEGORY_IDS: &[(FileCategory, &str)] = &[
     (FileCategory::Torrent, "torrent-file"),
 ];
 
-const IMAGE_EXTENSIONS: &[&str] =
-    &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "tif", "tiff", "avif", "heic", "heif", "xcf", "jxl"];
+const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "tif", "tiff", "avif", "heic", "heif", "xcf", "jxl",
+    "psd", "psb", "ai", "indd", "sketch", "fig", "kra", "afdesign", "afphoto", "cdr", "dng", "cr2", "nef", "arw",
+    "raf", "orf", "rw2", "srw",
+];
 const VIDEO_EXTENSIONS: &[&str] =
     &["mp4", "mkv", "avi", "mov", "webm", "wmv", "flv", "m4v", "mpeg", "mpg", "ogv", "3gp"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "oga", "m4a", "opus", "aac", "wma", "aiff", "mid"];
@@ -51,7 +54,10 @@ const EBOOK_EXTENSIONS: &[&str] = &["epub", "mobi", "azw", "azw3", "fb2"];
 const MODEL_EXTENSIONS: &[&str] = &["blend", "dwg", "obj", "stl", "fbx", "glb", "gltf", "3ds"];
 const EMAIL_EXTENSIONS: &[&str] = &["eml", "msg"];
 const TORRENT_EXTENSIONS: &[&str] = &["torrent"];
-const DOCUMENT_EXTENSIONS: &[&str] = &["txt", "doc", "docx", "odt", "rtf", "log", "eps", "pages", "tex"];
+const DOCUMENT_EXTENSIONS: &[&str] = &[
+    "txt", "doc", "docx", "odt", "rtf", "log", "eps", "pages", "tex", "csv", "tsv", "ods", "xls", "xlsx", "ppt",
+    "pptx", "odp", "odg", "rst", "adoc", "org", "ics", "vcf", "srt", "vtt", "ass", "ssa", "sub",
+];
 const CODE_EXTENSIONS: &[&str] =
     &["proto", "graphql", "gql", "nix", "tf", "tfvars", "rego", "asm", "s", "ino", "purs", "elm", "re", "res", "gleam"];
 
@@ -221,16 +227,16 @@ mod tests {
     }
 
     #[test]
-    fn dotfiles_and_extensionless_files_use_the_generic_role() {
+    fn dotfiles_and_extensionless_files_use_a_generic_or_config_role() {
         let catalog = Catalog::embedded().expect("the embedded manifest should parse");
         let classifier = FileClassifier::new(&catalog);
 
-        for name in [".bashrc", "README"] {
+        for (name, expected) in [(".bashrc", "config-file"), ("README", "generic-file")] {
             let recipe = classifier.classify(name, false, IconStyle::Filled).expect("classification should succeed");
             let IconRecipe::Glyph { role, .. } = recipe else {
                 panic!("{name} should use a glyph recipe");
             };
-            assert_eq!(role.as_str(), "generic-file");
+            assert_eq!(role.as_str(), expected);
         }
     }
 
@@ -255,6 +261,49 @@ mod tests {
             panic!("a known filename should use a glyph recipe");
         };
         assert_eq!(role.as_str(), "language-docker");
+    }
+
+    #[test]
+    fn common_document_image_and_dotfile_types_use_their_category_role() {
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+        let classifier = FileClassifier::new(&catalog);
+
+        for (name, expected) in [
+            ("art.psd", "image-file"),
+            ("raw.nef", "image-file"),
+            ("sheet.csv", "document-file"),
+            ("subs.srt", "document-file"),
+            (".env", "config-file"),
+            (".gitignore", "config-file"),
+        ] {
+            let recipe = classifier.classify(name, false, IconStyle::Filled).expect("classification should succeed");
+            let IconRecipe::Glyph { role, .. } = recipe else {
+                panic!("{name} should use a glyph recipe");
+            };
+            assert_eq!(role.as_str(), expected, "{name} should map to {expected}");
+        }
+    }
+
+    #[test]
+    fn filename_overrides_follow_the_file_extension() {
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+        let classifier = FileClassifier::new(&catalog);
+
+        for (name, expected) in [
+            ("Cargo.toml", "language-toml"),
+            ("package.json", "language-json"),
+            ("composer.json", "language-json"),
+            ("pnpm-lock.yaml", "language-yaml"),
+            ("pom.xml", "language-xml"),
+            ("build.gradle.kts", "language-kotlin"),
+            ("requirements.txt", "document-file"),
+        ] {
+            let recipe = classifier.classify(name, false, IconStyle::Filled).expect("classification should succeed");
+            let IconRecipe::Glyph { role, .. } = recipe else {
+                panic!("{name} should use a glyph recipe");
+            };
+            assert_eq!(role.as_str(), expected, "{name} should follow its extension");
+        }
     }
 
     #[test]

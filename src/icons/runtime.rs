@@ -1260,7 +1260,7 @@ mod tests {
             .expect("the fallback should mount");
 
         assert!(matches!(presentation, IconPresentation::Glyph { reason: GlyphFallbackReason::GraphicsFailure, .. }));
-        assert_eq!(view.presentation(), IconSlotPresentation::Glyph('\u{e7a8}'));
+        assert_eq!(view.presentation(), IconSlotPresentation::Glyph('\u{f1617}'));
         assert!(!view.has_image());
     }
 

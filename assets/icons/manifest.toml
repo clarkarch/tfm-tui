@@ -4,323 +4,326 @@ version = "Nerd Fonts v3.5.1, Meslo LG 1.21"
 sha256 = "d14fdc035e41392917b9d665f91af5570b717191b63875532b5bb1b5d5aafcf8"
 
 [glyphs.generic-file]
-filled = "F0214"
-outline = "F0224"
+filled = "F0214" # md-file
+outline = "F0224" # md-file_outline
 
 [glyphs.information]
-filled = "F05A"
-outline = "F02FD"
+filled = "F02FC" # md-information
+outline = "F02FD" # md-information_outline
 
 [glyphs.close]
-filled = "F467"
+filled = "F0156" # md-close
+outline = "F06C9" # md-close_outline
 
 [glyphs.settings]
-filled = "F013"
-outline = "F423"
+filled = "F0493" # md-cog
+outline = "F08BB" # md-cog_outline
 
 [glyphs.help]
-filled = "F059"
-outline = "F29C"
+filled = "F02D7" # md-help_circle
+outline = "F0625" # md-help_circle_outline
 
 [glyphs.about]
-filled = "F05A"
-outline = "F02FD"
+filled = "F05D2" # md-card_account_details
+outline = "F0DAB" # md-card_account_details_outline
 
 [glyphs.quit]
-filled = "F011"
+filled = "F0425" # md-power
 
 [glyphs.chevron-left]
-filled = "F0141"
+filled = "F0141" # md-chevron_left
 
 [glyphs.chevron-right]
-filled = "F0142"
+filled = "F0142" # md-chevron_right
 
 [glyphs.sort]
-filled = "F04BA"
+filled = "F04BA" # md-sort
 
 [glyphs.sort-name]
-filled = "F002C"
+filled = "F002C" # md-alphabetical
 
 [glyphs.sort-size]
-filled = "F05A1"
+filled = "F05A1" # md-weight
 
 [glyphs.sort-modified]
-filled = "F00F0"
-outline = "F16E1"
+filled = "F00F0" # md-calendar_clock
+outline = "F16E1" # md-calendar_clock_outline
 
 [glyphs.sort-type]
-filled = "F04F9"
-outline = "F04FC"
+filled = "F04F9" # md-tag
+outline = "F04FC" # md-tag_outline
 
 [glyphs.folder]
-filled = "F024B"
-outline = "F0256"
+filled = "F024B" # md-folder
+outline = "F0256" # md-folder_outline
 
 [glyphs.home]
-filled = "F015"
-outline = "F06A1"
+filled = "F02DC" # md-home
+outline = "F06A1" # md-home_outline
 
 [glyphs.bookmark]
-filled = "F02E"
-outline = "F097"
+filled = "F00C0" # md-bookmark
+outline = "F00C3" # md-bookmark_outline
 
 [glyphs.harddisk]
-filled = "F02CA"
+filled = "F02CA" # md-harddisk
 
 [glyphs.usb]
-filled = "F287"
+filled = "F129E" # md-usb_flash_drive
+outline = "F129F" # md-usb_flash_drive_outline
 
 [glyphs.clock]
-filled = "F0954"
-outline = "F0150"
+filled = "F0954" # md-clock
+outline = "F0150" # md-clock_outline
 
 [glyphs.star]
-filled = "F005"
-outline = "F006"
+filled = "F04CE" # md-star
+outline = "F04D2" # md-star_outline
 
 [glyphs.trash]
-filled = "F1F8"
-outline = "F014"
+filled = "F01B4" # md-delete
+outline = "F09E7" # md-delete_outline
 
 [glyphs.code-file]
-filled = "F022E"
-outline = "F102B"
+filled = "F022E" # md-file_code
+outline = "F102B" # md-file_code_outline
 
 [glyphs.document-file]
-filled = "F0219"
-outline = "F09EE"
+filled = "F0219" # md-file_document
+outline = "F09EE" # md-file_document_outline
 
 [glyphs.image-file]
-filled = "F021F"
-outline = "F0EB0"
+filled = "F021F" # md-file_image
+outline = "F0EB0" # md-file_image_outline
 
 [glyphs.video-file]
-filled = "F022B"
-outline = "F0E2C"
+filled = "F022B" # md-file_video
+outline = "F0E2C" # md-file_video_outline
 
 [glyphs.audio-file]
-filled = "F0223"
-outline = "F0E2A"
+filled = "F0223" # md-file_music
+outline = "F0E2A" # md-file_music_outline
 
 [glyphs.archive-file]
-filled = "F05C4"
-outline = "F0FFA"
+filled = "F05C4" # md-zip_box
+outline = "F0FFA" # md-zip_box_outline
 
 [glyphs.pdf-file]
-filled = "F0226"
+filled = "F0226" # md-file_pdf_box
 
 [glyphs.font-file]
-filled = "F06D6"
+filled = "F06D6" # md-format_font
 
 [glyphs.executable-file]
-filled = "F0494"
+filled = "F08C6" # md-application
+outline = "F0614" # md-application_outline
 
 [glyphs.package-file]
-filled = "F03D3"
+filled = "F03D3" # md-package
 
 [glyphs.disk-file]
-filled = "F02CA"
+filled = "F05EE" # md-disc
 
 [glyphs.database-file]
-filled = "F01BC"
-outline = "F1632"
+filled = "F01BC" # md-database
+outline = "F1632" # md-database_outline
 
 [glyphs.certificate-file]
-filled = "F0124"
-outline = "F1188"
+filled = "F0124" # md-certificate
+outline = "F1188" # md-certificate_outline
 
 [glyphs.config-file]
-filled = "F1079"
-outline = "F107A"
+filled = "F1079" # md-file_settings
+outline = "F107A" # md-file_settings_outline
 
 [glyphs.ebook-file]
-filled = "F00BD"
-outline = "F0B63"
+filled = "F00BD" # md-book_open
+outline = "F0B63" # md-book_open_outline
 
 [glyphs.model-file]
-filled = "F01A6"
-outline = "F01A7"
+filled = "F01A6" # md-cube
+outline = "F01A7" # md-cube_outline
 
 [glyphs.email-file]
-filled = "F01EE"
-outline = "F01F0"
+filled = "F01EE" # md-email
+outline = "F01F0" # md-email_outline
 
 [glyphs.torrent-file]
-filled = "F0347"
+filled = "F0347" # md-magnet
 
 [glyphs.android-package]
-filled = "F0032"
+filled = "F0032" # md-android
 
 [glyphs.language-rust]
-filled = "E7A8"
+filled = "F1617" # md-language_rust
 
 [glyphs.language-python]
-filled = "E73C"
+filled = "F0320" # md-language_python
 
 [glyphs.language-javascript]
-filled = "E74E"
+filled = "F031E" # md-language_javascript
 
 [glyphs.language-typescript]
-filled = "E8CA"
+filled = "F06E6" # md-language_typescript
 
 [glyphs.language-go]
-filled = "E724"
+filled = "F07D3" # md-language_go
 
 [glyphs.language-java]
-filled = "E738"
+filled = "F0B37" # md-language_java
 
 [glyphs.language-c]
-filled = "E771"
+filled = "F0671" # md-language_c
 
 [glyphs.language-cpp]
-filled = "E61D"
+filled = "F0672" # md-language_cpp
 
 [glyphs.language-csharp]
-filled = "E7B2"
+filled = "F031B" # md-language_csharp
 
 [glyphs.language-php]
-filled = "E73D"
+filled = "F031F" # md-language_php
 
 [glyphs.language-ruby]
-filled = "E739"
+filled = "F0D2D" # md-language_ruby
 
 [glyphs.language-swift]
-filled = "E755"
+filled = "F06E5" # md-language_swift
 
 [glyphs.language-kotlin]
-filled = "E81B"
+filled = "F1219" # md-language_kotlin
 
 [glyphs.language-lua]
-filled = "E826"
+filled = "F08B1" # md-language_lua
 
 [glyphs.language-html]
-filled = "E736"
+filled = "F031D" # md-language_html5
 
 [glyphs.language-css]
-filled = "E749"
+filled = "F031C" # md-language_css3
 
 [glyphs.language-sass]
-filled = "E74B"
+filled = "F07EC" # md-sass
 
 [glyphs.language-less]
-filled = "E758"
+filled = "E758" # dev-less
 
 [glyphs.language-markdown]
-filled = "E73E"
+filled = "F0354" # md-language_markdown
 
 [glyphs.language-json]
-filled = "E80B"
+filled = "F0626" # md-code_json
 
 [glyphs.language-yaml]
-filled = "E8EB"
+filled = "E8EB" # dev-yaml
 
 [glyphs.language-toml]
-filled = "E6B2"
+filled = "E6B2" # custom-toml
 
 [glyphs.language-xml]
-filled = "E8EA"
+filled = "F05C0" # md-xml
 
 [glyphs.language-shell]
-filled = "E691"
+filled = "E691" # seti-shell
 
 [glyphs.language-powershell]
-filled = "E86C"
+filled = "E86C" # dev-powershell
 
 [glyphs.language-batch]
-filled = "E837"
+filled = "E837" # dev-msdos
 
 [glyphs.language-sql]
-filled = "E706"
+filled = "E706" # dev-database
 
 [glyphs.language-docker]
-filled = "E7B0"
+filled = "E7B0" # dev-docker
 
 [glyphs.language-git]
-filled = "E702"
+filled = "E702" # dev-git
 
 [glyphs.language-github]
-filled = "EA84"
+filled = "EA84" # cod-github
 
 [glyphs.language-node]
-filled = "E719"
+filled = "E719" # dev-nodejs
 
 [glyphs.language-npm]
-filled = "E71E"
+filled = "E71E" # dev-npm
 
 [glyphs.language-bun]
-filled = "E76F"
+filled = "E76F" # dev-bun
 
 [glyphs.language-react]
-filled = "E7BA"
+filled = "E7BA" # dev-react
 
 [glyphs.language-vue]
-filled = "E8DC"
+filled = "E8DC" # dev-vuejs
 
 [glyphs.language-angular]
-filled = "E753"
+filled = "E753" # dev-angular
 
 [glyphs.language-svelte]
-filled = "E8B7"
+filled = "E8B7" # dev-svelte
 
 [glyphs.language-vim]
-filled = "E7C5"
+filled = "E7C5" # dev-vim
 
 [glyphs.language-neovim]
-filled = "E83A"
+filled = "E83A" # dev-neovim
 
 [glyphs.language-tex]
-filled = "E8BE"
+filled = "E8BE" # dev-tex
 
 [glyphs.language-zig]
-filled = "E8EF"
+filled = "E8EF" # dev-zig
 
 [glyphs.language-haskell]
-filled = "E777"
+filled = "F0C92" # md-language_haskell
 
 [glyphs.language-elixir]
-filled = "E7CD"
+filled = "E7CD" # dev-elixir
 
 [glyphs.language-dart]
-filled = "E798"
+filled = "E798" # dev-dart
 
 [glyphs.language-perl]
-filled = "E769"
+filled = "E769" # dev-perl
 
 [glyphs.language-r]
-filled = "E881"
+filled = "F07D4" # md-language_r
 
 [glyphs.language-julia]
-filled = "E80D"
+filled = "E80D" # dev-julia
 
 [glyphs.language-clojure]
-filled = "E768"
+filled = "E768" # dev-clojure
 
 [glyphs.language-erlang]
-filled = "E7B1"
+filled = "E7B1" # dev-erlang
 
 [glyphs.language-nim]
-filled = "E841"
+filled = "E841" # dev-nim
 
 [glyphs.language-ocaml]
-filled = "E84E"
+filled = "E84E" # dev-ocaml
 
 [glyphs.language-gradle]
-filled = "E7F2"
+filled = "E7F2" # dev-gradle
 
 [glyphs.language-maven]
-filled = "E82C"
+filled = "E82C" # dev-maven
 
 [glyphs.language-bazel]
-filled = "E8F9"
+filled = "E8F9" # dev-bazel
 
 [glyphs.language-postgresql]
-filled = "E76E"
+filled = "E76E" # dev-postgresql
 
 [glyphs.language-mysql]
-filled = "E704"
+filled = "E704" # dev-mysql
 
 [glyphs.language-sqlite]
-filled = "E7C4"
+filled = "E7C4" # dev-sqlite
 
 [extensions.rs]
 glyph = "language-rust"
@@ -572,7 +575,7 @@ glyph = "language-docker"
 glyph = "language-docker"
 
 [filenames."Cargo.toml"]
-glyph = "language-rust"
+glyph = "language-toml"
 
 [filenames."go.mod"]
 glyph = "language-go"
@@ -581,25 +584,25 @@ glyph = "language-go"
 glyph = "language-go"
 
 [filenames."pyproject.toml"]
-glyph = "language-python"
+glyph = "language-toml"
 
 [filenames."requirements.txt"]
-glyph = "language-python"
+glyph = "document-file"
 
 [filenames.Gemfile]
 glyph = "language-ruby"
 
 [filenames."composer.json"]
-glyph = "language-php"
+glyph = "language-json"
 
 [filenames."pom.xml"]
-glyph = "language-maven"
+glyph = "language-xml"
 
 [filenames."build.gradle"]
 glyph = "language-gradle"
 
 [filenames."build.gradle.kts"]
-glyph = "language-gradle"
+glyph = "language-kotlin"
 
 [filenames.BUILD]
 glyph = "language-bazel"
@@ -608,16 +611,16 @@ glyph = "language-bazel"
 glyph = "language-bazel"
 
 [filenames."package.json"]
-glyph = "language-node"
+glyph = "language-json"
 
 [filenames."package-lock.json"]
-glyph = "language-npm"
+glyph = "language-json"
 
 [filenames."yarn.lock"]
 glyph = "language-npm"
 
 [filenames."pnpm-lock.yaml"]
-glyph = "language-npm"
+glyph = "language-yaml"
 
 [filenames."bun.lockb"]
 glyph = "language-bun"
@@ -626,4 +629,82 @@ glyph = "language-bun"
 glyph = "code-file"
 
 [filenames.Makefile]
+glyph = "code-file"
+
+[filenames.".env"]
+glyph = "config-file"
+
+[filenames.".env.local"]
+glyph = "config-file"
+
+[filenames.".env.development"]
+glyph = "config-file"
+
+[filenames.".env.production"]
+glyph = "config-file"
+
+[filenames.".gitignore"]
+glyph = "config-file"
+
+[filenames.".gitattributes"]
+glyph = "config-file"
+
+[filenames.".gitmodules"]
+glyph = "config-file"
+
+[filenames.".gitconfig"]
+glyph = "config-file"
+
+[filenames.".dockerignore"]
+glyph = "config-file"
+
+[filenames.".editorconfig"]
+glyph = "config-file"
+
+[filenames.".npmrc"]
+glyph = "config-file"
+
+[filenames.".prettierrc"]
+glyph = "config-file"
+
+[filenames.".prettierignore"]
+glyph = "config-file"
+
+[filenames.".eslintrc"]
+glyph = "config-file"
+
+[filenames.".eslintignore"]
+glyph = "config-file"
+
+[filenames.".bashrc"]
+glyph = "config-file"
+
+[filenames.".bash_profile"]
+glyph = "config-file"
+
+[filenames.".zshrc"]
+glyph = "config-file"
+
+[filenames.".profile"]
+glyph = "config-file"
+
+[filenames.".vimrc"]
+glyph = "config-file"
+
+[filenames.".inputrc"]
+glyph = "config-file"
+
+[filenames.".tmux.conf"]
+glyph = "config-file"
+
+[filenames.justfile]
+glyph = "code-file"
+
+[filenames.Procfile]
+glyph = "code-file"
+
+[filenames."flake.nix"]
+glyph = "code-file"
+
+[filenames."flake.lock"]
 glyph = "code-file"
