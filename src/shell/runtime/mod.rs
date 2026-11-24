@@ -589,7 +589,12 @@ impl ShellRuntime {
                 self.sync_top_bar(app);
             }
             ShellEffect::MenuChanged => {
-                self.sync_menu();
+                let scrim = self.state.menu_view().is_some().then_some(super::menu_view::SCRIM_ALPHA);
+                if self.icon_runtime.set_scrim_dim(scrim) {
+                    self.repaint_icon_surfaces(app);
+                } else {
+                    self.sync_menu();
+                }
             }
             ShellEffect::ToolbarChanged => {
                 self.sync_top_bar(app);

@@ -33,6 +33,18 @@ enum MountedIcon {
     Glyph { generation: u64, glyph: char },
 }
 
+/// Why a raster keeps its full placement opacity while the scrim dims cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DimExemption {
+    /// Follow the render tree's opacity.
+    #[default]
+    Inherit,
+    /// Opaque while the runtime bakes the scrim shade into the pixels.
+    Scrim,
+    /// Always opaque because the icon sits above the scrim.
+    Permanent,
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum MountFault {
@@ -61,6 +73,7 @@ pub struct IconView {
     fallback: Text,
     context: Context,
     mounted: MountedIcon,
+    dim_exemption: DimExemption,
     #[cfg(test)]
     mount_fault: MountFault,
 }
@@ -103,6 +116,7 @@ impl IconView {
             fallback,
             context: app.session().context().clone(),
             mounted: MountedIcon::Empty { generation: 0 },
+            dim_exemption: DimExemption::Inherit,
             #[cfg(test)]
             mount_fault: MountFault::None,
         }
@@ -119,8 +133,52 @@ impl IconView {
     /// The scrim dims every image placement it covers, independent of paint
     /// order. Icons inside the floating panel itself must opt out with an
     /// explicit placement opacity, or they render at the scrim's alpha.
-    pub fn exempt_from_dim(&self) {
-        self.raster.placement_opacity(Some(1.0));
+    pub fn exempt_from_dim(&mut self) {
+        self.dim_exemption = DimExemption::Permanent;
+        self.sync_placement_opacity();
+    }
+
+    /// Keep the raster opaque only while the runtime shades its pixels itself.
+    ///
+    /// Workspace icons under a scrim bake the dim into their pixels instead of
+    /// letting the scrim alpha-blend them. This drops the override again once
+    /// the scrim clears.
+    pub fn set_scrim_exempt(&mut self, exempt: bool) {
+        let next = if self.dim_exemption == DimExemption::Permanent {
+            DimExemption::Permanent
+        } else if exempt {
+            DimExemption::Scrim
+        } else {
+            DimExemption::Inherit
+        };
+        if self.dim_exemption == next {
+            return;
+        }
+        self.dim_exemption = next;
+        self.sync_placement_opacity();
+    }
+
+    fn sync_placement_opacity(&self) {
+        let opacity = match self.dim_exemption {
+            DimExemption::Inherit => None,
+            DimExemption::Scrim | DimExemption::Permanent => Some(1.0),
+        };
+        self.raster.placement_opacity(opacity);
+    }
+
+    /// Paint the slot background only while a scrim shades the icon cells.
+    ///
+    /// A resting row is transparent, so without this the scrim fill blends over
+    /// the renderer backdrop and leaves a square behind the icon. The slot
+    /// carries the same undimmed surface the raster flattens onto, so the scrim
+    /// darkens it exactly like its neighbours.
+    pub fn set_scrim_surface(&mut self, visible: bool, surface: Option<Color>) {
+        let background = if visible {
+            surface.map_or(OpenColor::TRANSPARENT, |color| OpenColor::rgb(color.red(), color.green(), color.blue()))
+        } else {
+            OpenColor::TRANSPARENT
+        };
+        self.root.bg(background);
     }
 
     /// The generation currently mounted in the slot.
@@ -271,13 +329,41 @@ impl From<opentui::Error> for IconViewError {
 
 #[cfg(test)]
 mod tests {
-    use super::{IconSlotPresentation, IconView, MountOutcome};
+    use super::{DimExemption, IconSlotPresentation, IconView, MountOutcome};
     use crate::icons::raster::RgbaPixels;
     use opentui::prelude::Container;
     use opentui::testing::TestApp;
 
     fn pixels() -> RgbaPixels {
         RgbaPixels::from_rgba(2, 2, [20, 40, 60, 255].repeat(4)).expect("the pixel buffer should be valid")
+    }
+
+    #[test]
+    fn a_permanent_exemption_survives_clearing_the_scrim() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+
+        icon.set_scrim_exempt(true);
+        assert_eq!(icon.dim_exemption, DimExemption::Scrim);
+
+        icon.exempt_from_dim();
+        icon.set_scrim_exempt(false);
+        assert_eq!(icon.dim_exemption, DimExemption::Permanent, "a floating icon stays opaque after the scrim");
+
+        icon.set_scrim_exempt(true);
+        icon.set_scrim_exempt(false);
+        assert_eq!(icon.dim_exemption, DimExemption::Permanent);
+    }
+
+    #[test]
+    fn a_scrim_exemption_returns_to_inheriting() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+
+        icon.set_scrim_exempt(true);
+        icon.set_scrim_exempt(false);
+
+        assert_eq!(icon.dim_exemption, DimExemption::Inherit);
     }
 
     #[test]

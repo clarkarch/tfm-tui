@@ -83,6 +83,16 @@ impl Color {
         format!("#{:02x}{:02x}{:02x}", self.red, self.green, self.blue)
     }
 
+    /// Multiply every channel by `remaining / 255`.
+    ///
+    /// Used to bake a translucent overlay's darkening into icon pixels, so a
+    /// raster dims by the same factor as the cells behind it instead of
+    /// alpha-fading over a different backdrop.
+    pub fn shaded(self, remaining: u8) -> Self {
+        let channel = |value: u8| u8::try_from((u16::from(value) * u16::from(remaining) + 127) / 255).unwrap_or(255);
+        Self::from_rgb(channel(self.red), channel(self.green), channel(self.blue))
+    }
+
     /// Nudge the color one step up, saturating at white.
     ///
     /// The whole `0xRRGGBB` value gains one, so a blue channel at `255`
@@ -227,6 +237,14 @@ mod tests {
         assert!(Color::parse("#aabbccdd").is_err());
         assert!(Color::parse("#gg0011").is_err());
         assert!(Color::parse("#12345").is_err());
+    }
+
+    #[test]
+    fn shading_scales_every_channel_and_keeps_the_extremes() {
+        let color = Color::from_rgb(200, 100, 50);
+        assert_eq!(color.shaded(255), color);
+        assert_eq!(color.shaded(0), Color::from_rgb(0, 0, 0));
+        assert_eq!(color.shaded(128), Color::from_rgb(100, 50, 25));
     }
 
     #[test]

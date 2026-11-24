@@ -3,12 +3,16 @@
 //! ## Transparency policy
 //!
 //! The effective icon transparency combines the configured `icon-transparency`,
-//! the workspace `transparent-bg` mode, the placement's floating flag, and the
-//! terminal's image capability. Force keeps straight alpha for resting icons on
-//! alpha-capable terminals (Kitty, Sixel) and keeps flattening on the half-block
-//! fallback, which samples RGB only. Floating layers keep their configured
-//! treatment. A background-mode change advances the cache generation so every
-//! mounted icon re-presents even when its tint and flatten backdrop are unchanged.
+//! the workspace `transparent-bg` mode, the placement's floating flag, an
+//! active modal scrim, and the terminal's image capability. Force keeps straight
+//! alpha for resting icons on alpha-capable terminals (Kitty, Sixel) and keeps
+//! flattening on the half-block fallback, which samples RGB only. An active scrim
+//! instead flattens every resting icon and bakes its darkening into the tint and
+//! background, because a transparent resting row would otherwise let the scrim
+//! fill paint a square behind the icon. Floating layers keep their configured
+//! treatment. A background-mode, scrim, or capability change advances the cache
+//! generation so every mounted icon re-presents even when its tint and flatten
+//! backdrop are unchanged.
 //! The graphics flags settle from terminal setup replies after startup, so the
 //! caller feeds a refreshed capability once the terminal reports itself; a
 //! capability change advances the generation the same way.
@@ -387,6 +391,7 @@ pub struct IconRuntime {
     metrics: TerminalMetrics,
     graphics: GraphicsSupport,
     transparent_bg: TransparentBg,
+    scrim_dim: Option<u8>,
 }
 
 impl fmt::Debug for IconRuntime {
@@ -397,6 +402,7 @@ impl fmt::Debug for IconRuntime {
             .field("metrics", &self.metrics)
             .field("graphics", &self.graphics)
             .field("transparent_bg", &self.transparent_bg)
+            .field("scrim_dim", &self.scrim_dim)
             .finish()
     }
 }
@@ -420,6 +426,7 @@ impl IconRuntime {
             metrics: TerminalMetrics::new(80, 24, None),
             graphics: GraphicsSupport::default(),
             transparent_bg: TransparentBg::Off,
+            scrim_dim: None,
         }
     }
 
@@ -476,14 +483,42 @@ impl IconRuntime {
         }
     }
 
+    /// Set the modal scrim's black alpha (`None` when it is hidden).
+    ///
+    /// The scrim fill darkens the cells behind it by `255 - alpha`, but a
+    /// resting row stays transparent, so the fill would blend over the
+    /// renderer backdrop and paint a square behind every icon. Resting rasters
+    /// instead flatten onto their surface, bake the same darkening into their
+    /// tint and background, and keep the slot background painted so the scrim
+    /// darkens the cell to the same value. `None` restores the configured
+    /// treatment. Floating layers sit above the scrim and keep their configured
+    /// treatment. A change advances the generation so every mounted icon
+    /// re-presents.
+    ///
+    /// Returns whether the value changed.
+    pub fn set_scrim_dim(&mut self, alpha: Option<u8>) -> bool {
+        if self.scrim_dim == alpha {
+            return false;
+        }
+        self.scrim_dim = alpha;
+        self.invalidate();
+        true
+    }
+
     /// The icon transparency one placement actually uses.
     ///
     /// Force keeps straight alpha for resting icons on terminals that composite
-    /// image alpha, so the artwork floats without a painted square. The
-    /// half-block fallback ignores alpha and keeps flattening onto the detected
-    /// backdrop. Floating layers keep their configured treatment so opaque
-    /// islands stay readable. Explicit alpha choices are left untouched.
+    /// image alpha, so the artwork floats without a painted square. An active
+    /// scrim instead flattens every resting icon, because the scrim dim is baked
+    /// into the pixels and needs an opaque slot background to darken with the
+    /// cells. The half-block fallback ignores alpha and always flattens onto the
+    /// detected backdrop. Floating layers keep their configured treatment so
+    /// opaque islands stay readable. Explicit alpha choices are left untouched
+    /// outside a scrim.
     const fn effective_transparency(&self, configured: IconTransparency, in_floating_layer: bool) -> IconTransparency {
+        if self.scrim_dim.is_some() && !in_floating_layer {
+            return IconTransparency::Flatten;
+        }
         if matches!(self.transparent_bg, TransparentBg::Force)
             && !in_floating_layer
             && self.graphics.supports_alpha_images()
@@ -597,6 +632,11 @@ impl IconRuntime {
 
         let graphics_fallback = self.fallback_glyph(request.recipe(), style, GlyphFallbackReason::GraphicsFailure);
         let transparency = self.effective_transparency(request.settings().transparency(), request.in_floating_layer());
+        let shade = self.scrim_dim.filter(|_| !request.in_floating_layer()).map(|alpha| 255 - alpha);
+        view.set_scrim_surface(shade.is_some(), shade.map(|_| request.background()));
+        view.set_scrim_exempt(shade.is_some());
+        let tint = shade.map_or_else(|| request.tint(), |remaining| request.tint().shaded(remaining));
+        let background = shade.map_or_else(|| request.background(), |remaining| request.background().shaded(remaining));
         let (generation, pixels, procedural_fallback) = {
             let RuntimeBackend::Ready { engine, .. } = &mut self.backend else {
                 return Err(IconRuntimeError::RasterUnavailable);
@@ -605,26 +645,14 @@ impl IconRuntime {
             if view.prepare_raster(generation) == MountOutcome::Stale {
                 return Err(IconRuntimeError::StaleGeneration);
             }
-            let (pixels, procedural_fallback) = if let Ok(pixels) = engine.render(
-                request.recipe(),
-                pixel_box,
-                request.tint(),
-                request.background(),
-                transparency,
-                request.in_floating_layer(),
-            ) {
+            let (pixels, procedural_fallback) = if let Ok(pixels) =
+                engine.render(request.recipe(), pixel_box, tint, background, transparency, request.in_floating_layer())
+            {
                 (pixels, false)
             } else {
                 let fallback = procedural_fallback_recipe(request.recipe());
                 let pixels = engine
-                    .render(
-                        &fallback,
-                        pixel_box,
-                        request.tint(),
-                        request.background(),
-                        transparency,
-                        request.in_floating_layer(),
-                    )
+                    .render(&fallback, pixel_box, tint, background, transparency, request.in_floating_layer())
                     .map_err(|_| IconRuntimeError::RasterUnavailable)?;
                 (pixels, true)
             };
@@ -962,6 +990,103 @@ mod tests {
             runtime.effective_transparency(IconTransparency::AlphaExceptFloating, false),
             IconTransparency::AlphaExceptFloating
         );
+    }
+
+    #[test]
+    fn an_active_scrim_flattens_resting_icons() {
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let mut runtime = policy_runtime(kitty, TransparentBg::Off);
+        assert_eq!(runtime.effective_transparency(IconTransparency::Flatten, false), IconTransparency::Flatten);
+
+        runtime.set_scrim_dim(Some(89));
+
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, false),
+            IconTransparency::Flatten,
+            "the scrim dim is baked into the pixels, so the raster stays opaque"
+        );
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Alpha, false),
+            IconTransparency::Flatten,
+            "even an alpha choice flattens under the scrim so its background can dim with the cells"
+        );
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, true),
+            IconTransparency::Flatten,
+            "panel icons sit above the scrim and keep their readable flatten"
+        );
+    }
+
+    #[test]
+    fn an_active_scrim_flattens_force_icons_too() {
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let mut runtime = policy_runtime(kitty, TransparentBg::Force);
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, false),
+            IconTransparency::AlphaExceptFloating
+        );
+
+        runtime.set_scrim_dim(Some(89));
+
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, false),
+            IconTransparency::Flatten,
+            "the force alpha path would otherwise show the undimmed desktop behind the icon"
+        );
+    }
+
+    #[test]
+    fn the_scrim_leaves_half_block_flattening_alone() {
+        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        let mut runtime = policy_runtime(blocks, TransparentBg::Off);
+
+        runtime.set_scrim_dim(Some(89));
+
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, false),
+            IconTransparency::Flatten,
+            "the half-block fallback samples RGB only, so it keeps the flatten backdrop"
+        );
+    }
+
+    #[test]
+    fn a_scrim_change_advances_the_generation_once() {
+        let mut runtime = IconRuntime::new();
+        let before = runtime.generation();
+
+        assert!(runtime.set_scrim_dim(Some(89)));
+        let dimmed = runtime.generation();
+        assert!(dimmed > before, "showing the scrim re-presents every resting icon");
+
+        assert!(!runtime.set_scrim_dim(Some(89)));
+        assert_eq!(runtime.generation(), dimmed, "setting the same dim does not churn the cache");
+
+        assert!(runtime.set_scrim_dim(None));
+        assert!(runtime.generation() > dimmed, "clearing the scrim re-presents again");
+    }
+
+    #[test]
+    fn a_scrimmed_presentation_paints_the_slot_and_stays_opaque() {
+        let app = TestApp::new(20, 5);
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let mut runtime = policy_runtime(kitty, TransparentBg::Off);
+        runtime.set_scrim_dim(Some(89));
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+        let request = IconRenderRequest::new(
+            &file_recipe,
+            IconSlotSize::new(2, 2),
+            IconSettings::default(),
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(10, 20, 30),
+            false,
+        );
+
+        let mounted = runtime.present(&mut view, request).expect("the scrimmed raster should mount");
+
+        assert!(matches!(mounted, IconPresentation::Raster { .. }));
+        assert!(view.has_image(), "the icon stays a raster");
     }
 
     #[test]

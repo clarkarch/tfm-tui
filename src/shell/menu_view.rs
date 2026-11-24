@@ -40,7 +40,7 @@ pub(crate) struct MenuPaint<'a> {
 }
 
 /// The fixed opacity for the shared floating-panel scrim.
-const SCRIM_ALPHA: u8 = 89;
+pub(super) const SCRIM_ALPHA: u8 = 89;
 /// The width of each Settings value chevron.
 const SETTINGS_CHEVRON_WIDTH: usize = 2;
 /// The width of the centered Settings value between the chevrons.
@@ -916,7 +916,7 @@ impl MenuView {
 }
 
 fn build_close_button(app: &App, proxy: &AppProxy) -> CloseButtonWidgets {
-    let icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
+    let mut icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
     icon.exempt_from_dim();
     let root = View::new(app)
         .row()
@@ -943,7 +943,7 @@ fn build_close_button(app: &App, proxy: &AppProxy) -> CloseButtonWidgets {
 }
 
 fn build_root_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, item: RootMenuItem) -> RootRowWidgets {
-    let icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
+    let mut icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
     icon.exempt_from_dim();
     let text = Text::new(app, item.label()).fg(theme.foreground).selectable(false);
     let root = View::new(app).row().height(1).gap(1).bg(theme.surface).padding_x(1).child(icon.slot()).child(&text);
@@ -962,7 +962,7 @@ fn build_root_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, item: RootMenu
 }
 
 fn build_settings_footer(app: &App, theme: &OpenTheme, hint_row: &View) -> SettingsFooterWidgets {
-    let icon = IconView::new(app, SETTINGS_FOOTER_ICON_SLOT.width(), SETTINGS_FOOTER_ICON_SLOT.height());
+    let mut icon = IconView::new(app, SETTINGS_FOOTER_ICON_SLOT.width(), SETTINGS_FOOTER_ICON_SLOT.height());
     icon.exempt_from_dim();
     let icon_slot = View::new(app)
         .width(SETTINGS_FOOTER_ICON_SLOT.width())
@@ -1057,7 +1057,7 @@ fn build_category_row(
     theme: &OpenTheme,
     category: SettingsCategory,
 ) -> CategoryRowWidgets {
-    let icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
+    let mut icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
     icon.exempt_from_dim();
     let text = Text::new(app, category.label()).fg(theme.foreground).selectable(false);
     let root = View::new(app).row().height(1).shrink(0.0).gap(1).padding_x(1).child(icon.slot()).child(&text);
@@ -1247,7 +1247,7 @@ fn build_settings_search_field(app: &App, proxy: &AppProxy) -> Input {
 
 /// The header search control: an icon that expands or collapses the field.
 fn build_settings_search_control(app: &App, proxy: &AppProxy) -> (View, IconView) {
-    let icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
+    let mut icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
     icon.exempt_from_dim();
     let root = View::new(app)
         .row()
