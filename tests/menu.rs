@@ -932,6 +932,49 @@ fn the_active_settings_category_keeps_the_workspace_selected_style() -> TestResu
 }
 
 #[test]
+fn hovering_a_settings_category_uses_the_hover_style() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("category-hover-style")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let frame = app.render();
+    let resolution = tfm::theme::resolve(&ThemeSettings::default(), &TerminalThemeInput::new())?;
+    let resolved = *resolution.theme();
+    let hover_surface = OpenColor::rgb(
+        resolved.surface_selected.red(),
+        resolved.surface_selected.green(),
+        resolved.surface_selected.blue(),
+    );
+    let hover_text =
+        OpenColor::rgb(resolved.text_selected.red(), resolved.text_selected.green(), resolved.text_selected.blue());
+    let active_surface = resolved.surface_raised.blend(resolved.accent, 30);
+    let active_surface = OpenColor::rgb(active_surface.red(), active_surface.green(), active_surface.blue());
+
+    let (column, row) = find_text(&frame, "File view")?;
+    app.hover(column, row);
+    let hovered = app.render();
+    assert_eq!(text_background(&hovered, "File view")?, hover_surface, "a hovered category shows the hover surface");
+    assert_eq!(text_foreground(&hovered, "File view")?, hover_text, "a hovered category shows hover text");
+    assert_eq!(
+        text_background(&hovered, "Appearance")?,
+        active_surface,
+        "the active category keeps selection over hover"
+    );
+
+    let (column, row) = find_text(&hovered, "Advanced")?;
+    app.hover(column, row);
+    let moved = app.render();
+    assert_eq!(text_background(&moved, "Advanced")?, hover_surface, "the new category takes the hover");
+    let resting_surface =
+        OpenColor::rgb(resolved.surface_raised.red(), resolved.surface_raised.green(), resolved.surface_raised.blue());
+    assert_eq!(text_background(&moved, "File view")?, resting_surface, "the left category rests");
+    Ok(())
+}
+
+#[test]
 fn a_running_search_mutes_the_whole_category_column() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("category-muted-search")?;

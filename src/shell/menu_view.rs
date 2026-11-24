@@ -25,6 +25,12 @@ pub(crate) struct MenuPaint<'a> {
     pub(crate) selected_surface: ThemeColor,
     /// The readable accent text on the selected surface.
     pub(crate) selected_text: ThemeColor,
+    /// The pointer hover surface.
+    pub(crate) hover_surface: ThemeColor,
+    /// The readable text on the pointer hover surface.
+    pub(crate) hover_text: ThemeColor,
+    /// The Settings category under the pointer, if any.
+    pub(crate) hovered_category: Option<SettingsCategory>,
     /// The save error shown above the footer.
     pub(crate) save_error: Option<&'a str>,
     /// The close button's current state.
@@ -535,7 +541,7 @@ impl MenuView {
                 let match_fg = super::theme_adapter::to_open_color(paint.match_fg);
                 let selected_match_fg = super::theme_adapter::to_open_color(paint.selected_match_fg);
                 self.set_settings_rows(&rows, selected, query, highlight, match_fg, selected_match_fg);
-                self.set_category_state(*category, paint, searching);
+                self.set_category_state(*category, paint.hovered_category, paint, searching);
                 self.set_footer(
                     rows.iter().find(|row| Some(row.id) == selected),
                     paint.capture,
@@ -790,23 +796,41 @@ impl MenuView {
         }
     }
 
-    /// Paint the active category with the workspace selection treatment.
+    /// Paint the active category with the workspace selection treatment and
+    /// the category under the pointer with the hover treatment.
     ///
     /// A running query spans every category, so the whole column mutes and
     /// drops the active surface until the query clears.
-    fn set_category_state(&self, active: SettingsCategory, paint: &MenuPaint<'_>, searching: bool) {
+    fn set_category_state(
+        &self,
+        active: SettingsCategory,
+        hovered: Option<SettingsCategory>,
+        paint: &MenuPaint<'_>,
+        searching: bool,
+    ) {
         if let Some(index) = self.category_rows.iter().position(|row| row.category == active) {
             super::surfaces::scroll_row_into_view(&self.category_scroll, index, 1, self.rows_height());
         }
         let selected_surface = super::theme_adapter::to_open_color(paint.selected_surface);
         let selected_text = super::theme_adapter::to_open_color(paint.selected_text);
+        let hover_surface = super::theme_adapter::to_open_color(paint.hover_surface);
+        let hover_text = super::theme_adapter::to_open_color(paint.hover_text);
         for row in &self.category_rows {
             let is_active = !searching && row.category == active;
-            row.root.bg(if is_active { selected_surface } else { self.resting_surface() });
-            row.text.fg(if searching {
-                self.theme.muted
-            } else if is_active {
+            let is_hovered = hovered == Some(row.category);
+            row.root.bg(if is_active {
+                selected_surface
+            } else if is_hovered {
+                hover_surface
+            } else {
+                self.resting_surface()
+            });
+            row.text.fg(if is_active {
                 selected_text
+            } else if is_hovered {
+                hover_text
+            } else if searching {
+                self.theme.muted
             } else {
                 self.theme.foreground
             });
@@ -1081,6 +1105,10 @@ fn build_category_row(
     root.on_click(move |cx, _| {
         cx.stop_propagation();
         let _ = click_proxy.send(RuntimeEvent::State(super::state::ShellEvent::SelectCategory(category)));
+    });
+    let hover_proxy = proxy.clone();
+    root.on_hover(move |_, hovered| {
+        let _ = hover_proxy.send(RuntimeEvent::State(super::state::ShellEvent::HoverCategory { category, hovered }));
     });
     CategoryRowWidgets { category, root, icon, text }
 }

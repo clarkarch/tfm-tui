@@ -23,6 +23,7 @@ impl ShellRuntime {
         let save_error = self.state.save_error().map(str::to_owned);
         let close_button = self.state.close_button_state();
         let search_button = self.state.search_button_state();
+        let hovered_category = self.state.hovered_category();
         let capture = self.state.capture().clone();
         let resolved = self.published_theme;
         let selection_base = surfaces::selection_base(&resolved, self.state.ui_style());
@@ -33,6 +34,9 @@ impl ShellRuntime {
             context: &context,
             selected_surface,
             selected_text,
+            hover_surface: resolved.surface_selected,
+            hover_text: resolved.text_selected,
+            hovered_category,
             save_error: save_error.as_deref(),
             close_button,
             search_button,
@@ -70,14 +74,23 @@ impl ShellRuntime {
         }
         for category in self.menu.categories().collect::<Vec<_>>() {
             let is_active = !searching && active_category == Some(category);
-            let tint = if searching {
-                self.published_theme.text_muted
-            } else if is_active {
+            let is_hovered = hovered_category == Some(category);
+            let tint = if is_active {
                 paint.selected_text
+            } else if is_hovered {
+                paint.hover_text
+            } else if searching {
+                self.published_theme.text_muted
             } else {
                 self.published_theme.text_base
             };
-            let background = if is_active { paint.selected_surface } else { self.published_theme.surface_raised };
+            let background = if is_active {
+                paint.selected_surface
+            } else if is_hovered {
+                paint.hover_surface
+            } else {
+                self.published_theme.surface_raised
+            };
             let Some(icon) = self.menu.category_icon(category) else {
                 continue;
             };

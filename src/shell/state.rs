@@ -316,6 +316,8 @@ enum ShellMode {
         close_button: HeaderButtonState,
         /// The header search-button hover state.
         search_button: HeaderButtonState,
+        /// The hovered Settings category, if any.
+        category_hover: Option<SettingsCategory>,
         /// The active key capture, if any. Closing the menu drops it.
         capture: crate::keys::capture::CaptureState,
     },
@@ -417,6 +419,13 @@ pub(crate) enum ShellEvent {
     HoverClose(HeaderButtonState),
     /// Change the Settings search-button hover state.
     HoverSearch(HeaderButtonState),
+    /// Highlight one Settings category under the pointer.
+    HoverCategory {
+        /// The category under the pointer.
+        category: SettingsCategory,
+        /// Whether the pointer entered or left the category.
+        hovered: bool,
+    },
     /// Change the Settings search text.
     ChangeSearch(String),
     /// Type one character into the Settings search, opening it when collapsed.
@@ -612,6 +621,7 @@ impl ShellState {
             ShellEvent::HoverRoot(item) => self.hover_root(item),
             ShellEvent::HoverClose(state) => self.hover_close(state),
             ShellEvent::HoverSearch(state) => self.hover_search(state),
+            ShellEvent::HoverCategory { category, hovered } => self.hover_category(category, hovered),
             ShellEvent::ChangeSearch(query) => self.change_search(query),
             ShellEvent::TypeSettingsSearch(character) => self.type_settings_search(character),
             ShellEvent::ToggleSettingsSearch => self.toggle_settings_search(),
@@ -871,6 +881,15 @@ impl ShellState {
         }
     }
 
+    /// The Settings category under the pointer, if any.
+    #[must_use]
+    pub(crate) fn hovered_category(&self) -> Option<SettingsCategory> {
+        match &self.mode {
+            ShellMode::Menu { category_hover, .. } => *category_hover,
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => None,
+        }
+    }
+
     fn focus_next(&mut self) -> Vec<ShellEffect> {
         self.cycle_focus(true)
     }
@@ -1011,6 +1030,7 @@ impl ShellState {
                     settings: SettingsModel::new(settings),
                     close_button: HeaderButtonState::Resting,
                     search_button: HeaderButtonState::Resting,
+                    category_hover: None,
                 };
                 vec![ShellEffect::ToolbarChanged, ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
             }
@@ -1027,6 +1047,7 @@ impl ShellState {
                     settings: SettingsModel::new(settings),
                     close_button: HeaderButtonState::Resting,
                     search_button: HeaderButtonState::Resting,
+                    category_hover: None,
                 };
                 vec![ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
             }
@@ -1041,6 +1062,7 @@ impl ShellState {
                     settings: SettingsModel::new(settings),
                     close_button: HeaderButtonState::Resting,
                     search_button: HeaderButtonState::Resting,
+                    category_hover: None,
                 };
                 vec![ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
             }
@@ -1306,6 +1328,23 @@ impl ShellState {
             return Vec::new();
         }
         *search_button = state;
+        vec![ShellEffect::MenuChanged]
+    }
+
+    fn hover_category(&mut self, category: SettingsCategory, hovered: bool) -> Vec<ShellEffect> {
+        let ShellMode::Menu { view, category_hover, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        if !matches!(view, MenuView::Settings { .. }) {
+            return Vec::new();
+        }
+        // A leave for a category whose entry already lost the pointer must not
+        // clear the category that replaced it.
+        let next = if hovered { Some(category) } else { category_hover.filter(|current| *current != category) };
+        if *category_hover == next {
+            return Vec::new();
+        }
+        *category_hover = next;
         vec![ShellEffect::MenuChanged]
     }
 
@@ -2732,6 +2771,28 @@ mod tests {
             effect,
             ShellEffect::SettingChanged { settings, .. } if settings.mode() == ThemeMode::Light
         )));
+    }
+
+    #[test]
+    fn a_category_hover_clears_only_for_its_own_category() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        let appearance = crate::config::schema::SettingsCategory::Appearance;
+        let files = crate::config::schema::SettingsCategory::FileView;
+
+        let effects = state.transition(ShellEvent::HoverCategory { category: files, hovered: true });
+        assert_eq!(state.hovered_category(), Some(files));
+        assert!(effects.contains(&ShellEffect::MenuChanged));
+
+        // A late leave for the category the pointer entered before reaching
+        // this one must not clear the live hover.
+        let effects = state.transition(ShellEvent::HoverCategory { category: appearance, hovered: false });
+        assert_eq!(state.hovered_category(), Some(files));
+        assert!(effects.is_empty(), "the replaced hover clears nothing");
+
+        let effects = state.transition(ShellEvent::HoverCategory { category: files, hovered: false });
+        assert_eq!(state.hovered_category(), None);
+        assert!(effects.contains(&ShellEffect::MenuChanged));
     }
 
     #[test]
