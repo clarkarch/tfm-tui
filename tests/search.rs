@@ -145,7 +145,7 @@ fn typing_filters_the_listing_and_the_status_counts_matches() -> TestResult {
     let text = frame.text();
     assert!(text.contains("cat.txt"), "the match shows:\n{text}");
     assert!(!text.contains("dog.txt"), "the miss hides:\n{text}");
-    assert!(text.contains("1 selected of 1"), "the status counts matches and preselects the first:\n{text}");
+    assert!(text.contains("1 selected"), "the status counts matches and preselects the first:\n{text}");
     Ok(())
 }
 
@@ -343,7 +343,7 @@ fn arrows_move_the_match_selection_while_the_box_stays_open() -> TestResult {
     app.press("down");
     let frame = app.render();
     assert!(frame.row(0).contains("cat"), "the box stays open:\n{}", frame.text());
-    assert!(frame.text().contains("1 selected of 2"), "the focus move selects:\n{}", frame.text());
+    assert!(frame.text().contains("1 selected"), "the focus move selects:\n{}", frame.text());
 
     app.press("enter");
     let opened = app.render();
@@ -493,7 +493,7 @@ fn recursive_search_keeps_the_best_200_when_more_match() -> TestResult {
         tree.file(&format!("z{index:03}-needle.txt"))?;
     }
     tree.file("needle-first.txt")?;
-    let loaded = tree.loaded("[file-view]\nrecursive-search = true\n")?;
+    let loaded = tree.loaded("[file-view]\nrecursive-search = true\n[status-bar]\ncount = \"selected-of-total\"\n")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
 

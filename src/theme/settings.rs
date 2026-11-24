@@ -156,11 +156,14 @@ pub fn builtin_themes() -> impl Iterator<Item = ThemeInfo> + Clone {
 }
 
 /// Every supported flat `[appearance]` color override key.
-pub const THEME_OVERRIDE_KEYS: [&str; 32] = [
+pub const THEME_OVERRIDE_KEYS: [&str; 35] = [
     "bg",
     "sidebarBg",
     "sidebarFg",
     "sidebarFgMuted",
+    "statusBg",
+    "statusFg",
+    "statusFgMuted",
     "accent",
     "accentBg",
     "hoverBg",
@@ -201,6 +204,9 @@ pub struct ThemeOverrides {
     sidebar_background: Option<Color>,
     sidebar_foreground: Option<Color>,
     sidebar_muted: Option<Color>,
+    status_background: Option<Color>,
+    status_foreground: Option<Color>,
+    status_foreground_muted: Option<Color>,
     accent: Option<Color>,
     accent_background: Option<Color>,
     hover_background: Option<Color>,
@@ -233,6 +239,9 @@ impl ThemeOverrides {
             sidebar_background: Some(theme.surface_raised),
             sidebar_foreground: Some(theme.text_sidebar),
             sidebar_muted: Some(theme.text_sidebar_muted),
+            status_background: Some(theme.status_background),
+            status_foreground: Some(theme.status_foreground),
+            status_foreground_muted: Some(theme.status_foreground_muted),
             accent: Some(theme.accent),
             accent_background: Some(theme.surface_selected),
             hover_background: Some(theme.surface_high),
@@ -288,6 +297,9 @@ impl ThemeOverrides {
             "sidebarBg" => self.sidebar_background = Some(value),
             "sidebarFg" => self.sidebar_foreground = Some(value),
             "sidebarFgMuted" => self.sidebar_muted = Some(value),
+            "statusBg" => self.status_background = Some(value),
+            "statusFg" => self.status_foreground = Some(value),
+            "statusFgMuted" => self.status_foreground_muted = Some(value),
             "accent" => self.accent = Some(value),
             "accentBg" => self.accent_background = Some(value),
             "hoverBg" => self.hover_background = Some(value),
@@ -321,6 +333,9 @@ impl ThemeOverrides {
             "sidebarBg" => self.sidebar_background,
             "sidebarFg" => self.sidebar_foreground,
             "sidebarFgMuted" => self.sidebar_muted,
+            "statusBg" => self.status_background,
+            "statusFg" => self.status_foreground,
+            "statusFgMuted" => self.status_foreground_muted,
             "accent" => self.accent,
             "accentBg" => self.accent_background,
             "hoverBg" => self.hover_background,
@@ -351,6 +366,18 @@ impl ThemeOverrides {
 
     pub(crate) fn sidebar_muted(&self) -> Option<Color> {
         self.sidebar_muted
+    }
+
+    pub(crate) fn status_background(&self) -> Option<Color> {
+        self.status_background
+    }
+
+    pub(crate) fn status_foreground(&self) -> Option<Color> {
+        self.status_foreground
+    }
+
+    pub(crate) fn status_foreground_muted(&self) -> Option<Color> {
+        self.status_foreground_muted
     }
 
     pub(crate) fn accent(&self) -> Option<Color> {
@@ -513,7 +540,7 @@ mod tests {
             overrides.set(key, color).expect("known override should parse");
             assert_eq!(overrides.get(key), Some(color));
         }
-        assert_eq!(ThemeOverrides::keys().count(), 32);
+        assert_eq!(ThemeOverrides::keys().count(), 35);
         assert!(overrides.set("unknown", color).is_err());
     }
 }

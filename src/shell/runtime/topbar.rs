@@ -80,6 +80,13 @@ impl ShellRuntime {
             viewport,
             layout,
             notice_visible: self.state.notice().is_some(),
+            top_status_rows: if self.state.status_bar().enabled()
+                && self.state.status_bar().position() == crate::config::BarPosition::Top
+            {
+                self.state.status_bar().rows()
+            } else {
+                0
+            },
         };
         let mut paint = TopBarPaint {
             app,

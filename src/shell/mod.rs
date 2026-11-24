@@ -64,6 +64,7 @@ mod menu_view;
 pub(crate) mod runtime;
 mod sidebar;
 mod state;
+mod status;
 mod surfaces;
 mod theme_adapter;
 mod top_bar;
@@ -119,6 +120,7 @@ pub fn build_with_settings_and_warnings(
             browser: BrowserSettings::default(),
             behavior: crate::config::BehaviorSettings::default(),
             preview: crate::config::PreviewSettings::default(),
+            status_bar: crate::config::StatusBarSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: None,
@@ -163,6 +165,7 @@ pub fn build_with_loaded_config_and_places(
             browser: loaded.config.browser,
             behavior: loaded.config.behavior,
             preview: loaded.config.preview,
+            status_bar: loaded.config.status_bar,
             keys: loaded.config.keys.clone(),
             startup_warnings,
             config_location: Some(loaded.location.clone()),
@@ -205,6 +208,7 @@ pub fn build_with_places_and_root_label(
             browser: BrowserSettings::default(),
             behavior: crate::config::BehaviorSettings::default(),
             preview: crate::config::PreviewSettings::default(),
+            status_bar: crate::config::StatusBarSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings: Vec::new(),
             config_location: None,
@@ -240,6 +244,7 @@ pub fn build_with_settings_and_warnings_and_location(
             browser: BrowserSettings::default(),
             behavior: crate::config::BehaviorSettings::default(),
             preview: crate::config::PreviewSettings::default(),
+            status_bar: crate::config::StatusBarSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: Some(config_location),

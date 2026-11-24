@@ -45,6 +45,12 @@ pub struct ResolvedTheme {
     pub text_sidebar: Color,
     /// Secondary text in the sidebar.
     pub text_sidebar_muted: Color,
+    /// The status bar's resting fill.
+    pub status_background: Color,
+    /// The status bar's primary text.
+    pub status_foreground: Color,
+    /// The status bar's secondary text.
+    pub status_foreground_muted: Color,
     /// The main workspace background.
     pub surface_base: Color,
     /// Raised panels and sidebars.
@@ -109,6 +115,9 @@ impl ResolvedTheme {
             self.text_danger,
             self.text_sidebar,
             self.text_sidebar_muted,
+            self.status_background,
+            self.status_foreground,
+            self.status_foreground_muted,
             self.surface_base,
             self.surface_raised,
             self.surface_high,

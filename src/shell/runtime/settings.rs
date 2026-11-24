@@ -11,6 +11,7 @@ use crate::config::writer::ConfigChange;
 use crate::keys::presets::KeymapPreset;
 use crate::places;
 use crate::shell::state::{ShellEffect, ShellEvent};
+use crate::shell::status::StatusEvent;
 use crate::theme::{ResolvedTheme, ThemeEffect, ThemeEvent, ThemeSettings};
 use opentui::prelude::{App, Cx};
 
@@ -18,6 +19,9 @@ impl ShellRuntime {
     /// Restore every setting to its default, live and on disk.
     pub(super) fn reset_settings(&mut self, cx: &mut Cx<'_>) {
         let defaults = ThemeSettings::default();
+        self.cancel_status_timer(cx.app());
+        let _ = self.status.transition(StatusEvent::TransientCleared);
+        self.view.apply_status_settings(self.state.status_bar());
         // The state already restored the defaults. Bring the mounted style
         // and mode fields along before republishing, or the surfaces keep
         // the old Outline/Force treatment.
@@ -81,6 +85,10 @@ impl ShellRuntime {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one exhaustive dispatch keeps each live setting and its repaint together"
+    )]
     pub(super) fn apply_setting_change(&mut self, cx: &mut Cx<'_>, settings: ThemeSettings, change: &ConfigChange) {
         match change {
             ConfigChange::ThemeName(_) | ConfigChange::ThemeMode(_) => {
@@ -148,6 +156,46 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
+            ConfigChange::StatusBarEnabled(_)
+            | ConfigChange::StatusBarPadding(_)
+            | ConfigChange::StatusBarPosition(_)
+            | ConfigChange::StatusBarSurface(_) => {
+                let _ = self.status.transition(StatusEvent::SettingsChanged);
+                self.view.apply_status_settings(self.state.status_bar());
+                if matches!(
+                    change,
+                    ConfigChange::StatusBarEnabled(_)
+                        | ConfigChange::StatusBarPadding(_)
+                        | ConfigChange::StatusBarPosition(_)
+                ) {
+                    self.apply_effect(cx.app(), ShellEffect::Layout);
+                }
+                self.sync_file_area(cx.app());
+                self.sync_menu();
+            }
+            ConfigChange::StatusBarTransient(enabled) | ConfigChange::StatusBarTransientNavigation(enabled) => {
+                if !enabled {
+                    self.cancel_status_timer(cx.app());
+                    self.apply_status_event(cx.app(), StatusEvent::TransientCleared);
+                }
+                self.view.apply_status_settings(self.state.status_bar());
+                self.sync_file_area(cx.app());
+                self.sync_menu();
+            }
+            ConfigChange::StatusBarAlign(_)
+            | ConfigChange::StatusBarCount(_)
+            | ConfigChange::StatusBarShowSize(_)
+            | ConfigChange::StatusBarSizeFormat(_)
+            | ConfigChange::StatusBarShowHidden(_)
+            | ConfigChange::StatusBarShowBreakdown(_)
+            | ConfigChange::StatusBarShowSort(_)
+            | ConfigChange::StatusBarShowView(_)
+            | ConfigChange::StatusBarClick(_)
+            | ConfigChange::StatusBarTransientMs(_) => {
+                self.view.apply_status_settings(self.state.status_bar());
+                self.sync_file_area(cx.app());
+                self.sync_menu();
+            }
             ConfigChange::KeymapPreset(preset) => {
                 self.reload_bindings(cx.app());
                 self.apply_browser_event(cx.app(), BrowserEvent::SetView(preset.browser_view()));
@@ -198,6 +246,7 @@ impl ShellRuntime {
 
         let open_theme = super::theme_adapter::to_opentui(resolved, self.state.transparent_bg());
         cx.app().set_theme(open_theme);
+        self.view.set_resolved_theme(*resolved);
         self.view.apply_theme(open_theme);
         self.menu.apply_theme(open_theme);
         self.grid.apply_theme(&open_theme);

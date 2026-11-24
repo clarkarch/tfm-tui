@@ -46,6 +46,10 @@ outline = "EC02" # cod-layout_sidebar_left_off
 filled = "F0208" # md-eye
 outline = "F06D0" # md-eye_outline
 
+[glyphs.category-status-bar]
+filled = "EBF5" # cod-layout_statusbar
+outline = "EC01" # cod-layout_panel_off
+
 [glyphs.category-behavior]
 filled = "F062E" # md-tune
 

@@ -33,6 +33,8 @@ pub struct Config {
     pub behavior: super::behavior::BehaviorSettings,
     /// The validated preview pane settings.
     pub preview: super::preview::PreviewSettings,
+    /// The validated status bar settings.
+    pub status_bar: super::status_bar::StatusBarSettings,
     /// The validated keybinding configuration.
     pub keys: crate::keys::config::KeyConfig,
 }
@@ -194,6 +196,7 @@ struct EntryBuckets {
     file_view: Vec<(ConfigKey, String, Value)>,
     behavior: Vec<(ConfigKey, String, Value)>,
     preview: Vec<(ConfigKey, String, Value)>,
+    status_bar: Vec<(ConfigKey, String, Value)>,
     keys: Vec<(ConfigKey, String, Value)>,
 }
 
@@ -210,6 +213,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::FileView(_) => &mut buckets.file_view,
         ConfigKey::Behavior(_) => &mut buckets.behavior,
         ConfigKey::Preview(_) => &mut buckets.preview,
+        ConfigKey::StatusBar(_) => &mut buckets.status_bar,
         ConfigKey::KeymapPreset | ConfigKey::Binding(_) => &mut buckets.keys,
     }
 }
@@ -222,7 +226,8 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
 /// collected current-section entry: the surface section wins duplicates.
 fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, warnings: &mut Vec<ConfigWarning>) {
     let legacy = matches!(section, "theme" | "ui" | "browser");
-    let current = matches!(section, "appearance" | "file-view" | "sidebar" | "preview" | "behavior" | "keys");
+    let current =
+        matches!(section, "appearance" | "file-view" | "sidebar" | "preview" | "behavior" | "status-bar" | "keys");
     if !legacy && !current {
         if value.is_table() {
             warnings.push(ConfigWarning::UnsupportedSection { section: section.to_owned() });
@@ -270,6 +275,7 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one exhaustive load pass keeps every domain default and warning together")]
 fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut name = None;
     let mut mode = None;
@@ -283,6 +289,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut browser = BrowserLoading::default();
     let mut behavior = BehaviorLoading::default();
     let mut preview = PreviewLoading::default();
+    let mut status_bar = StatusBarLoading::default();
     let mut key_preset = None;
     let mut key_overrides = Vec::new();
     let mut warnings = Vec::new();
@@ -316,6 +323,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     apply_browser(&buckets.file_view, &mut browser, &mut warnings);
     apply_behavior(&buckets.behavior, &mut behavior, &mut warnings);
     apply_preview(&buckets.preview, &mut preview, &mut warnings);
+    apply_status_bar(&buckets.status_bar, &mut status_bar, &mut warnings);
     apply_keys(&buckets.keys, &mut key_preset, &mut key_overrides, &mut warnings);
 
     let preset = key_preset.unwrap_or_default();
@@ -362,6 +370,24 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 preview.width.unwrap_or(crate::config::PREVIEW_WIDTH_DEFAULT),
                 preview.enabled.unwrap_or_default(),
             ),
+            status_bar: super::status_bar::StatusBarSettings::new(
+                status_bar.enabled.unwrap_or(true),
+                status_bar.align.unwrap_or_default(),
+                status_bar.padding.unwrap_or(crate::config::STATUS_PADDING_DEFAULT),
+                status_bar.surface.unwrap_or_default(),
+                status_bar.count.unwrap_or_default(),
+                status_bar.show_size.unwrap_or(true),
+                status_bar.size_format.unwrap_or_default(),
+                status_bar.show_hidden.unwrap_or_default(),
+                status_bar.show_breakdown.unwrap_or_default(),
+                status_bar.show_sort.unwrap_or_default(),
+                status_bar.show_view.unwrap_or_default(),
+                status_bar.click.unwrap_or_default(),
+                status_bar.position.unwrap_or_default(),
+                status_bar.transient.unwrap_or(true),
+                status_bar.transient_ms.unwrap_or(crate::config::TRANSIENT_MS_DEFAULT),
+                status_bar.transient_navigation.unwrap_or(true),
+            ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
         },
         warnings,
@@ -380,6 +406,27 @@ struct BehaviorLoading {
 struct PreviewLoading {
     width: Option<u16>,
     enabled: Option<bool>,
+}
+
+/// The status bar settings still being loaded from `[status-bar]`.
+#[derive(Default)]
+struct StatusBarLoading {
+    enabled: Option<bool>,
+    align: Option<super::status_bar::Alignment>,
+    padding: Option<u16>,
+    surface: Option<super::status_bar::StatusSurface>,
+    count: Option<super::status_bar::CountStyle>,
+    show_size: Option<bool>,
+    size_format: Option<super::status_bar::SizeFormat>,
+    show_hidden: Option<bool>,
+    show_breakdown: Option<bool>,
+    show_sort: Option<bool>,
+    show_view: Option<bool>,
+    click: Option<super::status_bar::StatusClick>,
+    position: Option<super::status_bar::BarPosition>,
+    transient: Option<bool>,
+    transient_ms: Option<u16>,
+    transient_navigation: Option<bool>,
 }
 
 fn apply_theme(
@@ -424,6 +471,7 @@ fn apply_theme(
                     | ConfigKey::FileView(_)
                     | ConfigKey::Behavior(_)
                     | ConfigKey::Preview(_)
+                    | ConfigKey::StatusBar(_)
                     | ConfigKey::KeymapPreset
                     | ConfigKey::Binding(_) => {}
                 }
@@ -487,6 +535,7 @@ fn apply_ui(
                     | ConfigKey::FileView(_)
                     | ConfigKey::Behavior(_)
                     | ConfigKey::Preview(_)
+                    | ConfigKey::StatusBar(_)
                     | ConfigKey::KeymapPreset
                     | ConfigKey::Binding(_) => {}
                 }
@@ -646,6 +695,56 @@ fn apply_preview(
                 }
             }
             Ok(SettingValue::Boolean(enabled)) => preview.enabled = Some(enabled),
+            Ok(_) => {}
+            Err(error) => warnings.push(ConfigWarning::InvalidValue {
+                setting,
+                value: display_value(value),
+                expected: error.expected.to_owned(),
+                fallback: error.fallback.to_owned(),
+            }),
+        }
+    }
+}
+
+fn apply_status_bar(
+    entries: &[(ConfigKey, String, Value)],
+    status: &mut StatusBarLoading,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
+        match validate(*config_key, value) {
+            Ok(SettingValue::Boolean(enabled)) => match config_key {
+                ConfigKey::StatusBar(super::schema::StatusBarKey::Enabled) => status.enabled = Some(enabled),
+                ConfigKey::StatusBar(super::schema::StatusBarKey::ShowSize) => status.show_size = Some(enabled),
+                ConfigKey::StatusBar(super::schema::StatusBarKey::ShowHidden) => status.show_hidden = Some(enabled),
+                ConfigKey::StatusBar(super::schema::StatusBarKey::ShowBreakdown) => {
+                    status.show_breakdown = Some(enabled);
+                }
+                ConfigKey::StatusBar(super::schema::StatusBarKey::ShowSort) => status.show_sort = Some(enabled),
+                ConfigKey::StatusBar(super::schema::StatusBarKey::ShowView) => status.show_view = Some(enabled),
+                ConfigKey::StatusBar(super::schema::StatusBarKey::Transient) => status.transient = Some(enabled),
+                ConfigKey::StatusBar(super::schema::StatusBarKey::TransientNavigation) => {
+                    status.transient_navigation = Some(enabled);
+                }
+                _ => {}
+            },
+            Ok(SettingValue::Integer(number)) => {
+                let Ok(size) = u16::try_from(number) else {
+                    continue;
+                };
+                match config_key {
+                    ConfigKey::StatusBar(super::schema::StatusBarKey::Padding) => status.padding = Some(size),
+                    ConfigKey::StatusBar(super::schema::StatusBarKey::TransientMs) => status.transient_ms = Some(size),
+                    _ => {}
+                }
+            }
+            Ok(SettingValue::CountStyle(parsed)) => status.count = Some(parsed),
+            Ok(SettingValue::StatusAlign(parsed)) => status.align = Some(parsed),
+            Ok(SettingValue::StatusSurface(parsed)) => status.surface = Some(parsed),
+            Ok(SettingValue::StatusSizeFormat(parsed)) => status.size_format = Some(parsed),
+            Ok(SettingValue::StatusClick(parsed)) => status.click = Some(parsed),
+            Ok(SettingValue::StatusPosition(parsed)) => status.position = Some(parsed),
             Ok(_) => {}
             Err(error) => warnings.push(ConfigWarning::InvalidValue {
                 setting,
@@ -1165,6 +1264,30 @@ mod tests {
                 ("ui.ui-style", "appearance.ui-style"),
             ]
         );
+    }
+
+    #[test]
+    fn status_bar_settings_load_independently_with_fallbacks() {
+        let path = TestPath::new("status-bar");
+        let loaded = load_text(
+            &path,
+            "[status-bar]\nenabled = false\npadding = 4\ncount = \"selected\"\nposition = \"top\"\nclick-action = \"clear-selection\"\ntransient-ms = 1000\n",
+        )
+        .expect("the status config should load");
+        assert!(!loaded.config.status_bar.enabled());
+        assert_eq!(loaded.config.status_bar.padding(), 4);
+        assert_eq!(loaded.config.status_bar.count(), crate::config::CountStyle::Selected);
+        assert_eq!(loaded.config.status_bar.position(), crate::config::BarPosition::Top);
+        assert_eq!(loaded.config.status_bar.click(), crate::config::StatusClick::ClearSelection);
+        assert_eq!(loaded.config.status_bar.transient_ms(), 1000);
+        assert_eq!(loaded.warnings, Vec::new());
+
+        let path = TestPath::new("invalid-status-bar");
+        let loaded = load_text(&path, "[status-bar]\nalign = \"middle\"\npadding = 9\n")
+            .expect("the status config should fall back");
+        assert_eq!(loaded.config.status_bar.align(), crate::config::Alignment::Right);
+        assert_eq!(loaded.config.status_bar.padding(), crate::config::STATUS_PADDING_DEFAULT);
+        assert_eq!(loaded.warnings.len(), 2);
     }
 
     #[test]

@@ -94,6 +94,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
             ui: UiSettings::new(ui_style, tfm::config::TransparentBg::Off),
             sidebar: tfm::config::SidebarSettings::default(),
             icons: IconSettings::default(),
+            status_bar: tfm::config::StatusBarSettings::default(),
         },
         location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },
         warnings: Vec::new(),
@@ -799,7 +800,7 @@ fn clicking_the_close_button_closes_the_menu() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("Menu"), "the close button should dismiss the menu:\n{text}");
-    assert!(text.contains("0 selected of 0"), "the workspace should return:\n{text}");
+    assert!(text.contains("0 selected"), "the workspace should return:\n{text}");
     Ok(())
 }
 
@@ -814,7 +815,7 @@ fn clicking_the_scrim_closes_the_menu() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("Settings"), "the menu should close:\n{text}");
-    assert!(text.contains("0 selected of 0"), "the workspace should return:\n{text}");
+    assert!(text.contains("0 selected"), "the workspace should return:\n{text}");
     Ok(())
 }
 
@@ -1452,7 +1453,7 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     let text = app.render().text();
     assert!(!text.contains("or wheel to scroll"), "six Appearance rows fit without a hint:\n{text}");
 
-    for _ in 0..5 {
+    for _ in 0..6 {
         app.press("down");
     }
     app.press("enter");
@@ -1483,7 +1484,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..5 {
+    for _ in 0..6 {
         app.press("down");
     }
     app.press("enter");
@@ -1543,7 +1544,7 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..5 {
+    for _ in 0..6 {
         app.press("down");
     }
     app.press("enter");

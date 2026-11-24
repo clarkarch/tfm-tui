@@ -341,6 +341,9 @@ pub(crate) struct TopBarModel<'a> {
     pub layout: ShellLayout,
     /// Whether the global notice row is visible.
     pub notice_visible: bool,
+    /// Status rows sitting above the directory bar, zero unless the bar is at
+    /// the top.
+    pub top_status_rows: u16,
 }
 
 /// The framework inputs for one top-bar sync pass.
@@ -599,8 +602,13 @@ impl TopBarView {
                 .collect();
         }
 
-        let (_, _, bar_width) =
-            layout::file_bar_geometry(model.viewport, model.layout, model.ui_style, model.notice_visible);
+        let (_, _, bar_width) = layout::file_bar_geometry(
+            model.viewport,
+            model.layout,
+            model.ui_style,
+            model.notice_visible,
+            model.top_status_rows,
+        );
         let editing = matches!(model.toolbar, Some(ToolbarMode::PathEditor { .. }));
         let searching = matches!(model.toolbar, Some(ToolbarMode::Search));
         // The box owns the right edge, after both tools, so only its real
@@ -904,6 +912,7 @@ impl TopBarView {
             model.layout,
             model.ui_style,
             model.notice_visible,
+            model.top_status_rows,
             SORT_ICON_WIDTH,
             search_width,
             popup_width,

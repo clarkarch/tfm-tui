@@ -1,13 +1,17 @@
 //! The single schema for supported config settings.
 
 use super::browser::BrowserView;
+use super::status_bar::{Alignment, BarPosition, CountStyle, SizeFormat, StatusClick, StatusSurface};
 use super::ui::{TransparentBg, UiStyle};
 use crate::browser::geometry::{
     ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, TILE_GAP_RANGE, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE, TruncatePosition,
     WrapMode,
 };
 use crate::browser::{SortDirection, SortMode};
-use crate::config::{DOUBLE_CLICK_MS_RANGE, PREVIEW_WIDTH_RANGE, SIDEBAR_WIDTH_RANGE, WHEEL_STEP_RANGE};
+use crate::config::{
+    DOUBLE_CLICK_MS_RANGE, PREVIEW_WIDTH_RANGE, SIDEBAR_WIDTH_RANGE, STATUS_PADDING_RANGE, TRANSIENT_MS_RANGE,
+    WHEEL_STEP_RANGE,
+};
 use crate::icons::{IconStyle, IconTransparency};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
@@ -41,6 +45,8 @@ pub enum ConfigKey {
     Behavior(BehaviorKey),
     /// One preview pane setting from `[preview]`.
     Preview(PreviewKey),
+    /// One status bar setting from `[status-bar]`.
+    StatusBar(StatusBarKey),
     /// The selected keymap preset.
     KeymapPreset,
     /// One action binding from `[keys]`.
@@ -123,6 +129,43 @@ pub enum BehaviorKey {
     WheelStep,
 }
 
+/// One status bar setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusBarKey {
+    /// Whether the bar is visible.
+    Enabled,
+    /// Where the line sits across the bar.
+    Align,
+    /// The horizontal padding in cells.
+    Padding,
+    /// The resting fill.
+    Surface,
+    /// How the selected count is printed.
+    Count,
+    /// Whether the selected size is printed.
+    ShowSize,
+    /// How the selected size is printed.
+    SizeFormat,
+    /// Whether hidden entries are counted.
+    ShowHidden,
+    /// Whether a folder and file breakdown is printed.
+    ShowBreakdown,
+    /// Whether the sort mode is printed.
+    ShowSort,
+    /// Whether the file view is printed.
+    ShowView,
+    /// What a bar click does.
+    Click,
+    /// The edge the bar sits on.
+    Position,
+    /// Whether transient messages are enabled.
+    Transient,
+    /// The transient timeout in milliseconds.
+    TransientMs,
+    /// Whether navigation opens a transient message.
+    TransientNavigation,
+}
+
 /// A category shown in the Settings panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsCategory {
@@ -134,6 +177,8 @@ pub enum SettingsCategory {
     Sidebar,
     /// The preview pane.
     Preview,
+    /// Status bar content and layout.
+    StatusBar,
     /// Interaction thresholds and behavior.
     Behavior,
     /// Keybindings and presets.
@@ -151,6 +196,7 @@ impl SettingsCategory {
             Self::FileView => "File view",
             Self::Sidebar => "Sidebar",
             Self::Preview => "Preview",
+            Self::StatusBar => "Status bar",
             Self::Behavior => "Behavior",
             Self::Keys => "Keys",
             Self::Advanced => "Advanced",
@@ -165,6 +211,7 @@ impl SettingsCategory {
             Self::FileView => crate::icons::catalog::CATEGORY_FILE_VIEW_ROLE,
             Self::Sidebar => crate::icons::catalog::CATEGORY_SIDEBAR_ROLE,
             Self::Preview => crate::icons::catalog::CATEGORY_PREVIEW_ROLE,
+            Self::StatusBar => crate::icons::catalog::CATEGORY_STATUS_BAR_ROLE,
             Self::Behavior => crate::icons::catalog::CATEGORY_BEHAVIOR_ROLE,
             Self::Keys => crate::icons::catalog::CATEGORY_KEYS_ROLE,
             Self::Advanced => crate::icons::catalog::CATEGORY_ADVANCED_ROLE,
@@ -205,6 +252,18 @@ pub enum SettingKind {
     TruncatePosition,
     /// A sidebar section title position.
     TitlePosition,
+    /// A status bar alignment.
+    Alignment,
+    /// A status bar resting surface.
+    StatusSurface,
+    /// A selected-size format.
+    SizeFormat,
+    /// A status bar click action.
+    StatusClick,
+    /// A status bar count style.
+    CountStyle,
+    /// A status bar position.
+    BarPosition,
     /// A named keymap preset.
     KeymapPreset,
     /// A list of shortcut strings.
@@ -718,6 +777,230 @@ const PREVIEW_ENABLED_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const STATUS_BAR_ENABLED_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::Enabled),
+    section: "status-bar",
+    toml_key: "enabled",
+    kind: SettingKind::Boolean,
+    label: "Status bar",
+    category: SettingsCategory::StatusBar,
+    default_text: "true",
+    help: "Show the selection bar in the file area.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_ALIGN_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::Align),
+    section: "status-bar",
+    toml_key: "align",
+    kind: SettingKind::Alignment,
+    label: "Alignment",
+    category: SettingsCategory::StatusBar,
+    default_text: "right",
+    help: "Place the bar text left, center, or right.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_PADDING_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::Padding),
+    section: "status-bar",
+    toml_key: "padding",
+    kind: SettingKind::Integer,
+    label: "Padding",
+    category: SettingsCategory::StatusBar,
+    default_text: "1",
+    help: "Horizontal padding in cells, from 0 to 4.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_SURFACE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::Surface),
+    section: "status-bar",
+    toml_key: "surface",
+    kind: SettingKind::StatusSurface,
+    label: "Surface",
+    category: SettingsCategory::StatusBar,
+    default_text: "transparent",
+    help: "Follow the file surface, use the raised surface, or stay transparent.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_COUNT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::Count),
+    section: "status-bar",
+    toml_key: "count",
+    kind: SettingKind::CountStyle,
+    label: "Count",
+    category: SettingsCategory::StatusBar,
+    default_text: "selected",
+    help: "Print no count, the selected count, or the selected count with the visible total.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_SHOW_SIZE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::ShowSize),
+    section: "status-bar",
+    toml_key: "show-size",
+    kind: SettingKind::Boolean,
+    label: "Show size",
+    category: SettingsCategory::StatusBar,
+    default_text: "true",
+    help: "Print the selected byte sum.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_SIZE_FORMAT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::SizeFormat),
+    section: "status-bar",
+    toml_key: "size-format",
+    kind: SettingKind::SizeFormat,
+    label: "Size format",
+    category: SettingsCategory::StatusBar,
+    default_text: "human",
+    help: "Print compact units or the exact byte count.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::ShowSize), equals: "true" }),
+};
+
+const STATUS_BAR_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::ShowHidden),
+    section: "status-bar",
+    toml_key: "show-hidden",
+    kind: SettingKind::Boolean,
+    label: "Show hidden count",
+    category: SettingsCategory::StatusBar,
+    default_text: "false",
+    help: "Count the hidden entries in the open folder.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_SHOW_BREAKDOWN_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::ShowBreakdown),
+    section: "status-bar",
+    toml_key: "show-breakdown",
+    kind: SettingKind::Boolean,
+    label: "Show breakdown",
+    category: SettingsCategory::StatusBar,
+    default_text: "false",
+    help: "Split the count into folders and files.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Count), equals: "any" }),
+};
+
+const STATUS_BAR_SHOW_SORT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::ShowSort),
+    section: "status-bar",
+    toml_key: "show-sort",
+    kind: SettingKind::Boolean,
+    label: "Show sort",
+    category: SettingsCategory::StatusBar,
+    default_text: "false",
+    help: "Print the live sort mode and direction.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_SHOW_VIEW_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::ShowView),
+    section: "status-bar",
+    toml_key: "show-view",
+    kind: SettingKind::Boolean,
+    label: "Show view",
+    category: SettingsCategory::StatusBar,
+    default_text: "false",
+    help: "Print the live grid or list view.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_CLICK_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::Click),
+    section: "status-bar",
+    toml_key: "click-action",
+    kind: SettingKind::StatusClick,
+    label: "Click action",
+    category: SettingsCategory::StatusBar,
+    default_text: "none",
+    help: "Run nothing, invert the selection, or clear it when the bar is clicked.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_POSITION_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::Position),
+    section: "status-bar",
+    toml_key: "position",
+    kind: SettingKind::BarPosition,
+    label: "Position",
+    category: SettingsCategory::StatusBar,
+    default_text: "bottom",
+    help: "Place the bar at the bottom or above the directory bar.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_TRANSIENT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::Transient),
+    section: "status-bar",
+    toml_key: "transient",
+    kind: SettingKind::Boolean,
+    label: "Transient messages",
+    category: SettingsCategory::StatusBar,
+    default_text: "true",
+    help: "Briefly replace the summary with a navigation message.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const STATUS_BAR_TRANSIENT_MS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::TransientMs),
+    section: "status-bar",
+    toml_key: "transient-ms",
+    kind: SettingKind::Integer,
+    label: "Transient duration",
+    category: SettingsCategory::StatusBar,
+    default_text: "2500",
+    help: "Milliseconds a transient message stays, from 500 to 10000.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Transient), equals: "true" }),
+};
+
+const STATUS_BAR_TRANSIENT_NAVIGATION_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::StatusBar(StatusBarKey::TransientNavigation),
+    section: "status-bar",
+    toml_key: "transient-navigation",
+    kind: SettingKind::Boolean,
+    label: "Navigation messages",
+    category: SettingsCategory::StatusBar,
+    default_text: "true",
+    help: "Name the target folder after navigation.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Transient), equals: "true" }),
+};
+
 const DOUBLE_CLICK_MS_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Behavior(BehaviorKey::DoubleClickMs),
     section: "behavior",
@@ -812,6 +1095,22 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         SIDEBAR_SHOW_DEVICES_SPEC,
         PREVIEW_WIDTH_SPEC,
         PREVIEW_ENABLED_SPEC,
+        STATUS_BAR_ENABLED_SPEC,
+        STATUS_BAR_ALIGN_SPEC,
+        STATUS_BAR_PADDING_SPEC,
+        STATUS_BAR_SURFACE_SPEC,
+        STATUS_BAR_COUNT_SPEC,
+        STATUS_BAR_SHOW_SIZE_SPEC,
+        STATUS_BAR_SIZE_FORMAT_SPEC,
+        STATUS_BAR_SHOW_HIDDEN_SPEC,
+        STATUS_BAR_SHOW_BREAKDOWN_SPEC,
+        STATUS_BAR_SHOW_SORT_SPEC,
+        STATUS_BAR_SHOW_VIEW_SPEC,
+        STATUS_BAR_CLICK_SPEC,
+        STATUS_BAR_POSITION_SPEC,
+        STATUS_BAR_TRANSIENT_SPEC,
+        STATUS_BAR_TRANSIENT_MS_SPEC,
+        STATUS_BAR_TRANSIENT_NAVIGATION_SPEC,
         DOUBLE_CLICK_MS_SPEC,
         WHEEL_STEP_SPEC,
         KEYMAP_PRESET_SPEC,
@@ -938,6 +1237,7 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             };
             Ok(SettingValue::Boolean(enabled))
         }
+        ConfigKey::StatusBar(status_key) => validate_status_bar(status_key, value),
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
     }
@@ -1020,6 +1320,61 @@ fn validate_behavior(key: BehaviorKey, value: &Value) -> Result<SettingValue, Va
     match key {
         BehaviorKey::DoubleClickMs => validate_size(value, DOUBLE_CLICK_MS_RANGE, ValidationError::double_click_ms),
         BehaviorKey::WheelStep => validate_size(value, WHEEL_STEP_RANGE, ValidationError::wheel_step),
+    }
+}
+
+fn validate_status_bar(key: StatusBarKey, value: &Value) -> Result<SettingValue, ValidationError> {
+    let boolean = |error: fn() -> ValidationError| match value.as_bool() {
+        Some(enabled) => Ok(SettingValue::Boolean(enabled)),
+        None => Err(error()),
+    };
+    match key {
+        StatusBarKey::Enabled => boolean(ValidationError::status_enabled),
+        StatusBarKey::ShowSize => boolean(ValidationError::status_show_size),
+        StatusBarKey::ShowHidden => boolean(ValidationError::status_show_hidden),
+        StatusBarKey::ShowBreakdown => boolean(ValidationError::status_show_breakdown),
+        StatusBarKey::ShowSort => boolean(ValidationError::status_show_sort),
+        StatusBarKey::ShowView => boolean(ValidationError::status_show_view),
+        StatusBarKey::Transient => boolean(ValidationError::status_transient),
+        StatusBarKey::TransientNavigation => boolean(ValidationError::status_transient_navigation),
+        StatusBarKey::Padding => validate_size(value, STATUS_PADDING_RANGE, ValidationError::status_padding),
+        StatusBarKey::TransientMs => validate_size(value, TRANSIENT_MS_RANGE, ValidationError::status_transient_ms),
+        StatusBarKey::Align => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::status_align());
+            };
+            Alignment::parse(text).map(SettingValue::StatusAlign).ok_or_else(ValidationError::status_align)
+        }
+        StatusBarKey::Surface => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::status_surface());
+            };
+            StatusSurface::parse(text).map(SettingValue::StatusSurface).ok_or_else(ValidationError::status_surface)
+        }
+        StatusBarKey::SizeFormat => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::status_size_format());
+            };
+            SizeFormat::parse(text).map(SettingValue::StatusSizeFormat).ok_or_else(ValidationError::status_size_format)
+        }
+        StatusBarKey::Count => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::status_count());
+            };
+            CountStyle::parse(text).map(SettingValue::CountStyle).ok_or_else(ValidationError::status_count)
+        }
+        StatusBarKey::Click => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::status_click());
+            };
+            StatusClick::parse(text).map(SettingValue::StatusClick).ok_or_else(ValidationError::status_click)
+        }
+        StatusBarKey::Position => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::status_position());
+            };
+            BarPosition::parse(text).map(SettingValue::StatusPosition).ok_or_else(ValidationError::status_position)
+        }
     }
 }
 
@@ -1182,6 +1537,18 @@ pub enum SettingValue {
     MatchHighlight(bool),
     /// A validated sidebar title position.
     TitlePosition(super::sidebar::TitlePosition),
+    /// A validated status bar alignment.
+    StatusAlign(Alignment),
+    /// A validated status bar surface.
+    StatusSurface(StatusSurface),
+    /// A validated selected-size format.
+    StatusSizeFormat(SizeFormat),
+    /// A validated status bar click action.
+    StatusClick(StatusClick),
+    /// A validated status bar count style.
+    CountStyle(CountStyle),
+    /// A validated status bar position.
+    StatusPosition(BarPosition),
     /// A validated boolean.
     Boolean(bool),
     /// A validated integer size.
@@ -1346,6 +1713,70 @@ impl ValidationError {
         Self { expected: "an integer from 100 to 2000", fallback: "300" }
     }
 
+    fn status_enabled() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn status_count() -> Self {
+        Self { expected: "one of none, selected, selected-of-total", fallback: "'selected-of-total'" }
+    }
+
+    fn status_show_size() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn status_show_hidden() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
+    fn status_show_breakdown() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
+    fn status_show_sort() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
+    fn status_show_view() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
+    fn status_transient() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn status_transient_navigation() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn status_padding() -> Self {
+        Self { expected: "an integer from 0 to 4", fallback: "1" }
+    }
+
+    fn status_transient_ms() -> Self {
+        Self { expected: "an integer from 500 to 10000", fallback: "2500" }
+    }
+
+    fn status_align() -> Self {
+        Self { expected: "one of left, center, right", fallback: "'left'" }
+    }
+
+    fn status_surface() -> Self {
+        Self { expected: "one of file, raised, transparent", fallback: "'file'" }
+    }
+
+    fn status_size_format() -> Self {
+        Self { expected: "one of human, bytes", fallback: "'human'" }
+    }
+
+    fn status_click() -> Self {
+        Self { expected: "one of none, invert-selection, clear-selection", fallback: "'none'" }
+    }
+
+    fn status_position() -> Self {
+        Self { expected: "one of bottom, top", fallback: "'bottom'" }
+    }
+
     fn keymap_preset() -> Self {
         Self { expected: "one of tfm, yazi", fallback: "'tfm'" }
     }
@@ -1385,7 +1816,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 135);
+        assert_eq!(rows.len(), 154);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1402,14 +1833,14 @@ mod tests {
         assert_eq!(rows[5].presentation, SettingsPresentation::Hidden);
         assert_eq!(rows[6].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[7].presentation, SettingsPresentation::Hidden);
-        assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 32);
+        assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 35);
     }
 
     #[test]
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 30);
+        assert_eq!(rows.len(), 46);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -1437,15 +1868,32 @@ mod tests {
         assert_eq!(rows[24].label, "Devices");
         assert_eq!(rows[25].label, "Preview width");
         assert_eq!(rows[26].label, "Preview on by default");
-        assert_eq!(rows[27].label, "Double-click window");
-        assert_eq!(rows[28].label, "Wheel step");
-        assert_eq!(rows[29].label, "Keymap preset");
+        assert_eq!(rows[27].label, "Status bar");
+        assert_eq!(rows[28].label, "Alignment");
+        assert_eq!(rows[29].label, "Padding");
+        assert_eq!(rows[30].label, "Surface");
+        assert_eq!(rows[31].label, "Count");
+        assert_eq!(rows[32].label, "Show size");
+        assert_eq!(rows[33].label, "Size format");
+        assert_eq!(rows[34].label, "Show hidden count");
+        assert_eq!(rows[35].label, "Show breakdown");
+        assert_eq!(rows[36].label, "Show sort");
+        assert_eq!(rows[37].label, "Show view");
+        assert_eq!(rows[38].label, "Click action");
+        assert_eq!(rows[39].label, "Position");
+        assert_eq!(rows[40].label, "Transient messages");
+        assert_eq!(rows[41].label, "Transient duration");
+        assert_eq!(rows[42].label, "Navigation messages");
+        assert_eq!(rows[43].label, "Double-click window");
+        assert_eq!(rows[44].label, "Wheel step");
+        assert_eq!(rows[45].label, "Keymap preset");
         assert!(rows[..6].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[6..16].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[16..25].iter().all(|row| row.category == SettingsCategory::Sidebar));
         assert!(rows[25..27].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[27..29].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[29].category, SettingsCategory::Keys);
+        assert!(rows[27..43].iter().all(|row| row.category == SettingsCategory::StatusBar));
+        assert!(rows[43..45].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[45].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
@@ -1459,6 +1907,59 @@ mod tests {
             rows[18].gate,
             Some(SettingGate { key: ConfigKey::Sidebar(super::SidebarKey::SectionTitles), equals: "true" })
         );
+        assert_eq!(
+            rows[33].gate,
+            Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::ShowSize), equals: "true" })
+        );
+        assert_eq!(
+            rows[35].gate,
+            Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Count), equals: "any" })
+        );
+        assert_eq!(
+            rows[41].gate,
+            Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Transient), equals: "true" })
+        );
+    }
+
+    #[test]
+    fn status_bar_values_validate_and_fall_back() {
+        use super::{SettingValue, StatusBarKey};
+
+        assert_eq!(
+            validate(ConfigKey::StatusBar(StatusBarKey::Align), &Value::String("center".to_owned())),
+            Ok(SettingValue::StatusAlign(crate::config::Alignment::Center))
+        );
+        assert_eq!(
+            validate(ConfigKey::StatusBar(StatusBarKey::Padding), &Value::Integer(4)),
+            Ok(SettingValue::Integer(4))
+        );
+        assert_eq!(
+            validate(ConfigKey::StatusBar(StatusBarKey::Padding), &Value::Integer(5)),
+            Err(super::ValidationError::status_padding())
+        );
+        assert_eq!(
+            validate(ConfigKey::StatusBar(StatusBarKey::TransientMs), &Value::Integer(500)),
+            Ok(SettingValue::Integer(500))
+        );
+        assert_eq!(
+            validate(ConfigKey::StatusBar(StatusBarKey::Count), &Value::String("selected".to_owned())),
+            Ok(SettingValue::CountStyle(crate::config::CountStyle::Selected))
+        );
+        assert_eq!(
+            validate(ConfigKey::StatusBar(StatusBarKey::Position), &Value::String("top".to_owned())),
+            Ok(SettingValue::StatusPosition(crate::config::BarPosition::Top))
+        );
+        assert_eq!(
+            validate(ConfigKey::StatusBar(StatusBarKey::Click), &Value::String("clear-selection".to_owned())),
+            Ok(SettingValue::StatusClick(crate::config::StatusClick::ClearSelection))
+        );
+        assert_eq!(
+            validate(ConfigKey::StatusBar(StatusBarKey::Surface), &Value::String("raised".to_owned())),
+            Ok(SettingValue::StatusSurface(crate::config::StatusSurface::Raised))
+        );
+        assert!(validate(ConfigKey::StatusBar(StatusBarKey::Align), &Value::Boolean(true)).is_err());
+        assert!(validate(ConfigKey::StatusBar(StatusBarKey::Enabled), &Value::String("yes".to_owned())).is_err());
+        assert_eq!(super::legacy_key("status-bar", "enabled"), None, "the new section needs no legacy alias");
     }
 
     #[test]

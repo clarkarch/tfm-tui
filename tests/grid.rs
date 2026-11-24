@@ -13,6 +13,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tfm::keys::action::Action;
 use tfm::launch::Target;
 
@@ -134,7 +135,7 @@ fn the_grid_paints_entries_without_a_launch_focus() -> TestResult {
     let text = frame.text();
     assert!(text.contains("alpha.txt"), "entries paint:\n{text}");
     assert!(text.contains("beta.rs"), "entries paint:\n{text}");
-    assert!(text.contains("0 selected of 3"), "the status counts the listing:\n{text}");
+    assert!(text.contains("0 selected"), "the status counts the listing:\n{text}");
     let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
     assert!(text.contains(&base), "the directory bar shows the location crumb:\n{text}");
     let resting = background(&frame, "beta.rs")?;
@@ -161,14 +162,14 @@ fn arrow_keys_move_focus_and_selection_together() -> TestResult {
 
     app.press("right");
     let frame = app.render();
-    assert!(frame.text().contains("1 selected of 3"), "arrow navigation selects:\n{}", frame.text());
+    assert!(frame.text().contains("1 selected"), "arrow navigation selects:\n{}", frame.text());
     assert_eq!(background(&frame, "alpha.txt")?, selected, "focus and selection moved to alpha");
     assert_eq!(background(&frame, "folder")?, resting, "the folder lost focus and selection");
 
     app.press("right");
     let frame = app.render();
     assert_eq!(background(&frame, "beta.rs")?, selected, "focus moved to beta");
-    assert!(frame.text().contains("1 selected of 3"), "selection follows, it does not grow");
+    assert!(frame.text().contains("1 selected"), "selection follows, it does not grow");
 
     app.press("left");
     let frame = app.render();
@@ -194,7 +195,7 @@ fn up_and_down_move_by_grid_rows() -> TestResult {
     app.press("down");
     let frame = app.render();
     assert_eq!(background(&frame, "e.txt")?, selected, "down moved one full row:\n{}", frame.text());
-    assert!(frame.text().contains("1 selected of 6"));
+    assert!(frame.text().contains("1 selected"));
 
     app.press("up");
     let frame = app.render();
@@ -202,7 +203,7 @@ fn up_and_down_move_by_grid_rows() -> TestResult {
 
     app.press("shift+down");
     let frame = app.render();
-    assert!(frame.text().contains("5 selected of 6"), "shift+down extended a full row:\n{}", frame.text());
+    assert!(frame.text().contains("5 selected"), "shift+down extended a full row:\n{}", frame.text());
     Ok(())
 }
 
@@ -220,7 +221,7 @@ fn left_at_the_left_edge_clamps_without_leaving_the_grid() -> TestResult {
     let frame = app.render();
     assert_eq!(background(&frame, "Home")?, resting_home, "arrows never hand focus to the sidebar");
     assert_eq!(background(&frame, "folder")?, focused, "the left edge clamps on the first entry");
-    assert!(frame.text().contains("0 selected of 3"), "a clamped move selects nothing");
+    assert!(frame.text().contains("0 selected"), "a clamped move selects nothing");
     Ok(())
 }
 
@@ -234,7 +235,7 @@ fn shift_arrows_extend_the_range_from_the_anchor() -> TestResult {
     app.press("shift+right");
     app.press("shift+right");
     let text = app.render().text();
-    assert!(text.contains("3 selected of 3"), "the range covers anchor to focus:\n{text}");
+    assert!(text.contains("3 selected"), "the range covers anchor to focus:\n{text}");
     Ok(())
 }
 
@@ -248,12 +249,12 @@ fn space_toggles_without_moving() -> TestResult {
 
     app.press("space");
     let frame = app.render();
-    assert!(frame.text().contains("0 selected of 3"), "space deselected:\n{}", frame.text());
+    assert!(frame.text().contains("0 selected"), "space deselected:\n{}", frame.text());
     let focused_only = background(&frame, "alpha.txt")?;
 
     app.press("space");
     let frame = app.render();
-    assert!(frame.text().contains("1 selected of 3"), "space selected again");
+    assert!(frame.text().contains("1 selected"), "space selected again");
     assert_ne!(background(&frame, "alpha.txt")?, focused_only, "the selected surface differs");
 
     app.press("space");
@@ -305,7 +306,7 @@ fn ctrl_a_selects_every_visible_entry() -> TestResult {
 
     app.press("ctrl+a");
 
-    assert!(app.render().text().contains("3 selected of 3"));
+    assert!(app.render().text().contains("3 selected"));
     Ok(())
 }
 
@@ -321,7 +322,7 @@ fn a_plain_click_selects_only_the_clicked_entry() -> TestResult {
     app.click(x, y);
 
     let frame = app.render();
-    assert!(frame.text().contains("1 selected of 3"), "the click replaced the selection:\n{}", frame.text());
+    assert!(frame.text().contains("1 selected"), "the click replaced the selection:\n{}", frame.text());
     let focused = background(&frame, "beta.rs")?;
     assert_ne!(focused, background(&frame, "alpha.txt")?, "beta carries the focus surface");
     Ok(())
@@ -338,14 +339,14 @@ fn ctrl_click_toggles_membership_and_shift_click_extends() -> TestResult {
 
     app.click(alpha_x, alpha_y);
     click_with_modifiers(&app, beta_x, beta_y, Modifiers::CTRL);
-    assert!(app.render().text().contains("2 selected of 3"), "ctrl+click added beta");
+    assert!(app.render().text().contains("2 selected"), "ctrl+click added beta");
 
     click_with_modifiers(&app, beta_x, beta_y, Modifiers::CTRL);
     let text = app.render().text();
-    assert!(text.contains("1 selected of 3"), "ctrl+click removed beta again:\n{text}");
+    assert!(text.contains("1 selected"), "ctrl+click removed beta again:\n{text}");
 
     click_with_modifiers(&app, alpha_x, alpha_y, Modifiers::SHIFT);
-    assert!(app.render().text().contains("2 selected of 3"), "shift+click extended from the anchor");
+    assert!(app.render().text().contains("2 selected"), "shift+click extended from the anchor");
     Ok(())
 }
 
@@ -359,16 +360,18 @@ fn a_double_click_opens_a_directory_and_backspace_returns() -> TestResult {
 
     app.click(x, y);
     app.click(x, y);
+    app.advance(Duration::from_millis(2600));
     let frame = app.render();
     let text = frame.text();
     assert!(!text.contains("alpha.txt"), "the parent listing is gone:\n{text}");
-    assert!(text.contains("0 selected of 0"), "the empty folder loaded:\n{text}");
+    assert!(text.contains("0 selected"), "the empty folder loaded:\n{text}");
 
     app.press("backspace");
+    app.advance(Duration::from_millis(2600));
     let frame = app.render();
     let text = frame.text();
     assert!(text.contains("alpha.txt"), "backspace returned to the parent:\n{text}");
-    assert!(text.contains("0 selected of 3"), "the parent listing restored:\n{text}");
+    assert!(text.contains("0 selected"), "the parent listing restored:\n{text}");
     Ok(())
 }
 
@@ -384,7 +387,7 @@ fn modified_clicks_never_arm_a_double_click_open() -> TestResult {
     app.click(x, y);
 
     let text = app.render().text();
-    assert!(text.contains("1 selected of 3"), "the plain click after ctrl+click must not open:\n{text}");
+    assert!(text.contains("1 selected"), "the plain click after ctrl+click must not open:\n{text}");
     let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
     assert!(text.contains(&base), "the location did not change:\n{text}");
     Ok(())
@@ -396,17 +399,17 @@ fn hidden_files_toggle_live() -> TestResult {
     tree.file(".hidden", b"h")?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
-    assert!(app.render().text().contains("0 selected of 3"));
+    assert!(app.render().text().contains("0 selected"));
 
     app.press("ctrl+h");
     let text = app.render().text();
     assert!(text.contains(".hidden"), "the dotfile appeared:\n{text}");
-    assert!(text.contains("0 selected of 4"), "the count includes it:\n{text}");
+    assert!(text.contains("0 selected"), "the count includes it:\n{text}");
 
     app.press("ctrl+h");
     let text = app.render().text();
     assert!(!text.contains(".hidden"), "the dotfile hid again:\n{text}");
-    assert!(text.contains("0 selected of 3"));
+    assert!(text.contains("0 selected"));
     Ok(())
 }
 
@@ -446,7 +449,7 @@ fn end_scrolls_to_the_last_entry() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("f059.txt"), "end scrolled the last entry into view:\n{text}");
-    assert!(text.contains("1 selected of 60"), "the full listing stays counted:\n{text}");
+    assert!(text.contains("1 selected"), "the full listing stays counted:\n{text}");
     Ok(())
 }
 
@@ -466,7 +469,7 @@ fn page_down_moves_one_geometry_page() -> TestResult {
     let text = frame.text();
     // 120x24 with the preview closed fits four columns of 20x5 tiles, four rows: a 16-entry page.
     assert!(text.contains("f016.txt"), "the focus moved one page:\n{text}");
-    assert!(text.contains("1 selected of 60"));
+    assert!(text.contains("1 selected"));
     let focused = background(&frame, "f016.txt")?;
     assert_ne!(focused, background(&frame, "f015.txt")?, "the focus landed exactly on entry 16");
 
@@ -489,7 +492,7 @@ fn the_status_bar_reports_the_selection_size() -> TestResult {
     app.click(x, y);
 
     let text = app.render().text();
-    assert!(text.contains("1 selected of 1 (2.0 KiB)"), "the size summary is selection info:\n{text}");
+    assert!(text.contains("1 selected (2.0 KiB)"), "the size summary is selection info:\n{text}");
     Ok(())
 }
 
@@ -505,10 +508,11 @@ fn a_symlink_to_a_directory_navigates() -> TestResult {
 
     app.click(x, y);
     app.click(x, y);
+    app.advance(Duration::from_millis(2600));
 
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("0 selected of 0"), "the symlink target opened as an empty directory:\n{text}");
+    assert!(text.contains("0 selected"), "the symlink target opened as an empty directory:\n{text}");
     let (_, crumb_y) = find(&frame, "link")?;
     assert_eq!(crumb_y, 0, "the current crumb names the opened symlink:\n{text}");
     Ok(())
@@ -530,7 +534,7 @@ fn an_unreadable_directory_shows_an_error_pane() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("cannot open"), "the failure is explained:\n{text}");
-    assert!(text.contains("0 selected of 0"), "no stale entries paint:\n{text}");
+    assert!(text.contains("0 selected"), "no stale entries paint:\n{text}");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
     Ok(())
 }
@@ -562,11 +566,11 @@ fn the_yazi_preset_starts_in_list_and_moves_with_j() -> TestResult {
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     let frame = app.render();
     assert!(frame.text().contains("1 B"), "yazi starts in list view:\n{}", frame.text());
-    assert!(frame.text().contains("0 selected of 3"));
+    assert!(frame.text().contains("0 selected"));
 
     app.press("j");
 
-    assert!(app.render().text().contains("1 selected of 3"), "j moved and selected");
+    assert!(app.render().text().contains("1 selected"), "j moved and selected");
     Ok(())
 }
 
@@ -591,9 +595,9 @@ fn a_custom_binding_moves_and_an_empty_list_unbinds() -> TestResult {
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
 
     app.press("down");
-    assert!(app.render().text().contains("0 selected of 3"), "the preset key was replaced");
+    assert!(app.render().text().contains("0 selected"), "the preset key was replaced");
     app.press("n");
-    assert!(app.render().text().contains("1 selected of 3"), "the custom key moves");
+    assert!(app.render().text().contains("1 selected"), "the custom key moves");
     Ok(())
 }
 
@@ -607,7 +611,7 @@ fn an_empty_binding_list_really_unbinds() -> TestResult {
 
     app.press("down");
 
-    assert!(app.render().text().contains("0 selected of 3"), "no lower layer keeps the binding alive");
+    assert!(app.render().text().contains("0 selected"), "no lower layer keeps the binding alive");
     Ok(())
 }
 
@@ -622,7 +626,7 @@ fn a_live_remap_replaces_the_old_binding() -> TestResult {
 
     app.press("n");
     let frame = app.render();
-    assert!(frame.text().contains("1 selected of 3"), "the remapped key works");
+    assert!(frame.text().contains("1 selected"), "the remapped key works");
     let focused = background(&frame, "beta.rs")?;
 
     app.press("down");
@@ -672,14 +676,14 @@ fn an_empty_area_click_clears_the_selection() -> TestResult {
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
     app.press("ctrl+a");
-    assert!(app.render().text().contains("3 selected of 3"));
+    assert!(app.render().text().contains("3 selected"));
 
     // Below the three tiles, inside the file body background.
     app.click(60, 20);
 
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("0 selected of 3"), "the empty click cleared the selection:\n{text}");
+    assert!(text.contains("0 selected"), "the empty click cleared the selection:\n{text}");
     let resting = background(&frame, "beta.rs")?;
     assert_eq!(background(&frame, "folder")?, resting, "no focus highlight lingers after the empty click");
     Ok(())
@@ -713,7 +717,7 @@ fn a_tile_click_does_not_clear_the_selection() -> TestResult {
 
     app.click(x, y);
 
-    assert!(app.render().text().contains("1 selected of 3"), "the tile click selected, not cleared");
+    assert!(app.render().text().contains("1 selected"), "the tile click selected, not cleared");
     Ok(())
 }
 
@@ -878,11 +882,11 @@ fn the_double_click_window_config_controls_opening() -> TestResult {
     let (x, y) = find(&frame, "folder")?;
 
     app.click(x, y);
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    std::thread::sleep(Duration::from_millis(150));
     app.click(x, y);
 
     let text = app.render().text();
-    assert!(text.contains("1 selected of 3"), "the second click selected without opening:\n{text}");
+    assert!(text.contains("1 selected"), "the second click selected without opening:\n{text}");
     let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
     assert!(text.contains(&base), "the location did not change:\n{text}");
     Ok(())
@@ -900,11 +904,12 @@ fn a_double_click_inside_a_wide_window_opens() -> TestResult {
     let (x, y) = find(&frame, "folder")?;
 
     app.click(x, y);
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    std::thread::sleep(Duration::from_millis(150));
     app.click(x, y);
+    app.advance(Duration::from_millis(2600));
 
     let text = app.render().text();
-    assert!(text.contains("0 selected of 0"), "the wide window opens:\n{text}");
+    assert!(text.contains("0 selected"), "the wide window opens:\n{text}");
     Ok(())
 }
 
@@ -939,7 +944,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("right");
     assert!(app.render().text().contains("OpenCode"), "the theme changed first");
     app.press("shift+tab");
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.press("down");
     }
     app.press("enter");
@@ -967,7 +972,7 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.press("down");
     }
     app.press("enter");
@@ -993,10 +998,11 @@ fn enter_opens_the_focused_directory() -> TestResult {
     let _ = app.render();
 
     app.press("enter");
+    app.advance(Duration::from_millis(2600));
 
     let text = app.render().text();
     assert!(!text.contains("alpha.txt"), "enter left the parent listing:\n{text}");
-    assert!(text.contains("0 selected of 0"), "enter opened the focused folder:\n{text}");
+    assert!(text.contains("0 selected"), "enter opened the focused folder:\n{text}");
     Ok(())
 }
 
@@ -1026,7 +1032,7 @@ fn the_wheel_scrolls_settings_rows() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..5 {
+    for _ in 0..6 {
         app.press("down");
     }
     app.press("enter");
@@ -1048,7 +1054,7 @@ fn open_keys_rows(app: &TestApp) {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..5 {
+    for _ in 0..6 {
         app.press("down");
     }
     app.press("enter");
@@ -1157,7 +1163,7 @@ fn the_preset_row_switches_to_yazi_live() -> TestResult {
 
     app.press("escape");
     app.press("j");
-    assert!(app.render().text().contains("1 selected of 3"), "yazi keys are live immediately");
+    assert!(app.render().text().contains("1 selected"), "yazi keys are live immediately");
 
     app.press("escape");
     app.press("down");
@@ -1186,7 +1192,7 @@ fn closing_the_menu_mid_capture_releases_workspace_input() -> TestResult {
     assert!(!app.render().text().contains("Search settings"), "the menu closed");
 
     app.press("down");
-    assert!(app.render().text().contains("1 selected of 3"), "workspace input is live again");
+    assert!(app.render().text().contains("1 selected"), "workspace input is live again");
     Ok(())
 }
 
@@ -1289,7 +1295,7 @@ fn alt_click_extends_a_range_like_shift_click() -> TestResult {
 
     app.click(alpha_x, alpha_y);
     click_with_modifiers(&app, beta_x, beta_y, Modifiers::ALT);
-    assert!(app.render().text().contains("2 selected of 3"), "alt+click extended from the anchor");
+    assert!(app.render().text().contains("2 selected"), "alt+click extended from the anchor");
     Ok(())
 }
 
@@ -1468,7 +1474,7 @@ fn a_live_wheel_step_adjustment_scrolls_two_rows() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     app.press("enter");

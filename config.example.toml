@@ -23,6 +23,9 @@ forced-glyphs = false                  # Use terminal Nerd Font characters inste
 # sidebarBg = "#16161e"
 # sidebarFg = "#c0caf5"
 # sidebarFgMuted = "#565f89"
+# statusBg = "#1a1b26"
+# statusFg = "#c0caf5"
+# statusFgMuted = "#565f89"
 # accent = "#7aa2f7"
 # accentBg = "#292e42"
 # hoverBg = "#24283b"
@@ -86,6 +89,25 @@ show-devices = true                    # Show drives in the sidebar.
 # Preview pane settings.
 preview-width = 40                     # Preview pane width in cells, from 20 to 80.
 preview-enabled = false                # Start with the preview pane open. F3 toggles it any time.
+
+[status-bar]
+# Status bar settings.
+enabled = true                         # Show the selection bar in the file area.
+align = "right"                        # Place the bar text left, center, or right.
+padding = 1                            # Horizontal padding in cells, from 0 to 4.
+surface = "transparent"                # Follow the file surface, use the raised surface, or stay transparent.
+count = "selected"                     # Print no count, the selected count, or the selected count with the visible total.
+show-size = true                       # Print the selected byte sum.
+size-format = "human"                  # Print compact units or the exact byte count.
+show-hidden = false                    # Count the hidden entries in the open folder.
+show-breakdown = false                 # Split the count into folders and files.
+show-sort = false                      # Print the live sort mode and direction.
+show-view = false                      # Print the live grid or list view.
+click-action = "none"                  # Run nothing, invert the selection, or clear it when the bar is clicked.
+position = "bottom"                    # Place the bar at the bottom or above the directory bar.
+transient = true                       # Briefly replace the summary with a navigation message.
+transient-ms = 2500                    # Milliseconds a transient message stays, from 500 to 10000.
+transient-navigation = true            # Name the target folder after navigation.
 
 [behavior]
 # Interaction threshold settings.

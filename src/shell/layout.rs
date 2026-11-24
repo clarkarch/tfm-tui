@@ -144,6 +144,7 @@ impl ShellLayout {
         viewport: ShellViewport,
         terminal_open: bool,
         ui_style: UiStyle,
+        status_rows: u16,
     ) -> (u16, u16) {
         let (horizontal_chrome, vertical_chrome) = match ui_style {
             UiStyle::Solid => (2, 0),
@@ -161,9 +162,30 @@ impl ShellLayout {
             .height
             .saturating_sub(GLOBAL_CHROME_ROWS)
             .saturating_sub(if terminal_open { self.terminal_height } else { 0 })
-            .saturating_sub(2)
+            .saturating_sub(1)
+            .saturating_sub(status_rows)
             .saturating_sub(vertical_chrome);
         (width, height)
+    }
+
+    /// The status bar's usable text width for one padding.
+    ///
+    /// The bar spans the file area inside its border but outside its padding,
+    /// so text never paints under a pad or past the region.
+    #[must_use]
+    pub(crate) fn status_content_width(self, viewport: ShellViewport, ui_style: UiStyle, padding: u16) -> u16 {
+        let border = match ui_style {
+            UiStyle::Solid => 0,
+            UiStyle::Outline => 2,
+        };
+        let mut width = viewport.width;
+        if self.shows_sidebar() {
+            width = width.saturating_sub(self.sidebar_width);
+        }
+        if self.shows_preview() {
+            width = width.saturating_sub(self.preview_width);
+        }
+        width.saturating_sub(border).saturating_sub(padding.saturating_mul(2))
     }
 }
 
@@ -419,12 +441,13 @@ pub(crate) fn file_bar_geometry(
     layout: ShellLayout,
     ui_style: UiStyle,
     notice_visible: bool,
+    top_status_rows: u16,
 ) -> (u16, u16, u16) {
     let border = u16::from(matches!(ui_style, UiStyle::Outline));
     let sidebar_left = if layout.shows_sidebar() { layout.sidebar_width() } else { 0 };
     let x = sidebar_left.saturating_add(border).saturating_add(1);
-    let y = u16::from(notice_visible).saturating_add(border);
-    let width = layout.file_content_size(viewport, false, ui_style).0;
+    let y = u16::from(notice_visible).saturating_add(border).saturating_add(top_status_rows);
+    let width = layout.file_content_size(viewport, false, ui_style, 0).0;
     (x, y, width)
 }
 
@@ -445,12 +468,13 @@ pub(crate) fn sort_popup_position(
     layout: ShellLayout,
     ui_style: UiStyle,
     notice_visible: bool,
+    top_status_rows: u16,
     sort_width: u16,
     search_box_width: u16,
     popup_width: u16,
     popup_height: u16,
 ) -> (u16, u16) {
-    let (x, y, bar_width) = file_bar_geometry(viewport, layout, ui_style, notice_visible);
+    let (x, y, bar_width) = file_bar_geometry(viewport, layout, ui_style, notice_visible, top_status_rows);
     // The search control is the rightmost tool, so the sort control sits one
     // gap and one icon slot in from the right edge, plus the search box while
     // it is open.
@@ -709,16 +733,47 @@ mod tests {
             crate::config::PREVIEW_WIDTH_DEFAULT,
         );
 
-        let (width, height) = layout.file_content_size(viewport, false, UiStyle::Solid);
+        let (width, height) = layout.file_content_size(viewport, false, UiStyle::Solid, 0);
         assert_eq!(width, 120 - 24 - 40 - 2);
-        assert_eq!(height, 24 - 1 - 2);
+        assert_eq!(height, 24 - 1 - 1);
 
-        let (outline_width, outline_height) = layout.file_content_size(viewport, false, UiStyle::Outline);
+        let (outline_width, outline_height) = layout.file_content_size(viewport, false, UiStyle::Outline, 0);
         assert_eq!(outline_width, width - 2);
         assert_eq!(outline_height, height - 2);
 
-        let (_, with_terminal) = layout.file_content_size(viewport, true, UiStyle::Solid);
+        let (_, with_terminal) = layout.file_content_size(viewport, true, UiStyle::Solid, 0);
         assert_eq!(with_terminal, height - layout.terminal_height());
+    }
+
+    #[test]
+    fn file_content_subtracts_the_status_row() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
+
+        let without = layout.file_content_size(viewport, false, UiStyle::Solid, 0);
+        let without = without.1;
+        let with_status = layout.file_content_size(viewport, false, UiStyle::Solid, 1);
+        assert_eq!(with_status.1 + 1, without);
+    }
+
+    #[test]
+    fn status_content_width_never_includes_padding_or_chrome() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        );
+
+        assert_eq!(layout.status_content_width(viewport, UiStyle::Solid, 1), 120 - 24 - 40 - 2);
+        assert_eq!(layout.status_content_width(viewport, UiStyle::Solid, 4), 120 - 24 - 40 - 8);
+        assert_eq!(layout.status_content_width(viewport, UiStyle::Outline, 0), 120 - 24 - 40 - 2);
     }
 
     #[test]
@@ -731,12 +786,12 @@ mod tests {
             crate::config::PREVIEW_WIDTH_DEFAULT,
         );
 
-        let (width, height) = layout.file_content_size(viewport, true, UiStyle::Outline);
+        let (width, height) = layout.file_content_size(viewport, true, UiStyle::Outline, 0);
         assert_eq!(width, 10 - 4);
         assert_eq!(height, 0);
     }
 
-    use super::{TopBarLayout, sort_popup_position, top_bar_layout};
+    use super::{TopBarLayout, file_bar_geometry, sort_popup_position, top_bar_layout};
 
     fn span(layout: &TopBarLayout, widths: &[u16]) -> u16 {
         layout.crumb_span(widths)
@@ -823,23 +878,35 @@ mod tests {
     fn the_sort_popup_anchors_below_and_clamps_to_the_viewport() {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(viewport, 24, false, 40);
-        let (left, top) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 2, 0, 14, 4);
+        let (left, top) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 0, 2, 0, 14, 4);
         assert_eq!(top, 1, "the popup sits below the one-row bar");
         assert!(left + 14 <= 120);
 
         // Four mode rows fit below the bar even in a short viewport; a
         // viewport shorter than that clamps the popup to the top edge.
         let short = ShellViewport { width: 120, height: 5 };
-        let (_, top_below) = sort_popup_position(short, layout, UiStyle::Solid, false, 2, 0, 14, 4);
+        let (_, top_below) = sort_popup_position(short, layout, UiStyle::Solid, false, 0, 2, 0, 14, 4);
         assert_eq!(top_below, 1, "the four-row popup still fits below the bar");
         let tiny = ShellViewport { width: 120, height: 4 };
-        let (_, top_clamped) = sort_popup_position(tiny, layout, UiStyle::Solid, false, 2, 0, 14, 4);
+        let (_, top_clamped) = sort_popup_position(tiny, layout, UiStyle::Solid, false, 0, 2, 0, 14, 4);
         assert!(top_clamped + 4 <= 4, "the popup clamps into a tiny viewport");
 
         let narrow = ShellViewport { width: 30, height: 24 };
         let narrow_layout = ShellLayout::calculate(narrow, 24, false, 40);
-        let (left_narrow, _) = sort_popup_position(narrow, narrow_layout, UiStyle::Solid, false, 2, 0, 14, 4);
+        let (left_narrow, _) = sort_popup_position(narrow, narrow_layout, UiStyle::Solid, false, 0, 2, 0, 14, 4);
         assert!(left_narrow + 14 <= 30, "the popup shifts left to stay inside");
+    }
+
+    #[test]
+    fn a_top_status_bar_pushes_the_bar_and_popup_down() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport, 24, false, 40);
+
+        let (_, bar_y, _) = file_bar_geometry(viewport, layout, UiStyle::Solid, false, 1);
+        assert_eq!(bar_y, 1, "the top status bar sits above the directory bar");
+
+        let (_, top) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 1, 2, 0, 14, 4);
+        assert_eq!(top, 2, "the popup follows the directory bar down");
     }
 
     #[test]
@@ -848,8 +915,8 @@ mod tests {
         let layout = ShellLayout::calculate(viewport, 24, false, 40);
         // A narrow popup keeps the viewport clamp out of the way so the
         // anchor itself is measured.
-        let (closed, _) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 2, 0, 4, 4);
-        let (open, _) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 2, 16, 4, 4);
+        let (closed, _) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 0, 2, 0, 4, 4);
+        let (open, _) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 0, 2, 16, 4, 4);
 
         // The box owns the right edge, so the sort control (and its popup)
         // move left by exactly the box width.

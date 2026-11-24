@@ -551,7 +551,7 @@ fn reset_restores_the_opaque_solid_workspace_live() -> Result<(), Box<dyn std::e
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.press("down");
     }
     app.press("enter");

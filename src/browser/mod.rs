@@ -360,6 +360,10 @@ pub enum Event {
     ToggleSelection,
     /// Select every visible entry.
     SelectAll,
+    /// Flip every visible entry's selection membership.
+    InvertSelection,
+    /// Clear the selection and keep the focus highlight.
+    ClearSelection,
     /// Click on empty area: clear the selection and the focus highlight.
     EmptyAreaClick,
     /// Open the focused entry.
@@ -546,6 +550,8 @@ impl Browser {
             Event::RangeTo { path } => self.range_to(path),
             Event::ToggleSelection => self.toggle_selection(),
             Event::SelectAll => self.select_all(),
+            Event::InvertSelection => self.invert_selection(),
+            Event::ClearSelection => self.clear_selection(),
             Event::EmptyAreaClick => self.empty_area_click(),
             Event::OpenFocused => self.open_focused(),
             Event::GoToParent => self.go_to_parent(),
@@ -652,6 +658,18 @@ impl Browser {
                 Search::Closed | Search::Open { .. } => Vec::new(),
             },
         }
+    }
+
+    /// The hidden entry count in the ready listing, regardless of the filter.
+    ///
+    /// The status bar uses this beside `visible_entries`; showing dotfiles
+    /// does not change the count.
+    #[must_use]
+    pub fn hidden_entry_count(&self) -> usize {
+        let Phase::Ready { entries } = &self.phase else {
+            return 0;
+        };
+        entries.iter().filter(|entry| is_hidden(entry)).count()
     }
 
     /// Rebuild the visible projection after a phase, query, or preference
@@ -824,6 +842,18 @@ impl Browser {
         for path in self.visible_paths() {
             self.selection.insert(path);
         }
+        Effect::None
+    }
+
+    fn invert_selection(&mut self) -> Effect {
+        for path in self.visible_paths() {
+            toggle_set(&mut self.selection, path);
+        }
+        Effect::None
+    }
+
+    fn clear_selection(&mut self) -> Effect {
+        self.selection.clear();
         Effect::None
     }
 
@@ -1551,6 +1581,55 @@ mod tests {
         assert_eq!(browser.selection().len(), 2);
         browser.transition(Event::EmptyAreaClick);
         assert!(browser.selection().is_empty());
+    }
+
+    #[test]
+    fn inverting_flips_every_visible_membership_and_keeps_focus() {
+        let mut browser = started(vec![
+            entry("a", EntryKind::File, None),
+            entry("b", EntryKind::File, None),
+            entry("c", EntryKind::File, None),
+        ]);
+        browser.transition(Event::Click { path: PathBuf::from("a") });
+        let focus = browser.focus().clone();
+
+        browser.transition(Event::InvertSelection);
+        assert_eq!(browser.selection().len(), 2);
+        assert!(!browser.selection().contains(&PathBuf::from("a")));
+        assert!(browser.selection().contains(&PathBuf::from("b")));
+        assert!(browser.selection().contains(&PathBuf::from("c")));
+        assert_eq!(browser.focus(), &focus, "inverting never moves focus");
+
+        browser.transition(Event::InvertSelection);
+        assert_eq!(browser.selection().len(), 1);
+        assert!(browser.selection().contains(&PathBuf::from("a")));
+    }
+
+    #[test]
+    fn clearing_the_selection_keeps_the_focus_highlight() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
+        browser.transition(Event::Click { path: PathBuf::from("b") });
+        let focus = browser.focus().clone();
+
+        browser.transition(Event::ClearSelection);
+
+        assert!(browser.selection().is_empty());
+        assert_eq!(browser.focus(), &focus);
+    }
+
+    #[test]
+    fn hidden_entry_count_ignores_the_visibility_filter() {
+        let mut browser = started(vec![
+            entry("a", EntryKind::File, None),
+            entry(".hidden", EntryKind::File, None),
+            entry(".also", EntryKind::File, None),
+        ]);
+
+        assert_eq!(browser.hidden_entry_count(), 2);
+        assert_eq!(browser.visible_entries().len(), 1);
+        browser.transition(Event::ToggleHiddenFiles);
+        assert_eq!(browser.hidden_entry_count(), 2);
+        assert_eq!(browser.visible_entries().len(), 3);
     }
 
     #[test]

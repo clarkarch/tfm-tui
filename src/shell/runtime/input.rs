@@ -220,6 +220,7 @@ impl ShellRuntime {
             Action::Open => self.apply_browser_event(app, BrowserEvent::OpenFocused),
             Action::ToggleSelection => self.apply_browser_event(app, BrowserEvent::ToggleSelection),
             Action::SelectAll => self.apply_browser_event(app, BrowserEvent::SelectAll),
+            Action::InvertSelection => self.apply_browser_event(app, BrowserEvent::InvertSelection),
             Action::Parent => self.apply_browser_event(app, BrowserEvent::GoToParent),
             Action::Home => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
                 Some(home) => self.navigate_fresh(app, Location::Directory(home), None),

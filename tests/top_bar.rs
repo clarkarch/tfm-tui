@@ -8,6 +8,7 @@ use opentui::prelude::Color as OpenColor;
 use opentui::testing::{Capture, TestApp};
 use std::io;
 use std::path::PathBuf;
+use std::time::Duration;
 use tfm::launch::Target;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -151,7 +152,7 @@ fn the_wide_bar_shows_controls_and_crumbs_in_the_file_region() -> TestResult {
     let (sort_x, sort_y) = sort_cell(&frame)?;
     assert_eq!(sort_y, 0, "the sort control shares the bar row");
     assert!(sort_x > crumb_x, "the sort control follows the crumbs: {sort_x}");
-    assert!(text.contains("0 selected of 0"), "the status bar stays separate:\n{text}");
+    assert!(text.contains("0 selected"), "the status bar stays separate:\n{text}");
     Ok(())
 }
 
@@ -241,7 +242,7 @@ fn ctrl_l_opens_the_path_input_in_the_same_row() -> TestResult {
     let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
     assert!(frame.row(0).contains(&base), "the draft prefills the current path:\n{}", frame.text());
     assert!(!frame.row(0).contains("Root"), "the crumbs give way to the input:\n{}", frame.text());
-    assert!(frame.text().contains("0 selected of 0"), "no second row is added:\n{}", frame.text());
+    assert!(frame.text().contains("0 selected"), "no second row is added:\n{}", frame.text());
     Ok(())
 }
 
@@ -319,7 +320,7 @@ fn escape_cancels_editing_without_navigating() -> TestResult {
 
     let frame = app.render();
     assert!(frame.row(0).contains("Root"), "the crumbs return after cancel:\n{}", frame.text());
-    assert!(frame.text().contains("0 selected of 0"), "the listing did not change:\n{}", frame.text());
+    assert!(frame.text().contains("0 selected"), "the listing did not change:\n{}", frame.text());
     Ok(())
 }
 
@@ -334,7 +335,7 @@ fn typing_in_the_editor_does_not_move_the_file_selection() -> TestResult {
     app.press("ctrl+l");
     app.type_text("xyz");
     let frame = app.render();
-    assert!(frame.text().contains("0 selected of 2"), "typing selects nothing:\n{}", frame.text());
+    assert!(frame.text().contains("0 selected"), "typing selects nothing:\n{}", frame.text());
     assert!(frame.row(0).contains("xyz"), "the typed text lands in the input:\n{}", frame.text());
     Ok(())
 }
@@ -496,13 +497,14 @@ fn a_narrow_resize_keeps_one_row_and_elides_old_crumbs() -> TestResult {
     app.press("enter");
     app.press("enter");
     assert!(app.render().row(0).contains("gamma"));
+    app.advance(Duration::from_millis(2600));
 
     app.resize(30, 24);
     let frame = app.render();
     let text = frame.text();
     assert!(frame.row(0).contains("gamma"), "the current crumb survives:\n{text}");
     assert!(frame.row(0).contains('…'), "old crumbs elide with a leading ellipsis:\n{text}");
-    assert!(text.contains("0 selected of 0"), "the status bar stays on its own row:\n{text}");
+    assert!(text.contains("0 selected"), "the status bar stays on its own row:\n{text}");
     let (sort_x, sort_y) = sort_cell(&frame)?;
     assert_eq!(sort_y, 0, "the icon-only sort control stays on the bar row:\n{text}");
     assert!(sort_x > 0, "the sort control stays in the bar:\n{text}");
@@ -619,7 +621,7 @@ fn a_tile_click_closes_the_sort_popup_and_still_selects() -> TestResult {
     app.click(tx, ty);
     let frame = app.render();
     assert!(!frame.text().contains("Modified"), "a tile click closes the popup:\n{}", frame.text());
-    assert!(frame.text().contains("1 selected of 1"), "the tile click still selects:\n{}", frame.text());
+    assert!(frame.text().contains("1 selected"), "the tile click still selects:\n{}", frame.text());
     Ok(())
 }
 
@@ -791,7 +793,7 @@ fn a_tile_click_cancels_the_path_editor_without_committing() -> TestResult {
     assert!(frame.row(0).contains("Root"), "the tile click cancels the editor:\n{}", frame.text());
     let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
     assert!(frame.row(0).contains(&base), "the draft did not commit:\n{}", frame.text());
-    assert!(frame.text().contains("1 selected of 1"), "the tile click still selects:\n{}", frame.text());
+    assert!(frame.text().contains("1 selected"), "the tile click still selects:\n{}", frame.text());
     Ok(())
 }
 

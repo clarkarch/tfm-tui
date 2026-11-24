@@ -160,6 +160,21 @@ impl ShellRuntime {
             FreshFocus::Entry => BrowserEvent::Navigate { location, selected },
             FreshFocus::None => BrowserEvent::NavigateUnfocused { location },
         };
+        let target = match &event {
+            BrowserEvent::Navigate { location, .. } | BrowserEvent::NavigateUnfocused { location } => {
+                super::files::location_name(location)
+            }
+            _ => String::new(),
+        };
+        let changed = match &event {
+            BrowserEvent::Navigate { location, .. } | BrowserEvent::NavigateUnfocused { location } => {
+                location != self.browser.location()
+            }
+            _ => false,
+        };
+        if changed {
+            self.show_navigation_transient(app, target);
+        }
         self.apply_browser_event(app, event);
     }
 
@@ -175,6 +190,14 @@ impl ShellRuntime {
         self.grid.reset_scroll();
         self.list.reset_scroll();
         self.click_state = super::ClickState::None;
+        let Some((target, changed)) =
+            Some((super::files::location_name(&location), location != *self.browser.location()))
+        else {
+            return;
+        };
+        if changed {
+            self.show_navigation_transient(app, target);
+        }
         self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
     }
 }

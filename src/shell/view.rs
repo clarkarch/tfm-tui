@@ -3,6 +3,8 @@
 use super::layout::ShellLayout;
 use super::runtime::RuntimeEvent;
 use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
+use super::status::StatusTone;
+use crate::config::status_bar::{BarPosition, StatusBarSettings};
 use crate::config::{TransparentBg, UiStyle};
 use crate::icons::IconSettings;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
@@ -10,8 +12,8 @@ use crate::icons::view::IconView;
 use crate::launch::Target;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, App, AppProxy, BorderStyle, Color as OpenColor, Container, Justify, ScrollBox, Sides, Text, Theme, View,
-    Widget, WrapMode,
+    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Justify, MousePointer, ScrollBox,
+    Sides, Text, Theme, View, Widget, WrapMode,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -117,8 +119,13 @@ pub(crate) struct ShellView {
     terminal_title: Text,
     terminal_empty: Text,
     theme: Theme,
+    resolved: ResolvedTheme,
     ui_style: UiStyle,
     transparent_bg: TransparentBg,
+    status: StatusBarSettings,
+    status_tone: StatusTone,
+    status_text_color: OpenColor,
+    status_muted_color: OpenColor,
     focus_adapter: ShellFocusAdapter,
 }
 
@@ -130,6 +137,8 @@ impl ShellView {
         proxy: &AppProxy,
         ui_style: UiStyle,
         transparent_bg: TransparentBg,
+        resolved: ResolvedTheme,
+        status: StatusBarSettings,
     ) -> Self {
         let theme = app.theme();
         let root = app.root();
@@ -141,7 +150,7 @@ impl ShellView {
             View::new(app).row().height(1).bg(theme.background).padding_x(1).visible(false).child(&notice_text);
 
         let sidebar = build_sidebar(app, &theme);
-        let files = build_files(app, target, &theme);
+        let files = build_files(app, target, &theme, proxy);
 
         let preview_title = Text::new(app, "Preview").fg(theme.muted).selectable(false);
         let preview_empty = Text::new(app, "No preview.").fg(theme.muted).selectable(false);
@@ -192,11 +201,25 @@ impl ShellView {
             terminal_title,
             terminal_empty,
             theme,
+            resolved,
             ui_style,
             transparent_bg,
+            status,
+            status_tone: StatusTone::Summary,
+            status_text_color: theme.foreground,
+            status_muted_color: theme.muted,
             focus_adapter: ShellFocusAdapter::new(),
         };
         view.apply_ui_style(ui_style);
+        let file_surface = if transparent_bg == TransparentBg::Force {
+            OpenColor::TRANSPARENT
+        } else {
+            match ui_style {
+                UiStyle::Solid => theme.background,
+                UiStyle::Outline => OpenColor::TRANSPARENT,
+            }
+        };
+        view.apply_status(status, file_surface);
         view
     }
 
@@ -216,7 +239,7 @@ impl ShellView {
         self.preview_empty.fg(theme.muted);
         self.terminal_title.fg(theme.muted);
         self.terminal_empty.fg(theme.muted);
-        self.files.status_text.fg(theme.muted);
+        self.apply_status_style();
         self.apply_surface_style();
     }
 
@@ -235,7 +258,7 @@ impl ShellView {
         self.apply_surface_style();
     }
 
-    fn apply_surface_style(&self) {
+    fn apply_surface_style(&mut self) {
         // Force clears every chrome rest fill in both styles; borders stay
         // as the style dictates. Floating panels keep their own treatment.
         let force = self.transparent_bg == TransparentBg::Force;
@@ -276,7 +299,7 @@ impl ShellView {
             .border_sides(border_sides);
         self.files.directory_bar.bg(file_surface);
         self.files.body.bg(file_surface);
-        self.files.status.bg(file_surface);
+        self.apply_status_style();
         self.preview.bg(chrome).border_color(self.theme.border).border(BorderStyle::Rounded).border_sides(border_sides);
         self.terminal
             .bg(chrome)
@@ -370,8 +393,103 @@ impl ShellView {
     }
 
     /// Update the file-region status text.
-    pub(crate) fn set_status(&self, text: String) {
+    pub(crate) fn set_status(&mut self, text: String, align: crate::config::Alignment, tone: StatusTone) {
+        self.status_tone = tone;
         self.files.status_text.set_text(text);
+        self.files.status_text.align(match align {
+            crate::config::Alignment::Left => Alignment::Left,
+            crate::config::Alignment::Center => Alignment::Center,
+            crate::config::Alignment::Right => Alignment::Right,
+        });
+        self.files.status_text.fg(match tone {
+            StatusTone::Summary => self.status_muted_color,
+            StatusTone::Transient => self.status_text_color,
+        });
+    }
+
+    fn status_fg(&self) -> OpenColor {
+        match self.status_tone {
+            StatusTone::Summary => self.status_muted_color,
+            StatusTone::Transient => self.status_text_color,
+        }
+    }
+
+    /// Apply the full status bar settings to the mounted widgets.
+    pub(crate) fn apply_status(&mut self, settings: StatusBarSettings, file_surface: OpenColor) {
+        self.status = settings;
+        let (background, text, muted) =
+            super::surfaces::status_colors(settings.surface(), &self.resolved, file_surface);
+        self.status_text_color = text;
+        self.status_muted_color = muted;
+        self.files.status.bg(background);
+        self.files.status.padding_x(settings.padding());
+        self.files.status.visible(settings.enabled());
+        self.files.status.mouse_pointer(if settings.click() == crate::config::StatusClick::None {
+            MousePointer::DEFAULT
+        } else {
+            MousePointer::POINTER
+        });
+        self.files.status_text.fg(self.status_fg());
+        self.apply_status_order(settings.position());
+    }
+
+    fn apply_status_style(&mut self) {
+        let file_surface = if self.transparent_bg == TransparentBg::Force {
+            OpenColor::TRANSPARENT
+        } else {
+            match self.ui_style {
+                UiStyle::Solid => self.theme.background,
+                UiStyle::Outline => OpenColor::TRANSPARENT,
+            }
+        };
+        let (background, text, muted) =
+            super::surfaces::status_colors(self.status.surface(), &self.resolved, file_surface);
+        self.status_text_color = text;
+        self.status_muted_color = muted;
+        self.files.status.bg(background);
+        self.files.status_text.fg(self.status_fg());
+    }
+
+    /// Store the published resolved theme used for status contrast repair.
+    pub(crate) fn set_resolved_theme(&mut self, resolved: ResolvedTheme) {
+        self.resolved = resolved;
+    }
+
+    /// Adopt new status settings and repaint the bar.
+    pub(crate) fn apply_status_settings(&mut self, settings: StatusBarSettings) {
+        self.status = settings;
+        self.refresh_status();
+    }
+
+    /// Repaint the status bar from its current settings and theme.
+    pub(crate) fn refresh_status(&mut self) {
+        let file_surface = if self.transparent_bg == TransparentBg::Force {
+            OpenColor::TRANSPARENT
+        } else {
+            match self.ui_style {
+                UiStyle::Solid => self.theme.background,
+                UiStyle::Outline => OpenColor::TRANSPARENT,
+            }
+        };
+        let status = self.status;
+        self.apply_status(status, file_surface);
+    }
+
+    /// Reorder the file-region children for the bar position.
+    fn apply_status_order(&self, position: BarPosition) {
+        self.files.root.clear();
+        match position {
+            BarPosition::Bottom => {
+                self.files.root.add(&self.files.directory_bar);
+                self.files.root.add(&self.files.body);
+                self.files.root.add(&self.files.status);
+            }
+            BarPosition::Top => {
+                self.files.root.add(&self.files.status);
+                self.files.root.add(&self.files.directory_bar);
+                self.files.root.add(&self.files.body);
+            }
+        }
     }
 
     /// Show or clear the shell notice.
@@ -417,14 +535,20 @@ fn build_sidebar(app: &App, theme: &Theme) -> SidebarWidgets {
     SidebarWidgets { root, header, body, brand }
 }
 
-fn build_files(app: &App, _target: &Target, theme: &Theme) -> FileWidgets {
+fn build_files(app: &App, _target: &Target, theme: &Theme, proxy: &AppProxy) -> FileWidgets {
     let directory_bar = View::new(app).row().height(1).bg(theme.background).padding_x(1);
     let title = Text::new(app, "Files").fg(theme.muted).selectable(false);
     let empty = Text::new(app, "File browsing is not available yet.").fg(theme.muted).selectable(false);
     let message = build_message(app, theme);
     let body = View::new(app).column().grow(1.0).bg(theme.background).padding_x(1).gap(1).child(&title).child(&empty);
-    let status_text = Text::new(app, "0 selected").fg(theme.muted).selectable(false);
+    let status_text =
+        Text::new(app, "0 selected").fg(theme.muted).wrap(WrapMode::None).truncate(true).selectable(false);
+    status_text.grow(1.0);
     let status = View::new(app).row().height(1).bg(theme.background).padding_x(1).child(&status_text);
+    let status_proxy = proxy.clone();
+    status.on_click(move |_, _| {
+        let _ = status_proxy.send(RuntimeEvent::StatusBarClick);
+    });
     let root = View::new(app)
         .column()
         .grow(1.0)
@@ -443,13 +567,13 @@ fn build_message(app: &App, theme: &Theme) -> MessageWidgets {
         .fg(theme.muted)
         .wrap(WrapMode::Word)
         .max_width(60)
-        .align(opentui::prelude::Alignment::Center)
+        .align(Alignment::Center)
         .selectable(false);
     let detail = Text::new(app, "")
         .fg(theme.muted)
         .wrap(WrapMode::Word)
         .max_width(60)
-        .align(opentui::prelude::Alignment::Center)
+        .align(Alignment::Center)
         .selectable(false)
         .visible(false);
     let root = View::new(app)

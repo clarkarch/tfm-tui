@@ -32,6 +32,7 @@ const REQUIRED_GLYPHS: &[&str] = &[
     CATEGORY_FILE_VIEW_ROLE,
     CATEGORY_SIDEBAR_ROLE,
     CATEGORY_PREVIEW_ROLE,
+    CATEGORY_STATUS_BAR_ROLE,
     CATEGORY_BEHAVIOR_ROLE,
     CATEGORY_KEYS_ROLE,
     CATEGORY_ADVANCED_ROLE,
@@ -83,6 +84,8 @@ pub const CATEGORY_FILE_VIEW_ROLE: &str = "category-file-view";
 pub const CATEGORY_SIDEBAR_ROLE: &str = "category-sidebar";
 /// The stable semantic role for the Settings Preview category.
 pub const CATEGORY_PREVIEW_ROLE: &str = "category-preview";
+/// The stable semantic role for the Settings Status bar category.
+pub const CATEGORY_STATUS_BAR_ROLE: &str = "category-status-bar";
 /// The stable semantic role for the Settings Behavior category.
 pub const CATEGORY_BEHAVIOR_ROLE: &str = "category-behavior";
 /// The stable semantic role for the Settings Keys category.
@@ -600,8 +603,8 @@ impl Error for CatalogError {}
 #[cfg(test)]
 mod tests {
     use super::{
-        ABOUT_ROLE, CATEGORY_SIDEBAR_ROLE, Catalog, CatalogError, EMBEDDED_MANIFEST, HELP_ROLE, INFORMATION_ROLE,
-        SETTINGS_ROLE,
+        ABOUT_ROLE, CATEGORY_SIDEBAR_ROLE, CATEGORY_STATUS_BAR_ROLE, Catalog, CatalogError, EMBEDDED_MANIFEST,
+        HELP_ROLE, INFORMATION_ROLE, SETTINGS_ROLE,
     };
 
     #[test]
@@ -673,6 +676,16 @@ mod tests {
     }
 
     #[test]
+    fn the_status_bar_category_uses_its_codicon_pair() {
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+        let role = catalog.role(CATEGORY_STATUS_BAR_ROLE).expect("the status bar category role should exist");
+        let definition = catalog.glyph(role).expect("the status bar category glyph should exist");
+
+        assert_eq!(definition.filled(), '\u{ebf5}');
+        assert_eq!(definition.outline(), Some('\u{ec01}'));
+    }
+
+    #[test]
     fn extensions_are_case_insensitive() {
         let catalog = Catalog::embedded().expect("the embedded manifest should parse");
 
@@ -712,9 +725,9 @@ mod tests {
             let definition = catalog.glyph(role).expect("every role should have a glyph");
             let codepoints = std::iter::once(Some(definition.filled())).chain(std::iter::once(definition.outline()));
             let language = role.as_str().starts_with("language-");
-            // The Settings sidebar role wants the codicon layout pair, which
-            // says "sidebar" directly instead of a page split.
-            let codicon = role.as_str() == CATEGORY_SIDEBAR_ROLE;
+            // The Settings sidebar and status bar roles want codicon layout pairs,
+            // which name their surfaces directly instead of a page split.
+            let codicon = matches!(role.as_str(), CATEGORY_SIDEBAR_ROLE | CATEGORY_STATUS_BAR_ROLE);
 
             for codepoint in codepoints.flatten() {
                 let scalar = u32::from(codepoint);

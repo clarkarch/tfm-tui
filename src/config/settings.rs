@@ -1,7 +1,11 @@
 //! The pure Settings model used by the floating Settings panel.
 
 use super::schema::{
-    BehaviorKey, ConfigKey, FileViewKey, PreviewKey, SettingSpec, SettingsCategory, SidebarKey, visible_specs,
+    BehaviorKey, ConfigKey, FileViewKey, PreviewKey, SettingSpec, SettingsCategory, SidebarKey, StatusBarKey,
+    visible_specs,
+};
+use super::status_bar::{
+    Alignment, BarPosition, CountStyle, SizeFormat, StatusBarSettings, StatusClick, StatusSurface,
 };
 use super::ui::{TransparentBg, UiStyle};
 use super::writer::ConfigChange;
@@ -87,6 +91,38 @@ pub(crate) enum SettingsRowId {
     RecursiveSearch,
     /// Whether matched characters are highlighted.
     MatchHighlight,
+    /// Whether the status bar is visible.
+    StatusEnabled,
+    /// The status bar alignment.
+    StatusAlign,
+    /// The status bar padding.
+    StatusPadding,
+    /// The status bar surface.
+    StatusSurface,
+    /// How the status bar shows the count.
+    StatusCount,
+    /// Whether the status bar shows a size.
+    StatusShowSize,
+    /// The selected-size format.
+    StatusSizeFormat,
+    /// Whether the status bar shows hidden entries.
+    StatusShowHidden,
+    /// Whether the status bar shows a breakdown.
+    StatusShowBreakdown,
+    /// Whether the status bar shows the sort mode.
+    StatusShowSort,
+    /// Whether the status bar shows the view.
+    StatusShowView,
+    /// The status bar click action.
+    StatusClick,
+    /// The status bar position.
+    StatusPosition,
+    /// Whether transient messages are enabled.
+    StatusTransient,
+    /// The transient timeout.
+    StatusTransientMs,
+    /// Whether navigation opens a transient message.
+    StatusTransientNavigation,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The keymap preset row.
@@ -129,6 +165,7 @@ pub(crate) struct SettingsContext {
     type_to_search: bool,
     recursive_search: bool,
     match_highlight: bool,
+    status_bar: StatusBarSettings,
     keys: KeyConfig,
 }
 
@@ -154,6 +191,7 @@ impl SettingsContext {
         type_to_search: bool,
         recursive_search: bool,
         match_highlight: bool,
+        status_bar: StatusBarSettings,
         keys: KeyConfig,
     ) -> Self {
         Self {
@@ -170,6 +208,7 @@ impl SettingsContext {
             type_to_search,
             recursive_search,
             match_highlight,
+            status_bar,
             keys,
         }
     }
@@ -237,6 +276,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn match_highlight(&self) -> bool {
         self.match_highlight
+    }
+
+    /// The running status bar settings.
+    #[must_use]
+    pub(crate) const fn status_bar(&self) -> StatusBarSettings {
+        self.status_bar
     }
 
     /// The current icon presentation settings.
@@ -438,6 +483,22 @@ impl SettingsModel {
             | SettingsRowId::MatchHighlight
             | SettingsRowId::Wrap
             | SettingsRowId::TruncatePosition => self.adjust_layout(id, direction, context),
+            SettingsRowId::StatusEnabled
+            | SettingsRowId::StatusAlign
+            | SettingsRowId::StatusPadding
+            | SettingsRowId::StatusSurface
+            | SettingsRowId::StatusCount
+            | SettingsRowId::StatusShowSize
+            | SettingsRowId::StatusSizeFormat
+            | SettingsRowId::StatusShowHidden
+            | SettingsRowId::StatusShowBreakdown
+            | SettingsRowId::StatusShowSort
+            | SettingsRowId::StatusShowView
+            | SettingsRowId::StatusClick
+            | SettingsRowId::StatusPosition
+            | SettingsRowId::StatusTransient
+            | SettingsRowId::StatusTransientMs
+            | SettingsRowId::StatusTransientNavigation => self.adjust_status(id, direction, context),
             SettingsRowId::KeymapPreset => {
                 let choices = [KeymapPreset::Tfm, KeymapPreset::Yazi];
                 let current_index = choices.iter().position(|choice| *choice == context.keys().preset())?;
@@ -571,6 +632,90 @@ impl SettingsModel {
         }
     }
 
+    /// Adjust one status bar row.
+    fn adjust_status(
+        &self,
+        id: SettingsRowId,
+        direction: SettingDirection,
+        context: &SettingsContext,
+    ) -> Option<SettingsAdjustment> {
+        let status = context.status_bar();
+        let next = |current: bool, change: fn(bool) -> ConfigChange| {
+            Some(SettingsAdjustment { settings: self.settings.clone(), change: change(!current) })
+        };
+        match id {
+            SettingsRowId::StatusEnabled => next(status.enabled(), ConfigChange::StatusBarEnabled),
+            SettingsRowId::StatusShowSize => next(status.show_size(), ConfigChange::StatusBarShowSize),
+            SettingsRowId::StatusShowHidden => next(status.show_hidden(), ConfigChange::StatusBarShowHidden),
+            SettingsRowId::StatusShowBreakdown => next(status.show_breakdown(), ConfigChange::StatusBarShowBreakdown),
+            SettingsRowId::StatusShowSort => next(status.show_sort(), ConfigChange::StatusBarShowSort),
+            SettingsRowId::StatusShowView => next(status.show_view(), ConfigChange::StatusBarShowView),
+            SettingsRowId::StatusTransient => next(status.transient(), ConfigChange::StatusBarTransient),
+            SettingsRowId::StatusTransientNavigation => {
+                next(status.transient_navigation(), ConfigChange::StatusBarTransientNavigation)
+            }
+            SettingsRowId::StatusAlign => choice_adjustment(
+                self,
+                &[Alignment::Left, Alignment::Center, Alignment::Right],
+                status.align(),
+                direction,
+                ConfigChange::StatusBarAlign,
+            ),
+            SettingsRowId::StatusSurface => choice_adjustment(
+                self,
+                &[StatusSurface::File, StatusSurface::Raised, StatusSurface::Transparent],
+                status.surface(),
+                direction,
+                ConfigChange::StatusBarSurface,
+            ),
+            SettingsRowId::StatusCount => choice_adjustment(
+                self,
+                &[CountStyle::None, CountStyle::Selected, CountStyle::SelectedOfTotal],
+                status.count(),
+                direction,
+                ConfigChange::StatusBarCount,
+            ),
+            SettingsRowId::StatusSizeFormat => choice_adjustment(
+                self,
+                &[SizeFormat::Human, SizeFormat::Bytes],
+                status.size_format(),
+                direction,
+                ConfigChange::StatusBarSizeFormat,
+            ),
+            SettingsRowId::StatusClick => choice_adjustment(
+                self,
+                &[StatusClick::None, StatusClick::InvertSelection, StatusClick::ClearSelection],
+                status.click(),
+                direction,
+                ConfigChange::StatusBarClick,
+            ),
+            SettingsRowId::StatusPosition => choice_adjustment(
+                self,
+                &[BarPosition::Bottom, BarPosition::Top],
+                status.position(),
+                direction,
+                ConfigChange::StatusBarPosition,
+            ),
+            SettingsRowId::StatusPadding => Some(size_adjustment(
+                self,
+                status.padding(),
+                super::status_bar::STATUS_PADDING_RANGE,
+                1,
+                direction,
+                ConfigChange::StatusBarPadding,
+            )),
+            SettingsRowId::StatusTransientMs => Some(size_adjustment(
+                self,
+                status.transient_ms(),
+                super::status_bar::TRANSIENT_MS_RANGE,
+                250,
+                direction,
+                ConfigChange::StatusBarTransientMs,
+            )),
+            _ => None,
+        }
+    }
+
     /// Flip one sidebar toggle row.
     fn adjust_sidebar_toggle(
         &self,
@@ -652,6 +797,24 @@ impl SettingsModel {
                 PreviewKey::Width => SettingsRowId::PreviewWidth,
                 PreviewKey::Enabled => SettingsRowId::PreviewEnabled,
             },
+            ConfigKey::StatusBar(status_key) => match status_key {
+                StatusBarKey::Enabled => SettingsRowId::StatusEnabled,
+                StatusBarKey::Align => SettingsRowId::StatusAlign,
+                StatusBarKey::Padding => SettingsRowId::StatusPadding,
+                StatusBarKey::Surface => SettingsRowId::StatusSurface,
+                StatusBarKey::Count => SettingsRowId::StatusCount,
+                StatusBarKey::ShowSize => SettingsRowId::StatusShowSize,
+                StatusBarKey::SizeFormat => SettingsRowId::StatusSizeFormat,
+                StatusBarKey::ShowHidden => SettingsRowId::StatusShowHidden,
+                StatusBarKey::ShowBreakdown => SettingsRowId::StatusShowBreakdown,
+                StatusBarKey::ShowSort => SettingsRowId::StatusShowSort,
+                StatusBarKey::ShowView => SettingsRowId::StatusShowView,
+                StatusBarKey::Click => SettingsRowId::StatusClick,
+                StatusBarKey::Position => SettingsRowId::StatusPosition,
+                StatusBarKey::Transient => SettingsRowId::StatusTransient,
+                StatusBarKey::TransientMs => SettingsRowId::StatusTransientMs,
+                StatusBarKey::TransientNavigation => SettingsRowId::StatusTransientNavigation,
+            },
         };
         let value = self.row_value(id, context);
         Some(SettingsRow {
@@ -696,6 +859,22 @@ impl SettingsModel {
             SettingsRowId::TypeToSearch => on_off(context.type_to_search()),
             SettingsRowId::RecursiveSearch => on_off(context.recursive_search()),
             SettingsRowId::MatchHighlight => on_off(context.match_highlight()),
+            SettingsRowId::StatusEnabled => on_off(context.status_bar().enabled()),
+            SettingsRowId::StatusAlign => context.status_bar().align().label().to_owned(),
+            SettingsRowId::StatusPadding => format!("{} cells", context.status_bar().padding()),
+            SettingsRowId::StatusSurface => context.status_bar().surface().label().to_owned(),
+            SettingsRowId::StatusCount => context.status_bar().count().label().to_owned(),
+            SettingsRowId::StatusShowSize => on_off(context.status_bar().show_size()),
+            SettingsRowId::StatusSizeFormat => context.status_bar().size_format().label().to_owned(),
+            SettingsRowId::StatusShowHidden => on_off(context.status_bar().show_hidden()),
+            SettingsRowId::StatusShowBreakdown => on_off(context.status_bar().show_breakdown()),
+            SettingsRowId::StatusShowSort => on_off(context.status_bar().show_sort()),
+            SettingsRowId::StatusShowView => on_off(context.status_bar().show_view()),
+            SettingsRowId::StatusClick => context.status_bar().click().label().to_owned(),
+            SettingsRowId::StatusPosition => context.status_bar().position().label().to_owned(),
+            SettingsRowId::StatusTransient => on_off(context.status_bar().transient()),
+            SettingsRowId::StatusTransientMs => format!("{} ms", context.status_bar().transient_ms()),
+            SettingsRowId::StatusTransientNavigation => on_off(context.status_bar().transient_navigation()),
             // Reset and binding rows are built inline in rows(); this arm
             // only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
@@ -716,9 +895,26 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
         ConfigKey::Sidebar(SidebarKey::SectionTitles) => context.sidebar().section_titles() == (gate.equals == "true"),
         ConfigKey::FileView(FileViewKey::Wrap) => context.layout().wrap().as_str() == gate.equals,
         ConfigKey::FileView(FileViewKey::View) => context.view().as_str() == gate.equals,
+        ConfigKey::StatusBar(StatusBarKey::Count) => context.status_bar().count().shows(),
+        ConfigKey::StatusBar(StatusBarKey::ShowSize) => context.status_bar().show_size() == (gate.equals == "true"),
+        ConfigKey::StatusBar(StatusBarKey::Transient) => context.status_bar().transient() == (gate.equals == "true"),
         // An unknown gate key stays closed so a new gate cannot be forgotten.
         _ => false,
     }
+}
+
+/// Cycle one choice setting through its ordered choices, wrapping at the ends.
+fn choice_adjustment<T: Copy + PartialEq>(
+    model: &SettingsModel,
+    choices: &[T],
+    current: T,
+    direction: SettingDirection,
+    change: fn(T) -> ConfigChange,
+) -> Option<SettingsAdjustment> {
+    let current_index = choices.iter().position(|choice| *choice == current)?;
+    let next_index = next_index(current_index, choices.len(), direction);
+    let value = *choices.get(next_index)?;
+    Some(SettingsAdjustment { settings: model.settings.clone(), change: change(value) })
 }
 
 /// Step one integer setting through its inclusive range, wrapping at the ends.
@@ -826,6 +1022,7 @@ mod tests {
         BrowserLayout, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
     };
     use crate::config::ui::{TransparentBg, UiStyle};
+    use crate::config::writer::ConfigChange;
     use crate::icons::{IconMode, IconSettings, IconStyle};
     use crate::keys::config::KeyConfig;
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
@@ -853,6 +1050,7 @@ mod tests {
             true,
             false,
             true,
+            crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
         )
     }
@@ -861,7 +1059,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 96);
+        assert_eq!(rows.len(), 112);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -887,11 +1085,27 @@ mod tests {
         assert_eq!(rows[22].id, SettingsRowId::ShowDevices);
         assert_eq!(rows[23].id, SettingsRowId::PreviewWidth);
         assert_eq!(rows[24].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[25].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[26].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[27].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[28].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[95].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[25].id, SettingsRowId::StatusEnabled);
+        assert_eq!(rows[26].id, SettingsRowId::StatusAlign);
+        assert_eq!(rows[27].id, SettingsRowId::StatusPadding);
+        assert_eq!(rows[28].id, SettingsRowId::StatusSurface);
+        assert_eq!(rows[29].id, SettingsRowId::StatusCount);
+        assert_eq!(rows[30].id, SettingsRowId::StatusShowSize);
+        assert_eq!(rows[31].id, SettingsRowId::StatusSizeFormat);
+        assert_eq!(rows[32].id, SettingsRowId::StatusShowHidden);
+        assert_eq!(rows[33].id, SettingsRowId::StatusShowBreakdown);
+        assert_eq!(rows[34].id, SettingsRowId::StatusShowSort);
+        assert_eq!(rows[35].id, SettingsRowId::StatusShowView);
+        assert_eq!(rows[36].id, SettingsRowId::StatusClick);
+        assert_eq!(rows[37].id, SettingsRowId::StatusPosition);
+        assert_eq!(rows[38].id, SettingsRowId::StatusTransient);
+        assert_eq!(rows[39].id, SettingsRowId::StatusTransientMs);
+        assert_eq!(rows[40].id, SettingsRowId::StatusTransientNavigation);
+        assert_eq!(rows[41].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[42].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[43].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[44].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[111].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 68);
@@ -928,6 +1142,7 @@ mod tests {
             true,
             false,
             true,
+            crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
         );
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
@@ -951,6 +1166,7 @@ mod tests {
             true,
             false,
             true,
+            crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
         );
         let rows = model().rows("", &wrapped, None);
@@ -966,7 +1182,7 @@ mod tests {
         let adjustment = model
             .adjust(SettingsRowId::TileWidth, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the tile width should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::TileWidth(21)));
+        assert_eq!(adjustment.change, ConfigChange::BrowserLayout(LayoutChange::TileWidth(21)));
 
         let max = SettingsContext::new(
             UiStyle::Solid,
@@ -982,18 +1198,19 @@ mod tests {
             true,
             false,
             true,
+            crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
         );
         let adjustment =
             model.adjust(SettingsRowId::TileWidth, SettingDirection::Next, &max).expect("the tile width should wrap");
-        assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::TileWidth(TILE_WIDTH_RANGE.0)));
+        assert_eq!(adjustment.change, ConfigChange::BrowserLayout(LayoutChange::TileWidth(TILE_WIDTH_RANGE.0)));
 
         let adjustment = model
             .adjust(SettingsRowId::ListRowHeight, SettingDirection::Previous, &context(UiStyle::Solid))
             .expect("the row height should wrap down");
         assert_eq!(
             adjustment.change,
-            super::ConfigChange::BrowserLayout(LayoutChange::ListRowHeight(LIST_ROW_HEIGHT_RANGE.1))
+            ConfigChange::BrowserLayout(LayoutChange::ListRowHeight(LIST_ROW_HEIGHT_RANGE.1))
         );
     }
 
@@ -1003,19 +1220,72 @@ mod tests {
         let adjustment = model
             .adjust(SettingsRowId::SidebarWidth, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the sidebar width should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::SidebarWidth(25));
+        assert_eq!(adjustment.change, ConfigChange::SidebarWidth(25));
 
         let adjustment = model
             .adjust(SettingsRowId::DoubleClickMs, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the double-click window should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::DoubleClickMs(350));
+        assert_eq!(adjustment.change, ConfigChange::DoubleClickMs(350));
 
         let adjustment = model
             .adjust(SettingsRowId::DoubleClickMs, SettingDirection::Previous, &context(UiStyle::Solid))
             .expect("the window should step down");
-        assert_eq!(adjustment.change, super::ConfigChange::DoubleClickMs(250));
+        assert_eq!(adjustment.change, ConfigChange::DoubleClickMs(250));
 
         assert!(model.adjust(SettingsRowId::ResetDefaults, SettingDirection::Next, &context(UiStyle::Solid)).is_none());
+    }
+
+    #[test]
+    fn status_gates_hide_dependents_and_their_rows_adjust() {
+        let model = model();
+        let base = context(UiStyle::Solid);
+        let rows = model.rows("", &base, Some(super::SettingsCategory::StatusBar));
+        assert!(rows.iter().any(|row| row.id == SettingsRowId::StatusCount));
+        assert!(rows.iter().any(|row| row.id == SettingsRowId::StatusShowBreakdown));
+        assert!(rows.iter().any(|row| row.id == SettingsRowId::StatusSizeFormat));
+        assert!(rows.iter().any(|row| row.id == SettingsRowId::StatusTransientMs));
+
+        let off = SettingsContext::new(
+            UiStyle::Solid,
+            TransparentBg::Off,
+            IconSettings::default(),
+            BrowserLayout::default(),
+            crate::config::SidebarSettings::default(),
+            crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::WHEEL_STEP_DEFAULT,
+            crate::config::BrowserView::Grid,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            false,
+            true,
+            false,
+            true,
+            crate::config::StatusBarSettings::default()
+                .apply(&ConfigChange::StatusBarCount(crate::config::CountStyle::None))
+                .apply(&ConfigChange::StatusBarShowSize(false))
+                .apply(&ConfigChange::StatusBarTransient(false)),
+            KeyConfig::default(),
+        );
+        let rows = model.rows("", &off, Some(super::SettingsCategory::StatusBar));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusShowBreakdown));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusSizeFormat));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusTransientMs));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusTransientNavigation));
+
+        let adjustment =
+            model.adjust(SettingsRowId::StatusEnabled, SettingDirection::Next, &base).expect("the toggle adjusts");
+        assert_eq!(adjustment.change, ConfigChange::StatusBarEnabled(false));
+        let adjustment =
+            model.adjust(SettingsRowId::StatusAlign, SettingDirection::Next, &base).expect("the alignment cycles");
+        assert_eq!(adjustment.change, ConfigChange::StatusBarAlign(crate::config::Alignment::Left));
+        let adjustment =
+            model.adjust(SettingsRowId::StatusCount, SettingDirection::Next, &base).expect("the count cycles");
+        assert_eq!(adjustment.change, ConfigChange::StatusBarCount(crate::config::CountStyle::SelectedOfTotal));
+        let adjustment =
+            model.adjust(SettingsRowId::StatusPadding, SettingDirection::Next, &base).expect("the padding steps");
+        assert_eq!(adjustment.change, ConfigChange::StatusBarPadding(2));
+        let adjustment =
+            model.adjust(SettingsRowId::StatusClick, SettingDirection::Previous, &base).expect("the click cycles");
+        assert_eq!(adjustment.change, ConfigChange::StatusBarClick(crate::config::StatusClick::ClearSelection));
     }
 
     #[test]
@@ -1044,6 +1314,7 @@ mod tests {
             true,
             false,
             true,
+            crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
         );
         let rows = model.rows("", &on, Some(super::SettingsCategory::Sidebar));
@@ -1052,11 +1323,11 @@ mod tests {
 
         let adjustment =
             model.adjust(SettingsRowId::TitlePosition, SettingDirection::Next, &on).expect("the position should cycle");
-        assert_eq!(adjustment.change, super::ConfigChange::SidebarTitlePosition(crate::config::TitlePosition::Middle));
+        assert_eq!(adjustment.change, ConfigChange::SidebarTitlePosition(crate::config::TitlePosition::Middle));
         let adjustment = model
             .adjust(SettingsRowId::TitlePosition, SettingDirection::Previous, &on)
             .expect("the position should cycle back");
-        assert_eq!(adjustment.change, super::ConfigChange::SidebarTitlePosition(crate::config::TitlePosition::Right));
+        assert_eq!(adjustment.change, ConfigChange::SidebarTitlePosition(crate::config::TitlePosition::Right));
     }
 
     #[test]
@@ -1067,35 +1338,35 @@ mod tests {
         let adjustment = model
             .adjust(SettingsRowId::SectionTitles, SettingDirection::Next, &context)
             .expect("the titles flag should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::SidebarSectionTitles(true));
+        assert_eq!(adjustment.change, ConfigChange::SidebarSectionTitles(true));
 
         let adjustment = model
             .adjust(SettingsRowId::ShowUserDirs, SettingDirection::Next, &context)
             .expect("the user folders flag should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowUserDirs(false));
+        assert_eq!(adjustment.change, ConfigChange::SidebarShowUserDirs(false));
 
         let adjustment = model
             .adjust(SettingsRowId::ShowBookmarks, SettingDirection::Previous, &context)
             .expect("the bookmarks flag should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowBookmarks(false));
+        assert_eq!(adjustment.change, ConfigChange::SidebarShowBookmarks(false));
 
         let adjustment = model
             .adjust(SettingsRowId::ShowDevices, SettingDirection::Next, &context)
             .expect("the devices flag should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowDevices(false));
+        assert_eq!(adjustment.change, ConfigChange::SidebarShowDevices(false));
 
         let adjustment = model
             .adjust(SettingsRowId::ShowRecent, SettingDirection::Next, &context)
             .expect("the recent flag should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowRecent(false));
+        assert_eq!(adjustment.change, ConfigChange::SidebarShowRecent(false));
         let adjustment = model
             .adjust(SettingsRowId::ShowStarred, SettingDirection::Next, &context)
             .expect("the starred flag should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowStarred(false));
+        assert_eq!(adjustment.change, ConfigChange::SidebarShowStarred(false));
         let adjustment = model
             .adjust(SettingsRowId::ShowTrash, SettingDirection::Next, &context)
             .expect("the trash flag should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::SidebarShowTrash(false));
+        assert_eq!(adjustment.change, ConfigChange::SidebarShowTrash(false));
 
         let rows = model.rows("", &context, Some(super::SettingsCategory::Sidebar));
         let titles = rows.iter().find(|row| row.id == SettingsRowId::SectionTitles).expect("the row exists");
@@ -1110,15 +1381,12 @@ mod tests {
         let adjustment = model
             .adjust(SettingsRowId::Wrap, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the wrap mode should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::BrowserLayout(LayoutChange::Wrap(WrapMode::Char)));
+        assert_eq!(adjustment.change, ConfigChange::BrowserLayout(LayoutChange::Wrap(WrapMode::Char)));
 
         let adjustment = model
             .adjust(SettingsRowId::TruncatePosition, SettingDirection::Previous, &context(UiStyle::Solid))
             .expect("the ellipsis position should adjust");
-        assert_eq!(
-            adjustment.change,
-            super::ConfigChange::BrowserLayout(LayoutChange::Truncate(TruncatePosition::Middle))
-        );
+        assert_eq!(adjustment.change, ConfigChange::BrowserLayout(LayoutChange::Truncate(TruncatePosition::Middle)));
     }
 
     #[test]
@@ -1159,15 +1427,15 @@ mod tests {
         let adjustment = model
             .adjust(SettingsRowId::TypeToSearch, SettingDirection::Next, &context)
             .expect("the type row should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::TypeToSearch(false));
+        assert_eq!(adjustment.change, ConfigChange::TypeToSearch(false));
         let adjustment = model
             .adjust(SettingsRowId::RecursiveSearch, SettingDirection::Next, &context)
             .expect("the recursive row should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::RecursiveSearch(true));
+        assert_eq!(adjustment.change, ConfigChange::RecursiveSearch(true));
         let adjustment = model
             .adjust(SettingsRowId::MatchHighlight, SettingDirection::Next, &context)
             .expect("the highlight row should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::MatchHighlight(false));
+        assert_eq!(adjustment.change, ConfigChange::MatchHighlight(false));
     }
 
     #[test]
@@ -1180,7 +1448,7 @@ mod tests {
         assert_eq!(adjustment.settings.name().as_str(), "system");
         assert!(matches!(
             adjustment.change,
-            super::ConfigChange::ThemeName(name) if name.as_str() == "system"
+            ConfigChange::ThemeName(name) if name.as_str() == "system"
         ));
 
         let adjustment = model
@@ -1228,13 +1496,13 @@ mod tests {
         let adjustment = model
             .adjust(SettingsRowId::UiStyle, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the UI style should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::UiStyle(UiStyle::Outline));
+        assert_eq!(adjustment.change, ConfigChange::UiStyle(UiStyle::Outline));
 
         let outline = SettingsModel::new(ThemeSettings::default());
         let adjustment = outline
             .adjust(SettingsRowId::UiStyle, SettingDirection::Next, &context(UiStyle::Outline))
             .expect("the UI style should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::UiStyle(UiStyle::Solid));
+        assert_eq!(adjustment.change, ConfigChange::UiStyle(UiStyle::Solid));
     }
 
     #[test]
@@ -1244,7 +1512,7 @@ mod tests {
         let adjustment = model
             .adjust(SettingsRowId::TransparentBg, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the background mode should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::TransparentBg(TransparentBg::Force));
+        assert_eq!(adjustment.change, ConfigChange::TransparentBg(TransparentBg::Force));
 
         let adjustment = model
             .adjust(
@@ -1253,12 +1521,12 @@ mod tests {
                 &context_with_bg(UiStyle::Solid, TransparentBg::Force),
             )
             .expect("the background mode should wrap");
-        assert_eq!(adjustment.change, super::ConfigChange::TransparentBg(TransparentBg::Off));
+        assert_eq!(adjustment.change, ConfigChange::TransparentBg(TransparentBg::Off));
 
         let adjustment = model
             .adjust(SettingsRowId::TransparentBg, SettingDirection::Previous, &context(UiStyle::Solid))
             .expect("the background mode should wrap down");
-        assert_eq!(adjustment.change, super::ConfigChange::TransparentBg(TransparentBg::Force));
+        assert_eq!(adjustment.change, ConfigChange::TransparentBg(TransparentBg::Force));
 
         let rows = model.rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Appearance));
         let row = rows.iter().find(|row| row.id == SettingsRowId::TransparentBg).expect("the row should exist");
@@ -1276,7 +1544,7 @@ mod tests {
         let adjustment = model
             .adjust(SettingsRowId::IconStyle, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the icon style should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::IconStyle(IconStyle::Outline));
+        assert_eq!(adjustment.change, ConfigChange::IconStyle(IconStyle::Outline));
 
         let forced = SettingsContext::new(
             UiStyle::Solid,
@@ -1292,11 +1560,12 @@ mod tests {
             true,
             false,
             true,
+            crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
         );
         let adjustment = model
             .adjust(SettingsRowId::ForcedGlyphs, SettingDirection::Next, &forced)
             .expect("forced glyphs should adjust");
-        assert_eq!(adjustment.change, super::ConfigChange::ForcedGlyphs(false));
+        assert_eq!(adjustment.change, ConfigChange::ForcedGlyphs(false));
     }
 }

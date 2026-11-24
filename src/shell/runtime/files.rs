@@ -8,12 +8,14 @@
 use super::{ClickState, ShellRuntime};
 use crate::browser::geometry::{GridGeometry, tile_metrics};
 use crate::browser::{Event as BrowserEvent, FocusMove, Phase, ViewMode};
+use crate::fs::listing::{Entry, EntryKind};
 use crate::fs::location::Location;
 use crate::fs::virtual_places::trash_files_dir;
 use crate::icons::catalog::{CLOCK_ROLE, FOLDER_ROLE, INFORMATION_ROLE, STAR_ROLE, TRASH_ROLE};
 use crate::shell::grid::GridPaint;
 use crate::shell::layout::ShellLayout;
-use crate::shell::list::{ListPaint, human_bytes};
+use crate::shell::list::ListPaint;
+use crate::shell::status::{StatusEvent, StatusSummary};
 use crate::shell::view::{FileMessage, FileMessagePaint};
 use opentui::prelude::{App, Modifiers};
 use std::time::{Duration, Instant, SystemTime};
@@ -22,6 +24,30 @@ use std::time::{Duration, Instant, SystemTime};
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 /// The quiet interval between two spinner frames.
 const SPIN_INTERVAL: Duration = Duration::from_millis(110);
+
+/// Count folders and files in one entry run.
+fn count_kinds<'a>(entries: impl Iterator<Item = &'a Entry>) -> (usize, usize) {
+    let mut folders = 0;
+    let mut files = 0;
+    for entry in entries {
+        match entry.kind {
+            EntryKind::Directory | EntryKind::Symlink(crate::fs::listing::SymlinkKind::Directory) => folders += 1,
+            EntryKind::File | EntryKind::Symlink(_) | EntryKind::Other => files += 1,
+        }
+    }
+    (folders, files)
+}
+
+/// One location's short display name for a transient message.
+pub(super) fn location_name(location: &Location) -> String {
+    match location {
+        Location::Recent => "Recent".to_owned(),
+        Location::Starred => "Starred".to_owned(),
+        Location::Directory(path) => path
+            .file_name()
+            .map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned()),
+    }
+}
 
 /// One spinner frame for the running-search caption.
 pub(super) fn spinner_frame(index: u8) -> &'static str {
@@ -66,8 +92,12 @@ impl ShellRuntime {
             self.state.preview_open(),
             self.state.preview_width(),
         );
-        let (width, height) =
-            shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        let (width, height) = shell_layout.file_content_size(
+            viewport,
+            self.state.terminal_open(),
+            self.state.ui_style(),
+            self.state.status_bar().rows(),
+        );
         let layout = self.state.browser_layout();
         let page = match self.browser.preferences().view {
             ViewMode::Grid => {
@@ -89,8 +119,12 @@ impl ShellRuntime {
             self.state.preview_open(),
             self.state.preview_width(),
         );
-        let (width, height) =
-            shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        let (width, height) = shell_layout.file_content_size(
+            viewport,
+            self.state.terminal_open(),
+            self.state.ui_style(),
+            self.state.status_bar().rows(),
+        );
         let layout = self.state.browser_layout();
         let metrics = tile_metrics(layout, self.browser.preferences().zoom);
         usize::from(
@@ -194,8 +228,12 @@ impl ShellRuntime {
             self.state.preview_open(),
             self.state.preview_width(),
         );
-        let (content_width, content_height) =
-            shell_layout.file_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        let (content_width, content_height) = shell_layout.file_content_size(
+            viewport,
+            self.state.terminal_open(),
+            self.state.ui_style(),
+            self.state.status_bar().rows(),
+        );
         self.grid.set_viewport_height(content_height);
         self.list.set_viewport_height(content_height);
         match mode {
@@ -236,6 +274,13 @@ impl ShellRuntime {
     /// Sync the active file view, the directory bar, and the status bar.
     pub(super) fn sync_file_area(&mut self, app: &App) {
         let mode = self.browser.preferences().view;
+        let viewport = self.state.viewport();
+        let shell_layout = ShellLayout::calculate(
+            viewport,
+            self.state.sidebar_width(),
+            self.state.preview_open(),
+            self.state.preview_width(),
+        );
         self.state.set_file_view(mode);
         let state = self.file_state();
         let resolved = self.published_theme;
@@ -269,22 +314,43 @@ impl ShellRuntime {
 
         self.sync_top_bar(app);
 
-        let selected = self.browser.selection().len();
-        let total = self.browser.visible_entries().len();
-        let mut label = format!("{selected} selected of {total}");
-        if selected > 0 {
-            let bytes: u64 = self
-                .browser
-                .visible_entries()
-                .iter()
-                .filter(|entry| self.browser.selection().contains(&entry.path))
-                .filter_map(|entry| entry.size)
-                .sum();
-            label.push_str(" (");
-            label.push_str(&human_bytes(bytes));
-            label.push(')');
-        }
-        self.view.set_status(label);
+        let settings = self.state.status_bar();
+        let _ = self.status.transition(StatusEvent::SummaryChanged);
+        let visible = self.browser.visible_entries();
+        let selection = self.browser.selection();
+        let selected = selection.len();
+        let selected_entries: Vec<&Entry> =
+            visible.iter().copied().filter(|entry| selection.contains(&entry.path)).collect();
+        let selected_bytes = selected_entries.iter().filter_map(|entry| entry.size).sum();
+        let (folders, files) = if selected == 0 {
+            count_kinds(visible.iter().copied())
+        } else {
+            count_kinds(selected_entries.iter().copied())
+        };
+        let hidden = match self.browser.location() {
+            Location::Directory(_) => Some(u64::try_from(self.browser.hidden_entry_count()).unwrap_or(u64::MAX)),
+            Location::Recent | Location::Starred => None,
+        };
+        let view = match mode {
+            ViewMode::Grid => "Grid",
+            ViewMode::List => "List",
+        };
+        let location = location_name(self.browser.location());
+        let summary = StatusSummary {
+            selected,
+            selected_bytes,
+            total: visible.len(),
+            folders,
+            files,
+            hidden,
+            sort: self.browser.preferences().sort.as_str(),
+            descending: self.browser.preferences().direction == crate::browser::SortDirection::Descending,
+            view,
+            location: &location,
+        };
+        let width = shell_layout.status_content_width(viewport, self.state.ui_style(), settings.padding());
+        let (label, align, tone) = self.status.line(app, &summary, settings, width);
+        self.view.set_status(label, align, tone);
         self.sync_sidebar(app);
     }
 

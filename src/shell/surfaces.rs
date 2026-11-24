@@ -5,6 +5,7 @@
 //! emphasis states and scroll whole rows into view.
 
 use crate::config::UiStyle;
+use crate::config::status_bar::StatusSurface;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{Color as OpenColor, ScrollBox};
 
@@ -95,6 +96,33 @@ pub(crate) fn surfaces(
         meta_fg: crate::shell::theme_adapter::to_open_color(meta),
         match_fg: crate::shell::theme_adapter::to_open_color(matched),
     }
+}
+
+/// The status bar fill, text, and muted text for one surface choice.
+///
+/// The text colors are contrast-repaired against the status background, the
+/// same repair every resting label uses. A transparent or file fill keeps the
+/// estimate as the repair base so the line stays readable either way.
+pub(crate) fn status_colors(
+    surface: StatusSurface,
+    resolved: &ResolvedTheme,
+    file_surface: OpenColor,
+) -> (OpenColor, OpenColor, OpenColor) {
+    let (background, base) = match surface {
+        StatusSurface::File if file_surface == OpenColor::TRANSPARENT => {
+            (OpenColor::TRANSPARENT, resolved.status_background)
+        }
+        StatusSurface::File => {
+            (crate::shell::theme_adapter::to_open_color(resolved.status_background), resolved.status_background)
+        }
+        StatusSurface::Raised => {
+            (crate::shell::theme_adapter::to_open_color(resolved.surface_raised), resolved.surface_raised)
+        }
+        StatusSurface::Transparent => (OpenColor::TRANSPARENT, resolved.surface_base),
+    };
+    let text = resolved.status_foreground.readable_on(base);
+    let muted = resolved.status_foreground_muted.readable_on(base);
+    (background, crate::shell::theme_adapter::to_open_color(text), crate::shell::theme_adapter::to_open_color(muted))
 }
 
 /// Scroll the least distance that keeps one row fully in view.

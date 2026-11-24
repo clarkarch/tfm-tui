@@ -41,7 +41,9 @@ ansi = ['#%02x%02x%02x' % tuple(int(g, 16) for g in t)
 assert len(ansi) == 16, len(ansi)
 
 overrides = [('bg', 'surface_base'), ('sidebarBg', 'surface_raised'), ('sidebarFg', 'text_sidebar'),
-             ('sidebarFgMuted', 'text_sidebar_muted'), ('accent', 'accent'), ('accentBg', 'surface_selected'),
+             ('sidebarFgMuted', 'text_sidebar_muted'), ('statusBg', 'status_background'),
+             ('statusFg', 'status_foreground'), ('statusFgMuted', 'status_foreground_muted'),
+             ('accent', 'accent'), ('accentBg', 'surface_selected'),
              ('hoverBg', 'surface_high'), ('border', 'border_normal'), ('divider', 'border_strong'),
              ('white', 'text_base'), ('syntaxString', 'syntax_string'), ('syntaxNumber', 'syntax_number'),
              ('syntaxType', 'syntax_type'), ('syntaxFunction', 'syntax_function'),
@@ -52,8 +54,9 @@ overrides += [(f'ansi{i}', None) for i in range(16)]
 lines = []
 headers = {"appearance": "Palette and interface appearance settings.", "file-view": "File view settings.",
            "sidebar": "Places sidebar settings.", "preview": "Preview pane settings.",
+           "status-bar": "Status bar settings.",
            "behavior": "Interaction threshold settings.", "keys": "Keybinding settings."}
-for sec in ["appearance", "file-view", "sidebar", "preview", "behavior", "keys"]:
+for sec in ["appearance", "file-view", "sidebar", "preview", "status-bar", "behavior", "keys"]:
     lines.append((f"[{sec}]", None))
     lines.append((None, headers[sec]))
     for sp in specs:

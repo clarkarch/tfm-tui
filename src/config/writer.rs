@@ -75,6 +75,38 @@ pub(crate) enum ConfigChange {
     RecursiveSearch(bool),
     /// Change whether matched characters are highlighted.
     MatchHighlight(bool),
+    /// Change whether the status bar is visible.
+    StatusBarEnabled(bool),
+    /// Change the status bar alignment.
+    StatusBarAlign(super::status_bar::Alignment),
+    /// Change the status bar padding.
+    StatusBarPadding(u16),
+    /// Change the status bar resting surface.
+    StatusBarSurface(super::status_bar::StatusSurface),
+    /// Change how the status bar prints the selected count.
+    StatusBarCount(super::status_bar::CountStyle),
+    /// Change whether the status bar prints the selected size.
+    StatusBarShowSize(bool),
+    /// Change the selected-size format.
+    StatusBarSizeFormat(super::status_bar::SizeFormat),
+    /// Change whether the status bar counts hidden entries.
+    StatusBarShowHidden(bool),
+    /// Change whether the status bar prints a folder and file breakdown.
+    StatusBarShowBreakdown(bool),
+    /// Change whether the status bar prints the sort mode.
+    StatusBarShowSort(bool),
+    /// Change whether the status bar prints the file view.
+    StatusBarShowView(bool),
+    /// Change the status bar click action.
+    StatusBarClick(super::status_bar::StatusClick),
+    /// Change the status bar position.
+    StatusBarPosition(super::status_bar::BarPosition),
+    /// Change whether transient messages are enabled.
+    StatusBarTransient(bool),
+    /// Change the transient timeout.
+    StatusBarTransientMs(u16),
+    /// Change whether navigation opens a transient message.
+    StatusBarTransientNavigation(bool),
 }
 
 impl ConfigChange {
@@ -105,10 +137,77 @@ impl ConfigChange {
             Self::TypeToSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::TypeToSearch),
             Self::RecursiveSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::RecursiveSearch),
             Self::MatchHighlight(_) => ConfigKey::FileView(super::schema::FileViewKey::MatchHighlight),
+            Self::StatusBarEnabled(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Enabled),
+            Self::StatusBarAlign(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Align),
+            Self::StatusBarPadding(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Padding),
+            Self::StatusBarSurface(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Surface),
+            Self::StatusBarCount(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Count),
+            Self::StatusBarShowSize(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::ShowSize),
+            Self::StatusBarSizeFormat(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::SizeFormat),
+            Self::StatusBarShowHidden(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::ShowHidden),
+            Self::StatusBarShowBreakdown(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::ShowBreakdown),
+            Self::StatusBarShowSort(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::ShowSort),
+            Self::StatusBarShowView(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::ShowView),
+            Self::StatusBarClick(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Click),
+            Self::StatusBarPosition(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Position),
+            Self::StatusBarTransient(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Transient),
+            Self::StatusBarTransientMs(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::TransientMs),
+            Self::StatusBarTransientNavigation(_) => {
+                ConfigKey::StatusBar(super::schema::StatusBarKey::TransientNavigation)
+            }
+        }
+    }
+
+    fn status_string(&self) -> Option<&'static str> {
+        match self {
+            Self::StatusBarAlign(value) => Some(value.as_str()),
+            Self::StatusBarCount(value) => Some(value.as_str()),
+            Self::StatusBarSurface(value) => Some(value.as_str()),
+            Self::StatusBarSizeFormat(value) => Some(value.as_str()),
+            Self::StatusBarClick(value) => Some(value.as_str()),
+            Self::StatusBarPosition(value) => Some(value.as_str()),
+            Self::ThemeName(_)
+            | Self::ThemeMode(_)
+            | Self::UiStyle(_)
+            | Self::TransparentBg(_)
+            | Self::IconStyle(_)
+            | Self::ForcedGlyphs(_)
+            | Self::KeymapPreset(_)
+            | Self::Binding { .. }
+            | Self::BrowserLayout(_)
+            | Self::SidebarWidth(_)
+            | Self::SidebarSectionTitles(_)
+            | Self::SidebarTitlePosition(_)
+            | Self::SidebarShowRecent(_)
+            | Self::SidebarShowStarred(_)
+            | Self::SidebarShowTrash(_)
+            | Self::SidebarShowUserDirs(_)
+            | Self::SidebarShowBookmarks(_)
+            | Self::SidebarShowDevices(_)
+            | Self::DoubleClickMs(_)
+            | Self::WheelStep(_)
+            | Self::PreviewWidth(_)
+            | Self::PreviewEnabled(_)
+            | Self::TypeToSearch(_)
+            | Self::RecursiveSearch(_)
+            | Self::MatchHighlight(_)
+            | Self::StatusBarEnabled(_)
+            | Self::StatusBarPadding(_)
+            | Self::StatusBarShowSize(_)
+            | Self::StatusBarShowHidden(_)
+            | Self::StatusBarShowBreakdown(_)
+            | Self::StatusBarShowSort(_)
+            | Self::StatusBarShowView(_)
+            | Self::StatusBarTransient(_)
+            | Self::StatusBarTransientMs(_)
+            | Self::StatusBarTransientNavigation(_) => None,
         }
     }
 
     fn toml_value(&self) -> Value {
+        if let Some(text) = self.status_string() {
+            return Value::String(text.to_owned());
+        }
         match self {
             Self::ThemeName(name) => Value::String(name.as_str().to_owned()),
             Self::ThemeMode(mode) => Value::String(mode.as_str().to_owned()),
@@ -126,7 +225,16 @@ impl ConfigChange {
             | Self::SidebarShowDevices(enabled)
             | Self::TypeToSearch(enabled)
             | Self::RecursiveSearch(enabled)
-            | Self::MatchHighlight(enabled) => Value::Boolean(*enabled),
+            | Self::MatchHighlight(enabled)
+            | Self::StatusBarEnabled(enabled)
+            | Self::StatusBarShowSize(enabled)
+            | Self::StatusBarShowHidden(enabled)
+            | Self::StatusBarShowBreakdown(enabled)
+            | Self::StatusBarShowSort(enabled)
+            | Self::StatusBarShowView(enabled)
+            | Self::StatusBarTransient(enabled)
+            | Self::StatusBarTransientNavigation(enabled) => Value::Boolean(*enabled),
+            Self::StatusBarPadding(value) | Self::StatusBarTransientMs(value) => Value::Integer(i64::from(*value)),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::SidebarTitlePosition(position) => Value::String(position.as_str().to_owned()),
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
@@ -134,6 +242,7 @@ impl ConfigChange {
             Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
             Self::DoubleClickMs(ms) => Value::Integer(i64::from(*ms)),
             Self::WheelStep(step) => Value::Integer(i64::from(*step)),
+            _ => Value::String(String::new()),
         }
     }
 }
@@ -467,7 +576,7 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
             }
             appearance.insert(spec.toml_key.to_owned(), change.toml_value());
         }
-        "sidebar" | "file-view" | "behavior" | "preview" | "keys" => {
+        "sidebar" | "file-view" | "behavior" | "preview" | "status-bar" | "keys" => {
             let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
             let Some(section) = section.as_table_mut() else {
                 return Err(ConfigSaveError::InvalidSection {
@@ -599,13 +708,16 @@ fn add_setting_comments(rendered: &str) -> String {
                 "[sidebar]" => output.push_str("# Places sidebar settings.\n"),
                 "[behavior]" => output.push_str("# Interaction threshold settings.\n"),
                 "[preview]" => output.push_str("# Preview pane settings.\n"),
+                "[status-bar]" => output.push_str("# Status bar settings.\n"),
                 "[keys]" => output.push_str("# Keybinding settings.\n"),
                 _ => {}
             }
         }
 
-        if matches!(section, "[appearance]" | "[file-view]" | "[sidebar]" | "[behavior]" | "[preview]" | "[keys]")
-            && let Some((key, _)) = trimmed.split_once('=')
+        if matches!(
+            section,
+            "[appearance]" | "[file-view]" | "[sidebar]" | "[behavior]" | "[preview]" | "[status-bar]" | "[keys]"
+        ) && let Some((key, _)) = trimmed.split_once('=')
         {
             let key = key.trim();
             let section_name = section.trim_start_matches('[').trim_end_matches(']');
@@ -858,6 +970,40 @@ mod tests {
         assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(30));
         assert_eq!(table["sidebar"]["notAKey"].as_bool(), Some(true));
         assert!(contents.contains("# Name each sidebar group instead of using dividers."));
+    }
+
+    #[test]
+    fn status_bar_settings_save_under_the_status_bar_section() {
+        use crate::config::{Alignment, BarPosition, CountStyle, SizeFormat, StatusClick, StatusSurface};
+
+        let directory = TestDirectory::new("status-bar");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[status-bar]\nnotAKey = true\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::StatusBarAlign(Alignment::Right)).expect("the alignment saves");
+        writer.save(&ConfigChange::StatusBarPadding(3)).expect("the padding saves");
+        writer.save(&ConfigChange::StatusBarSurface(StatusSurface::Transparent)).expect("the surface saves");
+        writer.save(&ConfigChange::StatusBarSizeFormat(SizeFormat::Bytes)).expect("the format saves");
+        writer.save(&ConfigChange::StatusBarClick(StatusClick::InvertSelection)).expect("the click saves");
+        writer.save(&ConfigChange::StatusBarCount(CountStyle::Selected)).expect("the count style saves");
+        writer.save(&ConfigChange::StatusBarPosition(BarPosition::Top)).expect("the position saves");
+        writer.save(&ConfigChange::StatusBarTransient(false)).expect("the transient toggle saves");
+        writer.save(&ConfigChange::StatusBarTransientMs(4000)).expect("the timeout saves");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["status-bar"]["align"].as_str(), Some("right"));
+        assert_eq!(table["status-bar"]["padding"].as_integer(), Some(3));
+        assert_eq!(table["status-bar"]["surface"].as_str(), Some("transparent"));
+        assert_eq!(table["status-bar"]["size-format"].as_str(), Some("bytes"));
+        assert_eq!(table["status-bar"]["click-action"].as_str(), Some("invert-selection"));
+        assert_eq!(table["status-bar"]["count"].as_str(), Some("selected"));
+        assert_eq!(table["status-bar"]["position"].as_str(), Some("top"));
+        assert_eq!(table["status-bar"]["transient"].as_bool(), Some(false));
+        assert_eq!(table["status-bar"]["transient-ms"].as_integer(), Some(4000));
+        assert_eq!(table["status-bar"]["notAKey"].as_bool(), Some(true));
+        assert!(contents.contains("# Status bar settings."));
     }
 
     #[test]

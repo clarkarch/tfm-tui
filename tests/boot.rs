@@ -96,7 +96,7 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
     );
     assert!(text.contains("Home"), "the sidebar places are on the frame:\n{text}");
     assert!(text.contains("This Device"), "the devices group is on the frame:\n{text}");
-    assert!(text.contains("0 selected of 0"), "the file area is on the frame:\n{text}");
+    assert!(text.contains("0 selected"), "the file area is on the frame:\n{text}");
     assert!(text.contains("Preview"), "the preview is on the frame:\n{text}");
     assert!(text.contains("0 selected"), "the status is on the frame:\n{text}");
 }
@@ -117,7 +117,11 @@ fn the_brand_and_browser_bars_live_in_their_regions() {
 
     assert!(brand_column < 24, "the brand belongs to the sidebar: {top:?}");
     assert!((24..88).contains(&crumb_column), "the directory bar belongs to the file area: {top:?}");
-    assert!((24..88).contains(&status_column), "the status bar belongs to the file area: {bottom:?}");
+    assert!(status_column >= 24, "the status bar belongs to the file area: {bottom:?}");
+    assert!(
+        status_column + "0 selected".len() <= usize::try_from(frame.width).unwrap_or(usize::MAX),
+        "the status stays inside: {bottom:?}"
+    );
 }
 
 #[test]
@@ -127,7 +131,7 @@ fn a_narrow_shell_hides_the_sidebar_and_preview() {
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
 
     let text = app.render().text();
-    assert!(text.contains("0 selected of 0"), "the file area stays visible:\n{text}");
+    assert!(text.contains("0 selected"), "the file area stays visible:\n{text}");
     assert!(!text.contains("This Device"), "the sidebar is hidden:\n{text}");
     assert!(!text.contains("Preview"), "the preview is hidden:\n{text}");
 }
@@ -230,7 +234,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     let current_column = row_column(&updated, 0, &base).expect("the current crumb is visible");
     let current = updated.cell(current_column, 0).expect("the current crumb has a cell");
     assert_eq!(current.fg, OpenColor::rgb(0xc9, 0xd1, 0xd9), "the current crumb follows the file text role");
-    assert_eq!(text_cell(&updated, "0 selected of 0")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_cell(&updated, "0 selected")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_cell(&updated, "No preview.")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_cell(&updated, "0 selected")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
 
@@ -296,5 +300,5 @@ fn a_startup_notice_appears_without_blocking_input() {
 
     let text = app.render().text();
     assert!(text.contains("config warning: theme.bg was ignored"), "the notice is visible:\n{text}");
-    assert!(text.contains("0 selected of 0"), "the shell remains usable:\n{text}");
+    assert!(text.contains("0 selected"), "the shell remains usable:\n{text}");
 }

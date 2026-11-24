@@ -35,6 +35,7 @@ pub mod preview;
 pub mod schema;
 pub(crate) mod settings;
 pub mod sidebar;
+pub mod status_bar;
 mod ui;
 mod warning;
 pub(crate) mod writer;
@@ -47,5 +48,9 @@ pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_envi
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
 pub use preview::{PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings};
 pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, TitlePosition};
+pub use status_bar::{
+    Alignment, BarPosition, CountStyle, STATUS_PADDING_DEFAULT, STATUS_PADDING_RANGE, SizeFormat, StatusBarSettings,
+    StatusClick, StatusSurface, TRANSIENT_MS_DEFAULT, TRANSIENT_MS_RANGE,
+};
 pub use ui::{TransparentBg, UiSettings, UiStyle, UnknownTransparentBg, UnknownUiStyle};
 pub use warning::ConfigWarning;

@@ -200,6 +200,15 @@ fn apply_overrides(theme: &mut ResolvedTheme, overrides: &ThemeOverrides) {
     if let Some(foreground) = overrides.sidebar_muted() {
         theme.text_sidebar_muted = foreground;
     }
+    if let Some(background) = overrides.status_background() {
+        theme.status_background = background;
+    }
+    if let Some(foreground) = overrides.status_foreground() {
+        theme.status_foreground = foreground;
+    }
+    if let Some(foreground) = overrides.status_foreground_muted() {
+        theme.status_foreground_muted = foreground;
+    }
     if let Some(accent) = overrides.accent() {
         theme.accent = accent;
     }
@@ -359,6 +368,9 @@ fn derive_system_theme(terminal: &TerminalThemeInput, mode: ResolvedMode) -> Res
         text_danger: ansi[1],
         text_sidebar: foreground,
         text_sidebar_muted: muted,
+        status_background: background,
+        status_foreground: foreground,
+        status_foreground_muted: muted,
         surface_base: background,
         surface_raised: raised,
         surface_high: high,

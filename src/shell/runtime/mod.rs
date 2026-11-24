@@ -39,6 +39,7 @@ use super::state::{
     FocusTarget, MenuOpenSource, MenuView as MenuState, SettingsPane, ShellEffect, ShellEvent, ShellNotice,
     ShellNoticeKind, ShellState, WorkspaceRegion,
 };
+use super::status::{StatusEffect, StatusEvent, StatusMessage, StatusModel};
 use super::theme_adapter;
 use super::top_bar::TopBarView;
 use super::view::ShellView;
@@ -110,6 +111,13 @@ pub(crate) enum RuntimeEvent {
     FileHover(Option<usize>),
     /// The empty file-area background was clicked.
     FileEmptyClick,
+    /// The status bar was clicked.
+    StatusBarClick,
+    /// A status transient timer came due.
+    StatusBarTransientExpired {
+        /// The generation the timer was stamped with.
+        generation: u64,
+    },
     /// A sidebar place row was clicked.
     PlaceClick {
         /// The index of the place in the flattened place list.
@@ -266,6 +274,7 @@ pub(super) struct ShellStartup<'a> {
     pub(super) browser: crate::config::browser::BrowserSettings,
     pub(super) behavior: crate::config::BehaviorSettings,
     pub(super) preview: crate::config::PreviewSettings,
+    pub(super) status_bar: crate::config::StatusBarSettings,
     pub(super) keys: KeyConfig,
     pub(super) startup_notice: Option<&'a str>,
     pub(super) config_location: Option<ConfigLocation>,
@@ -308,6 +317,8 @@ struct ShellRuntime {
     hovered: Option<usize>,
     history: crate::browser::history::History,
     top_bar: TopBarView,
+    status: StatusModel,
+    status_timer: Option<TimerId>,
 }
 
 impl ShellRuntime {
@@ -321,6 +332,7 @@ impl ShellRuntime {
             browser,
             behavior,
             preview,
+            status_bar,
             keys,
             startup_notice,
             config_location,
@@ -337,6 +349,7 @@ impl ShellRuntime {
             behavior,
             preview,
             keys.clone(),
+            status_bar,
         );
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
@@ -346,7 +359,7 @@ impl ShellRuntime {
         let open_theme = theme_adapter::to_opentui(&resolved, state.transparent_bg());
         app.set_theme(open_theme);
 
-        let mut view = ShellView::new(app, target, proxy, ui.style(), ui.transparent_bg());
+        let mut view = ShellView::new(app, target, proxy, ui.style(), ui.transparent_bg(), resolved, status_bar);
         view.apply_theme(open_theme);
         view.apply_layout(ShellLayout::calculate(
             state.viewport(),
@@ -414,6 +427,8 @@ impl ShellRuntime {
             hovered: None,
             history,
             top_bar,
+            status: StatusModel::new(),
+            status_timer: None,
         };
         runtime.sync_file_area(app);
         runtime.apply_browser_effect(app, effect);
@@ -466,6 +481,10 @@ impl ShellRuntime {
                 self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
                 self.apply_browser_event(cx.app(), BrowserEvent::EmptyAreaClick);
             }
+            RuntimeEvent::StatusBarClick => self.handle_status_bar_click(cx.app()),
+            RuntimeEvent::StatusBarTransientExpired { generation } => {
+                self.apply_status_event(cx.app(), StatusEvent::TransientExpired(*generation));
+            }
 
             RuntimeEvent::PlaceClick { index } => {
                 self.handle_place_click(cx, *index);
@@ -513,6 +532,49 @@ impl ShellRuntime {
                 );
             }
         }
+    }
+
+    /// Apply one status content event and its effects.
+    fn apply_status_event(&mut self, app: &App, event: StatusEvent) {
+        for effect in self.status.transition(event) {
+            match effect {
+                StatusEffect::Repaint => self.sync_file_area(app),
+                StatusEffect::Deadline(generation) => {
+                    self.cancel_status_timer(app);
+                    let proxy = self.proxy.clone();
+                    let ms = u64::from(self.state.status_bar().transient_ms());
+                    self.status_timer = Some(app.set_timeout(std::time::Duration::from_millis(ms), move |_| {
+                        let _ = proxy.send(RuntimeEvent::StatusBarTransientExpired { generation });
+                    }));
+                }
+            }
+        }
+    }
+
+    /// Show one navigation transient, if navigation transients are enabled.
+    fn show_navigation_transient(&mut self, app: &App, target: String) {
+        let settings = self.state.status_bar();
+        if !settings.transient() || !settings.transient_navigation() {
+            return;
+        }
+        self.apply_status_event(app, StatusEvent::TransientShown(StatusMessage::Navigation { target }));
+    }
+
+    /// Cancel the running status transient timer.
+    fn cancel_status_timer(&mut self, app: &App) {
+        if let Some(timer) = self.status_timer.take() {
+            app.cancel_timer(timer);
+        }
+    }
+
+    /// Route one status bar click through the configured action.
+    fn handle_status_bar_click(&mut self, app: &App) {
+        let event = match self.state.status_bar().click() {
+            crate::config::StatusClick::None => return,
+            crate::config::StatusClick::InvertSelection => BrowserEvent::InvertSelection,
+            crate::config::StatusClick::ClearSelection => BrowserEvent::ClearSelection,
+        };
+        self.apply_browser_event(app, event);
     }
 
     fn apply_state_event(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {
@@ -661,6 +723,8 @@ pub(super) struct ShellInstall<'a> {
     pub(super) behavior: crate::config::BehaviorSettings,
     /// The validated preview settings.
     pub(super) preview: crate::config::PreviewSettings,
+    /// The validated status bar settings.
+    pub(super) status_bar: crate::config::StatusBarSettings,
     /// The validated keybinding settings.
     pub(super) keys: KeyConfig,
     /// The startup warnings.
@@ -685,6 +749,7 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
         browser,
         behavior,
         preview,
+        status_bar,
         keys,
         startup_warnings,
         config_location,
@@ -706,6 +771,7 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
             browser,
             behavior,
             preview,
+            status_bar,
             keys,
             startup_notice,
             config_location,
@@ -896,6 +962,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -940,6 +1007,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -986,6 +1054,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1024,6 +1093,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1062,6 +1132,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1101,6 +1172,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1138,6 +1210,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1213,6 +1286,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1263,6 +1337,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1309,6 +1384,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1503,6 +1579,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,

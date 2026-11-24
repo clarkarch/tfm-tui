@@ -67,7 +67,7 @@ use crate::browser::SortMode;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
 use crate::config::writer::ConfigChange;
-use crate::config::{TransparentBg, UiStyle};
+use crate::config::{StatusBarSettings, TransparentBg, UiStyle};
 use crate::fs::location::Location;
 use crate::icons::catalog::{ABOUT_ROLE, HELP_ROLE, QUIT_ROLE, SETTINGS_ROLE};
 use crate::icons::{IconMode, IconSettings};
@@ -541,6 +541,7 @@ pub(crate) struct ShellState {
     type_to_search: bool,
     recursive_search: bool,
     match_highlight: bool,
+    status_bar: StatusBarSettings,
 }
 
 impl ShellState {
@@ -559,6 +560,7 @@ impl ShellState {
         behavior: crate::config::BehaviorSettings,
         preview: crate::config::PreviewSettings,
         keys: crate::keys::config::KeyConfig,
+        status_bar: StatusBarSettings,
     ) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
@@ -578,6 +580,7 @@ impl ShellState {
             type_to_search: browser.type_to_search(),
             recursive_search: browser.recursive_search(),
             match_highlight: browser.match_highlight(),
+            status_bar,
         }
     }
 
@@ -752,6 +755,12 @@ impl ShellState {
         self.match_highlight
     }
 
+    /// The running status bar settings.
+    #[must_use]
+    pub(crate) const fn status_bar(&self) -> StatusBarSettings {
+        self.status_bar
+    }
+
     /// Track the live file view so view-gated Settings rows follow it.
     pub(crate) const fn set_file_view(&mut self, view: crate::config::BrowserView) {
         self.file_view = view;
@@ -799,6 +808,7 @@ impl ShellState {
             self.type_to_search,
             self.recursive_search,
             self.match_highlight,
+            self.status_bar,
             self.key_config.clone(),
         )
     }
@@ -1591,6 +1601,7 @@ impl ShellState {
             self.type_to_search = true;
             self.recursive_search = false;
             self.match_highlight = true;
+            self.status_bar = StatusBarSettings::default();
             self.key_config = crate::keys::config::KeyConfig::default();
             if let Some(capture) = self.capture_mut() {
                 *capture = crate::keys::capture::CaptureState::Idle;
@@ -1627,6 +1638,22 @@ impl ShellState {
             ConfigChange::TypeToSearch(enabled) => self.type_to_search = *enabled,
             ConfigChange::RecursiveSearch(enabled) => self.recursive_search = *enabled,
             ConfigChange::MatchHighlight(enabled) => self.match_highlight = *enabled,
+            ConfigChange::StatusBarEnabled(_)
+            | ConfigChange::StatusBarAlign(_)
+            | ConfigChange::StatusBarPadding(_)
+            | ConfigChange::StatusBarSurface(_)
+            | ConfigChange::StatusBarCount(_)
+            | ConfigChange::StatusBarShowSize(_)
+            | ConfigChange::StatusBarSizeFormat(_)
+            | ConfigChange::StatusBarShowHidden(_)
+            | ConfigChange::StatusBarShowBreakdown(_)
+            | ConfigChange::StatusBarShowSort(_)
+            | ConfigChange::StatusBarShowView(_)
+            | ConfigChange::StatusBarClick(_)
+            | ConfigChange::StatusBarPosition(_)
+            | ConfigChange::StatusBarTransient(_)
+            | ConfigChange::StatusBarTransientMs(_)
+            | ConfigChange::StatusBarTransientNavigation(_) => self.status_bar = self.status_bar.apply(&change),
             ConfigChange::KeymapPreset(preset) => {
                 self.type_to_search = !preset.disables_type_to_search();
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
@@ -2104,7 +2131,24 @@ mod tests {
     }
 
     #[test]
-    fn a_wheel_step_change_updates_the_live_step() {
+    fn a_status_bar_change_applies_live_and_reset_restores_defaults() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::StatusBarEnabled(false));
+        let _ = state.apply_config_change(ConfigChange::StatusBarCount(crate::config::CountStyle::Selected));
+        assert!(!state.status_bar().enabled());
+        assert_eq!(state.status_bar().count(), crate::config::CountStyle::Selected);
+        assert_eq!(state.status_bar().rows(), 0);
+
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+        let _ = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(state.status_bar().enabled());
+        assert_eq!(state.status_bar().count(), crate::config::CountStyle::Selected);
+    }
+
+    #[test]
+    fn a_wheel_ste_change_updates_the_live_step() {
         let mut state = state(120, 24);
         let effects = state.apply_config_change(ConfigChange::WheelStep(3));
         assert_eq!(state.wheel_step(), 3);
@@ -2121,6 +2165,7 @@ mod tests {
             crate::config::BehaviorSettings::default(),
             crate::config::PreviewSettings::default(),
             crate::keys::config::KeyConfig::default(),
+            crate::config::StatusBarSettings::default(),
         )
     }
 
