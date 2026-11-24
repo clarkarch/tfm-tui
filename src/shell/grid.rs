@@ -36,8 +36,8 @@ use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, Color as OpenColor, Container, FlexDirection, Justify, ScrollBox, Text, Theme,
-    View, Widget, Wrap, WrapMode as TextWrap,
+    Align, Alignment, App, AppProxy, Color as OpenColor, Container, FlexDirection, Justify, MousePointer, ScrollBox,
+    Text, Theme, View, Widget, Wrap, WrapMode as TextWrap,
 };
 
 /// Translate wheel events into vertical scroll steps.
@@ -396,6 +396,7 @@ impl GridView {
                 .height(metrics.height())
                 .justify(Justify::Start)
                 .align_items(Align::Center)
+                .mouse_pointer(MousePointer::POINTER)
                 .child(icon.slot())
                 .child(&label);
 

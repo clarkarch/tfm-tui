@@ -946,7 +946,15 @@ fn build_root_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, item: RootMenu
     let mut icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
     icon.exempt_from_dim();
     let text = Text::new(app, item.label()).fg(theme.foreground).selectable(false);
-    let root = View::new(app).row().height(1).gap(1).bg(theme.surface).padding_x(1).child(icon.slot()).child(&text);
+    let root = View::new(app)
+        .row()
+        .height(1)
+        .gap(1)
+        .bg(theme.surface)
+        .padding_x(1)
+        .mouse_pointer(MousePointer::POINTER)
+        .child(icon.slot())
+        .child(&text);
     let item_proxy = proxy.clone();
     root.on_click(move |cx, _| {
         cx.stop_propagation();
@@ -1060,7 +1068,15 @@ fn build_category_row(
     let mut icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
     icon.exempt_from_dim();
     let text = Text::new(app, category.label()).fg(theme.foreground).selectable(false);
-    let root = View::new(app).row().height(1).shrink(0.0).gap(1).padding_x(1).child(icon.slot()).child(&text);
+    let root = View::new(app)
+        .row()
+        .height(1)
+        .shrink(0.0)
+        .gap(1)
+        .padding_x(1)
+        .mouse_pointer(MousePointer::POINTER)
+        .child(icon.slot())
+        .child(&text);
     let click_proxy = proxy.clone();
     root.on_click(move |cx, _| {
         cx.stop_propagation();
@@ -1069,19 +1085,24 @@ fn build_category_row(
     CategoryRowWidgets { category, root, icon, text }
 }
 
+/// One chevron cell: the pointer target for a single step in one direction.
+fn build_chevron(app: &App, glyph: &Text) -> View {
+    View::new(app)
+        .row()
+        .width(SETTINGS_CHEVRON_WIDTH)
+        .height(1)
+        .justify(Justify::Center)
+        .mouse_pointer(MousePointer::POINTER)
+        .child(glyph)
+}
+
 fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: SettingsRowId) -> SettingsRowWidgets {
     let label = Text::new(app, "").fg(theme.foreground).selectable(false);
     let previous_chevron = Text::new(app, "‹").fg(theme.muted).selectable(false);
     let next_chevron = Text::new(app, "›").fg(theme.muted).selectable(false);
     let value = Text::new(app, "").fg(theme.muted).selectable(false).truncate(true);
 
-    let previous_root = View::new(app)
-        .row()
-        .width(SETTINGS_CHEVRON_WIDTH)
-        .height(1)
-        .justify(Justify::Center)
-        .child(&previous_chevron)
-        .mouse_pointer(MousePointer::POINTER);
+    let previous_root = build_chevron(app, &previous_chevron);
     let previous_proxy = proxy.clone();
     previous_root.on_click(move |cx, _| {
         cx.stop_propagation();
@@ -1090,13 +1111,7 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
             direction: SettingDirection::Previous,
         }));
     });
-    let next_root = View::new(app)
-        .row()
-        .width(SETTINGS_CHEVRON_WIDTH)
-        .height(1)
-        .justify(Justify::Center)
-        .child(&next_chevron)
-        .mouse_pointer(MousePointer::POINTER);
+    let next_root = build_chevron(app, &next_chevron);
     let next_proxy = proxy.clone();
     next_root.on_click(move |cx, _| {
         cx.stop_propagation();
@@ -1132,8 +1147,15 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
         // The whole row is the button; a value cell would just be noise.
         value_root.visible(false);
     }
-    let root =
-        View::new(app).row().height(1).shrink(0.0).bg(theme.surface).padding_x(1).child(&label).child(&value_root);
+    let root = View::new(app)
+        .row()
+        .height(1)
+        .shrink(0.0)
+        .bg(theme.surface)
+        .padding_x(1)
+        .mouse_pointer(MousePointer::POINTER)
+        .child(&label)
+        .child(&value_root);
 
     let row_proxy = proxy.clone();
     root.on_click(move |cx, _| {

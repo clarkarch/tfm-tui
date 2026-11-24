@@ -36,8 +36,8 @@ use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, Color as OpenColor, Container, FlexDirection, ScrollBox, Text, Theme, View,
-    Widget, WrapMode as TextWrap,
+    Align, Alignment, App, AppProxy, Color as OpenColor, Container, FlexDirection, MousePointer, ScrollBox, Text,
+    Theme, View, Widget, WrapMode as TextWrap,
 };
 use std::time::SystemTime;
 
@@ -389,6 +389,7 @@ impl ListView {
                 .height(self.row_height)
                 .gap(1)
                 .align_items(Align::Center)
+                .mouse_pointer(MousePointer::POINTER)
                 .child(icon.slot())
                 .child(&name)
                 .child(&size)

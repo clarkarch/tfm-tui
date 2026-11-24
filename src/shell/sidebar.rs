@@ -36,7 +36,8 @@ use crate::icons::view::IconView;
 use crate::places::{Cursor, Place, PlacesState, Section, opens_directory};
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, App, AppProxy, Color as OpenColor, Container, FlexDirection, Justify, ScrollBox, Text, Theme, View, Widget,
+    Align, App, AppProxy, Color as OpenColor, Container, FlexDirection, Justify, MousePointer, ScrollBox, Text, Theme,
+    View, Widget,
 };
 /// The icon slot: two cells wide by one cell tall.
 const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
@@ -359,6 +360,7 @@ impl SidebarView {
             .padding_x(1)
             .gap(1)
             .align_items(Align::Center)
+            .mouse_pointer(MousePointer::POINTER)
             .child(icon.slot())
             .child(&label);
 

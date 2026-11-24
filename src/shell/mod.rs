@@ -48,6 +48,8 @@
 //!   and interaction states keep their theme fills.
 //! - A Force-mode palette observation updates the resting icon backdrop
 //!   without a theme change.
+//! - Every widget whose click acts on that cell asks for the hand pointer;
+//!   focus-only shells, scrims, panels, and text keep the arrow.
 //! - The running icon settings are one validated style, transparency, and mode snapshot.
 //! - A valid interface-style or background-mode change stays live if its atomic save fails.
 //!
