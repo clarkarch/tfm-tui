@@ -51,6 +51,7 @@ const MODIFIED_WIDTH: u16 = 16;
 const NAME_CHROME: u16 = 30;
 
 /// The framework inputs for one list sync pass.
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent paint flag")]
 pub(crate) struct ListPaint<'a> {
     /// The app that owns the widgets.
     pub(crate) app: &'a App,
@@ -67,9 +68,12 @@ pub(crate) struct ListPaint<'a> {
     pub(crate) resting_base: Color,
     /// Whether matched characters are tinted.
     pub(crate) match_highlight: bool,
+    /// Whether dot-prefixed folders use the muted text color.
+    pub(crate) hidden_muted: bool,
 }
 
 /// The shared presentation inputs for one sync pass.
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent paint flag")]
 struct RowContext<'a> {
     app: &'a App,
     layout: BrowserLayout,
@@ -83,6 +87,7 @@ struct RowContext<'a> {
     selected_text: Color,
     resting_base: Color,
     match_highlight: bool,
+    hidden_muted: bool,
 }
 
 /// What one row was last mounted with.
@@ -223,6 +228,7 @@ impl ListView {
             selected_text,
             resting_base: paint.resting_base,
             match_highlight: highlight,
+            hidden_muted: paint.hidden_muted,
         };
         let mut focused_index = None;
         for index in 0..self.rows.len() {
@@ -290,8 +296,10 @@ impl ListView {
         );
         let background = paint.background;
         let flatten = paint.flatten;
-        let tint = paint.tint;
-        let name_fg = paint.text_fg;
+        let muted = context.hidden_muted && entry.is_hidden() && emphasis != Emphasis::Selected;
+        let tint = if muted { context.resolved.text_muted } else { paint.tint };
+        let name_fg =
+            if muted { crate::shell::theme_adapter::to_open_color(context.resolved.text_muted) } else { paint.text_fg };
         let meta_fg = paint.meta_fg;
         let match_fg = paint.match_fg;
         let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();

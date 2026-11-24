@@ -541,6 +541,7 @@ pub(crate) struct ShellState {
     type_to_search: bool,
     recursive_search: bool,
     match_highlight: bool,
+    hidden_muted: bool,
     status_bar: StatusBarSettings,
 }
 
@@ -580,6 +581,7 @@ impl ShellState {
             type_to_search: browser.type_to_search(),
             recursive_search: browser.recursive_search(),
             match_highlight: browser.match_highlight(),
+            hidden_muted: browser.hidden_muted(),
             status_bar,
         }
     }
@@ -755,6 +757,12 @@ impl ShellState {
         self.match_highlight
     }
 
+    /// Whether dot-prefixed folders use the muted text color.
+    #[must_use]
+    pub(crate) const fn hidden_muted(&self) -> bool {
+        self.hidden_muted
+    }
+
     /// The running status bar settings.
     #[must_use]
     pub(crate) const fn status_bar(&self) -> StatusBarSettings {
@@ -808,6 +816,7 @@ impl ShellState {
             self.type_to_search,
             self.recursive_search,
             self.match_highlight,
+            self.hidden_muted,
             self.status_bar,
             self.key_config.clone(),
         )
@@ -1601,6 +1610,7 @@ impl ShellState {
             self.type_to_search = true;
             self.recursive_search = false;
             self.match_highlight = true;
+            self.hidden_muted = true;
             self.status_bar = StatusBarSettings::default();
             self.key_config = crate::keys::config::KeyConfig::default();
             if let Some(capture) = self.capture_mut() {
@@ -1638,6 +1648,7 @@ impl ShellState {
             ConfigChange::TypeToSearch(enabled) => self.type_to_search = *enabled,
             ConfigChange::RecursiveSearch(enabled) => self.recursive_search = *enabled,
             ConfigChange::MatchHighlight(enabled) => self.match_highlight = *enabled,
+            ConfigChange::HiddenMuted(enabled) => self.hidden_muted = *enabled,
             ConfigChange::StatusBarEnabled(_)
             | ConfigChange::StatusBarAlign(_)
             | ConfigChange::StatusBarPadding(_)
@@ -2069,13 +2080,16 @@ mod tests {
         assert!(state.type_to_search());
         assert!(!state.recursive_search());
         assert!(state.match_highlight());
+        assert!(state.hidden_muted());
 
         let _ = state.apply_config_change(ConfigChange::TypeToSearch(false));
         let _ = state.apply_config_change(ConfigChange::RecursiveSearch(true));
         let _ = state.apply_config_change(ConfigChange::MatchHighlight(false));
+        let _ = state.apply_config_change(ConfigChange::HiddenMuted(false));
         assert!(!state.type_to_search());
         assert!(state.recursive_search());
         assert!(!state.match_highlight());
+        assert!(!state.hidden_muted());
 
         let _ = state.apply_config_change(ConfigChange::KeymapPreset(crate::keys::presets::KeymapPreset::Yazi));
         assert!(!state.type_to_search(), "the yazi preset disables bare-key search");
@@ -2087,6 +2101,7 @@ mod tests {
         let _ = state.apply_config_change(ConfigChange::TypeToSearch(false));
         let _ = state.apply_config_change(ConfigChange::RecursiveSearch(true));
         let _ = state.apply_config_change(ConfigChange::MatchHighlight(false));
+        let _ = state.apply_config_change(ConfigChange::HiddenMuted(false));
         open_settings(&mut state);
         let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
 
@@ -2095,6 +2110,7 @@ mod tests {
         assert!(state.type_to_search());
         assert!(!state.recursive_search());
         assert!(state.match_highlight());
+        assert!(state.hidden_muted());
     }
 
     #[test]

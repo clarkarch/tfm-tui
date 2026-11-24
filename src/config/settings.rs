@@ -91,6 +91,8 @@ pub(crate) enum SettingsRowId {
     RecursiveSearch,
     /// Whether matched characters are highlighted.
     MatchHighlight,
+    /// Whether dot-prefixed folders use the muted text color.
+    HiddenMuted,
     /// Whether the status bar is visible.
     StatusEnabled,
     /// The status bar alignment.
@@ -165,6 +167,7 @@ pub(crate) struct SettingsContext {
     type_to_search: bool,
     recursive_search: bool,
     match_highlight: bool,
+    hidden_muted: bool,
     status_bar: StatusBarSettings,
     keys: KeyConfig,
 }
@@ -191,6 +194,7 @@ impl SettingsContext {
         type_to_search: bool,
         recursive_search: bool,
         match_highlight: bool,
+        hidden_muted: bool,
         status_bar: StatusBarSettings,
         keys: KeyConfig,
     ) -> Self {
@@ -208,6 +212,7 @@ impl SettingsContext {
             type_to_search,
             recursive_search,
             match_highlight,
+            hidden_muted,
             status_bar,
             keys,
         }
@@ -276,6 +281,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn match_highlight(&self) -> bool {
         self.match_highlight
+    }
+
+    /// Whether dot-prefixed folders use the muted text color.
+    #[must_use]
+    pub(crate) const fn hidden_muted(&self) -> bool {
+        self.hidden_muted
     }
 
     /// The running status bar settings.
@@ -481,6 +492,7 @@ impl SettingsModel {
             | SettingsRowId::TypeToSearch
             | SettingsRowId::RecursiveSearch
             | SettingsRowId::MatchHighlight
+            | SettingsRowId::HiddenMuted
             | SettingsRowId::Wrap
             | SettingsRowId::TruncatePosition => self.adjust_layout(id, direction, context),
             SettingsRowId::StatusEnabled
@@ -617,6 +629,10 @@ impl SettingsModel {
             SettingsRowId::MatchHighlight => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::MatchHighlight(!context.match_highlight()),
+            }),
+            SettingsRowId::HiddenMuted => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::HiddenMuted(!context.hidden_muted()),
             }),
             SettingsRowId::TruncatePosition => {
                 let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
@@ -783,6 +799,7 @@ impl SettingsModel {
                 FileViewKey::TypeToSearch => SettingsRowId::TypeToSearch,
                 FileViewKey::RecursiveSearch => SettingsRowId::RecursiveSearch,
                 FileViewKey::MatchHighlight => SettingsRowId::MatchHighlight,
+                FileViewKey::HiddenMuted => SettingsRowId::HiddenMuted,
                 FileViewKey::View
                 | FileViewKey::ShowHidden
                 | FileViewKey::Sort
@@ -859,6 +876,7 @@ impl SettingsModel {
             SettingsRowId::TypeToSearch => on_off(context.type_to_search()),
             SettingsRowId::RecursiveSearch => on_off(context.recursive_search()),
             SettingsRowId::MatchHighlight => on_off(context.match_highlight()),
+            SettingsRowId::HiddenMuted => on_off(context.hidden_muted()),
             SettingsRowId::StatusEnabled => on_off(context.status_bar().enabled()),
             SettingsRowId::StatusAlign => context.status_bar().align().label().to_owned(),
             SettingsRowId::StatusPadding => format!("{} cells", context.status_bar().padding()),
@@ -1050,6 +1068,7 @@ mod tests {
             true,
             false,
             true,
+            true,
             crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
         )
@@ -1059,7 +1078,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 112);
+        assert_eq!(rows.len(), 113);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1075,37 +1094,38 @@ mod tests {
         assert_eq!(rows[12].id, SettingsRowId::TypeToSearch);
         assert_eq!(rows[13].id, SettingsRowId::RecursiveSearch);
         assert_eq!(rows[14].id, SettingsRowId::MatchHighlight);
-        assert_eq!(rows[15].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[16].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[17].id, SettingsRowId::ShowRecent);
-        assert_eq!(rows[18].id, SettingsRowId::ShowStarred);
-        assert_eq!(rows[19].id, SettingsRowId::ShowTrash);
-        assert_eq!(rows[20].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[21].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[22].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[23].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[24].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[25].id, SettingsRowId::StatusEnabled);
-        assert_eq!(rows[26].id, SettingsRowId::StatusAlign);
-        assert_eq!(rows[27].id, SettingsRowId::StatusPadding);
-        assert_eq!(rows[28].id, SettingsRowId::StatusSurface);
-        assert_eq!(rows[29].id, SettingsRowId::StatusCount);
-        assert_eq!(rows[30].id, SettingsRowId::StatusShowSize);
-        assert_eq!(rows[31].id, SettingsRowId::StatusSizeFormat);
-        assert_eq!(rows[32].id, SettingsRowId::StatusShowHidden);
-        assert_eq!(rows[33].id, SettingsRowId::StatusShowBreakdown);
-        assert_eq!(rows[34].id, SettingsRowId::StatusShowSort);
-        assert_eq!(rows[35].id, SettingsRowId::StatusShowView);
-        assert_eq!(rows[36].id, SettingsRowId::StatusClick);
-        assert_eq!(rows[37].id, SettingsRowId::StatusPosition);
-        assert_eq!(rows[38].id, SettingsRowId::StatusTransient);
-        assert_eq!(rows[39].id, SettingsRowId::StatusTransientMs);
-        assert_eq!(rows[40].id, SettingsRowId::StatusTransientNavigation);
-        assert_eq!(rows[41].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[42].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[43].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[44].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[111].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[15].id, SettingsRowId::HiddenMuted);
+        assert_eq!(rows[16].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[17].id, SettingsRowId::SectionTitles);
+        assert_eq!(rows[18].id, SettingsRowId::ShowRecent);
+        assert_eq!(rows[19].id, SettingsRowId::ShowStarred);
+        assert_eq!(rows[20].id, SettingsRowId::ShowTrash);
+        assert_eq!(rows[21].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[22].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[23].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[24].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[25].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[26].id, SettingsRowId::StatusEnabled);
+        assert_eq!(rows[27].id, SettingsRowId::StatusAlign);
+        assert_eq!(rows[28].id, SettingsRowId::StatusPadding);
+        assert_eq!(rows[29].id, SettingsRowId::StatusSurface);
+        assert_eq!(rows[30].id, SettingsRowId::StatusCount);
+        assert_eq!(rows[31].id, SettingsRowId::StatusShowSize);
+        assert_eq!(rows[32].id, SettingsRowId::StatusSizeFormat);
+        assert_eq!(rows[33].id, SettingsRowId::StatusShowHidden);
+        assert_eq!(rows[34].id, SettingsRowId::StatusShowBreakdown);
+        assert_eq!(rows[35].id, SettingsRowId::StatusShowSort);
+        assert_eq!(rows[36].id, SettingsRowId::StatusShowView);
+        assert_eq!(rows[37].id, SettingsRowId::StatusClick);
+        assert_eq!(rows[38].id, SettingsRowId::StatusPosition);
+        assert_eq!(rows[39].id, SettingsRowId::StatusTransient);
+        assert_eq!(rows[40].id, SettingsRowId::StatusTransientMs);
+        assert_eq!(rows[41].id, SettingsRowId::StatusTransientNavigation);
+        assert_eq!(rows[42].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[43].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[44].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[45].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[112].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 68);
@@ -1142,6 +1162,7 @@ mod tests {
             true,
             false,
             true,
+            true,
             crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
         );
@@ -1165,6 +1186,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             true,
             crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
@@ -1197,6 +1219,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             true,
             crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
@@ -1259,6 +1282,7 @@ mod tests {
             true,
             false,
             true,
+            true,
             crate::config::StatusBarSettings::default()
                 .apply(&ConfigChange::StatusBarCount(crate::config::CountStyle::None))
                 .apply(&ConfigChange::StatusBarShowSize(false))
@@ -1313,6 +1337,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             true,
             crate::config::StatusBarSettings::default(),
             KeyConfig::default(),
@@ -1423,6 +1448,9 @@ mod tests {
         let highlight_row =
             rows.iter().find(|row| row.id == SettingsRowId::MatchHighlight).expect("the highlight row shows");
         assert_eq!(highlight_row.value, "On");
+        let muted_row =
+            rows.iter().find(|row| row.id == SettingsRowId::HiddenMuted).expect("the muted folder row shows");
+        assert_eq!(muted_row.value, "On");
 
         let adjustment = model
             .adjust(SettingsRowId::TypeToSearch, SettingDirection::Next, &context)
@@ -1436,6 +1464,10 @@ mod tests {
             .adjust(SettingsRowId::MatchHighlight, SettingDirection::Next, &context)
             .expect("the highlight row should adjust");
         assert_eq!(adjustment.change, ConfigChange::MatchHighlight(false));
+        let adjustment = model
+            .adjust(SettingsRowId::HiddenMuted, SettingDirection::Next, &context)
+            .expect("the muted folder row should adjust");
+        assert_eq!(adjustment.change, ConfigChange::HiddenMuted(false));
     }
 
     #[test]
@@ -1559,6 +1591,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             true,
             crate::config::StatusBarSettings::default(),
             KeyConfig::default(),

@@ -54,6 +54,26 @@ pub enum SymlinkKind {
     Other,
 }
 
+impl Entry {
+    /// Whether the name starts with a dot.
+    #[must_use]
+    pub fn is_hidden(&self) -> bool {
+        self.name.as_bytes().first() == Some(&b'.')
+    }
+
+    /// Whether the entry is a directory or a link to one.
+    #[must_use]
+    pub const fn is_directory(&self) -> bool {
+        matches!(self.kind, EntryKind::Directory | EntryKind::Symlink(SymlinkKind::Directory))
+    }
+
+    /// Whether this is a dot-prefixed directory, the muted folder case.
+    #[must_use]
+    pub fn is_hidden_folder(&self) -> bool {
+        self.is_hidden() && self.is_directory()
+    }
+}
+
 /// A failure to open or iterate a directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListingError {
@@ -276,6 +296,26 @@ mod tests {
         let entries = read_directory(&tree.root).expect("the directory should list");
 
         assert!(names(&entries).contains(&OsString::from(".hidden")));
+    }
+
+    #[test]
+    fn hidden_folders_need_a_dot_name_and_a_directory_kind() {
+        let tree = TempTree::new();
+        fs::create_dir(tree.path(".config")).expect("the hidden directory should be created");
+        fs::write(tree.path(".bashrc"), b"x").expect("the hidden file should be written");
+        fs::create_dir(tree.path("src")).expect("the directory should be created");
+        fs::create_dir(tree.path("target")).expect("the directory should be created");
+        std::os::unix::fs::symlink("target", tree.path(".linked")).expect("the symlink should be created");
+
+        let entries = read_directory(&tree.root).expect("the directory should list");
+
+        for entry in &entries {
+            match entry.name.to_str() {
+                Some(".config" | ".linked") => assert!(entry.is_hidden_folder()),
+                Some(".bashrc" | "src" | "target") => assert!(!entry.is_hidden_folder()),
+                other => panic!("unexpected entry {other:?}"),
+            }
+        }
     }
 
     #[test]

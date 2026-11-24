@@ -86,6 +86,8 @@ pub enum FileViewKey {
     RecursiveSearch,
     /// Whether matched characters are highlighted.
     MatchHighlight,
+    /// Whether dot-prefixed folders use the muted text color.
+    HiddenMuted,
 }
 
 /// One places sidebar setting.
@@ -623,6 +625,20 @@ const FILE_MATCH_HIGHLIGHT_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const FILE_HIDDEN_FOLDER_MUTED_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::HiddenMuted),
+    section: "file-view",
+    toml_key: "hidden-muted",
+    kind: SettingKind::Boolean,
+    label: "Muted hidden entries",
+    category: SettingsCategory::FileView,
+    default_text: "true",
+    help: "Tint dot-prefixed entries and their icons in the muted text color.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 const SIDEBAR_WIDTH_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Sidebar(SidebarKey::Width),
     section: "sidebar",
@@ -1084,6 +1100,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         FILE_TYPE_TO_SEARCH_SPEC,
         FILE_RECURSIVE_SEARCH_SPEC,
         FILE_MATCH_HIGHLIGHT_SPEC,
+        FILE_HIDDEN_FOLDER_MUTED_SPEC,
         SIDEBAR_WIDTH_SPEC,
         SIDEBAR_SECTION_TITLES_SPEC,
         SIDEBAR_TITLE_POSITION_SPEC,
@@ -1454,6 +1471,12 @@ fn validate_browser(key: FileViewKey, value: &Value) -> Result<SettingValue, Val
             };
             Ok(SettingValue::MatchHighlight(enabled))
         }
+        FileViewKey::HiddenMuted => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::hidden_muted());
+            };
+            Ok(SettingValue::HiddenMuted(enabled))
+        }
     }
 }
 
@@ -1535,6 +1558,8 @@ pub enum SettingValue {
     RecursiveSearch(bool),
     /// Whether matched characters are highlighted.
     MatchHighlight(bool),
+    /// Whether dot-prefixed folders use the muted text color.
+    HiddenMuted(bool),
     /// A validated sidebar title position.
     TitlePosition(super::sidebar::TitlePosition),
     /// A validated status bar alignment.
@@ -1670,6 +1695,10 @@ impl ValidationError {
     }
 
     fn match_highlight() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn hidden_muted() -> Self {
         Self { expected: "true or false", fallback: "true" }
     }
 
@@ -1816,7 +1845,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 154);
+        assert_eq!(rows.len(), 155);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1840,7 +1869,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 46);
+        assert_eq!(rows.len(), 47);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -1857,66 +1886,68 @@ mod tests {
         assert_eq!(rows[13].label, "Type to search");
         assert_eq!(rows[14].label, "Recursive search");
         assert_eq!(rows[15].label, "Match highlight");
-        assert_eq!(rows[16].label, "Sidebar width");
-        assert_eq!(rows[17].label, "Section titles");
-        assert_eq!(rows[18].label, "Title position");
-        assert_eq!(rows[19].label, "Recent");
-        assert_eq!(rows[20].label, "Starred");
-        assert_eq!(rows[21].label, "Trash");
-        assert_eq!(rows[22].label, "User folders");
-        assert_eq!(rows[23].label, "Bookmarks");
-        assert_eq!(rows[24].label, "Devices");
-        assert_eq!(rows[25].label, "Preview width");
-        assert_eq!(rows[26].label, "Preview on by default");
-        assert_eq!(rows[27].label, "Status bar");
-        assert_eq!(rows[28].label, "Alignment");
-        assert_eq!(rows[29].label, "Padding");
-        assert_eq!(rows[30].label, "Surface");
-        assert_eq!(rows[31].label, "Count");
-        assert_eq!(rows[32].label, "Show size");
-        assert_eq!(rows[33].label, "Size format");
-        assert_eq!(rows[34].label, "Show hidden count");
-        assert_eq!(rows[35].label, "Show breakdown");
-        assert_eq!(rows[36].label, "Show sort");
-        assert_eq!(rows[37].label, "Show view");
-        assert_eq!(rows[38].label, "Click action");
-        assert_eq!(rows[39].label, "Position");
-        assert_eq!(rows[40].label, "Transient messages");
-        assert_eq!(rows[41].label, "Transient duration");
-        assert_eq!(rows[42].label, "Navigation messages");
-        assert_eq!(rows[43].label, "Double-click window");
-        assert_eq!(rows[44].label, "Wheel step");
-        assert_eq!(rows[45].label, "Keymap preset");
+        assert_eq!(rows[16].label, "Muted hidden entries");
+        assert_eq!(rows[17].label, "Sidebar width");
+        assert_eq!(rows[18].label, "Section titles");
+        assert_eq!(rows[19].label, "Title position");
+        assert_eq!(rows[20].label, "Recent");
+        assert_eq!(rows[21].label, "Starred");
+        assert_eq!(rows[22].label, "Trash");
+        assert_eq!(rows[23].label, "User folders");
+        assert_eq!(rows[24].label, "Bookmarks");
+        assert_eq!(rows[25].label, "Devices");
+        assert_eq!(rows[26].label, "Preview width");
+        assert_eq!(rows[27].label, "Preview on by default");
+        assert_eq!(rows[28].label, "Status bar");
+        assert_eq!(rows[29].label, "Alignment");
+        assert_eq!(rows[30].label, "Padding");
+        assert_eq!(rows[31].label, "Surface");
+        assert_eq!(rows[32].label, "Count");
+        assert_eq!(rows[33].label, "Show size");
+        assert_eq!(rows[34].label, "Size format");
+        assert_eq!(rows[35].label, "Show hidden count");
+        assert_eq!(rows[36].label, "Show breakdown");
+        assert_eq!(rows[37].label, "Show sort");
+        assert_eq!(rows[38].label, "Show view");
+        assert_eq!(rows[39].label, "Click action");
+        assert_eq!(rows[40].label, "Position");
+        assert_eq!(rows[41].label, "Transient messages");
+        assert_eq!(rows[42].label, "Transient duration");
+        assert_eq!(rows[43].label, "Navigation messages");
+        assert_eq!(rows[44].label, "Double-click window");
+        assert_eq!(rows[45].label, "Wheel step");
+        assert_eq!(rows[46].label, "Keymap preset");
         assert!(rows[..6].iter().all(|row| row.category == SettingsCategory::Appearance));
-        assert!(rows[6..16].iter().all(|row| row.category == SettingsCategory::FileView));
-        assert!(rows[16..25].iter().all(|row| row.category == SettingsCategory::Sidebar));
-        assert!(rows[25..27].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[27..43].iter().all(|row| row.category == SettingsCategory::StatusBar));
-        assert!(rows[43..45].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[45].category, SettingsCategory::Keys);
+        assert!(rows[6..17].iter().all(|row| row.category == SettingsCategory::FileView));
+        assert!(rows[17..26].iter().all(|row| row.category == SettingsCategory::Sidebar));
+        assert!(rows[26..28].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[28..44].iter().all(|row| row.category == SettingsCategory::StatusBar));
+        assert!(rows[44..46].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[46].category, SettingsCategory::Keys);
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
         assert_eq!(rows[3].help, "Let the terminal background show through the workspace.");
         assert_eq!(rows[4].help, "Choose filled or outline icon artwork.");
         assert_eq!(rows[5].help, "Use terminal Nerd Font characters instead of raster images.");
+        assert_eq!(rows[16].help, "Tint dot-prefixed entries and their icons in the muted text color.");
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert_eq!(rows[7].gate, Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }));
         assert_eq!(
-            rows[18].gate,
+            rows[19].gate,
             Some(SettingGate { key: ConfigKey::Sidebar(super::SidebarKey::SectionTitles), equals: "true" })
         );
         assert_eq!(
-            rows[33].gate,
+            rows[34].gate,
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::ShowSize), equals: "true" })
         );
         assert_eq!(
-            rows[35].gate,
+            rows[36].gate,
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Count), equals: "any" })
         );
         assert_eq!(
-            rows[41].gate,
+            rows[42].gate,
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Transient), equals: "true" })
         );
     }
@@ -1975,6 +2006,14 @@ mod tests {
         assert_eq!(
             validate(ConfigKey::FileView(FileViewKey::MatchHighlight), &Value::Boolean(true)),
             Ok(super::SettingValue::MatchHighlight(true))
+        );
+        assert_eq!(
+            validate(ConfigKey::FileView(FileViewKey::HiddenMuted), &Value::Boolean(true)),
+            Ok(super::SettingValue::HiddenMuted(true))
+        );
+        assert_eq!(
+            validate(ConfigKey::FileView(FileViewKey::HiddenMuted), &Value::String("yes".to_owned())),
+            Err(super::ValidationError::hidden_muted())
         );
         assert_eq!(
             validate(ConfigKey::FileView(FileViewKey::TypeToSearch), &Value::String("yes".to_owned())),

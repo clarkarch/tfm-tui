@@ -152,7 +152,8 @@ impl ShellRuntime {
             ConfigChange::WheelStep(_)
             | ConfigChange::PreviewWidth(_)
             | ConfigChange::PreviewEnabled(_)
-            | ConfigChange::MatchHighlight(_) => {
+            | ConfigChange::MatchHighlight(_)
+            | ConfigChange::HiddenMuted(_) => {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }

@@ -1204,7 +1204,7 @@ fn toggle_set(set: &mut BTreeSet<PathBuf>, path: PathBuf) {
 }
 
 fn is_hidden(entry: &Entry) -> bool {
-    entry.name.as_bytes().first() == Some(&b'.')
+    entry.is_hidden()
 }
 
 fn kind_rank(kind: EntryKind) -> u8 {

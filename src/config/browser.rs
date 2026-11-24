@@ -20,6 +20,7 @@ pub struct BrowserSettings {
     type_to_search: bool,
     recursive_search: bool,
     match_highlight: bool,
+    hidden_muted: bool,
 }
 
 impl Default for BrowserSettings {
@@ -34,6 +35,7 @@ impl Default for BrowserSettings {
             type_to_search: true,
             recursive_search: false,
             match_highlight: true,
+            hidden_muted: true,
         }
     }
 }
@@ -53,8 +55,20 @@ impl BrowserSettings {
         type_to_search: bool,
         recursive_search: bool,
         match_highlight: bool,
+        hidden_muted: bool,
     ) -> Self {
-        Self { show_hidden, sort, direction, zoom, view, layout, type_to_search, recursive_search, match_highlight }
+        Self {
+            show_hidden,
+            sort,
+            direction,
+            zoom,
+            view,
+            layout,
+            type_to_search,
+            recursive_search,
+            match_highlight,
+            hidden_muted,
+        }
     }
 
     /// Project into the pure browser preferences.
@@ -122,6 +136,12 @@ impl BrowserSettings {
     pub const fn match_highlight(self) -> bool {
         self.match_highlight
     }
+
+    /// Whether dot-prefixed folders use the muted text color.
+    #[must_use]
+    pub const fn hidden_muted(self) -> bool {
+        self.hidden_muted
+    }
 }
 
 #[cfg(test)]
@@ -145,6 +165,7 @@ mod tests {
         assert_eq!(settings.layout().icon_size(), 3);
         assert_eq!(settings.layout().list_row_height(), 1);
         assert!(settings.match_highlight(), "highlighting starts on");
+        assert!(settings.hidden_muted(), "hidden entries start muted");
     }
 
     #[test]
@@ -164,6 +185,7 @@ mod tests {
             BrowserLayout::default(),
             true,
             false,
+            true,
             true,
         );
         assert_eq!(settings.preferences().view, BrowserView::List);

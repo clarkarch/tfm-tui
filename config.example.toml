@@ -72,6 +72,7 @@ list-row-height = 1                    # List row height in cells, from 1 to 4.
 type-to-search = true                  # Start a search by typing a printable key in the file area.
 recursive-search = false               # Search the whole subtree instead of the open folder.
 match-highlight = true                 # Tint the matched characters in search results.
+hidden-muted = true                    # Tint dot-prefixed entries and their icons in the muted text color.
 
 [sidebar]
 # Places sidebar settings.

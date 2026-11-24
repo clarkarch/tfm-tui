@@ -104,6 +104,13 @@ fn background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
     Ok(cell.bg)
 }
 
+/// The foreground of one text's first cell.
+fn foreground(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
+    let (x, y) = find(frame, needle)?;
+    let cell = frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell should exist"))?;
+    Ok(cell.fg)
+}
+
 fn click_with_modifiers(app: &TestApp, x: u16, y: u16, modifiers: Modifiers) {
     app.event(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), x, y, modifiers }));
     app.event(Event::Mouse(MouseEvent { kind: MouseEventKind::Up(MouseButton::Left), x, y, modifiers }));
@@ -554,6 +561,44 @@ fn ctrl_g_switches_between_grid_and_list() -> TestResult {
 
     app.press("ctrl+g");
     assert!(!app.render().text().contains("1 B"), "the grid returned");
+    Ok(())
+}
+
+#[test]
+fn hidden_entries_render_muted_while_the_setting_is_on() -> TestResult {
+    let tree = TempTree::new("muted")?;
+    tree.dir("plain")?;
+    tree.dir(".cache")?;
+    tree.file(".env", b"x")?;
+    let (_cfg, config) =
+        config_file("muted-cfg", "[file-view]\nshow-hidden = true\nhidden-muted = true\nview = \"list\"\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+
+    let frame = app.render();
+    let plain = foreground(&frame, "plain")?;
+    assert_ne!(foreground(&frame, ".cache")?, plain, "the hidden folder is muted");
+    assert_ne!(foreground(&frame, ".env")?, plain, "the hidden file is muted too");
+    Ok(())
+}
+
+#[test]
+fn hidden_entries_keep_the_base_color_when_muting_is_off() -> TestResult {
+    let tree = TempTree::new("unmuted")?;
+    tree.dir("plain")?;
+    tree.dir(".cache")?;
+    tree.file(".env", b"x")?;
+    let (_cfg, config) =
+        config_file("unmuted-cfg", "[file-view]\nshow-hidden = true\nhidden-muted = false\nview = \"list\"\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+
+    let frame = app.render();
+    let plain = foreground(&frame, "plain")?;
+    assert_eq!(foreground(&frame, ".cache")?, plain, "the hidden folder keeps base text");
+    assert_eq!(foreground(&frame, ".env")?, plain, "the hidden file keeps base text");
     Ok(())
 }
 

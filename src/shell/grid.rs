@@ -59,6 +59,7 @@ pub(crate) fn attach_wheel(scroll: &ScrollBox, stride: std::rc::Rc<std::cell::Ce
 }
 
 /// The framework inputs for one grid sync pass.
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent paint flag")]
 pub(crate) struct GridPaint<'a> {
     /// The app that owns the widgets.
     pub(crate) app: &'a App,
@@ -75,9 +76,12 @@ pub(crate) struct GridPaint<'a> {
     pub(crate) resting_base: Color,
     /// Whether matched characters are tinted.
     pub(crate) match_highlight: bool,
+    /// Whether dot-prefixed folders use the muted text color.
+    pub(crate) hidden_muted: bool,
 }
 
 /// The shared presentation inputs for one sync pass.
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent paint flag")]
 struct TileContext<'a> {
     app: &'a App,
     layout: BrowserLayout,
@@ -89,6 +93,7 @@ struct TileContext<'a> {
     selected_text: Color,
     resting_base: Color,
     match_highlight: bool,
+    hidden_muted: bool,
 }
 
 /// What one tile was last mounted with.
@@ -224,6 +229,7 @@ impl GridView {
             selected_text,
             resting_base: paint.resting_base,
             match_highlight: highlight,
+            hidden_muted: paint.hidden_muted,
         };
         let mut focused_index = None;
         for index in 0..self.tiles.len() {
@@ -305,8 +311,10 @@ impl GridView {
         );
         let background = paint.background;
         let flatten = paint.flatten;
-        let tint = paint.tint;
-        let label_fg = paint.text_fg;
+        let muted = context.hidden_muted && entry.is_hidden() && emphasis != Emphasis::Selected;
+        let tint = if muted { context.resolved.text_muted } else { paint.tint };
+        let label_fg =
+            if muted { crate::shell::theme_adapter::to_open_color(context.resolved.text_muted) } else { paint.text_fg };
         let match_fg = paint.match_fg;
         let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();
 

@@ -75,6 +75,8 @@ pub(crate) enum ConfigChange {
     RecursiveSearch(bool),
     /// Change whether matched characters are highlighted.
     MatchHighlight(bool),
+    /// Change whether dot-prefixed folders use the muted text color.
+    HiddenMuted(bool),
     /// Change whether the status bar is visible.
     StatusBarEnabled(bool),
     /// Change the status bar alignment.
@@ -137,6 +139,7 @@ impl ConfigChange {
             Self::TypeToSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::TypeToSearch),
             Self::RecursiveSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::RecursiveSearch),
             Self::MatchHighlight(_) => ConfigKey::FileView(super::schema::FileViewKey::MatchHighlight),
+            Self::HiddenMuted(_) => ConfigKey::FileView(super::schema::FileViewKey::HiddenMuted),
             Self::StatusBarEnabled(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Enabled),
             Self::StatusBarAlign(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Align),
             Self::StatusBarPadding(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Padding),
@@ -191,6 +194,7 @@ impl ConfigChange {
             | Self::TypeToSearch(_)
             | Self::RecursiveSearch(_)
             | Self::MatchHighlight(_)
+            | Self::HiddenMuted(_)
             | Self::StatusBarEnabled(_)
             | Self::StatusBarPadding(_)
             | Self::StatusBarShowSize(_)
@@ -226,6 +230,7 @@ impl ConfigChange {
             | Self::TypeToSearch(enabled)
             | Self::RecursiveSearch(enabled)
             | Self::MatchHighlight(enabled)
+            | Self::HiddenMuted(enabled)
             | Self::StatusBarEnabled(enabled)
             | Self::StatusBarShowSize(enabled)
             | Self::StatusBarShowHidden(enabled)
