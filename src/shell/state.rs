@@ -58,6 +58,9 @@
 //! - Closing a toolbar control restores the exact focus target captured when
 //!   it opened. Opening the global menu supersedes the toolbar first.
 //! - The sort cursor always names one of the four sort modes.
+//! - A focused Settings search pane only exists while the search field is
+//!   open. Collapsing the field clears the query and moves the pane back to
+//!   the category column.
 
 use super::layout::{ShellLayout, ShellViewport};
 use crate::browser::SortMode;
@@ -73,13 +76,43 @@ use crate::theme::ThemeSettings;
 /// The sort popup rows, in presentation order.
 pub(crate) const SORT_MODE_ROWS: [SortMode; 4] = [SortMode::Name, SortMode::Size, SortMode::Modified, SortMode::Type];
 
-/// The hover state of the shared floating-panel close button.
+/// The hover state of one floating-panel header button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CloseButtonState {
-    /// The pointer is outside the close button.
+pub(crate) enum HeaderButtonState {
+    /// The pointer is outside the button.
     Resting,
-    /// The pointer is over the close button.
+    /// The pointer is over the button.
     Hovered,
+}
+
+/// Whether the Settings search field is expanded.
+///
+/// The field only carries a query while it is open. Collapsing drops the
+/// query, so a closed field can never keep filtering rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SettingsSearch {
+    /// The header field is collapsed.
+    Collapsed,
+    /// The header field is open and owns the query.
+    Open {
+        /// The typed query.
+        query: String,
+    },
+}
+
+impl SettingsSearch {
+    /// The query, or an empty string while collapsed.
+    pub(crate) fn query(&self) -> &str {
+        match self {
+            Self::Collapsed => "",
+            Self::Open { query } => query,
+        }
+    }
+
+    /// Whether the field is expanded.
+    pub(crate) const fn is_open(&self) -> bool {
+        matches!(self, Self::Open { .. })
+    }
 }
 
 /// A root item in the floating Escape menu.
@@ -219,8 +252,8 @@ pub(crate) enum MenuView {
     Settings {
         /// The focused Settings pane.
         pane: SettingsPane,
-        /// The current search text.
-        query: String,
+        /// The search field presentation and its query.
+        search: SettingsSearch,
         /// The category whose rows are shown when the search is empty.
         category: SettingsCategory,
     },
@@ -280,7 +313,9 @@ enum ShellMode {
         /// The current Settings values.
         settings: SettingsModel,
         /// The close-button hover state.
-        close_button: CloseButtonState,
+        close_button: HeaderButtonState,
+        /// The header search-button hover state.
+        search_button: HeaderButtonState,
         /// The active key capture, if any. Closing the menu drops it.
         capture: crate::keys::capture::CaptureState,
     },
@@ -379,9 +414,17 @@ pub(crate) enum ShellEvent {
     /// Highlight a root menu item under the pointer.
     HoverRoot(RootMenuItem),
     /// Change the close-button hover state.
-    HoverClose(CloseButtonState),
+    HoverClose(HeaderButtonState),
+    /// Change the Settings search-button hover state.
+    HoverSearch(HeaderButtonState),
     /// Change the Settings search text.
     ChangeSearch(String),
+    /// Type one character into the Settings search, opening it when collapsed.
+    TypeSettingsSearch(char),
+    /// Expand or collapse the Settings search field.
+    ToggleSettingsSearch,
+    /// Handle Escape: collapse an open Settings search, else close the menu.
+    EscapeMenu,
     /// Focus the Settings search field.
     FocusSearch,
     /// Focus the Settings category column.
@@ -563,7 +606,11 @@ impl ShellState {
             ShellEvent::ActivateRoot(item) => self.activate_root(item),
             ShellEvent::HoverRoot(item) => self.hover_root(item),
             ShellEvent::HoverClose(state) => self.hover_close(state),
+            ShellEvent::HoverSearch(state) => self.hover_search(state),
             ShellEvent::ChangeSearch(query) => self.change_search(query),
+            ShellEvent::TypeSettingsSearch(character) => self.type_settings_search(character),
+            ShellEvent::ToggleSettingsSearch => self.toggle_settings_search(),
+            ShellEvent::EscapeMenu => self.escape_menu(),
             ShellEvent::FocusSearch => self.focus_search(),
             ShellEvent::FocusCategory => self.focus_category(),
             ShellEvent::FocusRow => self.focus_row(),
@@ -785,11 +832,22 @@ impl ShellState {
 
     /// The current close-button hover state.
     #[must_use]
-    pub(crate) fn close_button_state(&self) -> CloseButtonState {
+    pub(crate) fn close_button_state(&self) -> HeaderButtonState {
         match &self.mode {
             ShellMode::Menu { close_button, .. } => *close_button,
             ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => {
-                CloseButtonState::Resting
+                HeaderButtonState::Resting
+            }
+        }
+    }
+
+    /// The current Settings search-button hover state.
+    #[must_use]
+    pub(crate) fn search_button_state(&self) -> HeaderButtonState {
+        match &self.mode {
+            ShellMode::Menu { search_button, .. } => *search_button,
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => {
+                HeaderButtonState::Resting
             }
         }
     }
@@ -932,7 +990,8 @@ impl ShellState {
                     return_to,
                     view,
                     settings: SettingsModel::new(settings),
-                    close_button: CloseButtonState::Resting,
+                    close_button: HeaderButtonState::Resting,
+                    search_button: HeaderButtonState::Resting,
                 };
                 vec![ShellEffect::ToolbarChanged, ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
             }
@@ -947,7 +1006,8 @@ impl ShellState {
                     return_to,
                     view,
                     settings: SettingsModel::new(settings),
-                    close_button: CloseButtonState::Resting,
+                    close_button: HeaderButtonState::Resting,
+                    search_button: HeaderButtonState::Resting,
                 };
                 vec![ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
             }
@@ -960,7 +1020,8 @@ impl ShellState {
                     return_to: RestoreFocus::Terminal { return_to: *return_to },
                     view: MenuView::Help,
                     settings: SettingsModel::new(settings),
-                    close_button: CloseButtonState::Resting,
+                    close_button: HeaderButtonState::Resting,
+                    search_button: HeaderButtonState::Resting,
                 };
                 vec![ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
             }
@@ -1137,10 +1198,10 @@ impl ShellState {
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
-        let Some(query) = settings_query(view).map(str::to_owned) else {
+        let Some(search) = settings_search(view).cloned() else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, &context, settings_row_filter(view));
+        let rows = settings.rows(search.query(), &context, settings_row_filter(view));
         if rows.is_empty() {
             return Vec::new();
         }
@@ -1155,7 +1216,7 @@ impl ShellState {
             return Vec::new();
         };
         let category = settings_category_of(view);
-        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row.id }, query, category };
+        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row.id }, search, category };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -1171,8 +1232,8 @@ impl ShellState {
                     .first()
                     .map_or(SettingsRowId::ThemeName, |row| row.id);
                 *view = MenuView::Settings {
-                    pane: SettingsPane::Search { selected },
-                    query: String::new(),
+                    pane: SettingsPane::Category { selected },
+                    search: SettingsSearch::Collapsed,
                     category: SettingsCategory::Appearance,
                 };
                 vec![ShellEffect::MenuChanged]
@@ -1207,7 +1268,7 @@ impl ShellState {
         vec![ShellEffect::MenuChanged]
     }
 
-    fn hover_close(&mut self, state: CloseButtonState) -> Vec<ShellEffect> {
+    fn hover_close(&mut self, state: HeaderButtonState) -> Vec<ShellEffect> {
         let ShellMode::Menu { close_button, .. } = &mut self.mode else {
             return Vec::new();
         };
@@ -1218,11 +1279,26 @@ impl ShellState {
         vec![ShellEffect::MenuChanged]
     }
 
+    fn hover_search(&mut self, state: HeaderButtonState) -> Vec<ShellEffect> {
+        let ShellMode::Menu { search_button, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        if *search_button == state {
+            return Vec::new();
+        }
+        *search_button = state;
+        vec![ShellEffect::MenuChanged]
+    }
+
     fn change_search(&mut self, query: String) -> Vec<ShellEffect> {
         let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
+        let MenuView::Settings { search, .. } = view else {
+            return Vec::new();
+        };
+        *search = SettingsSearch::Open { query: query.clone() };
         let rows = settings.rows(&query, &context, settings_row_filter(view));
         let pane = match rows.first() {
             Some(row) => {
@@ -1234,8 +1310,83 @@ impl ShellState {
             None => SettingsPane::NoResults,
         };
         let category = settings_category_of(view);
-        *view = MenuView::Settings { pane, query, category };
+        *view = MenuView::Settings { pane, search: SettingsSearch::Open { query }, category };
         vec![ShellEffect::MenuChanged]
+    }
+
+    /// Expand the Settings search field, keeping the current selection.
+    fn open_settings_search(&mut self) -> Vec<ShellEffect> {
+        let context = self.settings_context();
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let current = selected_settings_row(view);
+        let MenuView::Settings { pane, search, category } = view else {
+            return Vec::new();
+        };
+        if search.is_open() {
+            return Vec::new();
+        }
+        let rows = settings.rows("", &context, Some(*category));
+        let selected = current
+            .filter(|selected| rows.iter().any(|row| row.id == *selected))
+            .or_else(|| rows.first().map(|row| row.id));
+        if let Some(selected) = selected {
+            *pane = SettingsPane::Search { selected };
+        }
+        *search = SettingsSearch::Open { query: String::new() };
+        vec![ShellEffect::MenuChanged]
+    }
+
+    /// Collapse the Settings search field and drop its query.
+    fn close_settings_search(&mut self) -> Vec<ShellEffect> {
+        let context = self.settings_context();
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let current = selected_settings_row(view);
+        let MenuView::Settings { pane, search, category } = view else {
+            return Vec::new();
+        };
+        if !search.is_open() {
+            return Vec::new();
+        }
+        let rows = settings.rows("", &context, Some(*category));
+        let selected = current
+            .filter(|selected| rows.iter().any(|row| row.id == *selected))
+            .or_else(|| rows.first().map(|row| row.id));
+        *search = SettingsSearch::Collapsed;
+        if let Some(selected) = selected {
+            *pane = SettingsPane::Category { selected };
+        }
+        vec![ShellEffect::MenuChanged]
+    }
+
+    fn toggle_settings_search(&mut self) -> Vec<ShellEffect> {
+        let open = matches!(self.menu_view(), Some(MenuView::Settings { search, .. }) if search.is_open());
+        if open { self.close_settings_search() } else { self.open_settings_search() }
+    }
+
+    /// One typed character opens the search, then appends to its query.
+    fn type_settings_search(&mut self, character: char) -> Vec<ShellEffect> {
+        let query = match self.menu_view() {
+            Some(MenuView::Settings { search: SettingsSearch::Open { query }, .. }) => {
+                let mut query = query.clone();
+                query.push(character);
+                query
+            }
+            Some(MenuView::Settings { search: SettingsSearch::Collapsed, .. }) => character.to_string(),
+            _ => return Vec::new(),
+        };
+        self.change_search(query)
+    }
+
+    fn escape_menu(&mut self) -> Vec<ShellEffect> {
+        if matches!(self.menu_view(), Some(MenuView::Settings { search, .. }) if search.is_open()) {
+            self.close_settings_search()
+        } else {
+            self.close_menu()
+        }
     }
 
     fn focus_search(&mut self) -> Vec<ShellEffect> {
@@ -1255,13 +1406,19 @@ impl ShellState {
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
-        let Some(query) = settings_query(view).map(str::to_owned) else {
+        let MenuView::Settings { category, search, .. } = view else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, &context, settings_row_filter(view));
+        if matches!(focus, SettingsPaneFocus::Search) && !search.is_open() {
+            *search = SettingsSearch::Open { query: String::new() };
+        }
+        let category = *category;
+        let search = search.clone();
+        let rows = settings.rows(search.query(), &context, settings_row_filter(view));
         let Some(first) = rows.first() else {
-            // With no matching rows the search field stays focused so the
-            // query can still be edited or cleared.
+            if matches!(focus, SettingsPaneFocus::Search) {
+                *view = MenuView::Settings { pane: SettingsPane::NoResults, search, category };
+            }
             return vec![ShellEffect::MenuChanged];
         };
         let selected = selected_settings_row(view)
@@ -1272,8 +1429,7 @@ impl ShellState {
             SettingsPaneFocus::Category => SettingsPane::Category { selected },
             SettingsPaneFocus::Row => SettingsPane::Row { selected },
         };
-        let category = settings_category_of(view);
-        *view = MenuView::Settings { pane, query: query.clone(), category };
+        *view = MenuView::Settings { pane, search, category };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -1285,17 +1441,17 @@ impl ShellState {
         if !SettingsModel::categories().contains(&category) {
             return Vec::new();
         }
-        let Some(query) = settings_query(view).map(str::to_owned) else {
+        let Some(search) = settings_search(view).cloned() else {
             return Vec::new();
         };
-        let rows = settings.rows(&query, &context, settings_row_filter(view));
+        let rows = settings.rows(search.query(), &context, settings_row_filter(view));
         let Some(first) = rows.first() else {
             return Vec::new();
         };
         let selected = selected_settings_row(view)
             .filter(|selected| rows.iter().any(|row| row.id == *selected))
             .unwrap_or(first.id);
-        *view = MenuView::Settings { pane: SettingsPane::Category { selected }, query: query.clone(), category };
+        *view = MenuView::Settings { pane: SettingsPane::Category { selected }, search, category };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -1305,7 +1461,7 @@ impl ShellState {
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
-        let MenuView::Settings { query, category, .. } = view else {
+        let MenuView::Settings { search, category, .. } = view else {
             return Vec::new();
         };
         let categories = SettingsModel::categories();
@@ -1317,13 +1473,13 @@ impl ShellState {
         let Some(wanted) = categories.get(next).copied() else {
             return Vec::new();
         };
-        let rows = settings.rows(query, &context, Some(wanted));
+        let rows = settings.rows(search.query(), &context, Some(wanted));
         let selected = rows.first().map(|row| row.id);
         let Some(selected) = selected else {
             return Vec::new();
         };
         *view =
-            MenuView::Settings { pane: SettingsPane::Category { selected }, query: query.clone(), category: wanted };
+            MenuView::Settings { pane: SettingsPane::Category { selected }, search: search.clone(), category: wanted };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -1332,14 +1488,18 @@ impl ShellState {
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
-        let Some(query) = settings_query(view).map(str::to_owned) else {
+        let Some(search) = settings_search(view).cloned() else {
             return Vec::new();
         };
-        if !settings.rows(&query, &context, settings_row_filter(view)).iter().any(|candidate| candidate.id == row) {
+        if !settings
+            .rows(search.query(), &context, settings_row_filter(view))
+            .iter()
+            .any(|candidate| candidate.id == row)
+        {
             return Vec::new();
         }
         let category = settings_category_of(view);
-        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query, category };
+        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, search, category };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -1348,14 +1508,21 @@ impl ShellState {
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
-        let MenuView::Settings { query, .. } = view else {
+        let filter = settings_row_filter(view);
+        let MenuView::Settings { pane, search, .. } = view else {
             return Vec::new();
         };
-        let query = query.clone();
-        if !settings.rows(&query, &context, settings_row_filter(view)).iter().any(|candidate| candidate.id == row) {
+        let query = search.query().to_owned();
+        if !settings.rows(&query, &context, filter).iter().any(|candidate| candidate.id == row) {
             return Vec::new();
         }
-        set_selected_settings_row(view, row);
+        // Hovering a resting row also gives it the arrow keys, but a hover
+        // never steals typing from an open search field.
+        *pane = match pane {
+            SettingsPane::Category { .. } | SettingsPane::Row { .. } => SettingsPane::Row { selected: row },
+            SettingsPane::Search { .. } => SettingsPane::Search { selected: row },
+            SettingsPane::NoResults => SettingsPane::NoResults,
+        };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -1364,10 +1531,14 @@ impl ShellState {
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
-        let Some(query) = settings_query(view).map(str::to_owned) else {
+        let Some(search) = settings_search(view).cloned() else {
             return Vec::new();
         };
-        if !settings.rows(&query, &context, settings_row_filter(view)).iter().any(|candidate| candidate.id == row) {
+        if !settings
+            .rows(search.query(), &context, settings_row_filter(view))
+            .iter()
+            .any(|candidate| candidate.id == row)
+        {
             return Vec::new();
         }
         let Some(adjustment) = settings.adjust(row, direction, &context) else {
@@ -1375,7 +1546,7 @@ impl ShellState {
         };
         settings.replace_theme_settings(adjustment.settings.clone());
         let category = settings_category_of(view);
-        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, query, category };
+        *view = MenuView::Settings { pane: SettingsPane::Row { selected: row }, search, category };
         let mut effects = self.apply_config_change(adjustment.change);
         effects.push(ShellEffect::MenuChanged);
         effects
@@ -1662,18 +1833,18 @@ impl ShellState {
             return Vec::new();
         };
         model.replace_theme_settings(settings);
-        let Some(query) = settings_query(view).map(str::to_owned) else {
+        let Some(search) = settings_search(view).cloned() else {
             return vec![ShellEffect::MenuChanged];
         };
-        let rows = model.rows(&query, &context, settings_row_filter(view));
+        let rows = model.rows(search.query(), &context, settings_row_filter(view));
         if let Some(first) = rows.first() {
             let selected = selected_settings_row(view)
                 .filter(|selected| rows.iter().any(|row| row.id == *selected))
                 .unwrap_or(first.id);
             set_selected_settings_row(view, selected);
-        } else {
+        } else if search.is_open() {
             let category = settings_category_of(view);
-            *view = MenuView::Settings { pane: SettingsPane::NoResults, query, category };
+            *view = MenuView::Settings { pane: SettingsPane::NoResults, search, category };
         }
         vec![ShellEffect::MenuChanged]
     }
@@ -1751,10 +1922,10 @@ fn selected_settings_row(view: &MenuView) -> Option<SettingsRowId> {
 
 /// The category filter for the current Settings view: none while searching.
 fn settings_row_filter(view: &MenuView) -> Option<SettingsCategory> {
-    let MenuView::Settings { query, category, .. } = view else {
+    let MenuView::Settings { search, category, .. } = view else {
         return None;
     };
-    if query.trim().is_empty() { Some(*category) } else { None }
+    if search.query().trim().is_empty() { Some(*category) } else { None }
 }
 
 fn settings_category_of(view: &MenuView) -> SettingsCategory {
@@ -1766,7 +1937,14 @@ fn settings_category_of(view: &MenuView) -> SettingsCategory {
 
 fn settings_query(view: &MenuView) -> Option<&str> {
     match view {
-        MenuView::Settings { query, .. } => Some(query),
+        MenuView::Settings { search, .. } => Some(search.query()),
+        _ => None,
+    }
+}
+
+fn settings_search(view: &MenuView) -> Option<&SettingsSearch> {
+    match view {
+        MenuView::Settings { search, .. } => Some(search),
         _ => None,
     }
 }
@@ -1794,8 +1972,9 @@ fn region_is_visible(region: WorkspaceRegion, layout: ShellLayout) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FocusTarget, MenuDirection, MenuOpenSource, MenuView, RestoreFocus, RootMenuItem, SettingsPane, ShellEffect,
-        ShellEvent, ShellMode, ShellNotice, ShellNoticeKind, ShellState, TerminalDrawer, ToolbarMode, WorkspaceRegion,
+        FocusTarget, MenuDirection, MenuOpenSource, MenuView, RestoreFocus, RootMenuItem, SettingsPane, SettingsSearch,
+        ShellEffect, ShellEvent, ShellMode, ShellNotice, ShellNoticeKind, ShellState, TerminalDrawer, ToolbarMode,
+        WorkspaceRegion,
     };
     use crate::config::UiStyle;
     use crate::config::settings::{SettingDirection, SettingsRowId};
@@ -2294,6 +2473,72 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_settings_panel_keeps_the_search_collapsed() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Category { .. }, search: SettingsSearch::Collapsed, .. })
+        ));
+    }
+
+    #[test]
+    fn toggling_the_search_expands_and_collapses_it_empty_again() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::ToggleSettingsSearch);
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings {
+                pane: SettingsPane::Search { .. },
+                search: SettingsSearch::Open { query },
+                ..
+            }) if query.is_empty()
+        ));
+
+        state.transition(ShellEvent::ChangeSearch("theme".to_owned()));
+        state.transition(ShellEvent::ToggleSettingsSearch);
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Category { .. }, search: SettingsSearch::Collapsed, .. })
+        ));
+    }
+
+    #[test]
+    fn escape_collapses_an_open_search_before_closing_the_menu() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::ToggleSettingsSearch);
+
+        state.transition(ShellEvent::EscapeMenu);
+
+        assert!(matches!(state.menu_view(), Some(MenuView::Settings { search: SettingsSearch::Collapsed, .. })));
+
+        state.transition(ShellEvent::EscapeMenu);
+
+        assert!(state.menu_view().is_none());
+    }
+
+    #[test]
+    fn a_typed_character_opens_the_search_with_that_seed() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::TypeSettingsSearch('m'));
+
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings {
+                pane: SettingsPane::Search { .. },
+                search: SettingsSearch::Open { query },
+                ..
+            }) if query == "m"
+        ));
+    }
+
+    #[test]
     fn a_hidden_row_cannot_be_adjusted() {
         let mut state = state(120, 24);
         open_settings(&mut state);
@@ -2470,7 +2715,7 @@ mod tests {
 
         assert!(matches!(
             state.menu_view(),
-            Some(MenuView::Settings { pane: SettingsPane::Search { selected: SettingsRowId::ThemeName }, .. })
+            Some(MenuView::Settings { pane: SettingsPane::Category { selected: SettingsRowId::ThemeName }, .. })
         ));
         let rows = state
             .menu_settings()

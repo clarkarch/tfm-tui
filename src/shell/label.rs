@@ -79,6 +79,15 @@ fn span(text: String, matched: bool, match_fg: Color) -> Span<'static> {
     if matched { Span::styled(text, Style::new().fg(match_fg).bold()) } else { Span::raw(text) }
 }
 
+/// Render plain text with the matched byte ranges tinted.
+pub(crate) fn styled_content(text: &str, ranges: &[Range<usize>], match_fg: Color) -> Content {
+    let flagged: Vec<(char, bool)> = text
+        .char_indices()
+        .map(|(offset, character)| (character, ranges.iter().any(|range| range.contains(&offset))))
+        .collect();
+    content_from_flagged(&flagged, match_fg)
+}
+
 /// Truncate flagged characters to a cell width, keeping the ellipsis position.
 fn truncate_flagged(app: &App, chars: &[(char, bool)], width: usize, position: TruncatePosition) -> Vec<(char, bool)> {
     if width == 0 {

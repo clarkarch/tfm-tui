@@ -830,7 +830,6 @@ fn a_live_wrap_adjustment_relayouts_and_saves() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     app.press("down");
     app.press("enter");
     app.press("right");
@@ -936,6 +935,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("right");
     assert!(app.render().text().contains("OpenCode"), "the theme changed first");
     app.press("shift+tab");
@@ -967,7 +967,6 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     for _ in 0..6 {
         app.press("down");
     }
@@ -1027,7 +1026,6 @@ fn the_wheel_scrolls_settings_rows() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     for _ in 0..5 {
         app.press("down");
     }
@@ -1050,7 +1048,6 @@ fn open_keys_rows(app: &TestApp) {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     for _ in 0..5 {
         app.press("down");
     }
@@ -1165,7 +1162,6 @@ fn the_preset_row_switches_to_yazi_live() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     app.press("down");
     app.press("enter");
     let text = app.render().text();
@@ -1449,7 +1445,6 @@ fn switching_to_list_swaps_the_gated_settings_rows() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     app.press("down");
     app.press("enter");
 
@@ -1473,7 +1468,6 @@ fn a_live_wheel_step_adjustment_scrolls_two_rows() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     for _ in 0..4 {
         app.press("down");
     }

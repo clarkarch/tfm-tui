@@ -6,11 +6,11 @@
 
 use super::ShellRuntime;
 use crate::config::settings::SettingDirection;
-use crate::icons::catalog::{CLOSE_ROLE, INFORMATION_ROLE};
+use crate::icons::catalog::{CLOSE_ROLE, INFORMATION_ROLE, SEARCH_ROLE};
 use crate::icons::runtime::IconSemanticRequest;
 use crate::shell::menu_view::{MENU_ICON_SLOT, MenuPaint, SETTINGS_FOOTER_ICON_SLOT};
 use crate::shell::state::{
-    CloseButtonState, MenuDirection, MenuView as MenuState, RootMenuItem, SettingsPane, ShellEvent,
+    HeaderButtonState, MenuDirection, MenuView as MenuState, RootMenuItem, SettingsPane, ShellEvent,
 };
 use crate::shell::surfaces;
 use opentui::prelude::Cx;
@@ -22,16 +22,23 @@ impl ShellRuntime {
         let context = self.state.settings_context();
         let save_error = self.state.save_error().map(str::to_owned);
         let close_button = self.state.close_button_state();
+        let search_button = self.state.search_button_state();
+        let capture = self.state.capture().clone();
         let resolved = self.published_theme;
         let selection_base = surfaces::selection_base(&resolved, self.state.ui_style());
         let (selected_surface, selected_text) = surfaces::selected_colors(&resolved, selection_base);
+        let match_fg = resolved.feedback_warning.readable_on(resolved.surface_raised);
+        let selected_match_fg = resolved.feedback_warning.readable_on(selected_surface);
         let paint = MenuPaint {
             context: &context,
             selected_surface,
             selected_text,
             save_error: save_error.as_deref(),
             close_button,
-            capture: self.state.capture(),
+            search_button,
+            match_fg,
+            selected_match_fg,
+            capture: &capture,
         };
         self.menu.sync(state.as_ref(), settings.as_ref(), &paint);
 
@@ -43,18 +50,11 @@ impl ShellRuntime {
             Some(MenuState::Settings { category, .. }) => Some(*category),
             _ => None,
         };
-        let close_tint = match close_button {
-            CloseButtonState::Resting => self.published_theme.text_muted,
-            CloseButtonState::Hovered => self.published_theme.text_base,
-        };
-        let close_background = match close_button {
-            CloseButtonState::Resting => self.published_theme.surface_raised,
-            CloseButtonState::Hovered => self.published_theme.surface_high,
-        };
-        let _ = self.icon_runtime.present_semantic(
-            self.menu.close_icon(),
-            IconSemanticRequest::new(CLOSE_ROLE, MENU_ICON_SLOT, context.icons(), close_tint, close_background, true),
+        let searching = matches!(
+            state.as_ref(),
+            Some(MenuState::Settings { search, .. }) if !search.query().trim().is_empty()
         );
+        self.present_header_buttons(context.icons(), close_button, search_button);
         for item in RootMenuItem::ALL {
             let is_selected = selected == Some(item);
             let tint = if is_selected { self.published_theme.text_selected } else { self.published_theme.text_base };
@@ -69,8 +69,14 @@ impl ShellRuntime {
             );
         }
         for category in self.menu.categories().collect::<Vec<_>>() {
-            let is_active = active_category == Some(category);
-            let tint = if is_active { paint.selected_text } else { self.published_theme.text_base };
+            let is_active = !searching && active_category == Some(category);
+            let tint = if searching {
+                self.published_theme.text_muted
+            } else if is_active {
+                paint.selected_text
+            } else {
+                self.published_theme.text_base
+            };
             let background = if is_active { paint.selected_surface } else { self.published_theme.surface_raised };
             let Some(icon) = self.menu.category_icon(category) else {
                 continue;
@@ -102,9 +108,14 @@ impl ShellRuntime {
                 super::MenuKey::Up => Some(ShellEvent::MoveRoot(MenuDirection::Previous)),
                 super::MenuKey::Down => Some(ShellEvent::MoveRoot(MenuDirection::Next)),
                 super::MenuKey::Enter => selected.map(ShellEvent::ActivateRoot),
-                super::MenuKey::Left | super::MenuKey::Right | super::MenuKey::Tab | super::MenuKey::BackTab => None,
+                super::MenuKey::Left
+                | super::MenuKey::Right
+                | super::MenuKey::Tab
+                | super::MenuKey::BackTab
+                | super::MenuKey::Char(_) => None,
             },
             MenuState::Settings { pane, .. } => match (pane, key) {
+                (_, super::MenuKey::Char(character)) => Some(ShellEvent::TypeSettingsSearch(character)),
                 (SettingsPane::Category { .. }, super::MenuKey::Up) => {
                     Some(ShellEvent::MoveCategory(SettingDirection::Previous))
                 }
@@ -143,6 +154,32 @@ impl ShellRuntime {
         };
         if let Some(event) = event {
             self.apply_state_event(cx, event);
+        }
+    }
+
+    /// Present the close button and the Settings search button together.
+    fn present_header_buttons(
+        &mut self,
+        icons: crate::icons::IconSettings,
+        close: HeaderButtonState,
+        search: HeaderButtonState,
+    ) {
+        let (close_tint, close_background) = self.header_button_colors(close);
+        let _ = self.icon_runtime.present_semantic(
+            self.menu.close_icon(),
+            IconSemanticRequest::new(CLOSE_ROLE, MENU_ICON_SLOT, icons, close_tint, close_background, true),
+        );
+        let (search_tint, search_background) = self.header_button_colors(search);
+        let _ = self.icon_runtime.present_semantic(
+            self.menu.search_icon(),
+            IconSemanticRequest::new(SEARCH_ROLE, MENU_ICON_SLOT, icons, search_tint, search_background, true),
+        );
+    }
+
+    fn header_button_colors(&self, state: HeaderButtonState) -> (crate::theme::Color, crate::theme::Color) {
+        match state {
+            HeaderButtonState::Resting => (self.published_theme.text_muted, self.published_theme.surface_raised),
+            HeaderButtonState::Hovered => (self.published_theme.text_base, self.published_theme.surface_high),
         }
     }
 }

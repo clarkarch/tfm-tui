@@ -82,6 +82,8 @@ pub(crate) enum MenuKey {
     Tab,
     /// Previous Settings pane.
     BackTab,
+    /// A printable character, used to start or extend the Settings search.
+    Char(char),
 }
 
 /// A message sent to the shell runtime.
@@ -1167,6 +1169,7 @@ mod tests {
             runtime.menu.category_icon_presentation(SettingsCategory::Appearance),
             Some(IconSlotPresentation::Glyph('\u{f0e0c}'))
         );
+        assert_eq!(runtime.menu.search_icon_presentation(), IconSlotPresentation::Glyph('\u{f0349}'));
         assert_eq!(
             runtime.menu.category_icon_presentation(SettingsCategory::FileView),
             Some(IconSlotPresentation::Glyph('\u{f0256}'))

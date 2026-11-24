@@ -449,6 +449,7 @@ fn cycling_the_settings_row_flips_the_canvas_live_and_saves_it() -> Result<(), B
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("down");
@@ -477,6 +478,7 @@ fn cycling_the_settings_row_flips_the_canvas_live_and_saves_it() -> Result<(), B
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("down");
@@ -515,6 +517,7 @@ fn flipping_ui_style_live_repaints_the_resting_file_icon_backdrop() -> Result<()
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("right");
@@ -548,7 +551,6 @@ fn reset_restores_the_opaque_solid_workspace_live() -> Result<(), Box<dyn std::e
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     for _ in 0..6 {
         app.press("down");
     }

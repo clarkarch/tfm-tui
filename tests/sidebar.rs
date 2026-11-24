@@ -448,7 +448,6 @@ fn the_settings_bookmarks_toggle_applies_live_and_saves() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("enter");
@@ -636,7 +635,6 @@ fn the_title_position_changes_live_from_settings() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("enter");
@@ -688,7 +686,6 @@ fn reset_restores_the_sidebar_keys() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     for _ in 0..6 {
         app.press("down");
     }

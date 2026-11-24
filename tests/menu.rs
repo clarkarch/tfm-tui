@@ -479,6 +479,7 @@ fn the_settings_footer_wraps_at_the_minimum_width() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("down");
@@ -504,6 +505,7 @@ fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestRe
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
 
     let frame = app.render();
     let bottom_border = find_row_with_cell(&frame, 2, "╰")?;
@@ -561,6 +563,7 @@ fn changing_the_ui_style_updates_the_open_panel_and_saves_it() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("right");
@@ -583,6 +586,7 @@ fn the_ui_style_can_switch_back_to_solid_live() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("right");
@@ -605,6 +609,7 @@ fn icon_style_and_forced_glyphs_change_the_live_marker() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
 
     let filled = footer_marker_signature(&app.render(), "Choose a built-in theme.")?;
     assert!(!filled.trim().is_empty(), "the filled marker should be visible:\n{filled}");
@@ -643,6 +648,7 @@ fn changing_icon_style_changes_the_escape_menu_artwork() -> TestResult {
 
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("down");
@@ -679,6 +685,7 @@ fn changing_icon_settings_updates_the_panel_and_saves_them() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("down");
@@ -726,6 +733,7 @@ fn right_adjusts_the_theme_and_saves_it() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("right");
 
     let text = app.render().text();
@@ -744,6 +752,7 @@ fn the_theme_mode_can_be_adjusted_and_saved() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("down");
     app.press("right");
 
@@ -907,7 +916,6 @@ fn the_active_settings_category_keeps_the_workspace_selected_style() -> TestResu
     keyboard_app.press("escape");
     keyboard_app.press("down");
     keyboard_app.press("enter");
-    keyboard_app.press("tab");
     keyboard_app.press("down");
     let keyboard_selected = keyboard_app.render();
     let keyboard_style =
@@ -919,6 +927,53 @@ fn the_active_settings_category_keeps_the_workspace_selected_style() -> TestResu
     let keyboard_entered_style =
         (text_foreground(&keyboard_entered, "File view")?, text_background(&keyboard_entered, "File view")?);
     assert_eq!(keyboard_entered_style, clicked_style, "keyboard entry keeps the category selected");
+    Ok(())
+}
+
+#[test]
+fn a_running_search_mutes_the_whole_category_column() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("category-muted-search")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.type_text("theme");
+
+    let resolution = tfm::theme::resolve(&ThemeSettings::default(), &TerminalThemeInput::new())?;
+    let muted = resolution.theme().text_muted;
+    let muted = OpenColor::rgb(muted.red(), muted.green(), muted.blue());
+    let frame = app.render();
+    for label in ["Appearance", "File view", "Advanced"] {
+        assert_eq!(text_foreground(&frame, label)?, muted, "{label} mutes while searching");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_match_stays_amber_on_the_selected_row() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("selected-match-amber")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.type_text("theme");
+
+    let resolution = tfm::theme::resolve(&ThemeSettings::default(), &TerminalThemeInput::new())?;
+    let resolved = *resolution.theme();
+    let selected_surface = resolved.surface_raised.blend(resolved.accent, 30);
+    let warning = resolved.feedback_warning.readable_on(selected_surface);
+    let warning = OpenColor::rgb(warning.red(), warning.green(), warning.blue());
+    let frame = app.render();
+    assert_eq!(
+        text_foreground(&frame, "Theme")?,
+        warning,
+        "the matched characters keep the amber tint on the selected row:\n{}",
+        frame.text()
+    );
     Ok(())
 }
 
@@ -1090,6 +1145,8 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
 
     app.press("down");
     app.press("enter");
+    app.press("tab");
+    app.press("tab");
     let settings_panel = app.render();
     assert_eq!(text_foreground(&settings_panel, "Settings")?, OpenColor::rgb(0x58, 0xa6, 0xff));
     assert_eq!(text_foreground(&settings_panel, "Search")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
@@ -1102,6 +1159,7 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     assert_eq!(text_foreground(&settings_panel, "Dark")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(text_foreground(&settings_panel, "Choose a built-in theme")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
 
+    app.press("escape");
     app.press("escape");
     app.press("f1");
     let help = app.render();
@@ -1142,6 +1200,7 @@ fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("right");
 
     let open = app.render().text();
@@ -1177,6 +1236,7 @@ fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestRe
     app.press("escape");
     app.press("down");
     app.press("enter");
+    app.press("tab");
     app.press("down");
     app.press("down");
     app.press("right");
@@ -1233,7 +1293,6 @@ fn the_ellipsis_row_follows_the_wrap_mode() -> TestResult {
     app.press("down");
     app.press("enter");
     // File view category owns Name wrap and the gated ellipsis row.
-    app.press("tab");
     app.press("down");
     app.press("enter");
     let text = app.render().text();
@@ -1273,7 +1332,6 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    app.press("tab");
     app.press("right");
 
     // The save failed; restore write access so cleanup can remove the tree.
@@ -1305,21 +1363,22 @@ fn tab_cycles_through_every_settings_pane() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     app.press("down");
     let text = app.render().text();
     assert!(text.contains("Tile width"), "Category pane moved to File view:\n{text}");
 
     app.press("tab");
-    app.press("down");
-    app.press("down");
     let text = app.render().text();
-    assert!(text.contains("from 8 to 32"), "Row pane moves rows, not categories:\n{text}");
+    assert!(text.contains("Wrap file names"), "Row pane owns the row help:\n{text}");
 
     app.press("tab");
     app.type_text("zzz");
     let text = app.render().text();
     assert!(!text.contains("Tile height"), "Search pane types again:\n{text}");
+
+    app.press("tab");
+    let text = app.render().text();
+    assert!(text.contains("zzz"), "Tab returns to the category pane with the search still open:\n{text}");
     Ok(())
 }
 
@@ -1393,7 +1452,6 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     let text = app.render().text();
     assert!(!text.contains("or wheel to scroll"), "six Appearance rows fit without a hint:\n{text}");
 
-    app.press("tab");
     for _ in 0..5 {
         app.press("down");
     }
@@ -1425,7 +1483,6 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     for _ in 0..5 {
         app.press("down");
     }
@@ -1442,7 +1499,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
 
 #[test]
 fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
-    let app = TestApp::new(120, 14);
+    let app = TestApp::new(120, 12);
     let config = TempConfig::new("exactfit")?;
     let _shell = build(&app, &config)?;
 
@@ -1452,7 +1509,7 @@ fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
     let text = app.render().text();
     assert!(!text.contains("or wheel to scroll"), "six rows in six slots need no hint:\n{text}");
 
-    let app2 = TestApp::new(120, 13);
+    let app2 = TestApp::new(120, 11);
     let config2 = TempConfig::new("oneover")?;
     let _shell2 = build(&app2, &config2)?;
     app2.press("escape");
@@ -1486,7 +1543,6 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    app.press("tab");
     for _ in 0..5 {
         app.press("down");
     }

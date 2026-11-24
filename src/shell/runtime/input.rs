@@ -328,7 +328,7 @@ pub(super) fn install_input_handlers(
         if key_menu_input.is_active() {
             if key.matches("escape") {
                 cx.prevent_default();
-                let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::CloseMenu));
+                let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::EscapeMenu));
             } else if let Some(menu_key) = menu_key(key) {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::MenuKey(menu_key));
@@ -337,6 +337,14 @@ pub(super) fn install_input_handlers(
             {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::Action(action));
+            } else if !key_menu_input.search_focused()
+                && !key.modifiers.contains(Modifiers::CTRL)
+                && !key.modifiers.contains(Modifiers::ALT)
+                && let KeyCode::Char(character) = key.code
+                && !character.is_control()
+            {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::MenuKey(MenuKey::Char(character)));
             }
             return;
         }

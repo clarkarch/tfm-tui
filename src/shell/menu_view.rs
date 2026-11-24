@@ -2,7 +2,7 @@
 
 use super::layout::floating_panel_layout;
 use super::runtime::RuntimeEvent;
-use super::state::{CloseButtonState, MenuView as MenuState, RootMenuItem, SettingsPane};
+use super::state::{HeaderButtonState, MenuView as MenuState, RootMenuItem, SettingsPane};
 use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRow, SettingsRowId};
@@ -28,7 +28,13 @@ pub(crate) struct MenuPaint<'a> {
     /// The save error shown above the footer.
     pub(crate) save_error: Option<&'a str>,
     /// The close button's current state.
-    pub(crate) close_button: CloseButtonState,
+    pub(crate) close_button: HeaderButtonState,
+    /// The header search button's current state.
+    pub(crate) search_button: HeaderButtonState,
+    /// The match tint on a resting surface.
+    pub(crate) match_fg: ThemeColor,
+    /// The match tint repaired against the selected surface.
+    pub(crate) selected_match_fg: ThemeColor,
     /// The live key-capture state.
     pub(crate) capture: &'a crate::keys::capture::CaptureState,
 }
@@ -41,12 +47,13 @@ const SETTINGS_CHEVRON_WIDTH: usize = 2;
 const SETTINGS_VALUE_WIDTH: usize = 16;
 /// The Settings category column width in cells.
 const CATEGORY_WIDTH: u16 = 20;
+/// The expanded Settings search field width in cells.
+const SETTINGS_SEARCH_WIDTH: u16 = 20;
 /// The height reserved for the wrapped Settings description.
 const SETTINGS_FOOTER_HEIGHT: u16 = 3;
-/// Search row, its gap, the footer (three rows, plus one while the hint lives
-/// in it), and its gap. The hint row and
-/// the save error reserve extra rows on top of this base.
-const SETTINGS_BASE_CHROME: u16 = 6;
+/// The footer (three rows, plus one while the hint lives in it) and its gap.
+/// The hint row and the save error reserve extra rows on top of this base.
+const SETTINGS_BASE_CHROME: u16 = 4;
 
 /// Which extra chrome rows the Settings column reserves.
 ///
@@ -85,6 +92,32 @@ impl SettingsChrome {
         SETTINGS_FOOTER_HEIGHT + if self.hint() { 1 } else { 0 }
     }
 }
+/// The expanded Settings search field's focus treatment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchField {
+    /// The field is collapsed.
+    Closed,
+    /// The field is open with the caret elsewhere.
+    Open,
+    /// The field is open and owns typing.
+    Typing,
+}
+
+impl SearchField {
+    /// The field state for the open flag and the focused pane.
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "the two live facts are independent and a builder would hide one"
+    )]
+    const fn new(open: bool, search_pane: bool) -> Self {
+        match (open, search_pane) {
+            (false, _) => Self::Closed,
+            (true, true) => Self::Typing,
+            (true, false) => Self::Open,
+        }
+    }
+}
+
 /// The horizontal padding on each side of the Settings description footer.
 const SETTINGS_FOOTER_PADDING_X: u16 = 1;
 /// The gap between the Settings description marker and text.
@@ -102,12 +135,17 @@ pub(super) const SETTINGS_FOOTER_ICON_SLOT: IconSlotSize = MENU_ICON_SLOT;
 #[derive(Debug, Clone)]
 pub(crate) struct MenuInputAdapter {
     active: Rc<Cell<bool>>,
+    search_focused: Rc<Cell<bool>>,
     app_keys: Rc<RefCell<Vec<(String, Action)>>>,
 }
 
 impl MenuInputAdapter {
     fn new() -> Self {
-        Self { active: Rc::new(Cell::new(false)), app_keys: Rc::new(RefCell::new(Vec::new())) }
+        Self {
+            active: Rc::new(Cell::new(false)),
+            search_focused: Rc::new(Cell::new(false)),
+            app_keys: Rc::new(RefCell::new(Vec::new())),
+        }
     }
 
     /// Whether the floating menu currently owns input.
@@ -117,6 +155,15 @@ impl MenuInputAdapter {
 
     fn set_active(&self, active: bool) {
         self.active.set(active);
+    }
+
+    /// Whether the Settings search field currently owns typing.
+    pub(crate) fn search_focused(&self) -> bool {
+        self.search_focused.get()
+    }
+
+    fn set_search_focused(&self, focused: bool) {
+        self.search_focused.set(focused);
     }
 
     /// Replace the live app-level shortcuts, as canonical stroke/action pairs.
@@ -143,7 +190,11 @@ struct RootRowWidgets {
 struct SettingsRowWidgets {
     id: SettingsRowId,
     label_source: String,
+    label_ranges: Vec<(usize, usize)>,
+    label_match_fg: Color,
     value_source: String,
+    value_ranges: Vec<(usize, usize)>,
+    value_match_fg: Color,
     root: View,
     label: Text,
     value_root: View,
@@ -198,7 +249,8 @@ pub(crate) struct MenuView {
     root_rows: [RootRowWidgets; 4],
     settings_content: View,
     search_input: Input,
-    search_label: Text,
+    search_control: View,
+    search_icon: IconView,
     category_rows: Vec<CategoryRowWidgets>,
     category_scroll: ScrollBox,
     category_wheel_stride: Rc<Cell<u16>>,
@@ -248,13 +300,15 @@ impl MenuView {
         }
 
         let settings = build_settings_content(app, proxy, theme);
-        let (search_input, search_label) = (settings.search_input, settings.search_label);
         let (category_rows, category_scroll) = (settings.category_rows, settings.category_scroll);
         let (settings_rows, settings_scroll) = (settings.rows, settings.scroll);
         let (settings_wheel_stride, category_wheel_stride) = (settings.wheel_stride, settings.category_wheel_stride);
         let (scroll_hint_row, scroll_hint) = (settings.hint_row, settings.hint);
         let (settings_columns, settings_content) = (settings.columns, settings.content);
         let (footer, save_error) = (settings.footer, settings.save_error);
+
+        let search_input = build_settings_search_field(app, proxy);
+        let (search_control, search_icon) = build_settings_search_control(app, proxy);
 
         let help = build_help_content(app, theme);
         let about = build_about_content(app, theme);
@@ -264,9 +318,12 @@ impl MenuView {
         let panel_header_row = View::new(app)
             .row()
             .height(1)
+            .gap(1)
             .padding_edge(Edge::Right, 1)
             .child(&panel_header)
             .child(&View::new(app).grow(1.0))
+            .child(&search_input)
+            .child(&search_control)
             .child(&close_button.root);
         let panel = View::new(app)
             .absolute()
@@ -305,7 +362,8 @@ impl MenuView {
             root_rows,
             settings_content,
             search_input,
-            search_label,
+            search_control,
+            search_icon,
             category_rows,
             category_scroll,
             category_wheel_stride,
@@ -360,6 +418,11 @@ impl MenuView {
         &mut self.close_button.icon
     }
 
+    /// The runtime image mounted in the Settings header search button.
+    pub(super) fn search_icon(&mut self) -> &mut IconView {
+        &mut self.search_icon
+    }
+
     /// The runtime image mounted beside one Escape-menu label.
     pub(super) fn root_icon(&mut self, item: RootMenuItem) -> Option<&mut IconView> {
         let index = RootMenuItem::ALL.iter().position(|candidate| *candidate == item)?;
@@ -400,6 +463,12 @@ impl MenuView {
         self.close_button.icon.presentation()
     }
 
+    /// The current presentation in the header search-button slot.
+    #[cfg(test)]
+    pub(super) fn search_icon_presentation(&self) -> crate::icons::view::IconSlotPresentation {
+        self.search_icon.presentation()
+    }
+
     /// The current presentation beside one Escape-menu label.
     #[cfg(test)]
     pub(super) fn root_icon_presentation(
@@ -429,14 +498,19 @@ impl MenuView {
         self.settings_wheel_stride.set(paint.context.wheel_step());
         self.category_wheel_stride.set(paint.context.wheel_step());
         self.set_close_button_state(paint.close_button);
+        self.set_search_button_state(paint.search_button);
         match state {
             MenuState::Root { selected } => {
                 self.set_view(MenuPanelKind::Root, "Menu");
                 self.set_root_selection(*selected);
-                self.set_search_focus(false);
+                self.set_search_open(SearchField::Closed);
             }
-            MenuState::Settings { pane, query, category } => {
+            MenuState::Settings { pane, search, category } => {
                 self.set_view(MenuPanelKind::Settings, "Settings");
+                let open = search.is_open();
+                let search_pane = matches!(pane, SettingsPane::Search { .. } | SettingsPane::NoResults);
+                self.set_search_open(SearchField::new(open, search_pane));
+                let query = search.query();
                 self.set_search_value(query);
                 let filter = if query.trim().is_empty() { Some(*category) } else { None };
                 let rows = settings.map(|model| model.rows(query, paint.context, filter)).unwrap_or_default();
@@ -456,14 +530,23 @@ impl MenuView {
                 self.footer.root.height(self.chrome.footer_height());
                 self.apply_rows_height();
                 let selected = selected_settings_row(state);
-                self.set_settings_rows(&rows, selected);
-                self.set_category_state(*category, paint);
-                self.set_search_focus(matches!(pane, SettingsPane::Search { .. } | SettingsPane::NoResults));
-                self.set_footer(rows.iter().find(|row| Some(row.id) == selected), paint.capture);
+                let searching = !query.trim().is_empty();
+                let highlight = paint.context.match_highlight() && searching;
+                let match_fg = super::theme_adapter::to_open_color(paint.match_fg);
+                let selected_match_fg = super::theme_adapter::to_open_color(paint.selected_match_fg);
+                self.set_settings_rows(&rows, selected, query, highlight, match_fg, selected_match_fg);
+                self.set_category_state(*category, paint, searching);
+                self.set_footer(
+                    rows.iter().find(|row| Some(row.id) == selected),
+                    paint.capture,
+                    query,
+                    highlight,
+                    match_fg,
+                );
             }
             MenuState::Help => {
                 self.set_view(MenuPanelKind::Help, "Help");
-                self.set_search_focus(false);
+                self.set_search_open(SearchField::Closed);
                 let table = paint.context.keys().binding_table();
                 for (control, action) in self.help.controls.iter().zip(HELP_ACTIONS) {
                     let shortcuts = table.get(action);
@@ -473,7 +556,7 @@ impl MenuView {
             }
             MenuState::About => {
                 self.set_view(MenuPanelKind::About, "About");
-                self.set_search_focus(false);
+                self.set_search_open(SearchField::Closed);
             }
         }
         self.set_save_error(paint.save_error);
@@ -493,7 +576,6 @@ impl MenuView {
         self.about.version.fg(theme.foreground);
         self.about.rewrite.fg(theme.muted);
         self.about.link.fg(theme.accent);
-        self.search_label.fg(theme.muted);
         for row in &self.category_rows {
             row.text.fg(theme.foreground);
         }
@@ -591,6 +673,7 @@ impl MenuView {
     fn set_view(&mut self, kind: MenuPanelKind, title: &str) {
         self.root_content.visible(kind == MenuPanelKind::Root);
         self.settings_content.visible(kind == MenuPanelKind::Settings);
+        self.search_control.visible(kind == MenuPanelKind::Settings);
         self.help.root.visible(kind == MenuPanelKind::Help);
         self.about.root.visible(kind == MenuPanelKind::About);
         self.panel_header.set_text(format!("  {title}"));
@@ -599,12 +682,20 @@ impl MenuView {
         }
     }
 
-    fn set_close_button_state(&self, state: CloseButtonState) {
+    fn set_close_button_state(&self, state: HeaderButtonState) {
         let background = match state {
-            CloseButtonState::Resting => Color::TRANSPARENT,
-            CloseButtonState::Hovered => self.theme.highlight_bg,
+            HeaderButtonState::Resting => Color::TRANSPARENT,
+            HeaderButtonState::Hovered => self.theme.highlight_bg,
         };
         self.close_button.root.bg(background);
+    }
+
+    fn set_search_button_state(&self, state: HeaderButtonState) {
+        let background = match state {
+            HeaderButtonState::Resting => Color::TRANSPARENT,
+            HeaderButtonState::Hovered => self.theme.highlight_bg,
+        };
+        self.search_control.bg(background);
     }
 
     fn set_root_selection(&self, selected: Option<RootMenuItem>) {
@@ -615,7 +706,15 @@ impl MenuView {
         }
     }
 
-    fn set_settings_rows(&mut self, rows: &[SettingsRow], selected: Option<SettingsRowId>) {
+    fn set_settings_rows(
+        &mut self,
+        rows: &[SettingsRow],
+        selected: Option<SettingsRowId>,
+        query: &str,
+        highlight: bool,
+        match_fg: Color,
+        selected_match_fg: Color,
+    ) {
         self.scroll_selected_row(rows, selected);
         for row in rows {
             if !self.settings_rows.iter().any(|widgets| widgets.id == row.id) {
@@ -641,15 +740,45 @@ impl MenuView {
             let row = rows.iter().find(|row| row.id == widgets.id);
             widgets.root.visible(row.is_some());
             if let Some(row) = row {
-                if widgets.label_source != row.label {
-                    widgets.label.set_text(row.label);
-                    widgets.label_source = row.label.to_owned();
-                }
-                if widgets.value_source != row.value {
-                    widgets.value.set_text(centered_value(app, &row.value, SETTINGS_VALUE_WIDTH));
-                    widgets.value_source = row.value.clone();
-                }
                 let is_selected = selected == Some(row.id);
+                let row_match_fg = if is_selected { selected_match_fg } else { match_fg };
+                let label_ranges =
+                    if highlight { crate::config::settings::match_ranges(row.label, query) } else { Vec::new() };
+                let value_ranges =
+                    if highlight { crate::config::settings::match_ranges(&row.value, query) } else { Vec::new() };
+                let label_signature = signature(&label_ranges);
+                let value_signature = signature(&value_ranges);
+
+                if widgets.label_source != row.label
+                    || widgets.label_ranges != label_signature
+                    || widgets.label_match_fg != row_match_fg
+                {
+                    let content = if label_ranges.is_empty() {
+                        row.label.into()
+                    } else {
+                        super::label::styled_content(row.label, &label_ranges, row_match_fg)
+                    };
+                    widgets.label.set_text(content);
+                    widgets.label_source = row.label.to_owned();
+                    widgets.label_ranges = label_signature;
+                    widgets.label_match_fg = row_match_fg;
+                }
+                if widgets.value_source != row.value
+                    || widgets.value_ranges != value_signature
+                    || widgets.value_match_fg != row_match_fg
+                {
+                    widgets.value.set_text(centered_value_content(
+                        app,
+                        &row.value,
+                        SETTINGS_VALUE_WIDTH,
+                        &value_ranges,
+                        row_match_fg,
+                    ));
+                    widgets.value_source = row.value.clone();
+                    widgets.value_ranges = value_signature;
+                    widgets.value_match_fg = row_match_fg;
+                }
+
                 widgets.root.bg(if is_selected { theme.selection_bg } else { resting });
                 widgets.label.fg(if is_selected { theme.selection_fg } else { theme.foreground });
                 widgets.value_root.bg(if is_selected { theme.selection_bg } else { resting });
@@ -662,16 +791,25 @@ impl MenuView {
     }
 
     /// Paint the active category with the workspace selection treatment.
-    fn set_category_state(&self, active: SettingsCategory, paint: &MenuPaint<'_>) {
+    ///
+    /// A running query spans every category, so the whole column mutes and
+    /// drops the active surface until the query clears.
+    fn set_category_state(&self, active: SettingsCategory, paint: &MenuPaint<'_>, searching: bool) {
         if let Some(index) = self.category_rows.iter().position(|row| row.category == active) {
             super::surfaces::scroll_row_into_view(&self.category_scroll, index, 1, self.rows_height());
         }
         let selected_surface = super::theme_adapter::to_open_color(paint.selected_surface);
         let selected_text = super::theme_adapter::to_open_color(paint.selected_text);
         for row in &self.category_rows {
-            let is_active = row.category == active;
+            let is_active = !searching && row.category == active;
             row.root.bg(if is_active { selected_surface } else { self.resting_surface() });
-            row.text.fg(if is_active { selected_text } else { self.theme.foreground });
+            row.text.fg(if searching {
+                self.theme.muted
+            } else if is_active {
+                selected_text
+            } else {
+                self.theme.foreground
+            });
         }
     }
 
@@ -703,15 +841,28 @@ impl MenuView {
         }
     }
 
-    fn set_search_focus(&self, focused: bool) {
-        if focused {
+    /// Expand or collapse the header search field and follow its focus.
+    fn set_search_open(&self, field: SearchField) {
+        let open = field != SearchField::Closed;
+        self.search_input.visible(open);
+        self.search_input.width(if open { SETTINGS_SEARCH_WIDTH } else { 0 });
+        let typing = field == SearchField::Typing;
+        self.input.set_search_focused(typing);
+        if typing {
             self.search_input.focus();
         } else {
             self.panel.focus();
         }
     }
 
-    fn set_footer(&mut self, row: Option<&SettingsRow>, capture: &crate::keys::capture::CaptureState) {
+    fn set_footer(
+        &mut self,
+        row: Option<&SettingsRow>,
+        capture: &crate::keys::capture::CaptureState,
+        query: &str,
+        highlight: bool,
+        match_fg: Color,
+    ) {
         use crate::keys::capture::CaptureState;
         let text = match capture {
             CaptureState::Capturing { action } => {
@@ -731,7 +882,16 @@ impl MenuView {
                 text
             }),
         };
-        self.footer.text.set_text(text);
+        if highlight {
+            let ranges = crate::config::settings::match_ranges(&text, query);
+            if ranges.is_empty() {
+                self.footer.text.set_text(text);
+            } else {
+                self.footer.text.set_text(super::label::styled_content(&text, &ranges, match_fg));
+            }
+        } else {
+            self.footer.text.set_text(text);
+        }
         self.footer.icon_slot.visible(row.is_some() && matches!(capture, CaptureState::Idle));
     }
 
@@ -775,7 +935,7 @@ fn build_close_button(app: &App, proxy: &AppProxy) -> CloseButtonWidgets {
 
     let hover_proxy = proxy.clone();
     root.on_hover(move |_, hovered| {
-        let state = if hovered { CloseButtonState::Hovered } else { CloseButtonState::Resting };
+        let state = if hovered { HeaderButtonState::Hovered } else { HeaderButtonState::Resting };
         let _ = hover_proxy.send(RuntimeEvent::State(super::state::ShellEvent::HoverClose(state)));
     });
 
@@ -829,8 +989,6 @@ fn build_settings_footer(app: &App, theme: &OpenTheme, hint_row: &View) -> Setti
 /// The mounted Settings panel pieces, built apart from the shell menu.
 struct SettingsWidgets {
     content: View,
-    search_input: Input,
-    search_label: Text,
     category_rows: Vec<CategoryRowWidgets>,
     category_scroll: ScrollBox,
     category_wheel_stride: Rc<Cell<u16>>,
@@ -845,11 +1003,6 @@ struct SettingsWidgets {
 }
 
 fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> SettingsWidgets {
-    let search_input = Input::new(app).placeholder("Search settings").grow(1.0);
-    attach_search_handlers(&search_input, proxy);
-    let search_label = Text::new(app, "Search").fg(theme.muted).selectable(false);
-    let search_row = View::new(app).row().height(1).gap(1).padding_x(1).child(&search_label).child(&search_input);
-
     let category_rows = SettingsModel::categories()
         .into_iter()
         .map(|category| build_category_row(app, proxy, theme, category))
@@ -870,20 +1023,11 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
     let scroll_hint_row = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&scroll_hint);
     let footer = build_settings_footer(app, theme, &scroll_hint_row);
     let save_error = Text::new(app, "").fg(theme.error).selectable(false).truncate(true).visible(false);
-    let content = View::new(app)
-        .column()
-        .grow(1.0)
-        .gap(1)
-        .visible(false)
-        .child(&search_row)
-        .child(&columns)
-        .child(&footer.root)
-        .child(&save_error);
+    let content =
+        View::new(app).column().grow(1.0).gap(1).visible(false).child(&columns).child(&footer.root).child(&save_error);
 
     SettingsWidgets {
         content,
-        search_input,
-        search_label,
         category_rows,
         category_scroll,
         category_wheel_stride,
@@ -1015,7 +1159,11 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
     SettingsRowWidgets {
         id,
         label_source: String::new(),
+        label_ranges: Vec::new(),
+        label_match_fg: Color::TRANSPARENT,
         value_source: String::new(),
+        value_ranges: Vec::new(),
+        value_match_fg: Color::TRANSPARENT,
         root,
         label,
         value_root,
@@ -1026,15 +1174,30 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
     }
 }
 
-fn centered_value(app: &App, value: &str, width: usize) -> String {
+/// The centered value with the matched characters tinted.
+fn centered_value_content(
+    app: &App,
+    value: &str,
+    width: usize,
+    ranges: &[std::ops::Range<usize>],
+    match_fg: Color,
+) -> opentui::prelude::Content {
     let length = usize::try_from(super::label::width_of(app, value)).unwrap_or(usize::MAX);
     if length >= width {
-        return value.chars().take(width).collect();
+        let text: String = value.chars().take(width).collect();
+        return super::label::styled_content(&text, ranges, match_fg);
     }
     let padding = width - length;
     let left = padding / 2;
     let right = padding - left;
-    format!("{}{value}{}", " ".repeat(left), " ".repeat(right))
+    let text = format!("{}{value}{}", " ".repeat(left), " ".repeat(right));
+    let shifted: Vec<std::ops::Range<usize>> =
+        ranges.iter().map(|range| range.start + left..range.end + left).collect();
+    super::label::styled_content(&text, &shifted, match_fg)
+}
+
+fn signature(ranges: &[std::ops::Range<usize>]) -> Vec<(usize, usize)> {
+    ranges.iter().map(|range| (range.start, range.end)).collect()
 }
 
 fn selected_settings_row(state: &MenuState) -> Option<SettingsRowId> {
@@ -1073,6 +1236,42 @@ fn attach_search_handlers(input: &Input, proxy: &AppProxy) {
         focus_input.focus();
         let _ = focus_proxy.send(RuntimeEvent::State(super::state::ShellEvent::FocusSearch));
     });
+}
+
+/// The collapsed header field, shown only while the search is open.
+fn build_settings_search_field(app: &App, proxy: &AppProxy) -> Input {
+    let input = Input::new(app).placeholder("Search settings").height(1).width(0).visible(false);
+    attach_search_handlers(&input, proxy);
+    input
+}
+
+/// The header search control: an icon that expands or collapses the field.
+fn build_settings_search_control(app: &App, proxy: &AppProxy) -> (View, IconView) {
+    let icon = IconView::new(app, MENU_ICON_SLOT.width(), MENU_ICON_SLOT.height());
+    icon.exempt_from_dim();
+    let root = View::new(app)
+        .row()
+        .width(MENU_ICON_SLOT.width())
+        .height(MENU_ICON_SLOT.height())
+        .justify(Justify::Center)
+        .bg(Color::TRANSPARENT)
+        .child(icon.slot())
+        .mouse_pointer(MousePointer::POINTER)
+        .visible(false);
+
+    let click_proxy = proxy.clone();
+    root.on_click(move |cx, _| {
+        cx.stop_propagation();
+        let _ = click_proxy.send(RuntimeEvent::State(super::state::ShellEvent::ToggleSettingsSearch));
+    });
+
+    let hover_proxy = proxy.clone();
+    root.on_hover(move |_, hovered| {
+        let state = if hovered { HeaderButtonState::Hovered } else { HeaderButtonState::Resting };
+        let _ = hover_proxy.send(RuntimeEvent::State(super::state::ShellEvent::HoverSearch(state)));
+    });
+
+    (root, icon)
 }
 
 /// The actions the Help cheat sheet lists, with their live bindings.

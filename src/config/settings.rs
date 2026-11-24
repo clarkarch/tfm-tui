@@ -15,6 +15,7 @@ use crate::keys::action::Action;
 use crate::keys::config::KeyConfig;
 use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
+use std::ops::Range;
 
 /// The direction of a value adjustment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -757,9 +758,41 @@ fn row_matches(row: &SettingsRow, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    row.label.to_lowercase().contains(query)
-        || row.help.to_lowercase().contains(query)
-        || row.value.to_lowercase().contains(query)
+    !match_ranges(row.label, query).is_empty()
+        || !match_ranges(row.help, query).is_empty()
+        || !match_ranges(&row.value, query).is_empty()
+}
+
+/// The byte ranges of every non-overlapping, ASCII-case-insensitive query
+/// occurrence in one text.
+///
+/// Ranges stay on character boundaries, so a caller can tint the text without
+/// re-slicing it.
+pub(crate) fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while let Some(rest) = text.get(start..) {
+        let Some(position) = rest.char_indices().find_map(|(offset, _)| {
+            rest.get(offset..offset + query.len())
+                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(query))
+                .then_some(offset)
+        }) else {
+            break;
+        };
+        let from = start + position;
+        let to = from + query.len();
+        if text.get(from..to).is_none() {
+            start = from + 1;
+            continue;
+        }
+        ranges.push(from..to);
+        start = to;
+    }
+    ranges
 }
 
 fn next_index(current: usize, length: usize, direction: SettingDirection) -> usize {
@@ -1097,6 +1130,16 @@ mod tests {
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
         assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);
+    }
+
+    #[test]
+    fn match_ranges_are_case_insensitive_non_overlapping_and_boundary_safe() {
+        assert_eq!(super::match_ranges("Theme Mode", "mode"), vec![6..10]);
+        assert_eq!(super::match_ranges("Theme theme", "THEME"), vec![0..5, 6..11]);
+        assert_eq!(super::match_ranges("aaaa", "aa"), vec![0..2, 2..4]);
+        assert_eq!(super::match_ranges("中文 theme", "theme"), vec![7..12]);
+        assert_eq!(super::match_ranges("Theme", "  "), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(super::match_ranges("Theme", ""), Vec::<std::ops::Range<usize>>::new());
     }
 
     #[test]
