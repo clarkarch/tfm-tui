@@ -132,8 +132,8 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "opentui"
-version = "0.9.0"
-source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.0-fork.1#ce8f57b4f58e389a7df5b8b00f4675a6f7db353d"
+version = "0.9.9"
+source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.9-fork.1#13c846cadcd34f6d15621cde5b3d91b5c777b049"
 dependencies = [
  "libc",
  "opentui-sys",
@@ -142,8 +142,8 @@ dependencies = [
 
 [[package]]
 name = "opentui-sys"
-version = "0.9.0"
-source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.0-fork.1#ce8f57b4f58e389a7df5b8b00f4675a6f7db353d"
+version = "0.9.9"
+source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.9-fork.1#13c846cadcd34f6d15621cde5b3d91b5c777b049"
 
 [[package]]
 name = "proc-macro2"

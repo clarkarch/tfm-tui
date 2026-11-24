@@ -4,7 +4,7 @@
 
 ## Rules
 
-- Use Rust and the `opentui` fork crates. The dependency is tagged `v0.9.0-fork.1`, and the API remains `opentui::…`.
+- Use Rust and the `opentui` fork crates. The dependency is tagged `v0.9.9-fork.1`, and the API remains `opentui::…`.
 - Every mutable state machine must use a tagged enum with one owner and one transition owner. Invalid combinations must be unrepresentable. Keep state fields private. Do not use parallel booleans, magic sentinels, or nullable fields that stand for several phases.
 - Never use `Rc`, `Cell`, or `RefCell` for domain state. Put OpenTUI-required interior mutability in a named adapter at the framework boundary and keep it out of domain modules. Use `Arc` and `Mutex` only for genuine cross-thread ownership, with narrow lock scopes.
 - Before implementing a stateful subsystem, name its states, events, and invariants in module docs. Every transition and invariant needs an observable test. Do not weaken these rules or add exceptions without explicit approval.
