@@ -1344,10 +1344,11 @@ fn build_settings_search_control(app: &App, proxy: &AppProxy) -> (View, IconView
 }
 
 /// The actions the Help cheat sheet lists, with their live bindings.
-const HELP_ACTIONS: [Action; 8] = [
+const HELP_ACTIONS: [Action; 9] = [
     Action::Quit,
     Action::Help,
     Action::ToggleTerminal,
+    Action::DebugOverlay,
     Action::Parent,
     Action::Open,
     Action::MoveDown,

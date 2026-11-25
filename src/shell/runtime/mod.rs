@@ -24,6 +24,7 @@ mod files;
 mod icons;
 mod input;
 mod manage;
+mod memory;
 mod navigation;
 mod places;
 mod search;
@@ -48,7 +49,7 @@ use crate::config::writer::{ConfigChange, ConfigWriter};
 use crate::config::{ConfigLocation, SidebarSettings, UiSettings};
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
-use crate::icons::runtime::IconRuntime;
+use crate::icons::runtime::{IconRuntime, IconRuntimeDiagnostics};
 use crate::keys::capture::CaptureEvent;
 use crate::keys::config::KeyConfig;
 use crate::keys::runtime_bindings::KeyBindings;
@@ -61,7 +62,7 @@ use opentui::prelude::{App, AppProxy, Cx, Modifiers, MouseButton, MouseEventKind
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use input::CaptureGate;
 pub(crate) use topbar::RootLabel;
@@ -109,6 +110,13 @@ pub(crate) enum RuntimeEvent {
     },
     /// The pointer entered or left a file tile or row.
     FileHover(Option<usize>),
+    /// A file view's scroll moved and its window changed.
+    ///
+    /// It carries no position because the handler reads the live scroll
+    /// position. The entered rows mount with a blank label for the frame that
+    /// moved them, so an icon can trail by one frame until the next sync
+    /// presents it.
+    FileViewScrolled(crate::browser::ViewMode),
     /// The empty file-area background was clicked.
     FileEmptyClick,
     /// The status bar was clicked.
@@ -275,6 +283,8 @@ pub(super) struct ShellStartup<'a> {
     pub(super) behavior: crate::config::BehaviorSettings,
     pub(super) preview: crate::config::PreviewSettings,
     pub(super) status_bar: crate::config::StatusBarSettings,
+    pub(super) advanced: crate::config::AdvancedSettings,
+    pub(super) performance: crate::config::PerformanceSettings,
     pub(super) keys: KeyConfig,
     pub(super) startup_notice: Option<&'a str>,
     pub(super) config_location: Option<ConfigLocation>,
@@ -319,6 +329,7 @@ struct ShellRuntime {
     top_bar: TopBarView,
     status: StatusModel,
     status_timer: Option<TimerId>,
+    memory_timer: Option<TimerId>,
 }
 
 impl ShellRuntime {
@@ -333,6 +344,8 @@ impl ShellRuntime {
             behavior,
             preview,
             status_bar,
+            advanced,
+            performance,
             keys,
             startup_notice,
             config_location,
@@ -350,6 +363,8 @@ impl ShellRuntime {
             preview,
             keys.clone(),
             status_bar,
+            advanced,
+            performance,
         );
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
@@ -377,8 +392,8 @@ impl ShellRuntime {
 
         let icon_runtime = icons::build_icon_runtime(app, ui);
 
-        let grid = GridView::new(app, proxy);
-        let list = ListView::new(app, proxy);
+        let grid = GridView::new(app, proxy, resolved);
+        let list = ListView::new(app, proxy, resolved);
         view.mount_file_area(grid.widget(), list.widget());
         let sidebar_view = SidebarView::new(app, proxy);
         view.mount_sidebar(sidebar_view.widget());
@@ -432,8 +447,11 @@ impl ShellRuntime {
             top_bar,
             status: StatusModel::new(),
             status_timer: None,
+            memory_timer: None,
         };
         runtime.state.set_binding_errors(Vec::new());
+        let (visible, corner) = (runtime.state.overlay().visible(), runtime.state.overlay().corner());
+        runtime.apply_overlay(app, visible, corner);
         runtime.sync_file_area(app);
         runtime.apply_browser_effect(app, effect);
         if runtime.places_environment.is_none() {
@@ -478,6 +496,11 @@ impl ShellRuntime {
             RuntimeEvent::FileHover(index) => {
                 self.hovered = *index;
                 self.sync_file_area(cx.app());
+            }
+            RuntimeEvent::FileViewScrolled(view) => {
+                if self.browser.preferences().view == *view {
+                    self.sync_file_area(cx.app());
+                }
             }
             RuntimeEvent::FileEmptyClick => {
                 // Claim the file region here, before clearing, so the empty click
@@ -547,7 +570,7 @@ impl ShellRuntime {
                     self.cancel_status_timer(app);
                     let proxy = self.proxy.clone();
                     let ms = u64::from(self.state.status_bar().transient_ms());
-                    self.status_timer = Some(app.set_timeout(std::time::Duration::from_millis(ms), move |_| {
+                    self.status_timer = Some(app.set_timeout(Duration::from_millis(ms), move |_| {
                         let _ = proxy.send(RuntimeEvent::StatusBarTransientExpired { generation });
                     }));
                 }
@@ -610,6 +633,19 @@ impl ShellRuntime {
         self.type_search_gate.sync(self.state.type_to_search());
     }
 
+    /// Mirror the owned overlay state into the native overlay and its sampler.
+    fn apply_overlay(&mut self, app: &App, visible: bool, corner: crate::config::OverlayCorner) {
+        app.set_debug_overlay(visible.then_some(corner.to_native()));
+        if visible {
+            if self.memory_timer.is_none() {
+                self.memory_timer = Some(app.set_interval(Duration::from_secs(1), |cx| memory::report(cx.app())));
+                memory::report(app);
+            }
+        } else if let Some(timer) = self.memory_timer.take() {
+            app.cancel_timer(timer);
+        }
+    }
+
     fn apply_effect(&mut self, app: &App, effect: ShellEffect) {
         match effect {
             ShellEffect::Focus(target) => {
@@ -654,6 +690,7 @@ impl ShellRuntime {
                 // must re-anchor below the bar's new row.
                 self.sync_top_bar(app);
             }
+            ShellEffect::DebugOverlay { visible, corner } => self.apply_overlay(app, visible, corner),
             ShellEffect::MenuChanged => {
                 let scrim = self.state.menu_view().is_some().then_some(super::menu_view::SCRIM_ALPHA);
                 if self.icon_runtime.set_scrim_dim(scrim) {
@@ -729,6 +766,10 @@ pub(super) struct ShellInstall<'a> {
     pub(super) preview: crate::config::PreviewSettings,
     /// The validated status bar settings.
     pub(super) status_bar: crate::config::StatusBarSettings,
+    /// The validated diagnostics settings.
+    pub(super) advanced: crate::config::AdvancedSettings,
+    /// The validated performance settings.
+    pub(super) performance: crate::config::PerformanceSettings,
     /// The validated keybinding settings.
     pub(super) keys: KeyConfig,
     /// The startup warnings.
@@ -745,6 +786,16 @@ pub(super) struct ShellInstall<'a> {
 
 /// Install the app shell and return a handle for later runtime changes.
 pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> ShellHandle {
+    install_with_icon_setup(app, target, options, |_| {})
+}
+
+#[allow(clippy::too_many_lines, reason = "one install sequence keeps every mount and guard in order")]
+fn install_with_icon_setup(
+    app: &App,
+    target: &Target,
+    options: ShellInstall<'_>,
+    configure_icons: impl FnOnce(&mut IconRuntime),
+) -> ShellHandle {
     let ShellInstall {
         settings,
         ui,
@@ -754,8 +805,10 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
         behavior,
         preview,
         status_bar,
+        advanced,
+        performance,
         keys,
-        startup_warnings,
+        mut startup_warnings,
         config_location,
         places,
         root_label,
@@ -776,6 +829,8 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
             behavior,
             preview,
             status_bar,
+            advanced,
+            performance,
             keys,
             startup_notice,
             config_location,
@@ -784,6 +839,12 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
             devices_probe,
         },
     );
+    configure_icons(&mut runtime.icon_runtime);
+    if let IconRuntimeDiagnostics::Unavailable(error) = runtime.icon_runtime.diagnostics() {
+        let message = format!("icons unavailable: {error}");
+        startup_warnings.insert(0, message.clone());
+        runtime.show_notice(app, message);
+    }
     let menu_input = runtime.menu.input_adapter();
     let toolbar_input = runtime.top_bar.input_adapter();
     let focus = runtime.view.focus_adapter();
@@ -854,10 +915,12 @@ pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
 #[cfg(test)]
 mod tests {
     use super::topbar::RootLabel;
-    use super::{ShellRuntime, ShellStartup};
+    use super::{ShellInstall, ShellRuntime, ShellStartup};
     use crate::config::browser::BrowserSettings;
     use crate::config::schema::SettingsCategory;
-    use crate::icons::runtime::GraphicsSupport;
+    use crate::config::writer::ConfigChange;
+    use crate::icons::glyph::FontError;
+    use crate::icons::runtime::{GraphicsSupport, RuntimeUnavailable};
     use crate::icons::view::IconSlotPresentation;
     use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
     use crate::keys::config::KeyConfig;
@@ -948,6 +1011,45 @@ mod tests {
     }
 
     #[test]
+    fn an_unavailable_icon_backend_is_a_startup_warning_and_notice() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let handle = super::install_with_icon_setup(
+            &app,
+            &target,
+            ShellInstall {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
+                keys: KeyConfig::default(),
+                startup_warnings: vec!["existing warning".to_owned()],
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+            |icons| icons.force_unavailable(RuntimeUnavailable::Font(FontError::Load("test failure"))),
+        );
+
+        let warnings = handle.startup_warnings();
+        assert_eq!(
+            warnings.first().map(String::as_str),
+            Some("icons unavailable: cannot load the bundled icon font: test failure")
+        );
+        assert_eq!(warnings.get(1).map(String::as_str), Some("existing warning"));
+        assert!(app.render().text().contains("icons unavailable"));
+    }
+
+    #[test]
     fn a_stale_probe_generation_cannot_replace_newer_devices() {
         let app = TestApp::new(120, 24);
         let proxy = app.proxy();
@@ -967,6 +1069,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1012,6 +1116,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1059,6 +1165,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1098,6 +1206,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1137,6 +1247,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1177,6 +1289,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1215,6 +1329,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1265,6 +1381,10 @@ mod tests {
             Some(IconSlotPresentation::Glyph('\u{f097b}'))
         );
         assert_eq!(
+            runtime.menu.category_icon_presentation(SettingsCategory::Optimization),
+            Some(IconSlotPresentation::Glyph('\u{f04e4}'))
+        );
+        assert_eq!(
             runtime.menu.category_icon_presentation(SettingsCategory::Advanced),
             Some(IconSlotPresentation::Glyph('\u{f0be0}'))
         );
@@ -1291,6 +1411,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1342,6 +1464,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1389,6 +1513,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1584,6 +1710,8 @@ mod tests {
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1675,5 +1803,149 @@ mod tests {
         // The new generation still hovers its own crumb.
         runtime.handle_top_bar_hover(&app, TopBarHover::Crumb { generation: 2, index: 2 }, true);
         assert!(runtime.top_bar.crumb_hovered(2), "the current generation still hovers");
+    }
+
+    fn overlay_runtime(app: &TestApp, tree: &TempTree, advanced: crate::config::AdvancedSettings) -> ShellRuntime {
+        let settings = ThemeSettings::default();
+        ShellRuntime::new(
+            app,
+            &tree.target(),
+            &app.proxy(),
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
+                advanced,
+                performance: crate::config::PerformanceSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        )
+    }
+
+    #[test]
+    fn startup_applies_an_enabled_overlay_before_any_key() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let advanced = crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight);
+
+        let runtime = overlay_runtime(&app, &tree, advanced);
+
+        assert_eq!(app.debug_overlay(), Some(opentui::native::Corner::TopRight));
+        assert!(runtime.memory_timer.is_some());
+    }
+
+    #[test]
+    fn the_overlay_key_flips_the_app_and_state_and_starts_or_stops_the_timer() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let mut runtime = overlay_runtime(&app, &tree, crate::config::AdvancedSettings::default());
+        assert!(runtime.memory_timer.is_none());
+
+        let effects = runtime.state.transition(ShellEvent::ToggleDebugOverlay);
+        for effect in effects {
+            runtime.apply_effect(&app, effect);
+        }
+        assert!(runtime.state.overlay().visible());
+        assert_eq!(app.debug_overlay(), Some(opentui::native::Corner::TopRight));
+        assert!(runtime.memory_timer.is_some());
+
+        let effects = runtime.state.transition(ShellEvent::ToggleDebugOverlay);
+        for effect in effects {
+            runtime.apply_effect(&app, effect);
+        }
+        assert!(!runtime.state.overlay().visible());
+        assert_eq!(app.debug_overlay(), None);
+        assert!(runtime.memory_timer.is_none());
+    }
+
+    #[test]
+    fn a_corner_change_while_visible_keeps_one_timer() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let advanced = crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight);
+        let mut runtime = overlay_runtime(&app, &tree, advanced);
+        let first = runtime.memory_timer;
+
+        let effects = runtime
+            .state
+            .apply_config_change(ConfigChange::DebugOverlayCorner(crate::config::OverlayCorner::BottomLeft));
+        for effect in effects {
+            runtime.apply_effect(&app, effect);
+        }
+
+        assert_eq!(app.debug_overlay(), Some(opentui::native::Corner::BottomLeft));
+        assert_eq!(runtime.memory_timer, first, "the corner change reuses the sampler");
+    }
+
+    #[test]
+    fn disabling_the_overlay_cancels_the_sampler() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let advanced = crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight);
+        let mut runtime = overlay_runtime(&app, &tree, advanced);
+
+        let effects = runtime.state.apply_config_change(ConfigChange::DebugOverlay(false));
+        for effect in effects {
+            runtime.apply_effect(&app, effect);
+        }
+
+        assert_eq!(app.debug_overlay(), None);
+        assert!(runtime.memory_timer.is_none());
+    }
+
+    #[test]
+    fn the_overlay_paints_only_when_the_terminal_fits() {
+        let large = TestApp::new(120, 24);
+        let large_tree = TempTree::new();
+        let advanced = crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight);
+        let _large_runtime = overlay_runtime(&large, &large_tree, advanced);
+        let text = large.render().text();
+        assert!(text.contains("Debug Information"), "the large frame carries the panel:\n{text}");
+        assert!(text.contains("FPS:"));
+
+        let small = TestApp::new(40, 12);
+        let small_tree = TempTree::new();
+        let _small_runtime = overlay_runtime(&small, &small_tree, advanced);
+        let text = small.render().text();
+        assert!(!text.contains("Debug Information"), "a 40x12 frame has no panel");
+        assert!(!text.contains("FPS:"));
+    }
+
+    #[test]
+    fn pushed_memory_stats_render_the_memory_row() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let advanced = crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight);
+        let _runtime = overlay_runtime(&app, &tree, advanced);
+
+        app.set_memory_stats(12 * 1024 * 1024, 24 * 1024 * 1024, 0);
+
+        assert!(app.render().text().contains("Memory:"));
+    }
+
+    #[test]
+    fn the_help_sheet_lists_the_overlay_action_and_its_key() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let advanced = crate::config::AdvancedSettings::default();
+        let mut runtime = overlay_runtime(&app, &tree, advanced);
+        runtime
+            .state
+            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Help, settings: ThemeSettings::default() });
+        runtime.sync_menu();
+
+        let text = app.render().text();
+        assert!(text.contains("Debug overlay"), "the cheat sheet lists the action:\n{text}");
+        assert!(text.contains("f9"), "the cheat sheet shows the live binding");
     }
 }

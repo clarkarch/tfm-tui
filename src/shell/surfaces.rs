@@ -126,9 +126,12 @@ pub(crate) fn status_colors(
 }
 
 /// Scroll the least distance that keeps one row fully in view.
+///
+/// Rows are entry indices, which outrun `u16` in a large listing, so the offset
+/// is computed in `f64` from a saturating `u32`.
 pub(crate) fn scroll_row_into_view(scroll: &ScrollBox, index: usize, stride: u16, viewport: u16) {
     let stride = f64::from(stride);
-    let top = f64::from(u16::try_from(index).unwrap_or(u16::MAX)) * stride;
+    let top = f64::from(u32::try_from(index).unwrap_or(u32::MAX)) * stride;
     scroll_range_into_view(scroll, top, stride, viewport);
 }
 

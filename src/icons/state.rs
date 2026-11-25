@@ -1,6 +1,6 @@
 //! The bounded icon caches and their single transition owner.
 
-use super::glyph::{BUNDLED_FONT_VERSION, FontError};
+use super::glyph::{BUNDLED_FONT_CACHE_SALT, BUNDLED_FONT_VERSION, FontError};
 use super::raster::{Coverage, PixelBox, RasterError, Rasterizer, RgbaPixels};
 use super::{IconRecipe, IconTransparency, RasterTransparency, RecipeIdentity};
 use crate::theme::Color;
@@ -857,7 +857,7 @@ impl IconEngine {
         in_floating_layer: bool,
     ) -> Result<RgbaPixels, IconRenderError> {
         let effective_transparency = transparency.resolve(in_floating_layer);
-        let key = RasterKey::new(recipe, pixel_box, BUNDLED_FONT_VERSION, RENDERER_VERSION);
+        let key = RasterKey::new(recipe, pixel_box, BUNDLED_FONT_CACHE_SALT, RENDERER_VERSION);
         let request = self.cache.transition(IconEvent::Request {
             key: key.clone(),
             recipe: recipe.clone(),

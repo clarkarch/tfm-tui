@@ -1,7 +1,8 @@
 [font]
 name = "Meslo LGS Nerd Font Mono Regular"
 version = "Nerd Fonts v3.5.1, Meslo LG 1.21"
-sha256 = "d14fdc035e41392917b9d665f91af5570b717191b63875532b5bb1b5d5aafcf8"
+sha256 = "c0b786f396cc7d94e95f74827d52890bc5bae80f814f20e039ec5955dd49bb18" # the bundled subset digest
+source_sha256 = "d14fdc035e41392917b9d665f91af5570b717191b63875532b5bb1b5d5aafcf8" # the full source font digest
 
 [glyphs.generic-file]
 filled = "F0214" # md-file
@@ -56,6 +57,9 @@ filled = "F062E" # md-tune
 [glyphs.category-keys]
 filled = "F030C" # md-keyboard
 outline = "F097B" # md-keyboard_outline
+
+[glyphs.category-optimization]
+filled = "F04E4" # md-speedometer
 
 [glyphs.category-advanced]
 filled = "F05B7" # md-wrench

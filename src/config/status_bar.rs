@@ -468,7 +468,10 @@ impl StatusBarSettings {
             | ConfigChange::TypeToSearch(_)
             | ConfigChange::RecursiveSearch(_)
             | ConfigChange::MatchHighlight(_)
-            | ConfigChange::HiddenMuted(_) => {}
+            | ConfigChange::HiddenMuted(_)
+            | ConfigChange::DebugOverlay(_)
+            | ConfigChange::DebugOverlayCorner(_)
+            | ConfigChange::WindowedRendering(_) => {}
         }
         next
     }

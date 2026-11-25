@@ -109,6 +109,12 @@ pub(crate) enum ConfigChange {
     StatusBarTransientMs(u16),
     /// Change whether navigation opens a transient message.
     StatusBarTransientNavigation(bool),
+    /// Change whether the debug overlay is shown.
+    DebugOverlay(bool),
+    /// Change the debug overlay corner.
+    DebugOverlayCorner(super::advanced::OverlayCorner),
+    /// Change whether only the visible rows are mounted.
+    WindowedRendering(bool),
 }
 
 impl ConfigChange {
@@ -158,6 +164,9 @@ impl ConfigChange {
             Self::StatusBarTransientNavigation(_) => {
                 ConfigKey::StatusBar(super::schema::StatusBarKey::TransientNavigation)
             }
+            Self::DebugOverlay(_) => ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlay),
+            Self::DebugOverlayCorner(_) => ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlayCorner),
+            Self::WindowedRendering(_) => ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering),
         }
     }
 
@@ -169,6 +178,7 @@ impl ConfigChange {
             Self::StatusBarSizeFormat(value) => Some(value.as_str()),
             Self::StatusBarClick(value) => Some(value.as_str()),
             Self::StatusBarPosition(value) => Some(value.as_str()),
+            Self::DebugOverlayCorner(value) => Some(value.as_str()),
             Self::ThemeName(_)
             | Self::ThemeMode(_)
             | Self::UiStyle(_)
@@ -204,7 +214,9 @@ impl ConfigChange {
             | Self::StatusBarShowView(_)
             | Self::StatusBarTransient(_)
             | Self::StatusBarTransientMs(_)
-            | Self::StatusBarTransientNavigation(_) => None,
+            | Self::StatusBarTransientNavigation(_)
+            | Self::DebugOverlay(_)
+            | Self::WindowedRendering(_) => None,
         }
     }
 
@@ -238,7 +250,9 @@ impl ConfigChange {
             | Self::StatusBarShowSort(enabled)
             | Self::StatusBarShowView(enabled)
             | Self::StatusBarTransient(enabled)
-            | Self::StatusBarTransientNavigation(enabled) => Value::Boolean(*enabled),
+            | Self::StatusBarTransientNavigation(enabled)
+            | Self::DebugOverlay(enabled)
+            | Self::WindowedRendering(enabled) => Value::Boolean(*enabled),
             Self::StatusBarPadding(value) | Self::StatusBarTransientMs(value) => Value::Integer(i64::from(*value)),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::SidebarTitlePosition(position) => Value::String(position.as_str().to_owned()),
@@ -581,7 +595,7 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
             }
             appearance.insert(spec.toml_key.to_owned(), change.toml_value());
         }
-        "sidebar" | "file-view" | "behavior" | "preview" | "status-bar" | "keys" => {
+        "sidebar" | "file-view" | "behavior" | "preview" | "status-bar" | "advanced" | "performance" | "keys" => {
             let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
             let Some(section) = section.as_table_mut() else {
                 return Err(ConfigSaveError::InvalidSection {
@@ -714,6 +728,8 @@ fn add_setting_comments(rendered: &str) -> String {
                 "[behavior]" => output.push_str("# Interaction threshold settings.\n"),
                 "[preview]" => output.push_str("# Preview pane settings.\n"),
                 "[status-bar]" => output.push_str("# Status bar settings.\n"),
+                "[advanced]" => output.push_str("# Diagnostics and maintenance settings.\n"),
+                "[performance]" => output.push_str("# Rendering and memory settings.\n"),
                 "[keys]" => output.push_str("# Keybinding settings.\n"),
                 _ => {}
             }
@@ -721,7 +737,15 @@ fn add_setting_comments(rendered: &str) -> String {
 
         if matches!(
             section,
-            "[appearance]" | "[file-view]" | "[sidebar]" | "[behavior]" | "[preview]" | "[status-bar]" | "[keys]"
+            "[appearance]"
+                | "[file-view]"
+                | "[sidebar]"
+                | "[behavior]"
+                | "[preview]"
+                | "[status-bar]"
+                | "[advanced]"
+                | "[performance]"
+                | "[keys]"
         ) && let Some((key, _)) = trimmed.split_once('=')
         {
             let key = key.trim();
@@ -883,6 +907,48 @@ mod tests {
             ThemeOverrides::keys().filter(|key| *key != "bg").all(|key| table["appearance"].get(key).is_some()),
             "the complete custom palette should remain intact"
         );
+    }
+
+    #[test]
+    fn advanced_settings_save_under_the_advanced_section() {
+        let directory = TestDirectory::new("advanced");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[advanced]\nnotAKey = true\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::DebugOverlay(true)).expect("the overlay toggle saves");
+        writer
+            .save(&ConfigChange::DebugOverlayCorner(crate::config::OverlayCorner::BottomRight))
+            .expect("the corner saves");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["advanced"]["debug-overlay"].as_bool(), Some(true));
+        assert_eq!(table["advanced"]["debug-overlay-corner"].as_str(), Some("bottom-right"));
+        assert_eq!(table["advanced"]["notAKey"].as_bool(), Some(true));
+        assert!(contents.contains("# Diagnostics and maintenance settings."));
+        assert!(contents.contains("# Show native frame statistics. Costs one repaint per second while idle."));
+        assert!(contents.contains("# Choose where the panel sits."));
+    }
+
+    #[test]
+    fn windowed_rendering_saves_under_the_performance_section() {
+        let directory = TestDirectory::new("performance");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[performance]\nnotAKey = true\n[status-bar]\nenabled = false\n")
+            .expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::WindowedRendering(false)).expect("the toggle saves");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["performance"]["windowed-rendering"].as_bool(), Some(false));
+        assert_eq!(table["performance"]["notAKey"].as_bool(), Some(true));
+        assert_eq!(table["status-bar"]["enabled"].as_bool(), Some(false), "other sections survive");
+        assert!(contents.contains("# Rendering and memory settings."));
+        assert!(contents.contains("# Mount only the visible rows plus a small overscan."));
+        assert!(contents.contains("# Off mounts every file, which costs memory in very large folders."));
     }
 
     #[test]

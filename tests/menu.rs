@@ -95,6 +95,8 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
             sidebar: tfm::config::SidebarSettings::default(),
             icons: IconSettings::default(),
             status_bar: tfm::config::StatusBarSettings::default(),
+            advanced: tfm::config::AdvancedSettings::default(),
+            performance: tfm::config::PerformanceSettings::default(),
         },
         location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },
         warnings: Vec::new(),
@@ -1531,7 +1533,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
         app.press("down");
     }
     app.press("enter");
-    for _ in 0..67 {
+    for _ in 0..68 {
         app.press("down");
     }
 

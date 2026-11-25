@@ -20,6 +20,8 @@ impl ShellRuntime {
     pub(super) fn reset_settings(&mut self, cx: &mut Cx<'_>) {
         let defaults = ThemeSettings::default();
         self.cancel_status_timer(cx.app());
+        let (visible, corner) = (self.state.overlay().visible(), self.state.overlay().corner());
+        self.apply_overlay(cx.app(), visible, corner);
         let _ = self.status.transition(StatusEvent::TransientCleared);
         self.view.apply_status_settings(self.state.status_bar());
         // The state already restored the defaults. Bring the mounted style
@@ -209,6 +211,15 @@ impl ShellRuntime {
                 if matches!(self.browser.search(), crate::browser::Search::Open { .. }) {
                     self.close_search(cx);
                 }
+                self.sync_menu();
+            }
+            ConfigChange::DebugOverlay(_) | ConfigChange::DebugOverlayCorner(_) => {
+                // The owned state already changed; keep the native mirror exact.
+                self.apply_overlay(cx.app(), self.state.overlay().visible(), self.state.overlay().corner());
+            }
+            ConfigChange::WindowedRendering(_) => {
+                // The state already holds the flag; remount against it now.
+                self.sync_file_area(cx.app());
                 self.sync_menu();
             }
         }

@@ -35,6 +35,10 @@ pub struct Config {
     pub preview: super::preview::PreviewSettings,
     /// The validated status bar settings.
     pub status_bar: super::status_bar::StatusBarSettings,
+    /// The validated diagnostics settings.
+    pub advanced: super::advanced::AdvancedSettings,
+    /// The validated performance settings.
+    pub performance: super::performance::PerformanceSettings,
     /// The validated keybinding configuration.
     pub keys: crate::keys::config::KeyConfig,
 }
@@ -198,6 +202,8 @@ struct EntryBuckets {
     behavior: Vec<(ConfigKey, String, Value)>,
     preview: Vec<(ConfigKey, String, Value)>,
     status_bar: Vec<(ConfigKey, String, Value)>,
+    advanced: Vec<(ConfigKey, String, Value)>,
+    performance: Vec<(ConfigKey, String, Value)>,
     keys: Vec<(ConfigKey, String, Value)>,
 }
 
@@ -215,6 +221,8 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::Behavior(_) => &mut buckets.behavior,
         ConfigKey::Preview(_) => &mut buckets.preview,
         ConfigKey::StatusBar(_) => &mut buckets.status_bar,
+        ConfigKey::Advanced(_) => &mut buckets.advanced,
+        ConfigKey::Performance(_) => &mut buckets.performance,
         ConfigKey::KeymapPreset | ConfigKey::Binding(_) => &mut buckets.keys,
     }
 }
@@ -227,8 +235,18 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
 /// collected current-section entry: the surface section wins duplicates.
 fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, warnings: &mut Vec<ConfigWarning>) {
     let legacy = matches!(section, "theme" | "ui" | "browser");
-    let current =
-        matches!(section, "appearance" | "file-view" | "sidebar" | "preview" | "behavior" | "status-bar" | "keys");
+    let current = matches!(
+        section,
+        "appearance"
+            | "file-view"
+            | "sidebar"
+            | "preview"
+            | "behavior"
+            | "status-bar"
+            | "advanced"
+            | "performance"
+            | "keys"
+    );
     if !legacy && !current {
         if value.is_table() {
             warnings.push(ConfigWarning::UnsupportedSection { section: section.to_owned() });
@@ -291,6 +309,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut behavior = BehaviorLoading::default();
     let mut preview = PreviewLoading::default();
     let mut status_bar = StatusBarLoading::default();
+    let mut advanced = AdvancedLoading::default();
+    let mut performance = PerformanceLoading::default();
     let mut key_preset = None;
     let mut key_overrides = Vec::new();
     let mut warnings = Vec::new();
@@ -325,6 +345,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     apply_behavior(&buckets.behavior, &mut behavior, &mut warnings);
     apply_preview(&buckets.preview, &mut preview, &mut warnings);
     apply_status_bar(&buckets.status_bar, &mut status_bar, &mut warnings);
+    apply_advanced(&buckets.advanced, &mut advanced, &mut warnings);
+    apply_performance(&buckets.performance, &mut performance, &mut warnings);
     apply_keys(&buckets.keys, &mut key_preset, &mut key_overrides, &mut warnings);
 
     let preset = key_preset.unwrap_or_default();
@@ -390,6 +412,13 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 status_bar.transient_ms.unwrap_or(crate::config::TRANSIENT_MS_DEFAULT),
                 status_bar.transient_navigation.unwrap_or(true),
             ),
+            advanced: super::advanced::AdvancedSettings::new(
+                advanced.overlay.unwrap_or_default(),
+                advanced.corner.unwrap_or_default(),
+            ),
+            performance: super::performance::PerformanceSettings::new(
+                performance.windowed_rendering.unwrap_or(crate::config::WINDOWED_RENDERING_DEFAULT),
+            ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
         },
         warnings,
@@ -429,6 +458,19 @@ struct StatusBarLoading {
     transient: Option<bool>,
     transient_ms: Option<u16>,
     transient_navigation: Option<bool>,
+}
+
+/// The diagnostics settings still being loaded from `[advanced]`.
+#[derive(Default)]
+struct AdvancedLoading {
+    overlay: Option<bool>,
+    corner: Option<super::advanced::OverlayCorner>,
+}
+
+/// The performance settings still being loaded from `[performance]`.
+#[derive(Default)]
+struct PerformanceLoading {
+    windowed_rendering: Option<bool>,
 }
 
 fn apply_theme(
@@ -474,6 +516,8 @@ fn apply_theme(
                     | ConfigKey::Behavior(_)
                     | ConfigKey::Preview(_)
                     | ConfigKey::StatusBar(_)
+                    | ConfigKey::Advanced(_)
+                    | ConfigKey::Performance(_)
                     | ConfigKey::KeymapPreset
                     | ConfigKey::Binding(_) => {}
                 }
@@ -538,6 +582,8 @@ fn apply_ui(
                     | ConfigKey::Behavior(_)
                     | ConfigKey::Preview(_)
                     | ConfigKey::StatusBar(_)
+                    | ConfigKey::Advanced(_)
+                    | ConfigKey::Performance(_)
                     | ConfigKey::KeymapPreset
                     | ConfigKey::Binding(_) => {}
                 }
@@ -755,6 +801,61 @@ fn apply_status_bar(
                 expected: error.expected.to_owned(),
                 fallback: error.fallback.to_owned(),
             }),
+        }
+    }
+}
+
+fn apply_advanced(
+    entries: &[(ConfigKey, String, Value)],
+    advanced: &mut AdvancedLoading,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
+        match validate(*config_key, value) {
+            Ok(SettingValue::Boolean(enabled)) => advanced.overlay = Some(enabled),
+            Ok(SettingValue::OverlayCorner(corner)) => advanced.corner = Some(corner),
+            Ok(_) => {}
+            Err(error) => {
+                warnings.push(ConfigWarning::InvalidValue {
+                    setting,
+                    value: display_value(value),
+                    expected: error.expected.to_owned(),
+                    fallback: error.fallback.to_owned(),
+                });
+                match config_key {
+                    ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlay) => advanced.overlay = Some(false),
+                    ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlayCorner) => {
+                        advanced.corner = Some(super::advanced::OverlayCorner::default());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn apply_performance(
+    entries: &[(ConfigKey, String, Value)],
+    performance: &mut PerformanceLoading,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
+        match validate(*config_key, value) {
+            Ok(SettingValue::Boolean(enabled)) => performance.windowed_rendering = Some(enabled),
+            Ok(_) => {}
+            Err(error) => {
+                warnings.push(ConfigWarning::InvalidValue {
+                    setting,
+                    value: display_value(value),
+                    expected: error.expected.to_owned(),
+                    fallback: error.fallback.to_owned(),
+                });
+                if matches!(config_key, ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering)) {
+                    performance.windowed_rendering = Some(crate::config::WINDOWED_RENDERING_DEFAULT);
+                }
+            }
         }
     }
 }
@@ -1291,6 +1392,48 @@ mod tests {
         assert_eq!(loaded.config.status_bar.align(), crate::config::Alignment::Right);
         assert_eq!(loaded.config.status_bar.padding(), crate::config::STATUS_PADDING_DEFAULT);
         assert_eq!(loaded.warnings.len(), 2);
+    }
+
+    #[test]
+    fn advanced_settings_load_with_an_invalid_corner_fallback() {
+        let path = TestPath::new("advanced");
+        let loaded = load_text(&path, "[advanced]\ndebug-overlay = true\ndebug-overlay-corner = \"bottom-left\"\n")
+            .expect("the advanced config should load");
+        assert!(loaded.config.advanced.enabled());
+        assert_eq!(loaded.config.advanced.corner(), crate::config::OverlayCorner::BottomLeft);
+        assert_eq!(loaded.warnings, Vec::new());
+
+        let path = TestPath::new("invalid-advanced");
+        let loaded = load_text(&path, "[advanced]\ndebug-overlay = true\ndebug-overlay-corner = \"middle\"\n")
+            .expect("the advanced config should fall back");
+        assert!(loaded.config.advanced.enabled());
+        assert_eq!(loaded.config.advanced.corner(), crate::config::OverlayCorner::TopRight);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "config warning: invalid value for 'advanced.debug-overlay-corner': 'middle'; expected one of top-left, top-right, bottom-left, bottom-right; using 'top-right'"
+        );
+        assert!(!matches!(loaded.warnings[0], ConfigWarning::UnsupportedSection { .. }));
+    }
+
+    #[test]
+    fn performance_settings_fall_back_to_on_for_an_invalid_value() {
+        let path = TestPath::new("performance");
+        let loaded = load_text(&path, "[performance]\nwindowed-rendering = false\n")
+            .expect("the performance config should load");
+        assert!(!loaded.config.performance.windowed_rendering());
+        assert_eq!(loaded.warnings, Vec::new());
+
+        let path = TestPath::new("invalid-performance");
+        let loaded = load_text(&path, "[performance]\nwindowed-rendering = \"yes\"\n")
+            .expect("the performance config should fall back");
+        assert!(loaded.config.performance.windowed_rendering());
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "config warning: invalid value for 'performance.windowed-rendering': 'yes'; expected true or false; using true"
+        );
+        assert!(!matches!(loaded.warnings[0], ConfigWarning::UnsupportedSection { .. }));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! The pure Settings model used by the floating Settings panel.
 
+use super::advanced::OverlayCorner;
 use super::schema::{
-    BehaviorKey, ConfigKey, FileViewKey, PreviewKey, SettingSpec, SettingsCategory, SidebarKey, StatusBarKey,
-    visible_specs,
+    AdvancedKey, BehaviorKey, ConfigKey, FileViewKey, PerformanceKey, PreviewKey, SettingSpec, SettingsCategory,
+    SidebarKey, StatusBarKey, visible_specs,
 };
 use super::status_bar::{
     Alignment, BarPosition, CountStyle, SizeFormat, StatusBarSettings, StatusClick, StatusSurface,
@@ -125,6 +126,12 @@ pub(crate) enum SettingsRowId {
     StatusTransientMs,
     /// Whether navigation opens a transient message.
     StatusTransientNavigation,
+    /// Whether the native debug overlay is shown.
+    DebugOverlay,
+    /// The debug overlay corner.
+    DebugOverlayCorner,
+    /// Whether only the visible rows are mounted.
+    WindowedRendering,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The keymap preset row.
@@ -169,6 +176,9 @@ pub(crate) struct SettingsContext {
     match_highlight: bool,
     hidden_muted: bool,
     status_bar: StatusBarSettings,
+    overlay_visible: bool,
+    overlay_corner: OverlayCorner,
+    windowed_rendering: bool,
     keys: KeyConfig,
 }
 
@@ -196,6 +206,9 @@ impl SettingsContext {
         match_highlight: bool,
         hidden_muted: bool,
         status_bar: StatusBarSettings,
+        overlay_visible: bool,
+        overlay_corner: OverlayCorner,
+        windowed_rendering: bool,
         keys: KeyConfig,
     ) -> Self {
         Self {
@@ -214,6 +227,9 @@ impl SettingsContext {
             match_highlight,
             hidden_muted,
             status_bar,
+            overlay_visible,
+            overlay_corner,
+            windowed_rendering,
             keys,
         }
     }
@@ -295,6 +311,24 @@ impl SettingsContext {
         self.status_bar
     }
 
+    /// Whether the debug overlay is visible.
+    #[must_use]
+    pub(crate) const fn overlay_visible(&self) -> bool {
+        self.overlay_visible
+    }
+
+    /// The debug overlay corner.
+    #[must_use]
+    pub(crate) const fn overlay_corner(&self) -> OverlayCorner {
+        self.overlay_corner
+    }
+
+    /// Whether only mounted rows are rendered.
+    #[must_use]
+    pub(crate) const fn windowed_rendering(&self) -> bool {
+        self.windowed_rendering
+    }
+
     /// The current icon presentation settings.
     #[must_use]
     pub(crate) fn icons(&self) -> IconSettings {
@@ -352,7 +386,9 @@ impl SettingsModel {
                 categories.push(spec.category);
             }
         }
-        categories.push(SettingsCategory::Advanced);
+        if !categories.contains(&SettingsCategory::Advanced) {
+            categories.push(SettingsCategory::Advanced);
+        }
         categories
     }
 
@@ -511,6 +547,26 @@ impl SettingsModel {
             | SettingsRowId::StatusTransient
             | SettingsRowId::StatusTransientMs
             | SettingsRowId::StatusTransientNavigation => self.adjust_status(id, direction, context),
+            SettingsRowId::DebugOverlay => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::DebugOverlay(!context.overlay_visible()),
+            }),
+            SettingsRowId::DebugOverlayCorner => choice_adjustment(
+                self,
+                &[
+                    OverlayCorner::TopLeft,
+                    OverlayCorner::TopRight,
+                    OverlayCorner::BottomLeft,
+                    OverlayCorner::BottomRight,
+                ],
+                context.overlay_corner(),
+                direction,
+                ConfigChange::DebugOverlayCorner,
+            ),
+            SettingsRowId::WindowedRendering => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::WindowedRendering(!context.windowed_rendering()),
+            }),
             SettingsRowId::KeymapPreset => {
                 let choices = [KeymapPreset::Tfm, KeymapPreset::Yazi];
                 let current_index = choices.iter().position(|choice| *choice == context.keys().preset())?;
@@ -832,6 +888,13 @@ impl SettingsModel {
                 StatusBarKey::TransientMs => SettingsRowId::StatusTransientMs,
                 StatusBarKey::TransientNavigation => SettingsRowId::StatusTransientNavigation,
             },
+            ConfigKey::Advanced(advanced_key) => match advanced_key {
+                AdvancedKey::DebugOverlay => SettingsRowId::DebugOverlay,
+                AdvancedKey::DebugOverlayCorner => SettingsRowId::DebugOverlayCorner,
+            },
+            ConfigKey::Performance(performance_key) => match performance_key {
+                PerformanceKey::WindowedRendering => SettingsRowId::WindowedRendering,
+            },
         };
         let value = self.row_value(id, context);
         Some(SettingsRow {
@@ -893,6 +956,9 @@ impl SettingsModel {
             SettingsRowId::StatusTransient => on_off(context.status_bar().transient()),
             SettingsRowId::StatusTransientMs => format!("{} ms", context.status_bar().transient_ms()),
             SettingsRowId::StatusTransientNavigation => on_off(context.status_bar().transient_navigation()),
+            SettingsRowId::DebugOverlay => on_off(context.overlay_visible()),
+            SettingsRowId::DebugOverlayCorner => context.overlay_corner().label().to_owned(),
+            SettingsRowId::WindowedRendering => on_off(context.windowed_rendering()),
             // Reset and binding rows are built inline in rows(); this arm
             // only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
@@ -916,6 +982,7 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
         ConfigKey::StatusBar(StatusBarKey::Count) => context.status_bar().count().shows(),
         ConfigKey::StatusBar(StatusBarKey::ShowSize) => context.status_bar().show_size() == (gate.equals == "true"),
         ConfigKey::StatusBar(StatusBarKey::Transient) => context.status_bar().transient() == (gate.equals == "true"),
+        ConfigKey::Advanced(AdvancedKey::DebugOverlay) => context.overlay_visible() == (gate.equals == "true"),
         // An unknown gate key stays closed so a new gate cannot be forgotten.
         _ => false,
     }
@@ -1039,6 +1106,7 @@ mod tests {
     use crate::browser::geometry::{
         BrowserLayout, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
     };
+    use crate::config::advanced::OverlayCorner;
     use crate::config::ui::{TransparentBg, UiStyle};
     use crate::config::writer::ConfigChange;
     use crate::icons::{IconMode, IconSettings, IconStyle};
@@ -1054,6 +1122,17 @@ mod tests {
     }
 
     fn context_with_bg(ui_style: UiStyle, transparent_bg: TransparentBg) -> SettingsContext {
+        context_full(ui_style, transparent_bg, false, OverlayCorner::TopRight, true)
+    }
+
+    #[allow(clippy::fn_params_excessive_bools, reason = "test-only snapshot builder carries independent live bools")]
+    fn context_full(
+        ui_style: UiStyle,
+        transparent_bg: TransparentBg,
+        overlay_visible: bool,
+        overlay_corner: OverlayCorner,
+        windowed_rendering: bool,
+    ) -> SettingsContext {
         SettingsContext::new(
             ui_style,
             transparent_bg,
@@ -1070,6 +1149,9 @@ mod tests {
             true,
             true,
             crate::config::StatusBarSettings::default(),
+            overlay_visible,
+            overlay_corner,
+            windowed_rendering,
             KeyConfig::default(),
         )
     }
@@ -1078,7 +1160,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 113);
+        assert_eq!(rows.len(), 116);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1124,12 +1206,77 @@ mod tests {
         assert_eq!(rows[42].id, SettingsRowId::DoubleClickMs);
         assert_eq!(rows[43].id, SettingsRowId::WheelStep);
         assert_eq!(rows[44].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[45].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[112].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[45].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[46].id, SettingsRowId::DebugOverlay);
+        assert_eq!(rows[47].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
+        assert_eq!(rows[115].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
-        assert_eq!(keys.len(), 68);
+        assert_eq!(keys.len(), 69);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
+    }
+
+    #[test]
+    fn the_advanced_toggle_always_shows_and_gates_the_corner() {
+        let off = context(UiStyle::Solid);
+        let rows = model().rows("", &off, Some(super::SettingsCategory::Advanced));
+        let toggle = rows.iter().find(|row| row.id == SettingsRowId::DebugOverlay).expect("the toggle always shows");
+        assert_eq!(toggle.value, "Off");
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::DebugOverlayCorner));
+        assert_eq!(
+            SettingsModel::categories()
+                .iter()
+                .filter(|category| **category == super::SettingsCategory::Advanced)
+                .count(),
+            1,
+            "the guarded trailing push never duplicates the category"
+        );
+
+        let on = context_full(UiStyle::Solid, TransparentBg::Off, true, OverlayCorner::BottomLeft, true);
+        let rows = model().rows("", &on, Some(super::SettingsCategory::Advanced));
+        let toggle = rows.iter().find(|row| row.id == SettingsRowId::DebugOverlay).expect("the toggle shows");
+        assert_eq!(toggle.value, "On");
+        let corner = rows.iter().find(|row| row.id == SettingsRowId::DebugOverlayCorner).expect("the corner shows");
+        assert_eq!(corner.value, "Bottom left");
+    }
+
+    #[test]
+    fn adjusting_the_advanced_rows_flips_and_cycles() {
+        let model = model();
+        let off = context(UiStyle::Solid);
+        let adjustment = model
+            .adjust(SettingsRowId::DebugOverlay, SettingDirection::Next, &off)
+            .expect("the overlay should flip on");
+        assert_eq!(adjustment.change, ConfigChange::DebugOverlay(true));
+
+        let on = context_full(UiStyle::Solid, TransparentBg::Off, true, OverlayCorner::TopRight, true);
+        let adjustment = model
+            .adjust(SettingsRowId::DebugOverlayCorner, SettingDirection::Next, &on)
+            .expect("the corner should cycle");
+        assert_eq!(adjustment.change, ConfigChange::DebugOverlayCorner(OverlayCorner::BottomLeft));
+        let adjustment = model
+            .adjust(SettingsRowId::DebugOverlayCorner, SettingDirection::Previous, &on)
+            .expect("the corner should cycle back");
+        assert_eq!(adjustment.change, ConfigChange::DebugOverlayCorner(OverlayCorner::TopLeft));
+    }
+
+    #[test]
+    fn the_optimization_row_shows_on_and_is_the_only_one_in_its_category() {
+        let model = model();
+        let on = context(UiStyle::Solid);
+        let rows = model.rows("", &on, Some(super::SettingsCategory::Optimization));
+        assert_eq!(rows.len(), 1, "the category holds the single windowed-rendering row");
+        assert_eq!(rows[0].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[0].label, "Windowed rendering");
+        assert_eq!(rows[0].value, "On");
+
+        let off = context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, false);
+        let rows = model.rows("", &off, Some(super::SettingsCategory::Optimization));
+        assert_eq!(rows[0].value, "Off");
+
+        let adjustment =
+            model.adjust(SettingsRowId::WindowedRendering, SettingDirection::Next, &on).expect("the toggle flips");
+        assert_eq!(adjustment.change, ConfigChange::WindowedRendering(false));
     }
 
     #[test]
@@ -1164,6 +1311,9 @@ mod tests {
             true,
             true,
             crate::config::StatusBarSettings::default(),
+            false,
+            OverlayCorner::TopRight,
+            true,
             KeyConfig::default(),
         );
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
@@ -1189,6 +1339,9 @@ mod tests {
             true,
             true,
             crate::config::StatusBarSettings::default(),
+            false,
+            OverlayCorner::TopRight,
+            true,
             KeyConfig::default(),
         );
         let rows = model().rows("", &wrapped, None);
@@ -1222,6 +1375,9 @@ mod tests {
             true,
             true,
             crate::config::StatusBarSettings::default(),
+            false,
+            OverlayCorner::TopRight,
+            true,
             KeyConfig::default(),
         );
         let adjustment =
@@ -1287,6 +1443,9 @@ mod tests {
                 .apply(&ConfigChange::StatusBarCount(crate::config::CountStyle::None))
                 .apply(&ConfigChange::StatusBarShowSize(false))
                 .apply(&ConfigChange::StatusBarTransient(false)),
+            false,
+            OverlayCorner::TopRight,
+            true,
             KeyConfig::default(),
         );
         let rows = model.rows("", &off, Some(super::SettingsCategory::StatusBar));
@@ -1340,6 +1499,9 @@ mod tests {
             true,
             true,
             crate::config::StatusBarSettings::default(),
+            false,
+            OverlayCorner::TopRight,
+            true,
             KeyConfig::default(),
         );
         let rows = model.rows("", &on, Some(super::SettingsCategory::Sidebar));
@@ -1594,6 +1756,9 @@ mod tests {
             true,
             true,
             crate::config::StatusBarSettings::default(),
+            false,
+            OverlayCorner::TopRight,
+            true,
             KeyConfig::default(),
         );
         let adjustment = model

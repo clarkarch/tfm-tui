@@ -25,3 +25,7 @@ scripts/search-benchmark/target/release/tfm-search-benchmark target/search-bench
 ```
 
 Results and caveats are in `scripts/search-benchmark/results.md`.
+
+## Font subset
+
+`scripts/subset-font.py` regenerates the bundled icon font subset from the manifest and the pinned source font. It needs `pyftsubset` from fontTools on the maintainer machine only. Run `python3 scripts/subset-font.py --check` before committing a manifest or source font change.

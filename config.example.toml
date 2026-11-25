@@ -116,6 +116,15 @@ transient-navigation = true            # Name the target folder after navigation
 double-click-ms = 300                  # Milliseconds between two clicks that open an entry, from 100 to 2000.
 wheel-step = 1                         # Rows scrolled per wheel notch, from 1 to 5.
 
+[performance]
+# Rendering and memory settings.
+windowed-rendering = true              # Mount only the visible rows plus a small overscan.
+
+[advanced]
+# Diagnostics and maintenance settings.
+debug-overlay = false                  # Show native frame statistics. Costs one repaint per second while idle.
+debug-overlay-corner = "top-right"     # Choose where the panel sits.
+
 [keys]
 # Keybinding settings.
 preset = "tfm"                         # Choose the TfM or Yazi key bindings.
@@ -128,6 +137,7 @@ preset = "tfm"                         # Choose the TfM or Yazi key bindings.
 "app.menu" = []                        # Open the global menu.
 "app.help" = ["f1"]                    # Open the on-demand help.
 "app.palette" = ["ctrl+p"]             # Search commands.
+"app.debug-overlay" = ["f9"]           # Show native frame statistics.
 # file actions
 "file.copy" = ["ctrl+c"]               # Copy selected files.
 "file.cut" = ["ctrl+x"]                # Cut selected files.

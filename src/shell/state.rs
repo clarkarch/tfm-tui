@@ -64,9 +64,17 @@
 //! - The binding registration diagnostics are one list, replaced whole on
 //!   every reload. A shortcut that fails to parse keeps its row visible with
 //!   the engine message instead of a binding that never fires.
+//! - After every applied change the App overlay corner equals `overlay.corner()`
+//!   and its visibility equals `overlay.visible()`.
+//! - The memory sampler exists exactly while the overlay is `Visible` and is
+//!   canceled exactly once on hide.
+//! - The sampler never errors the app; a failed read keeps the last figures.
 
 use super::layout::{ShellLayout, ShellViewport};
+use super::overlay::OverlayState;
 use crate::browser::SortMode;
+use crate::config::AdvancedSettings;
+use crate::config::OverlayCorner;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
 use crate::config::writer::ConfigChange;
@@ -392,6 +400,8 @@ pub(crate) enum ShellEvent {
     ToggleTerminal,
     /// Show or hide the preview pane.
     TogglePreview,
+    /// Show or hide the native debug overlay.
+    ToggleDebugOverlay,
     /// Apply a new terminal size.
     ViewportResized {
         /// The new terminal width in cells.
@@ -507,6 +517,13 @@ pub(crate) enum ShellEffect {
     Layout,
     /// The terminal drawer became visible or hidden.
     TerminalVisibility(bool),
+    /// The debug overlay visibility or corner changed.
+    DebugOverlay {
+        /// Whether the overlay should be visible.
+        visible: bool,
+        /// The corner it should sit in.
+        corner: OverlayCorner,
+    },
     /// The shell notice changed.
     Notice(Option<ShellNotice>),
     /// The floating menu content or selection changed.
@@ -556,6 +573,8 @@ pub(crate) struct ShellState {
     match_highlight: bool,
     hidden_muted: bool,
     status_bar: StatusBarSettings,
+    overlay: OverlayState,
+    windowed_rendering: bool,
 }
 
 impl ShellState {
@@ -575,6 +594,8 @@ impl ShellState {
         preview: crate::config::PreviewSettings,
         keys: crate::keys::config::KeyConfig,
         status_bar: StatusBarSettings,
+        advanced: AdvancedSettings,
+        performance: crate::config::PerformanceSettings,
     ) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
@@ -597,6 +618,8 @@ impl ShellState {
             match_highlight: browser.match_highlight(),
             hidden_muted: browser.hidden_muted(),
             status_bar,
+            overlay: OverlayState::new(advanced.enabled(), advanced.corner()),
+            windowed_rendering: performance.windowed_rendering(),
         }
     }
 
@@ -609,6 +632,7 @@ impl ShellState {
             ShellEvent::FocusTerminal => self.focus_terminal(),
             ShellEvent::ToggleTerminal => self.toggle_terminal(),
             ShellEvent::TogglePreview => self.toggle_preview(),
+            ShellEvent::ToggleDebugOverlay => self.toggle_debug_overlay(),
             ShellEvent::ViewportResized { width, height } => self.resize(width, height),
             ShellEvent::NoticeChanged(notice) => {
                 if self.notice == notice {
@@ -784,6 +808,18 @@ impl ShellState {
         self.status_bar
     }
 
+    /// The debug overlay state.
+    #[must_use]
+    pub(crate) const fn overlay(&self) -> &OverlayState {
+        &self.overlay
+    }
+
+    /// Whether only the visible rows plus overscan are mounted.
+    #[must_use]
+    pub(crate) const fn windowed_rendering(&self) -> bool {
+        self.windowed_rendering
+    }
+
     /// Track the live file view so view-gated Settings rows follow it.
     pub(crate) const fn set_file_view(&mut self, view: crate::config::BrowserView) {
         self.file_view = view;
@@ -847,6 +883,9 @@ impl ShellState {
             self.match_highlight,
             self.hidden_muted,
             self.status_bar,
+            self.overlay.visible(),
+            self.overlay.corner(),
+            self.windowed_rendering,
             self.key_config.clone(),
         )
     }
@@ -1004,6 +1043,10 @@ impl ShellState {
             effects.push(ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files)));
         }
         effects
+    }
+
+    fn toggle_debug_overlay(&mut self) -> Vec<ShellEffect> {
+        vec![self.overlay.toggle()]
     }
 
     fn toggle_terminal(&mut self) -> Vec<ShellEffect> {
@@ -1670,6 +1713,8 @@ impl ShellState {
             self.match_highlight = true;
             self.hidden_muted = true;
             self.status_bar = StatusBarSettings::default();
+            self.overlay = OverlayState::default();
+            self.windowed_rendering = crate::config::WINDOWED_RENDERING_DEFAULT;
             self.key_config = crate::keys::config::KeyConfig::default();
             if let Some(capture) = self.capture_mut() {
                 *capture = crate::keys::capture::CaptureState::Idle;
@@ -1681,6 +1726,10 @@ impl ShellState {
 
     /// Apply one validated config change to the running state and report it.
     pub(crate) fn apply_config_change(&mut self, change: ConfigChange) -> Vec<ShellEffect> {
+        let overlay = match &change {
+            ConfigChange::DebugOverlay(_) | ConfigChange::DebugOverlayCorner(_) => self.overlay.apply(&change),
+            _ => None,
+        };
         match &change {
             ConfigChange::UiStyle(style) => self.ui_style = *style,
             ConfigChange::TransparentBg(mode) => self.transparent_bg = *mode,
@@ -1723,6 +1772,7 @@ impl ShellState {
             | ConfigChange::StatusBarTransient(_)
             | ConfigChange::StatusBarTransientMs(_)
             | ConfigChange::StatusBarTransientNavigation(_) => self.status_bar = self.status_bar.apply(&change),
+            ConfigChange::WindowedRendering(enabled) => self.windowed_rendering = *enabled,
             ConfigChange::KeymapPreset(preset) => {
                 self.type_to_search = !preset.disables_type_to_search();
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
@@ -1730,15 +1780,19 @@ impl ShellState {
             ConfigChange::Binding { action, shortcuts } => {
                 self.key_config.set_binding(*action, shortcuts.clone());
             }
-            ConfigChange::ThemeName(_) | ConfigChange::ThemeMode(_) => {}
+            ConfigChange::ThemeName(_)
+            | ConfigChange::ThemeMode(_)
+            | ConfigChange::DebugOverlay(_)
+            | ConfigChange::DebugOverlayCorner(_) => {}
         }
+        let mut effects: Vec<ShellEffect> = overlay.into_iter().collect();
         let ShellMode::Menu { settings, .. } = &self.mode else {
-            return vec![ShellEffect::ConfigChanged(change)];
+            effects.push(ShellEffect::ConfigChanged(change));
+            return effects;
         };
-        vec![
-            ShellEffect::MenuChanged,
-            ShellEffect::SettingChanged { settings: settings.theme_settings().clone(), change },
-        ]
+        effects.push(ShellEffect::MenuChanged);
+        effects.push(ShellEffect::SettingChanged { settings: settings.theme_settings().clone(), change });
+        effects
     }
 
     /// Apply one validated `[sidebar]` change to the running snapshot.
@@ -2185,6 +2239,75 @@ mod tests {
     }
 
     #[test]
+    fn toggle_debug_overlay_emits_one_effect_and_does_not_save() {
+        let mut state = state(120, 24);
+
+        let effects = state.transition(ShellEvent::ToggleDebugOverlay);
+
+        assert_eq!(
+            effects,
+            vec![ShellEffect::DebugOverlay { visible: true, corner: crate::config::OverlayCorner::TopRight }]
+        );
+        assert!(state.overlay().visible());
+    }
+
+    #[test]
+    fn an_overlay_change_reports_the_effect_before_the_config_tail() {
+        let mut state = state(120, 24);
+
+        let effects = state.apply_config_change(ConfigChange::DebugOverlay(true));
+        assert_eq!(
+            effects.first(),
+            Some(&ShellEffect::DebugOverlay { visible: true, corner: crate::config::OverlayCorner::TopRight })
+        );
+        assert!(matches!(effects.last(), Some(ShellEffect::ConfigChanged(_))));
+        assert!(state.overlay().visible());
+
+        open_settings(&mut state);
+        let effects =
+            state.apply_config_change(ConfigChange::DebugOverlayCorner(crate::config::OverlayCorner::BottomLeft));
+        assert_eq!(
+            effects.first(),
+            Some(&ShellEffect::DebugOverlay { visible: true, corner: crate::config::OverlayCorner::BottomLeft })
+        );
+        assert!(effects.contains(&ShellEffect::MenuChanged));
+        assert!(matches!(effects.last(), Some(ShellEffect::SettingChanged { .. })));
+        assert_eq!(state.overlay().corner(), crate::config::OverlayCorner::BottomLeft);
+    }
+
+    #[test]
+    fn reset_restores_a_hidden_top_right_overlay() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::DebugOverlay(true));
+        let _ = state.apply_config_change(ConfigChange::DebugOverlayCorner(crate::config::OverlayCorner::BottomRight));
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert!(!state.overlay().visible());
+        assert_eq!(state.overlay().corner(), crate::config::OverlayCorner::TopRight);
+    }
+
+    #[test]
+    fn applying_windowed_rendering_updates_the_accessor_and_reset_restores_on() {
+        let mut state = state(120, 24);
+        assert!(state.windowed_rendering(), "windowed rendering is on by default");
+
+        let effects = state.apply_config_change(ConfigChange::WindowedRendering(false));
+        assert!(!state.windowed_rendering());
+        assert!(matches!(effects.last(), Some(ShellEffect::ConfigChanged(_))));
+
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert!(state.windowed_rendering(), "reset restores the on default");
+    }
+
+    #[test]
     fn toggling_the_preview_closed_moves_preview_focus_to_files() {
         let mut state = state(120, 24);
         state.transition(ShellEvent::TogglePreview);
@@ -2240,6 +2363,8 @@ mod tests {
             crate::config::PreviewSettings::default(),
             crate::keys::config::KeyConfig::default(),
             crate::config::StatusBarSettings::default(),
+            crate::config::AdvancedSettings::default(),
+            crate::config::PerformanceSettings::default(),
         )
     }
 

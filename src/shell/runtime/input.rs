@@ -200,6 +200,7 @@ impl ShellRuntime {
             }
             Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
             Action::TogglePreview => self.apply_state_event(cx, ShellEvent::TogglePreview),
+            Action::DebugOverlay => self.apply_state_event(cx, ShellEvent::ToggleDebugOverlay),
             Action::MoveUp => self.dispatch_move(app, MoveDirection::Up, false),
             Action::MoveDown => self.dispatch_move(app, MoveDirection::Down, false),
             Action::MoveLeft => self.dispatch_move(app, MoveDirection::Left, false),

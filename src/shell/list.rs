@@ -2,19 +2,39 @@
 //!
 //! ## States
 //!
-//! The adapter owns a scroll box, a pool of mounted rows, and the last
-//! descriptor presented in each row.
+//! The adapter owns a scroll box with one absolute canvas child and a pool of
+//! reusable rows. Only the entry rows named by [`RowWindow`] are mounted. The
+//! pool and its geometry sit behind `Rc<RefCell<Slots>>` because the scroll
+//! hook needs them while the view holds them; the window itself stays a plain
+//! domain value.
+//!
+//! A pool under the windowing toggle holds at most `viewport_rows + 4` slots.
+//! With the toggle off it holds one slot per entry. The list has one entry per
+//! row, so its column count is always one.
 //!
 //! ## Events
 //!
-//! `sync` diffs the browser state and the running layout against the mounted
-//! descriptors. `reset_scroll` returns to the top after a navigation. Row
-//! clicks, row hovers, and empty-area clicks arrive as runtime events.
+//! `sync` re-derives the geometry, asks the window for an effect, and presents
+//! exactly the window rows. The scroll hook runs the same follow synchronously,
+//! so a moved row paints in the frame that moved it, then sends
+//! `RuntimeEvent::FileViewScrolled` for the runtime-side work. `reset_scroll`
+//! returns to the top after a navigation. Row clicks, row hovers, and
+//! empty-area clicks arrive as runtime events.
 //!
 //! ## Invariants
 //!
-//! - A row is re-presented only when its descriptor or the icon generation
-//!   changed.
+//! - Only window rows are mounted, each by one slot at most.
+//! - A slot's index cell and `mounted_index` are written together, and the
+//!   click and hover closures read the cell, so a reused row never reports the
+//!   entry it held before.
+//! - The label cache covers the window plus one viewport of overscan, so a
+//!   slide can label every entered row in the same frame. A missing label
+//!   mounts blank and the same sync repaints it.
+//! - The pool never exceeds the current bound. A shrink clears the canvas and
+//!   re-adds the retained roots.
+//! - The mounted indices equal `RowWindow::rows()` after every effect.
+//! - A row is hidden before it leaves the window, so it cannot keep a paint
+//!   slot.
 //! - The icon slot is two cells wide by one cell tall, a physically square
 //!   pixel box at nominal cell geometry.
 //! - The flatten background matches the surface behind the icon.
@@ -25,8 +45,11 @@
 
 use super::entry_cache::EntryCache;
 use super::label;
+use super::probe;
 use super::runtime::RuntimeEvent;
-use super::surfaces::{self, Emphasis};
+use super::surfaces::{self, Emphasis, Surfaces};
+use super::view_window::{OVERSCAN_ROWS, RowWindow, WindowEffect};
+use crate::browser::ViewMode;
 use crate::browser::geometry::{BrowserLayout, WrapMode};
 use crate::browser::{Browser, Focus};
 use crate::fs::listing::{Entry, EntryKind};
@@ -36,9 +59,14 @@ use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, Color as OpenColor, Container, FlexDirection, MousePointer, ScrollBox, Text,
+    Align, Alignment, App, AppProxy, Color as OpenColor, Container, Edge, FlexDirection, MousePointer, ScrollBox, Text,
     Theme, View, Widget, WrapMode as TextWrap,
 };
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::SystemTime;
 
 /// The icon slot: two cells wide by one cell tall.
@@ -49,6 +77,11 @@ const SIZE_WIDTH: u16 = 9;
 const MODIFIED_WIDTH: u16 = 16;
 /// The non-name columns and gaps: icon 2 + size 9 + modified 16 + three gaps.
 const NAME_CHROME: u16 = 30;
+/// Extra pool rows beyond the viewport on each side.
+///
+/// The window keeps [`OVERSCAN_ROWS`] and the pool keeps twice that, so a slide
+/// over a whole screen still fits without growing.
+const POOL_OVERSCAN_ROWS: u32 = OVERSCAN_ROWS * 2;
 
 /// The framework inputs for one list sync pass.
 #[allow(clippy::struct_excessive_bools, reason = "each bool is an independent paint flag")]
@@ -70,6 +103,8 @@ pub(crate) struct ListPaint<'a> {
     pub(crate) match_highlight: bool,
     /// Whether dot-prefixed folders use the muted text color.
     pub(crate) hidden_muted: bool,
+    /// Whether only the visible rows plus overscan are mounted.
+    pub(crate) windowed_rendering: bool,
 }
 
 /// The shared presentation inputs for one sync pass.
@@ -77,17 +112,28 @@ pub(crate) struct ListPaint<'a> {
 struct RowContext<'a> {
     app: &'a App,
     layout: BrowserLayout,
-    name_width: u16,
     icon_runtime: &'a mut IconRuntime,
     icons: IconSettings,
     resolved: &'a ResolvedTheme,
     now: SystemTime,
     generation: u64,
+    selection: &'a BTreeSet<PathBuf>,
+    hovered: Option<u32>,
+    focused: Option<&'a PathBuf>,
+    resting_base: Color,
     selected_surface: Color,
     selected_text: Color,
-    resting_base: Color,
     match_highlight: bool,
     hidden_muted: bool,
+}
+
+/// The layout shape the mounted slots were built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shape {
+    row_height: u16,
+    name_width: u16,
+    wrap: WrapMode,
+    usable_width: u16,
 }
 
 /// What one row was last mounted with.
@@ -105,54 +151,550 @@ struct Mounted {
     generation: u64,
 }
 
-/// One mounted row.
-struct Row {
+/// The label cells and colors cached for one row.
+struct SlotLabels {
+    cells: Vec<String>,
+    background: OpenColor,
+    name_fg: OpenColor,
+    meta_fg: OpenColor,
+}
+
+/// One reusable row.
+struct Slot {
     root: View,
     icon: IconView,
-    name: Text,
-    size: Text,
-    modified: Text,
-    visible: bool,
+    cells: Vec<Text>,
+    index: Rc<Cell<u32>>,
+    mounted_index: Option<u32>,
     mounted: Option<Mounted>,
+}
+
+/// The framework-boundary interior mutability for the list window adapter.
+///
+/// The scroll hook runs inside the framework while the view still owns the
+/// state, so the canvas, the pool, and the cached geometry live in one
+/// `Rc<RefCell<Slots>>`. The mounted range itself stays in [`RowWindow`].
+#[allow(clippy::struct_excessive_bools, reason = "three independent paint flags")]
+struct Slots {
+    app: App,
+    scroll: ScrollBox,
+    canvas: View,
+    proxy: AppProxy,
+    pool: Vec<Slot>,
+    window: RowWindow,
+    labels: BTreeMap<u32, SlotLabels>,
+    cache: EntryCache,
+    catalog: Option<Catalog>,
+    focused: Option<u32>,
+    hovered: Option<u32>,
+    stride: u32,
+    row_height: u32,
+    name_width: u16,
+    usable_width: u32,
+    viewport_rows: u32,
+    total_rows: u32,
+    wrap: WrapMode,
+    resolved: ResolvedTheme,
+    resting_base: Color,
+    selected_surface: Color,
+    selected_text: Color,
+    fallback: Surfaces,
+    generation: u64,
+    windowed: bool,
+    pending_replaced: bool,
+}
+
+impl Slots {
+    /// The pool bound for the current geometry and toggle.
+    fn bound(&self) -> usize {
+        let bound = if self.windowed { self.viewport_rows.saturating_add(POOL_OVERSCAN_ROWS) } else { self.total_rows };
+        usize::try_from(bound).unwrap_or(usize::MAX)
+    }
+
+    /// Record the current counts for the tests.
+    fn write_probe(&self) {
+        let mounted = self.pool.iter().filter(|slot| slot.mounted_index.is_some()).count();
+        probe::write_list(mounted, self.pool.len(), self.bound());
+    }
+
+    /// The first free pool slot.
+    fn free_slot(&self) -> Option<usize> {
+        self.pool.iter().position(|slot| slot.mounted_index.is_none())
+    }
+
+    /// Hide one slot and drop its descriptor.
+    fn unmount(&mut self, at: usize) {
+        let Some(slot) = self.pool.get_mut(at) else { return };
+        if slot.root.is_visible() {
+            slot.root.visible(false);
+        }
+        slot.mounted_index = None;
+        slot.mounted = None;
+    }
+
+    /// Hide every mounted slot.
+    fn unmount_all(&mut self) {
+        for at in 0..self.pool.len() {
+            self.unmount(at);
+        }
+    }
+
+    /// Hide every mounted slot outside `rows`.
+    fn unmount_outside(&mut self, rows: &Range<u32>) {
+        for at in 0..self.pool.len() {
+            let outside =
+                self.pool.get(at).and_then(|slot| slot.mounted_index).is_some_and(|index| !rows.contains(&index));
+            if outside {
+                self.unmount(at);
+            }
+        }
+    }
+
+    /// Mount one entry index into a free slot.
+    ///
+    /// The index cell and `mounted_index` are written together, and the row is
+    /// positioned absolutely before it is shown. The descriptor stays `None` so
+    /// the next sync repaints the icon.
+    fn mount_at(&mut self, at: usize, index: u32) {
+        let Some(rows) = self.window.rows() else { return };
+        if !rows.contains(&index) {
+            return;
+        }
+        let stride = self.stride.max(1);
+        let fallback_name = crate::shell::theme_adapter::to_open_color(self.resolved.text_base);
+        let fallback_meta = crate::shell::theme_adapter::to_open_color(self.resolved.text_muted);
+        let (background, name_fg, meta_fg, cells) = match self.labels.get(&index) {
+            Some(labels) => (labels.background, labels.name_fg, labels.meta_fg, Some(&labels.cells)),
+            None => (self.fallback.background, fallback_name, fallback_meta, None),
+        };
+        let Some(slot) = self.pool.get_mut(at) else { return };
+        slot.index.set(index);
+        slot.mounted_index = Some(index);
+        slot.root.position(Edge::Left, 0u32);
+        slot.root.position(Edge::Top, index.saturating_mul(stride));
+        slot.root.bg(background);
+        match cells {
+            Some(cells) => {
+                for (cell, text) in slot.cells.iter_mut().zip(cells) {
+                    cell.set_text(text.clone());
+                }
+            }
+            None => {
+                for cell in &mut slot.cells {
+                    cell.set_text("");
+                }
+            }
+        }
+        if let Some(cell) = slot.cells.first() {
+            cell.fg(name_fg);
+        }
+        for cell in slot.cells.iter().skip(1) {
+            cell.fg(meta_fg);
+        }
+        slot.root.visible(true);
+        slot.mounted = None;
+    }
+
+    /// Mount the rows of the current window.
+    fn mount_rows(&mut self) {
+        let Some(rows) = self.window.rows() else { return };
+        for index in rows {
+            let Some(at) = self.free_slot() else { break };
+            self.mount_at(at, index);
+        }
+    }
+
+    /// Mount two ordered bands of newly entered rows.
+    fn mount_bands(&mut self, top: Range<u32>, bottom: Range<u32>) {
+        for index in top.chain(bottom) {
+            let Some(at) = self.free_slot() else { break };
+            self.mount_at(at, index);
+        }
+    }
+
+    /// Resize the pool to the current bound.
+    ///
+    /// Growing appends new roots to the canvas. Shrinking unmounts the surplus,
+    /// truncates the pool, then rebuilds the canvas from the retained roots in
+    /// order, because there is no public per-child removal.
+    fn resize_pool(&mut self) {
+        let bound = self.bound();
+        while self.pool.len() < bound {
+            let slot = self.build_slot();
+            self.pool.push(slot);
+        }
+        if self.pool.len() > bound {
+            for at in bound..self.pool.len() {
+                self.unmount(at);
+            }
+            self.pool.truncate(bound);
+            self.canvas.clear();
+            for slot in &self.pool {
+                self.canvas.add(&slot.root);
+            }
+        }
+    }
+
+    /// Build one free row slot.
+    fn build_slot(&self) -> Slot {
+        let (text_wrap, name_height) = match self.wrap {
+            WrapMode::None => (TextWrap::None, 1),
+            WrapMode::Char => (TextWrap::Char, self.row_height),
+            WrapMode::Word => (TextWrap::Word, self.row_height),
+        };
+        let name = Text::new(&self.app, "")
+            .width(self.name_width)
+            .height(name_height)
+            .wrap(text_wrap)
+            .truncate(false)
+            .selectable(false);
+        let size = Text::new(&self.app, "").width(SIZE_WIDTH).align(Alignment::Right).selectable(false);
+        let modified = Text::new(&self.app, "").width(MODIFIED_WIDTH).selectable(false);
+        let icon = IconView::new(&self.app, ICON_SLOT.width(), ICON_SLOT.height());
+        let root = View::new(&self.app)
+            .row()
+            .absolute()
+            .width(self.usable_width)
+            .height(self.row_height)
+            .gap(1)
+            .align_items(Align::Center)
+            .mouse_pointer(MousePointer::POINTER)
+            .child(icon.slot())
+            .child(&name)
+            .child(&size)
+            .child(&modified)
+            .visible(false);
+
+        let index = Rc::new(Cell::new(0));
+        let proxy = self.proxy.clone();
+        let click_index = index.clone();
+        root.on_click(move |cx, event| {
+            let index = usize::try_from(click_index.get()).unwrap_or(usize::MAX);
+            let _ = proxy.send(RuntimeEvent::FileClick { index, modifiers: event.modifiers });
+            cx.stop_propagation();
+        });
+        let hover_proxy = self.proxy.clone();
+        let hover_index = index.clone();
+        root.on_hover(move |_, hovered| {
+            let index = hovered.then(|| usize::try_from(hover_index.get()).unwrap_or(usize::MAX));
+            let _ = hover_proxy.send(RuntimeEvent::FileHover(index));
+        });
+
+        self.canvas.add(&root);
+        Slot { root, icon, cells: vec![name, size, modified], index, mounted_index: None, mounted: None }
+    }
+
+    /// Whether every index in one band has a cached label.
+    fn covers(&self, band: &Range<u32>) -> bool {
+        band.clone().all(|index| self.labels.contains_key(&index))
+    }
+
+    /// Follow one scroll move synchronously.
+    fn follow(&mut self, view: ViewMode) {
+        let top = current_top(&self.scroll, self.stride);
+        let previous = self.hovered;
+        let effect = self.window.follow(top, self.viewport_rows, self.total_rows);
+        match &effect {
+            WindowEffect::Unchanged => return,
+            WindowEffect::Slide { entered_top, entered_bottom } => {
+                if self.covers(entered_top) && self.covers(entered_bottom) {
+                    self.apply(&effect);
+                } else {
+                    self.apply(&WindowEffect::Rebuild);
+                }
+            }
+            WindowEffect::Rebuild => self.apply(&effect),
+        }
+        // A hover only survives while its entry stays inside the window.
+        if let Some(index) = previous {
+            let rows = self.window.rows().unwrap_or(0..0);
+            if !rows.contains(&index) {
+                self.hovered = None;
+                let _ = self.proxy.send(RuntimeEvent::FileHover(None));
+            }
+        }
+        let _ = self.proxy.send(RuntimeEvent::FileViewScrolled(view));
+        self.write_probe();
+    }
+
+    /// Apply one window effect to the pool.
+    fn apply(&mut self, effect: &WindowEffect) {
+        match effect {
+            WindowEffect::Unchanged => {}
+            WindowEffect::Rebuild => {
+                self.unmount_all();
+                self.resize_pool();
+                self.mount_rows();
+            }
+            WindowEffect::Slide { entered_top, entered_bottom } => {
+                let rows = self.window.rows().unwrap_or(0..0);
+                self.unmount_outside(&rows);
+                self.resize_pool();
+                self.mount_bands(entered_top.clone(), entered_bottom.clone());
+            }
+        }
+    }
+
+    /// Build the label cache for the window plus one viewport of overscan.
+    #[allow(clippy::too_many_arguments, reason = "one call site, and every argument describes the same pass")]
+    fn build_labels(
+        &mut self,
+        browser: &Browser,
+        entries: &[&Entry],
+        layout: BrowserLayout,
+        focused: Option<&PathBuf>,
+        hovered: Option<u32>,
+        now: SystemTime,
+        hidden_muted: bool,
+    ) {
+        self.labels.clear();
+        let Some(rows) = self.window.rows() else { return };
+        let start = rows.start.saturating_sub(self.viewport_rows);
+        let end = rows.end.saturating_add(self.viewport_rows).min(u32::try_from(entries.len()).unwrap_or(u32::MAX));
+        let selection = browser.selection();
+        for index in start..end {
+            let Some(entry) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)) else { continue };
+            let emphasis = if selection.contains(&entry.path) {
+                Emphasis::Selected
+            } else if focused == Some(&entry.path) {
+                Emphasis::Focused
+            } else if hovered == Some(index) {
+                Emphasis::Hovered
+            } else {
+                Emphasis::Resting
+            };
+            let paint = surfaces::surfaces(
+                emphasis,
+                &self.resolved,
+                self.resting_base,
+                self.selected_surface,
+                self.selected_text,
+            );
+            let muted = hidden_muted && entry.is_hidden() && emphasis != Emphasis::Selected;
+            let name_fg = if muted {
+                crate::shell::theme_adapter::to_open_color(self.resolved.text_muted)
+            } else {
+                paint.text_fg
+            };
+            let meta_fg = paint.meta_fg;
+            let (_, name) = self.cache.get(&self.app, entry, self.name_width, layout, self.catalog.as_ref());
+            self.labels.insert(
+                index,
+                SlotLabels {
+                    cells: vec![name, format_size(entry), format_modified(entry.modified, now)],
+                    background: paint.background,
+                    name_fg,
+                    meta_fg,
+                },
+            );
+        }
+    }
+
+    /// Present exactly the window rows.
+    fn present_window(&mut self, browser: &Browser, entries: &[&Entry], context: &mut RowContext<'_>) {
+        let Some(rows) = self.window.rows() else {
+            self.unmount_all();
+            return;
+        };
+        for at in 0..self.pool.len() {
+            let outside =
+                self.pool.get(at).and_then(|slot| slot.mounted_index).is_some_and(|index| !rows.contains(&index));
+            if outside {
+                self.unmount(at);
+            }
+        }
+        for index in rows {
+            let Some(entry) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)) else { continue };
+            let at = if let Some(at) = self.pool.iter().position(|slot| slot.mounted_index == Some(index)) {
+                at
+            } else {
+                let at = self.free_slot().unwrap_or(0);
+                self.mount_at(at, index);
+                at
+            };
+            self.present_slot(at, index, entry, browser, context);
+        }
+        for at in 0..self.pool.len() {
+            if self.pool.get(at).is_some_and(|slot| slot.mounted_index.is_none()) {
+                self.unmount(at);
+            }
+        }
+    }
+
+    /// Diff one mounted row against its descriptor.
+    #[allow(clippy::too_many_lines, reason = "one row's text, colors, and icon diff together")]
+    fn present_slot(&mut self, at: usize, index: u32, entry: &Entry, browser: &Browser, context: &mut RowContext<'_>) {
+        let emphasis = if context.selection.contains(&entry.path) {
+            Emphasis::Selected
+        } else if context.focused == Some(&entry.path) {
+            Emphasis::Focused
+        } else if context.hovered == Some(index) {
+            Emphasis::Hovered
+        } else {
+            Emphasis::Resting
+        };
+        let ranges = if context.match_highlight { browser.match_ranges(entry).unwrap_or_default() } else { Vec::new() };
+        let (role, name) = self.cache.get(context.app, entry, self.name_width, context.layout, self.catalog.as_ref());
+        let size = format_size(entry);
+        let modified = format_modified(entry.modified, context.now);
+        let paint = surfaces::surfaces(
+            emphasis,
+            context.resolved,
+            context.resting_base,
+            context.selected_surface,
+            context.selected_text,
+        );
+        let background = paint.background;
+        let flatten = paint.flatten;
+        let muted = context.hidden_muted && entry.is_hidden() && emphasis != Emphasis::Selected;
+        let tint = if muted { context.resolved.text_muted } else { paint.tint };
+        let name_fg =
+            if muted { crate::shell::theme_adapter::to_open_color(context.resolved.text_muted) } else { paint.text_fg };
+        let meta_fg = paint.meta_fg;
+        let match_fg = paint.match_fg;
+        let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();
+
+        let Some(slot) = self.pool.get_mut(at) else { return };
+        if slot.mounted_index != Some(index) {
+            // A slide can present a slot the hook could not mount.
+            slot.index.set(index);
+            slot.mounted_index = Some(index);
+            slot.mounted = None;
+        }
+        if !slot.root.is_visible() {
+            slot.root.visible(true);
+        }
+        let mounted = slot.mounted.as_ref();
+        if let Some(cell) = slot.cells.first() {
+            if mounted.is_none_or(|m| m.name != name || m.ranges != signature) {
+                if ranges.is_empty() {
+                    cell.set_text(name.clone());
+                } else {
+                    cell.set_text(label::render_content(
+                        context.app,
+                        &entry.name,
+                        self.name_width,
+                        context.layout,
+                        &ranges,
+                        match_fg,
+                    ));
+                }
+            }
+            if mounted.is_none_or(|m| m.name_fg != name_fg) {
+                cell.fg(name_fg);
+            }
+        }
+        if let Some(cell) = slot.cells.get(1)
+            && mounted.is_none_or(|m| m.size != size)
+        {
+            cell.set_text(size.clone());
+        }
+        if let Some(cell) = slot.cells.get(2)
+            && mounted.is_none_or(|m| m.modified != modified)
+        {
+            cell.set_text(modified.clone());
+        }
+        if mounted.is_none_or(|m| m.meta_fg != meta_fg) {
+            for cell in slot.cells.iter().skip(1) {
+                cell.fg(meta_fg);
+            }
+        }
+        if mounted.is_none_or(|m| m.background != background) {
+            slot.root.bg(background);
+        }
+        let icon_stale = mounted.is_none_or(|m| {
+            m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
+        });
+        if icon_stale {
+            let request = IconSemanticRequest::new(&role, ICON_SLOT, context.icons, tint, flatten, false);
+            if context.icon_runtime.present_semantic(&mut slot.icon, request).is_ok() {
+                slot.mounted = Some(Mounted {
+                    role,
+                    name,
+                    ranges: signature,
+                    size,
+                    modified,
+                    background,
+                    flatten,
+                    tint,
+                    name_fg,
+                    meta_fg,
+                    generation: context.generation,
+                });
+            } else {
+                slot.mounted = None;
+            }
+        } else if let Some(mounted) = &mut slot.mounted {
+            mounted.name = name;
+            mounted.ranges = signature;
+            mounted.size = size;
+            mounted.modified = modified;
+            mounted.background = background;
+            mounted.name_fg = name_fg;
+            mounted.meta_fg = meta_fg;
+        }
+    }
 }
 
 /// The mounted list and its reusable rows.
 pub(crate) struct ListView {
+    slots: Rc<RefCell<Slots>>,
     scroll: ScrollBox,
-    rows: Vec<Row>,
-    proxy: AppProxy,
-    catalog: Option<Catalog>,
-    row_height: u16,
-    name_width: u16,
-    wrap: WrapMode,
-    focused_index: Option<usize>,
-    wheel_stride: std::rc::Rc<std::cell::Cell<u16>>,
-    cache: EntryCache,
+    wheel_stride: Rc<Cell<u16>>,
+    shape: Option<Shape>,
 }
 
 impl ListView {
     /// Build the scrollable list container.
-    pub(crate) fn new(app: &App, proxy: &AppProxy) -> Self {
-        let scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false);
+    pub(crate) fn new(app: &App, proxy: &AppProxy, resolved: ResolvedTheme) -> Self {
+        let scroll = ScrollBox::new(app).direction(FlexDirection::Column).gap(0).focusable(false);
+        let wheel_stride = Rc::new(Cell::new(1));
+        super::grid::attach_wheel(&scroll, wheel_stride.clone());
         let empty_proxy = proxy.clone();
         scroll.on_click(move |_, _| {
             let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
         });
-        let catalog = Catalog::embedded().ok();
-        let wheel_stride = std::rc::Rc::new(std::cell::Cell::new(1));
-        super::grid::attach_wheel(&scroll, wheel_stride.clone());
-        Self {
-            scroll,
-            rows: Vec::new(),
+        let canvas = View::new(app).absolute().position(Edge::Left, 0u32).position(Edge::Top, 0u32);
+        scroll.add(&canvas);
+        let (selected_surface, selected_text) = surfaces::selected_colors(&resolved, resolved.surface_base);
+        let resting_base = resolved.surface_base.bumped();
+        let fallback = surfaces::surfaces(Emphasis::Resting, &resolved, resting_base, selected_surface, selected_text);
+        let slots = Rc::new(RefCell::new(Slots {
+            app: app.clone(),
+            scroll: scroll.clone(),
+            canvas,
             proxy: proxy.clone(),
-            catalog,
-            row_height: 1,
-            name_width: 0,
-            wrap: WrapMode::None,
-            focused_index: None,
-            wheel_stride,
+            pool: Vec::new(),
+            window: RowWindow::new(true),
+            labels: BTreeMap::new(),
             cache: EntryCache::default(),
-        }
+            catalog: Catalog::embedded().ok(),
+            focused: None,
+            hovered: None,
+            stride: 1,
+            row_height: 1,
+            name_width: 1,
+            usable_width: 1,
+            viewport_rows: 1,
+            total_rows: 0,
+            wrap: WrapMode::None,
+            resolved,
+            resting_base,
+            selected_surface,
+            selected_text,
+            fallback,
+            generation: 0,
+            windowed: true,
+            pending_replaced: false,
+        }));
+        let hook_slots = slots.clone();
+        scroll.on_scroll(move |_, _| {
+            if let Ok(mut slots) = hook_slots.try_borrow_mut() {
+                slots.follow(ViewMode::List);
+            }
+        });
+        probe::reset_list();
+        Self { slots, scroll, wheel_stride, shape: None }
     }
 
     /// The widget that belongs in the file region body.
@@ -173,11 +715,17 @@ impl ListView {
     /// Return the scroll position to the top after a navigation.
     pub(crate) fn reset_scroll(&mut self) {
         self.scroll.scroll_to(0.0, 0.0);
-        self.focused_index = None;
-        self.cache.clear();
+        let mut slots = self.slots.borrow_mut();
+        slots.window = RowWindow::new(slots.windowed);
+        slots.focused = None;
+        slots.hovered = None;
+        slots.cache.clear();
+        slots.labels.clear();
+        slots.pending_replaced = true;
     }
 
     /// Sync rows with the browser state and the running layout.
+    #[allow(clippy::too_many_lines, reason = "one geometry, effect, cache, and present pass in order")]
     pub(crate) fn sync(
         &mut self,
         browser: &Browser,
@@ -189,227 +737,147 @@ impl ListView {
     ) {
         let (content_width, content_height) = area;
         let app = paint.app;
-        let icon_runtime = &mut *paint.icon_runtime;
-        let icons = paint.icons;
-        let resolved = paint.resolved;
-        let name_width = content_width.saturating_sub(NAME_CHROME).max(1);
-        self.wheel_stride.set(layout.list_row_height().saturating_mul(paint.wheel_step));
-        if layout.list_row_height() != self.row_height || name_width != self.name_width || layout.wrap() != self.wrap {
-            self.scroll.clear();
-            self.rows.clear();
-            self.row_height = layout.list_row_height();
-            self.name_width = name_width;
-            self.wrap = layout.wrap();
-            self.focused_index = None;
-            self.cache.clear();
-        }
-
         let entries = browser.visible_entries();
-        self.ensure_rows(app, entries.len(), layout);
-
+        let row_height = layout.list_row_height().max(1);
+        let stride = row_height;
+        let viewport_rows = (content_height / stride).max(1);
+        let reserve = entries.len() > usize::from(viewport_rows);
+        let usable_width = if reserve { content_width.saturating_sub(1) } else { content_width };
+        let name_width = usable_width.saturating_sub(NAME_CHROME).max(1);
+        let total_rows = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+        let shape = Shape { row_height, name_width, wrap: layout.wrap(), usable_width };
+        let shape_changed = self.shape != Some(shape);
+        let windowed = paint.windowed_rendering;
         let focused = match browser.focus() {
             Focus::Entry { path, .. } => Some(path.clone()),
             Focus::None => None,
         };
+        let focused_index = focused
+            .as_ref()
+            .and_then(|path| entries.iter().position(|entry| &entry.path == path))
+            .and_then(|index| u32::try_from(index).ok());
+        let hovered = hovered.and_then(|index| u32::try_from(index).ok());
+        let (selected_surface, selected_text) = surfaces::selected_colors(paint.resolved, paint.resolved.surface_base);
+        let generation = paint.icon_runtime.generation();
+        self.wheel_stride.set(stride.saturating_mul(paint.wheel_step));
+
+        let mut slots = self.slots.borrow_mut();
+        slots.resolved = *paint.resolved;
+        slots.resting_base = paint.resting_base;
+        slots.selected_surface = selected_surface;
+        slots.selected_text = selected_text;
+        slots.generation = generation;
+        slots.fallback =
+            surfaces::surfaces(Emphasis::Resting, paint.resolved, paint.resting_base, selected_surface, selected_text);
+        slots.stride = u32::from(stride);
+        slots.row_height = u32::from(row_height);
+        slots.name_width = name_width;
+        slots.usable_width = u32::from(usable_width);
+        slots.viewport_rows = u32::from(viewport_rows);
+        slots.hovered = hovered;
+        slots.wrap = layout.wrap();
+
+        let viewport_rows = slots.viewport_rows;
+        let top = current_top(&slots.scroll, slots.stride);
+        let replaced = slots.pending_replaced || total_rows != slots.total_rows;
+        slots.pending_replaced = false;
+        let mut effect = if windowed != slots.windowed {
+            slots.window.set_windowed(windowed, top, viewport_rows, total_rows)
+        } else if replaced {
+            slots.window.replaced(top, viewport_rows, total_rows)
+        } else if shape_changed {
+            slots.window.shape_changed(top, viewport_rows, total_rows)
+        } else {
+            WindowEffect::Unchanged
+        };
+        if replaced && matches!(&effect, WindowEffect::Unchanged) {
+            effect = slots.window.replaced(top, viewport_rows, total_rows);
+        }
+
+        if focused_index != slots.focused {
+            if let Some(index) = focused_index {
+                surfaces::scroll_row_into_view(
+                    &slots.scroll,
+                    usize::try_from(index).unwrap_or(usize::MAX),
+                    stride,
+                    content_height,
+                );
+            }
+            slots.focused = focused_index;
+        }
+
+        let follow_top = current_top(&slots.scroll, slots.stride);
+        let follow = slots.window.follow(follow_top, viewport_rows, total_rows);
+        effect = merge_effect(effect, follow);
+        slots.total_rows = total_rows;
+        slots.windowed = windowed;
+
+        if shape_changed {
+            // New metrics need new widgets: the row height, name width, wrap,
+            // and usable width are baked into each slot at build time.
+            slots.unmount_all();
+            slots.pool.clear();
+            slots.canvas.clear();
+            slots.cache.clear();
+        }
+
+        slots.build_labels(browser, &entries, layout, focused.as_ref(), hovered, now, paint.hidden_muted);
+
         let selection = browser.selection();
-        let (selected_surface, selected_text) = surfaces::selected_colors(resolved, resolved.surface_base);
-        let generation = icon_runtime.generation();
-        let highlight = paint.match_highlight;
         let mut context = RowContext {
             app,
             layout,
-            name_width,
-            icon_runtime,
-            icons,
-            resolved,
+            icon_runtime: &mut *paint.icon_runtime,
+            icons: paint.icons,
+            resolved: paint.resolved,
             now,
             generation,
+            selection,
+            hovered,
+            focused: focused.as_ref(),
+            resting_base: paint.resting_base,
             selected_surface,
             selected_text,
-            resting_base: paint.resting_base,
-            match_highlight: highlight,
+            match_highlight: paint.match_highlight,
             hidden_muted: paint.hidden_muted,
         };
-        let mut focused_index = None;
-        for index in 0..self.rows.len() {
-            let Some(entry) = entries.get(index) else {
-                if let Some(row) = self.rows.get_mut(index) {
-                    if row.visible {
-                        row.root.visible(false);
-                        row.visible = false;
-                    }
-                    row.mounted = None;
-                }
-                continue;
-            };
-            if focused.as_ref() == Some(&entry.path) {
-                focused_index = Some(index);
-            }
-            let emphasis = if selection.contains(&entry.path) {
-                Emphasis::Selected
-            } else if focused.as_ref() == Some(&entry.path) {
-                Emphasis::Focused
-            } else if hovered == Some(index) {
-                Emphasis::Hovered
-            } else {
-                Emphasis::Resting
-            };
-            self.sync_row(index, entry, &browser.match_ranges(entry).unwrap_or_default(), emphasis, &mut context);
-        }
+        slots.apply(&effect);
+        slots.present_window(browser, &entries, &mut context);
 
-        if focused_index != self.focused_index {
-            if let Some(index) = focused_index {
-                surfaces::scroll_row_into_view(&self.scroll, index, self.row_height, content_height);
-            }
-            self.focused_index = focused_index;
-        }
-    }
-
-    /// Diff one row against its mounted descriptor.
-    fn sync_row(
-        &mut self,
-        index: usize,
-        entry: &Entry,
-        ranges: &[std::ops::Range<usize>],
-        emphasis: Emphasis,
-        context: &mut RowContext<'_>,
-    ) {
-        let Some(row) = self.rows.get_mut(index) else {
-            return;
+        let canvas_height = if total_rows == 0 {
+            u32::from(content_height)
+        } else {
+            total_rows.saturating_mul(slots.stride).max(u32::from(content_height))
         };
-        let ranges: &[std::ops::Range<usize>] = if context.match_highlight { ranges } else { &[] };
-        if !row.visible {
-            row.root.visible(true);
-            row.visible = true;
-        }
-
-        let (role, name) =
-            self.cache.get(context.app, entry, context.name_width, context.layout, self.catalog.as_ref());
-        let size = format_size(entry);
-        let modified = format_modified(entry.modified, context.now);
-        let paint = surfaces::surfaces(
-            emphasis,
-            context.resolved,
-            context.resting_base,
-            context.selected_surface,
-            context.selected_text,
-        );
-        let background = paint.background;
-        let flatten = paint.flatten;
-        let muted = context.hidden_muted && entry.is_hidden() && emphasis != Emphasis::Selected;
-        let tint = if muted { context.resolved.text_muted } else { paint.tint };
-        let name_fg =
-            if muted { crate::shell::theme_adapter::to_open_color(context.resolved.text_muted) } else { paint.text_fg };
-        let meta_fg = paint.meta_fg;
-        let match_fg = paint.match_fg;
-        let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();
-
-        let mounted = row.mounted.as_ref();
-        if mounted.is_none_or(|m| m.name != name || m.ranges != signature) {
-            if ranges.is_empty() {
-                row.name.set_text(name.clone());
-            } else {
-                row.name.set_text(label::render_content(
-                    context.app,
-                    &entry.name,
-                    context.name_width,
-                    context.layout,
-                    ranges,
-                    match_fg,
-                ));
-            }
-        }
-        if mounted.is_none_or(|m| m.size != size) {
-            row.size.set_text(size.clone());
-        }
-        if mounted.is_none_or(|m| m.modified != modified) {
-            row.modified.set_text(modified.clone());
-        }
-        if mounted.is_none_or(|m| m.background != background) {
-            row.root.bg(background);
-        }
-        if mounted.is_none_or(|m| m.name_fg != name_fg) {
-            row.name.fg(name_fg);
-        }
-        if mounted.is_none_or(|m| m.meta_fg != meta_fg) {
-            row.size.fg(meta_fg);
-            row.modified.fg(meta_fg);
-        }
-        let icon_stale = mounted.is_none_or(|m| {
-            m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
-        });
-        if icon_stale {
-            let request = IconSemanticRequest::new(&role, ICON_SLOT, context.icons, tint, flatten, false);
-            if context.icon_runtime.present_semantic(&mut row.icon, request).is_ok() {
-                row.mounted = Some(Mounted {
-                    role,
-                    name,
-                    ranges: signature,
-                    size,
-                    modified,
-                    background,
-                    flatten,
-                    tint,
-                    name_fg,
-                    meta_fg,
-                    generation: context.generation,
-                });
-            } else {
-                row.mounted = None;
-            }
-        } else if let Some(mounted) = &mut row.mounted {
-            mounted.name = name;
-            mounted.ranges = signature;
-            mounted.size = size;
-            mounted.modified = modified;
-            mounted.background = background;
-            mounted.name_fg = name_fg;
-            mounted.meta_fg = meta_fg;
-        }
+        // The canvas is absolute, so it does not size the scroll content by
+        // itself. Setting the content height keeps the scroll range honest.
+        slots.scroll.content_view().height(canvas_height);
+        slots.canvas.width(usable_width).height(canvas_height);
+        slots.write_probe();
+        self.shape = Some(shape);
     }
+}
 
-    fn ensure_rows(&mut self, app: &App, needed: usize, layout: BrowserLayout) {
-        while self.rows.len() < needed {
-            let icon = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
-            let (text_wrap, name_height) = match layout.wrap() {
-                WrapMode::None => (TextWrap::None, 1),
-                WrapMode::Char => (TextWrap::Char, self.row_height),
-                WrapMode::Word => (TextWrap::Word, self.row_height),
-            };
-            let name = Text::new(app, "")
-                .width(self.name_width)
-                .height(name_height)
-                .wrap(text_wrap)
-                .truncate(false)
-                .selectable(false);
-            let size = Text::new(app, "").width(SIZE_WIDTH).align(Alignment::Right).selectable(false);
-            let modified = Text::new(app, "").width(MODIFIED_WIDTH).selectable(false);
-            let root = View::new(app)
-                .row()
-                .height(self.row_height)
-                .gap(1)
-                .align_items(Align::Center)
-                .mouse_pointer(MousePointer::POINTER)
-                .child(icon.slot())
-                .child(&name)
-                .child(&size)
-                .child(&modified);
+/// The row the scroll position names.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "the scroll position is clamped non-negative and the row count is far below f64's exact range"
+)]
+fn current_top(scroll: &ScrollBox, stride: u32) -> u32 {
+    let position = scroll.scroll_position().1.max(0.0);
+    let row = (position / f64::from(stride.max(1))).floor();
+    u32::try_from(row as u64).unwrap_or(u32::MAX)
+}
 
-            let index = self.rows.len();
-            let proxy = self.proxy.clone();
-            root.on_click(move |cx, event| {
-                cx.stop_propagation();
-                let _ = proxy.send(RuntimeEvent::FileClick { index, modifiers: event.modifiers });
-            });
-            let hover_proxy = self.proxy.clone();
-            root.on_hover(move |_, hovered| {
-                let index = if hovered { Some(index) } else { None };
-                let _ = hover_proxy.send(RuntimeEvent::FileHover(index));
-            });
-
-            self.scroll.add(&root);
-            self.rows.push(Row { root, icon, name, size, modified, visible: true, mounted: None });
-        }
+/// Keep the strongest of two effects.
+fn merge_effect(current: WindowEffect, next: WindowEffect) -> WindowEffect {
+    match (&current, &next) {
+        (WindowEffect::Rebuild, _) | (_, WindowEffect::Rebuild) => WindowEffect::Rebuild,
+        (WindowEffect::Slide { .. }, _) => current,
+        (_, WindowEffect::Slide { .. }) => next,
+        _ => WindowEffect::Unchanged,
     }
 }
 

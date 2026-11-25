@@ -536,6 +536,29 @@ fn flipping_ui_style_live_repaints_the_resting_file_icon_backdrop() -> Result<()
 }
 
 #[test]
+fn the_overlay_key_toggles_from_the_file_area_and_the_menu() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("overlay-key");
+    file.write("")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("overlay-key")?;
+    let _shell = build_loaded(&app, &file, &tree)?;
+
+    assert_eq!(app.debug_overlay(), None);
+    app.press("f9");
+    assert_eq!(app.debug_overlay(), Some(opentui::native::Corner::TopRight));
+    assert!(app.render().text().contains("Debug Information"), "the key shows the panel");
+
+    // App-level, so it also fires while the floating menu owns input.
+    app.press("escape");
+    app.press("f9");
+    assert_eq!(app.debug_overlay(), None, "the key hides it again from the menu");
+
+    let saved = fs::read_to_string(&file.path)?;
+    assert!(!saved.contains("debug-overlay"), "the key toggle does not autosave:\n{saved}");
+    Ok(())
+}
+
+#[test]
 fn reset_restores_the_opaque_solid_workspace_live() -> Result<(), Box<dyn std::error::Error>> {
     let file = TempFile::new("force-reset");
     file.write("[appearance]\ntransparent-bg = \"force\"\nui-style = \"outline\"\n")?;
@@ -551,10 +574,11 @@ fn reset_restores_the_opaque_solid_workspace_live() -> Result<(), Box<dyn std::e
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
+    app.press("down");
     app.press("enter");
     app.press("escape");
 

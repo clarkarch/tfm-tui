@@ -18,7 +18,7 @@
 //! capability change advances the generation the same way.
 
 use super::catalog::{Catalog, CatalogError};
-use super::glyph::FontError;
+use super::glyph::{BundledFont, FontError};
 use super::raster::PixelBox;
 use super::state::{ColorChange, IconDiagnostics, IconEngine};
 use super::view::{IconView, MountOutcome};
@@ -367,6 +367,8 @@ impl GenericGlyphs {
 
 fn load_runtime_backend(capacity: usize) -> Result<RuntimeBackend, RuntimeUnavailable> {
     let catalog = Catalog::embedded().map_err(RuntimeUnavailable::Catalog)?;
+    let font = BundledFont::load().map_err(RuntimeUnavailable::Font)?;
+    font.validate_catalog(&catalog).map_err(RuntimeUnavailable::Font)?;
     let role = catalog.role("generic-file").map_err(RuntimeUnavailable::Catalog)?;
     let definition = catalog.glyph(role).map_err(RuntimeUnavailable::Catalog)?;
     let generic_glyphs =
@@ -586,6 +588,12 @@ impl IconRuntime {
             RuntimeBackend::Ready { engine, .. } => IconRuntimeDiagnostics::Ready(engine.diagnostics()),
             RuntimeBackend::Unavailable(error) => IconRuntimeDiagnostics::Unavailable(error.clone()),
         }
+    }
+
+    /// Replace the backend with one unavailable error, for startup tests.
+    #[cfg(test)]
+    pub(crate) fn force_unavailable(&mut self, error: RuntimeUnavailable) {
+        self.backend = RuntimeBackend::Unavailable(error);
     }
 
     /// Render one recipe and mount the selected presentation.

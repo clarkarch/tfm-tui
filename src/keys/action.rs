@@ -32,6 +32,7 @@ macro_rules! define_actions {
                         | Self::Palette
                         | Self::ToggleTerminal
                         | Self::TogglePreview
+                        | Self::DebugOverlay
                 )
             }
 
@@ -74,6 +75,7 @@ define_actions! {
     (Menu, "Open the global menu.", "app.menu", "Menu", "Open the global menu.", &[]),
     (Help, "Open help.", "app.help", "Help", "Open the on-demand help.", &["f1"]),
     (Palette, "Open the command palette.", "app.palette", "Command palette", "Search commands.", &["ctrl+p"]),
+    (DebugOverlay, "Show native frame statistics.", "app.debug-overlay", "Debug overlay", "Show native frame statistics.", &["f9"]),
     (Copy, "Copy the selection.", "file.copy", "Copy", "Copy selected files.", &["ctrl+c"]),
     (Cut, "Cut the selection.", "file.cut", "Cut", "Cut selected files.", &["ctrl+x"]),
     (Paste, "Paste the clipboard.", "file.paste", "Paste", "Paste pending files.", &["ctrl+v"]),
@@ -145,10 +147,23 @@ mod tests {
     #[test]
     fn every_action_has_a_stable_unique_name() {
         let names: Vec<_> = Action::all().map(Action::command_name).collect();
-        assert_eq!(names.len(), 67);
+        assert_eq!(names.len(), 68);
         for name in &names {
             assert_eq!(names.iter().filter(|candidate| **candidate == *name).count(), 1);
             assert_eq!(Action::from_name(name).map(Action::command_name), Some(*name));
+        }
+    }
+
+    #[test]
+    fn the_debug_overlay_action_is_remappable_and_app_level() {
+        let action = Action::DebugOverlay;
+        assert_eq!(action.command_name(), "app.debug-overlay");
+        assert_eq!(action.label(), "Debug overlay");
+        assert_eq!(action.help(), "Show native frame statistics.");
+        assert_eq!(action.default_bindings(), ["f9"]);
+        assert!(action.is_app_level());
+        for preset in [crate::keys::presets::KeymapPreset::Tfm, crate::keys::presets::KeymapPreset::Yazi] {
+            assert_eq!(preset.bindings().get(action), ["f9"], "{preset:?} keeps the default");
         }
     }
 

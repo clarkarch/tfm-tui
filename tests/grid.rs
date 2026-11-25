@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tfm::keys::action::Action;
 use tfm::launch::Target;
+use tfm::shell::mount_counts;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -989,10 +990,11 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("right");
     assert!(app.render().text().contains("OpenCode"), "the theme changed first");
     app.press("shift+tab");
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
+    app.press("down");
     app.press("enter");
     app.press("escape");
 
@@ -1017,10 +1019,11 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
+    app.press("down");
     let frame = app.render();
     let text = frame.text();
     assert!(text.contains("Reset settings"), "the Advanced category shows the reset row:\n{text}");
@@ -1129,7 +1132,7 @@ fn capturing_a_free_key_rebinds_and_saves() -> TestResult {
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
 
     open_keys_rows(&app);
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.press("down");
     }
     app.press("enter");
@@ -1153,7 +1156,7 @@ fn a_capture_conflict_offers_swap_and_keep_both() -> TestResult {
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
 
     open_keys_rows(&app);
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");
@@ -1269,7 +1272,7 @@ fn conflict_detection_sees_enter_and_return_aliases() -> TestResult {
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
 
     open_keys_rows(&app);
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");
@@ -1310,7 +1313,7 @@ fn keep_both_binds_the_new_action_and_leaves_the_occupant() -> TestResult {
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
 
     open_keys_rows(&app);
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");
@@ -1566,5 +1569,433 @@ fn the_preview_width_config_moves_the_pane() -> TestResult {
     let frame = app.render();
     assert!(frame.text().contains("No preview."), "the enabled setting starts it open");
     assert_eq!(find(&frame, "Preview")?.0, 61, "the configured width applies plus padding");
+    Ok(())
+}
+
+/// Write `count` plain files named `f000.txt` onward.
+fn many_files(tree: &TempTree, count: usize) -> io::Result<()> {
+    for index in 0..count {
+        tree.file(&format!("f{index:03}.txt"), b"x")?;
+    }
+    Ok(())
+}
+
+/// Open Settings and land on the Optimization category rows.
+fn open_optimization(app: &TestApp) {
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    for _ in 0..7 {
+        app.press("down");
+    }
+    app.press("enter");
+}
+
+#[test]
+fn a_thousand_entries_mount_only_the_window_in_both_views() -> TestResult {
+    let tree = TempTree::new("windowbound")?;
+    many_files(&tree, 1_000)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+
+    let frame = app.render();
+    assert!(frame.text().contains("f000.txt"), "the top row is mounted:\n{}", frame.text());
+    let counts = mount_counts();
+    assert!(counts.grid_mounted > 0, "the window still mounts rows");
+    assert!(counts.grid_mounted < 300, "the window is far below 1,000: {}", counts.grid_mounted);
+    assert!(counts.grid_mounted <= counts.grid_bound, "the mounted set fits its bound");
+    assert_eq!(counts.grid_pool, counts.grid_bound, "the pool is the window bound");
+    assert!(counts.grid_bound < 300, "the bound is the window plus overscan, not the listing");
+    // At the top the clamp drops the overscan above row zero; off the edge the
+    // window fills the pool.
+    app.scroll(40, 10, true);
+    let _ = app.render();
+    let counts = mount_counts();
+    assert!(counts.grid_mounted <= counts.grid_pool, "the moved window fits the pool");
+
+    app.press("ctrl+g");
+    let frame = app.render();
+    assert!(frame.text().contains("f000.txt"), "the list mounts the top row:\n{}", frame.text());
+    let counts = mount_counts();
+    assert!(counts.list_mounted > 0, "the list window still mounts rows");
+    assert!(counts.list_mounted < 300, "the list window is far below 1,000: {}", counts.list_mounted);
+    assert!(counts.list_mounted <= counts.list_bound, "the list set fits its bound");
+    assert!(counts.list_bound < 300, "the list bound is the window plus overscan");
+    Ok(())
+}
+
+#[test]
+fn one_wheel_notch_slides_the_window_in_one_frame() -> TestResult {
+    let tree = TempTree::new("slide")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _ = app.render();
+    let before = mount_counts();
+
+    app.scroll(40, 10, true);
+
+    let text = app.render().text();
+    assert!(!text.contains("f000.txt"), "the first row left the window:\n{text}");
+    assert!(text.contains("f004.txt"), "the second row is now at the top:\n{text}");
+    assert!(text.contains("f020.txt"), "a later row is in view:\n{text}");
+    let after = mount_counts();
+    assert!(after.grid_mounted <= after.grid_bound, "the slide stays inside the bound");
+    assert_eq!(after.grid_pool, before.grid_pool, "the pool does not grow with the slide");
+    Ok(())
+}
+
+#[test]
+fn a_wheel_burst_rebuilds_in_one_frame() -> TestResult {
+    let tree = TempTree::new("fling")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _ = app.render();
+
+    for _ in 0..5 {
+        app.scroll(40, 10, true);
+    }
+
+    let text = app.render().text();
+    assert!(!text.contains("f003.txt"), "five rows left the window:\n{text}");
+    assert!(text.contains("f020.txt"), "the burst landed five rows down:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn down_past_the_window_keeps_the_focus_painted() -> TestResult {
+    let tree = TempTree::new("focusdown")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    seed_focus(&app);
+
+    for _ in 0..10 {
+        app.press("down");
+    }
+
+    let frame = app.render();
+    assert!(frame.text().contains("f040.txt"), "the focused row scrolled into view:\n{}", frame.text());
+    let focused = background(&frame, "f040.txt")?;
+    assert_ne!(focused, background(&frame, "f041.txt")?, "the focus highlight is on f040");
+    assert!(frame.text().contains("1 selected"));
+    Ok(())
+}
+
+#[test]
+fn end_and_home_jump_rebuild_and_show_the_focus() -> TestResult {
+    let tree = TempTree::new("jump")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+
+    app.press("end");
+    let text = app.render().text();
+    assert!(text.contains("f059.txt"), "end shows the last entry:\n{text}");
+
+    app.press("home");
+    let text = app.render().text();
+    assert!(text.contains("f000.txt"), "home shows the first entry:\n{text}");
+    assert!(!text.contains("f059.txt"), "the last row left the window:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_click_after_a_slide_reports_the_painted_entry() -> TestResult {
+    let tree = TempTree::new("slideclick")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _ = app.render();
+
+    app.scroll(40, 10, true);
+    let frame = app.render();
+    let resting = background(&frame, "f004.txt")?;
+    let (x, y) = find(&frame, "f005.txt")?;
+    app.click(x, y);
+
+    let frame = app.render();
+    assert!(frame.text().contains("1 selected"), "the click selected one entry:\n{}", frame.text());
+    assert_ne!(background(&frame, "f005.txt")?, resting, "the clicked entry carries the focus surface");
+    assert_eq!(background(&frame, "f004.txt")?, resting, "its neighbour stays resting");
+    Ok(())
+}
+
+#[test]
+fn sliding_a_hovered_tile_out_clears_the_hover() -> TestResult {
+    let tree = TempTree::new("slidehover")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let frame = app.render();
+    let resting = background(&frame, "f010.txt")?;
+    let (x, y) = find(&frame, "f020.txt")?;
+
+    app.hover(x, y);
+    assert_ne!(background(&app.render(), "f020.txt")?, resting, "the hover paints");
+
+    app.scroll(40, 10, true);
+    app.scroll(40, 10, false);
+    assert_ne!(background(&app.render(), "f020.txt")?, resting, "the hover survives while the entry stays mounted");
+
+    app.press("end");
+    let frame = app.render();
+    assert!(!frame.text().contains("f020.txt"), "the hovered entry left the window:\n{}", frame.text());
+    let now = frame.row(u32::from(y)).trim().to_owned();
+    assert!(!now.is_empty(), "the pointer's row is still painted");
+    assert_eq!(background(&frame, &now)?, resting, "the row now under the pointer is resting");
+    Ok(())
+}
+
+#[test]
+fn a_selection_survives_a_slide_over_unmounted_entries() -> TestResult {
+    let tree = TempTree::new("slideselect")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    app.press("ctrl+a");
+    assert!(app.render().text().contains("60 selected"));
+    let before = mount_counts();
+
+    for _ in 0..5 {
+        app.scroll(40, 10, true);
+    }
+
+    let text = app.render().text();
+    assert!(text.contains("60 selected"), "every unmounted entry stays selected:\n{text}");
+    let after = mount_counts();
+    assert_eq!(after.grid_bound, before.grid_bound, "the geometry and bound stay the same");
+    assert_eq!(after.grid_pool, before.grid_pool, "the pool does not grow with the slide");
+    assert!(after.grid_mounted <= after.grid_bound, "the window stays bounded");
+    Ok(())
+}
+
+#[test]
+fn live_layout_changes_keep_focus_and_selection() -> TestResult {
+    let tree = three_entries("shapechange")?;
+    let (_cfg, config) = config_file("shapechange-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    seed_focus(&app);
+    app.press("space");
+    assert!(app.render().text().contains("1 selected"));
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("down");
+    app.press("enter");
+    // Name wrap to Word, then Tile width, then Tile gap one step up each.
+    app.press("right");
+    app.press("right");
+    app.press("down");
+    app.press("right");
+    app.press("down");
+    app.press("down");
+    app.press("right");
+    app.press("escape");
+    app.press("escape");
+
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("folder"), "the focused entry is still painted:\n{text}");
+    let resting = background(&frame, "beta.rs")?;
+    assert_ne!(background(&frame, "folder")?, resting, "the focus surface stayed on the focused entry");
+    assert!(text.contains("1 selected"), "the selection held:\n{text}");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("wrap = \"word\""), "the wrap change saved:\n{saved}");
+    assert!(saved.contains("tile-width = 21"), "the width change saved:\n{saved}");
+    assert!(saved.contains("tile-gap = 1"), "the gap change saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn an_empty_listing_mounts_nothing_and_shows_the_empty_state() -> TestResult {
+    let tree = TempTree::new("emptywindow")?;
+    let app = TestApp::new(120, 24);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+
+    let text = app.render().text();
+    assert!(text.contains("This folder is empty"), "the empty state paints:\n{text}");
+    let counts = mount_counts();
+    assert_eq!(counts.grid_mounted, 0, "nothing is mounted");
+    assert_eq!(counts.grid_pool, 0, "the pool is empty");
+    Ok(())
+}
+
+#[test]
+fn a_navigation_reset_returns_to_the_top_row() -> TestResult {
+    let tree = TempTree::new("navigate")?;
+    tree.dir("sub")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    seed_focus(&app);
+    app.press("end");
+    assert!(app.render().text().contains("f059.txt"), "the bottom row is in view first");
+
+    app.press("home");
+    app.press("enter");
+    app.advance(Duration::from_millis(2600));
+    app.press("backspace");
+    app.advance(Duration::from_millis(2600));
+
+    let text = app.render().text();
+    assert!(text.contains("f000.txt"), "the parent listing starts at the top:\n{text}");
+    assert!(!text.contains("f059.txt"), "the old bottom row is off screen:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn the_list_slides_and_selects_by_entry_index() -> TestResult {
+    let tree = TempTree::new("listwindow")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    app.press("ctrl+g");
+    let frame = app.render();
+    assert!(frame.text().contains("f000.txt"), "the list starts at the top:\n{}", frame.text());
+
+    for _ in 0..3 {
+        app.scroll(40, 10, true);
+    }
+    let frame = app.render();
+    assert!(!frame.text().contains("f000.txt"), "the list slid three rows:\n{}", frame.text());
+    assert!(frame.text().contains("f003.txt"), "the fourth row is at the top:\n{}", frame.text());
+    let (x, y) = find(&frame, "f004.txt")?;
+    app.click(x, y);
+    assert!(app.render().text().contains("1 selected"), "the click hit f004, not a stale index");
+
+    app.press("ctrl+a");
+    assert!(app.render().text().contains("60 selected"), "select-all covers the full listing");
+    let counts = mount_counts();
+    assert!(counts.list_mounted <= counts.list_bound, "the list window stays bounded");
+    Ok(())
+}
+
+#[test]
+fn a_pool_shrinks_back_to_the_shorter_bound() -> TestResult {
+    let tree = TempTree::new("resize")?;
+    many_files(&tree, 300)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _ = app.render();
+    let short = mount_counts().grid_bound;
+
+    app.resize(120, 60);
+    let _ = app.render();
+    let tall = mount_counts().grid_bound;
+    assert!(tall > short, "the taller viewport mounts more: {tall} against {short}");
+
+    app.resize(120, 24);
+    let _ = app.render();
+    let counts = mount_counts();
+    assert_eq!(counts.grid_bound, (counts.grid_bound).min(tall), "the bound follows the viewport");
+    assert_eq!(counts.grid_pool, counts.grid_bound, "the pool drops the high-water surplus");
+    assert!(counts.grid_bound < tall, "the shorter bound wins");
+    Ok(())
+}
+
+#[test]
+fn a_queued_grid_scroll_never_moves_the_list() -> TestResult {
+    let tree = TempTree::new("queuedscroll")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _ = app.render();
+
+    app.scroll(40, 10, true);
+    app.press("ctrl+g");
+
+    let frame = app.render();
+    assert!(frame.text().contains("f000.txt"), "the list stays at the top:\n{}", frame.text());
+    let counts = mount_counts();
+    assert!(counts.list_mounted <= counts.list_bound, "the list stays inside its window");
+    Ok(())
+}
+
+#[test]
+fn the_optimization_row_flips_live_and_persists() -> TestResult {
+    let tree = TempTree::new("windowtoggle")?;
+    many_files(&tree, 60)?;
+    let (_cfg, config) = config_file("windowtoggle-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _ = app.render();
+    assert!(mount_counts().grid_mounted < 60, "windowing starts on");
+
+    open_optimization(&app);
+    let frame = app.render();
+    assert!(frame.text().contains("Windowed rendering"), "the row is present:\n{}", frame.text());
+    let row = find(&frame, "Windowed rendering")?.1;
+    assert!(frame.row(u32::from(row)).contains("On"), "the default is On:\n{}", frame.text());
+
+    app.press("right");
+    let frame = app.render();
+    let row = find(&frame, "Windowed rendering")?.1;
+    assert!(frame.row(u32::from(row)).contains("Off"), "the row flipped:\n{}", frame.text());
+    assert_eq!(mount_counts().grid_mounted, 60, "the toggle remounted every entry in the same path");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("windowed-rendering = false"), "the toggle saved:\n{saved}");
+    Ok(())
+}
+
+#[test]
+fn windowed_off_mounts_every_entry_and_on_returns_to_the_window() -> TestResult {
+    let tree = TempTree::new("windowoff")?;
+    let (_cfg, config) = config_file("windowoff-cfg", "[performance]\nwindowed-rendering = false\n")?;
+    many_files(&tree, 60)?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+
+    let _ = app.render();
+    let counts = mount_counts();
+    assert_eq!(counts.grid_mounted, 60, "off mounts one tile per entry");
+    assert_eq!(counts.grid_pool, 60, "the pool holds every entry");
+
+    open_optimization(&app);
+    app.press("right");
+    app.press("escape");
+    let _ = app.render();
+    let counts = mount_counts();
+    assert!(counts.grid_mounted <= counts.grid_bound, "on returns to the bounded window");
+    assert!(counts.grid_mounted < 60, "the entry count is no longer the window size");
+    Ok(())
+}
+
+#[test]
+fn startup_with_windowing_off_mounts_everything_and_reset_restores_on() -> TestResult {
+    let tree = TempTree::new("windowstartup")?;
+    let (_cfg, config) = config_file("windowstartup-cfg", "[performance]\nwindowed-rendering = false\n")?;
+    many_files(&tree, 60)?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _ = app.render();
+    assert_eq!(mount_counts().grid_mounted, 60, "startup honors the off flag");
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    app.press("shift+tab");
+    for _ in 0..8 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.press("down");
+    app.press("enter");
+    app.press("escape");
+
+    let text = app.render().text();
+    assert!(text.contains("settings reset to defaults"), "the reset ran:\n{text}");
+    let saved = fs::read_to_string(&config)?;
+    assert!(saved.contains("windowed-rendering = true"), "the reset restored on:\n{saved}");
+    let counts = mount_counts();
+    assert!(counts.grid_mounted < 60, "the reset returned to the window: {}", counts.grid_mounted);
     Ok(())
 }

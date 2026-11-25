@@ -2,21 +2,40 @@
 //!
 //! ## States
 //!
-//! The adapter owns a scroll box, a pool of mounted tiles, and the last
-//! descriptor presented in each tile. A tile descriptor records the role,
-//! rendered label, colors, and icon generation it was mounted with.
+//! The adapter owns a scroll box with one absolute canvas child and a pool of
+//! reusable tiles. Only the tile rows named by [`RowWindow`] are mounted. The
+//! pool and its geometry sit behind `Rc<RefCell<Slots>>` because the scroll
+//! hook needs them while the view holds them; the window itself stays a plain
+//! domain value.
+//!
+//! A pool under the windowing toggle holds at most
+//! `(viewport_rows + 4) * columns` slots. With the toggle off it holds one slot
+//! per entry. The toggle changes only how many rows are mounted, never the
+//! absolute placement path.
 //!
 //! ## Events
 //!
-//! `sync` diffs the browser state and the running layout against the mounted
-//! descriptors. `reset_scroll` returns to the top after a navigation. Tile
-//! clicks, tile hovers, and empty-area clicks arrive as runtime events.
+//! `sync` re-derives the geometry, asks the window for an effect, and presents
+//! exactly the window rows. The scroll hook runs the same follow synchronously,
+//! so a moved row paints in the frame that moved it, then sends
+//! `RuntimeEvent::FileViewScrolled` for the runtime-side work. `reset_scroll`
+//! returns to the top after a navigation. Tile clicks, tile hovers, and
+//! empty-area clicks arrive as runtime events.
 //!
 //! ## Invariants
 //!
-//! - A tile is re-presented only when its descriptor or the icon generation
-//!   changed, so focus, hover, and selection moves never re-upload unchanged
-//!   icons.
+//! - Only window rows are mounted, each by one slot at most.
+//! - A slot's index cell and `mounted_index` are written together, and the
+//!   click and hover closures read the cell, so a reused tile never reports the
+//!   entry it held before.
+//! - The label cache covers the window plus one viewport of overscan, so a
+//!   slide can label every entered tile in the same frame. A missing label
+//!   mounts blank and the same sync repaints it.
+//! - The pool never exceeds the current bound. A shrink clears the canvas and
+//!   re-adds the retained roots.
+//! - The mounted indices equal `RowWindow::rows()` after every effect.
+//! - A tile is hidden before it leaves the window, so it cannot keep a paint
+//!   slot.
 //! - The icon slot keeps a 2:1 cell ratio, a physically square pixel box.
 //! - The flatten background matches the surface behind the icon.
 //! - Selection uses the accent-derived surface, hover the subtle palette
@@ -26,25 +45,40 @@
 
 use super::entry_cache::EntryCache;
 use super::label;
+use super::probe;
 use super::runtime::RuntimeEvent;
-use super::surfaces::{self, Emphasis};
-use crate::browser::geometry::{BrowserLayout, TileMetrics, WrapMode, tile_metrics};
+use super::surfaces::{self, Emphasis, Surfaces};
+use super::view_window::{OVERSCAN_ROWS, RowWindow, WindowEffect};
+use crate::browser::ViewMode;
+use crate::browser::geometry::{BrowserLayout, GridGeometry, TileMetrics, WrapMode, tile_metrics};
 use crate::browser::{Browser, Focus};
+use crate::fs::listing::Entry;
 use crate::icons::IconSettings;
 use crate::icons::catalog::Catalog;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, Color as OpenColor, Container, FlexDirection, Justify, MousePointer, ScrollBox,
-    Text, Theme, View, Widget, Wrap, WrapMode as TextWrap,
+    Align, Alignment, App, AppProxy, Color as OpenColor, Container, Edge, FlexDirection, Justify, MousePointer,
+    ScrollBox, Text, Theme, View, Widget, WrapMode as TextWrap,
 };
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+/// Extra pool rows beyond the viewport on each side.
+///
+/// The window keeps [`OVERSCAN_ROWS`] and the pool keeps twice that, so a slide
+/// over a whole screen still fits without growing.
+const POOL_OVERSCAN_ROWS: u32 = OVERSCAN_ROWS * 2;
 
 /// Translate wheel events into vertical scroll steps.
 ///
 /// The adapter owns wheel handling so every scroll surface behaves the same,
 /// independent of how the framework routes wheel hits through wrapped rows.
-pub(crate) fn attach_wheel(scroll: &ScrollBox, stride: std::rc::Rc<std::cell::Cell<u16>>) {
+pub(crate) fn attach_wheel(scroll: &ScrollBox, stride: Rc<Cell<u16>>) {
     let owned = scroll.clone();
     scroll.on_mouse(move |cx, event| {
         let direction = match event.kind {
@@ -78,6 +112,8 @@ pub(crate) struct GridPaint<'a> {
     pub(crate) match_highlight: bool,
     /// Whether dot-prefixed folders use the muted text color.
     pub(crate) hidden_muted: bool,
+    /// Whether only the visible rows plus overscan are mounted.
+    pub(crate) windowed_rendering: bool,
 }
 
 /// The shared presentation inputs for one sync pass.
@@ -89,11 +125,24 @@ struct TileContext<'a> {
     icons: IconSettings,
     resolved: &'a ResolvedTheme,
     generation: u64,
+    selection: &'a BTreeSet<PathBuf>,
+    hovered: Option<u32>,
+    focused: Option<&'a PathBuf>,
+    resting_base: Color,
     selected_surface: Color,
     selected_text: Color,
-    resting_base: Color,
     match_highlight: bool,
     hidden_muted: bool,
+}
+
+/// The layout shape the mounted slots were built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shape {
+    metrics: TileMetrics,
+    gap: u16,
+    wrap: WrapMode,
+    columns: u32,
+    usable_width: u16,
 }
 
 /// What one tile was last mounted with.
@@ -108,52 +157,541 @@ struct Mounted {
     generation: u64,
 }
 
-/// One mounted tile.
-struct Tile {
+/// The label cells and colors cached for one row.
+struct SlotLabels {
+    cells: Vec<String>,
+    background: OpenColor,
+    text_fg: OpenColor,
+}
+
+/// One reusable tile.
+struct Slot {
     root: View,
     icon: IconView,
-    label: Text,
-    visible: bool,
+    cells: Vec<Text>,
+    index: Rc<Cell<u32>>,
+    mounted_index: Option<u32>,
     mounted: Option<Mounted>,
+}
+
+/// The framework-boundary interior mutability for the grid window adapter.
+///
+/// The scroll hook runs inside the framework while the view still owns the
+/// state, so the canvas, the pool, and the cached geometry live in one
+/// `Rc<RefCell<Slots>>`. The mounted range itself stays in [`RowWindow`].
+#[allow(clippy::struct_excessive_bools, reason = "three independent paint flags")]
+struct Slots {
+    app: App,
+    scroll: ScrollBox,
+    canvas: View,
+    proxy: AppProxy,
+    pool: Vec<Slot>,
+    window: RowWindow,
+    labels: BTreeMap<u32, SlotLabels>,
+    cache: EntryCache,
+    catalog: Option<Catalog>,
+    focused: Option<u32>,
+    hovered: Option<u32>,
+    stride: u32,
+    tile_width: u32,
+    gap: u32,
+    entry_count: u32,
+    label_width: u16,
+    columns: u32,
+    viewport_rows: u32,
+    total_rows: u32,
+    metrics: TileMetrics,
+    wrap: WrapMode,
+    resolved: ResolvedTheme,
+    resting_base: Color,
+    selected_surface: Color,
+    selected_text: Color,
+    fallback: Surfaces,
+    generation: u64,
+    windowed: bool,
+    pending_replaced: bool,
+}
+
+impl Slots {
+    /// The pool bound for the current geometry and toggle.
+    fn bound(&self) -> usize {
+        let rows = if self.windowed { self.viewport_rows.saturating_add(POOL_OVERSCAN_ROWS) } else { self.total_rows };
+        let bound = rows.saturating_mul(self.columns);
+        usize::try_from(bound).unwrap_or(usize::MAX)
+    }
+
+    /// Record the current counts for the tests.
+    fn write_probe(&self) {
+        let mounted = self.pool.iter().filter(|slot| slot.mounted_index.is_some()).count();
+        probe::write_grid(mounted, self.pool.len(), self.bound());
+    }
+
+    /// The first free pool slot.
+    fn free_slot(&self) -> Option<usize> {
+        self.pool.iter().position(|slot| slot.mounted_index.is_none())
+    }
+
+    /// Hide one slot and drop its descriptor.
+    fn unmount(&mut self, at: usize) {
+        let Some(slot) = self.pool.get_mut(at) else { return };
+        if slot.root.is_visible() {
+            slot.root.visible(false);
+        }
+        slot.mounted_index = None;
+        slot.mounted = None;
+    }
+
+    /// Hide every mounted slot.
+    fn unmount_all(&mut self) {
+        for at in 0..self.pool.len() {
+            self.unmount(at);
+        }
+    }
+
+    /// Whether one entry index sits outside a window of rows.
+    ///
+    /// An index past the last entry is outside too, so a filtered listing
+    /// hides the slots its shorter row no longer fills.
+    fn outside(&self, index: u32, rows: &Range<u32>) -> bool {
+        index >= self.entry_count || !rows.contains(&(index / self.columns.max(1)))
+    }
+
+    /// Hide every mounted slot outside `rows`.
+    fn unmount_outside(&mut self, rows: &Range<u32>) {
+        for at in 0..self.pool.len() {
+            let outside =
+                self.pool.get(at).and_then(|slot| slot.mounted_index).is_some_and(|index| self.outside(index, rows));
+            if outside {
+                self.unmount(at);
+            }
+        }
+    }
+
+    /// Mount one entry index into a free slot.
+    ///
+    /// The index cell and `mounted_index` are written together, and the tile is
+    /// positioned absolutely before it is shown. The descriptor stays `None` so
+    /// the next sync repaints the icon.
+    fn mount_at(&mut self, at: usize, index: u32) {
+        let Some(rows) = self.window.rows() else { return };
+        let columns = self.columns.max(1);
+        if !rows.contains(&(index / columns)) {
+            return;
+        }
+        let stride = self.stride.max(1);
+        let fallback_text = crate::shell::theme_adapter::to_open_color(self.resolved.text_base);
+        let (background, text_fg, cells) = match self.labels.get(&index) {
+            Some(labels) => (labels.background, labels.text_fg, Some(&labels.cells)),
+            None => (self.fallback.background, fallback_text, None),
+        };
+        let cell_text = cells.and_then(|cells| cells.first()).cloned().unwrap_or_default();
+        let Some(slot) = self.pool.get_mut(at) else { return };
+        slot.index.set(index);
+        slot.mounted_index = Some(index);
+        let row = index / columns;
+        let column = index % columns;
+        slot.root.position(Edge::Left, column.saturating_mul(self.tile_width.saturating_add(self.gap)));
+        slot.root.position(Edge::Top, row.saturating_mul(stride));
+        slot.root.bg(background);
+        if let Some(cell) = slot.cells.first() {
+            cell.set_text(cell_text);
+            cell.fg(text_fg);
+        }
+        slot.root.visible(true);
+        slot.mounted = None;
+    }
+
+    /// Expand row ranges into the entry indices they mount.
+    fn row_entries(&self, rows: Range<u32>) -> Vec<u32> {
+        let columns = self.columns.max(1);
+        let mut entries = Vec::new();
+        for row in rows {
+            for column in 0..columns {
+                let index = row.saturating_mul(columns).saturating_add(column);
+                if index >= self.entry_count {
+                    return entries;
+                }
+                entries.push(index);
+            }
+        }
+        entries
+    }
+
+    /// Mount every entry of the current window.
+    fn mount_rows(&mut self) {
+        let Some(rows) = self.window.rows() else { return };
+        for index in self.row_entries(rows) {
+            let Some(at) = self.free_slot() else { break };
+            self.mount_at(at, index);
+        }
+    }
+
+    /// Mount the entries of two ordered bands of newly entered rows.
+    fn mount_bands(&mut self, top: Range<u32>, bottom: Range<u32>) {
+        for index in self.row_entries(top).into_iter().chain(self.row_entries(bottom)) {
+            let Some(at) = self.free_slot() else { break };
+            self.mount_at(at, index);
+        }
+    }
+
+    /// Resize the pool to the current bound.
+    ///
+    /// Growing appends new roots to the canvas. Shrinking unmounts the surplus,
+    /// truncates the pool, then rebuilds the canvas from the retained roots in
+    /// order, because there is no public per-child removal.
+    fn resize_pool(&mut self) {
+        let bound = self.bound();
+        while self.pool.len() < bound {
+            let slot = self.build_slot();
+            self.pool.push(slot);
+        }
+        if self.pool.len() > bound {
+            for at in bound..self.pool.len() {
+                self.unmount(at);
+            }
+            self.pool.truncate(bound);
+            self.canvas.clear();
+            for slot in &self.pool {
+                self.canvas.add(&slot.root);
+            }
+        }
+    }
+
+    /// Build one free tile slot.
+    fn build_slot(&self) -> Slot {
+        let (text_wrap, label_height) = match self.wrap {
+            WrapMode::None => (TextWrap::None, 1),
+            WrapMode::Char => (TextWrap::Char, self.metrics.label_height()),
+            WrapMode::Word => (TextWrap::Word, self.metrics.label_height()),
+        };
+        let label = Text::new(&self.app, "")
+            .width(self.metrics.label_width())
+            .height(label_height)
+            .wrap(text_wrap)
+            .truncate(false)
+            .align(Alignment::Center)
+            .selectable(false);
+        let icon = IconView::new(&self.app, self.metrics.icon_width(), self.metrics.icon_height());
+        let root = View::new(&self.app)
+            .column()
+            .absolute()
+            .width(self.metrics.width())
+            .height(self.metrics.height())
+            .justify(Justify::Start)
+            .align_items(Align::Center)
+            .mouse_pointer(MousePointer::POINTER)
+            .child(icon.slot())
+            .child(&label)
+            .visible(false);
+
+        let index = Rc::new(Cell::new(0));
+        let proxy = self.proxy.clone();
+        let click_index = index.clone();
+        root.on_click(move |cx, event| {
+            let index = usize::try_from(click_index.get()).unwrap_or(usize::MAX);
+            let _ = proxy.send(RuntimeEvent::FileClick { index, modifiers: event.modifiers });
+            cx.stop_propagation();
+        });
+        let hover_proxy = self.proxy.clone();
+        let hover_index = index.clone();
+        root.on_hover(move |_, hovered| {
+            let index = hovered.then(|| usize::try_from(hover_index.get()).unwrap_or(usize::MAX));
+            let _ = hover_proxy.send(RuntimeEvent::FileHover(index));
+        });
+
+        self.canvas.add(&root);
+        Slot { root, icon, cells: vec![label], index, mounted_index: None, mounted: None }
+    }
+
+    /// Whether every entry of one band has a cached label.
+    fn covers(&self, band: &Range<u32>) -> bool {
+        self.row_entries(band.clone()).into_iter().all(|index| self.labels.contains_key(&index))
+    }
+
+    /// Follow one scroll move synchronously.
+    fn follow(&mut self, view: ViewMode) {
+        let top = current_top(&self.scroll, self.stride);
+        let previous = self.hovered;
+        let effect = self.window.follow(top, self.viewport_rows, self.total_rows);
+        match &effect {
+            WindowEffect::Unchanged => return,
+            WindowEffect::Slide { entered_top, entered_bottom } => {
+                if self.covers(entered_top) && self.covers(entered_bottom) {
+                    self.apply(&effect);
+                } else {
+                    self.apply(&WindowEffect::Rebuild);
+                }
+            }
+            WindowEffect::Rebuild => self.apply(&effect),
+        }
+        // A hover only survives while its entry stays inside the window.
+        if let Some(index) = previous {
+            let rows = self.window.rows().unwrap_or(0..0);
+            if self.outside(index, &rows) {
+                self.hovered = None;
+                let _ = self.proxy.send(RuntimeEvent::FileHover(None));
+            }
+        }
+        let _ = self.proxy.send(RuntimeEvent::FileViewScrolled(view));
+        self.write_probe();
+    }
+
+    /// Apply one window effect to the pool.
+    fn apply(&mut self, effect: &WindowEffect) {
+        match effect {
+            WindowEffect::Unchanged => {}
+            WindowEffect::Rebuild => {
+                self.unmount_all();
+                self.resize_pool();
+                self.mount_rows();
+            }
+            WindowEffect::Slide { entered_top, entered_bottom } => {
+                let rows = self.window.rows().unwrap_or(0..0);
+                self.unmount_outside(&rows);
+                self.resize_pool();
+                self.mount_bands(entered_top.clone(), entered_bottom.clone());
+            }
+        }
+    }
+
+    /// Build the label cache for the window plus one viewport of overscan.
+    fn build_labels(
+        &mut self,
+        browser: &Browser,
+        entries: &[&Entry],
+        layout: BrowserLayout,
+        focused: Option<&PathBuf>,
+        hovered: Option<u32>,
+        hidden_muted: bool,
+    ) {
+        self.labels.clear();
+        let Some(rows) = self.window.rows() else { return };
+        let columns = self.columns.max(1);
+        let start_row = rows.start.saturating_sub(self.viewport_rows);
+        let end_row = rows.end.saturating_add(self.viewport_rows);
+        let start = start_row.saturating_mul(columns);
+        let end = end_row.saturating_mul(columns).min(self.entry_count);
+        let selection = browser.selection();
+        for index in start..end {
+            let Some(entry) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)) else { continue };
+            let emphasis = if selection.contains(&entry.path) {
+                Emphasis::Selected
+            } else if focused == Some(&entry.path) {
+                Emphasis::Focused
+            } else if hovered == Some(index) {
+                Emphasis::Hovered
+            } else {
+                Emphasis::Resting
+            };
+            let paint = surfaces::surfaces(
+                emphasis,
+                &self.resolved,
+                self.resting_base,
+                self.selected_surface,
+                self.selected_text,
+            );
+            let muted = hidden_muted && entry.is_hidden() && emphasis != Emphasis::Selected;
+            let text_fg = if muted {
+                crate::shell::theme_adapter::to_open_color(self.resolved.text_muted)
+            } else {
+                paint.text_fg
+            };
+            let (_, label) = self.cache.get(&self.app, entry, self.label_width, layout, self.catalog.as_ref());
+            self.labels.insert(index, SlotLabels { cells: vec![label], background: paint.background, text_fg });
+        }
+    }
+
+    /// Present exactly the window rows.
+    fn present_window(&mut self, browser: &Browser, entries: &[&Entry], context: &mut TileContext<'_>) {
+        let Some(rows) = self.window.rows() else {
+            self.unmount_all();
+            return;
+        };
+        for at in 0..self.pool.len() {
+            let outside =
+                self.pool.get(at).and_then(|slot| slot.mounted_index).is_some_and(|index| self.outside(index, &rows));
+            if outside {
+                self.unmount(at);
+            }
+        }
+        for index in self.row_entries(rows) {
+            let Some(entry) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)) else { continue };
+            let at = if let Some(at) = self.pool.iter().position(|slot| slot.mounted_index == Some(index)) {
+                at
+            } else {
+                let at = self.free_slot().unwrap_or(0);
+                self.mount_at(at, index);
+                at
+            };
+            self.present_slot(at, index, entry, browser, context);
+        }
+        for at in 0..self.pool.len() {
+            if self.pool.get(at).is_some_and(|slot| slot.mounted_index.is_none()) {
+                self.unmount(at);
+            }
+        }
+    }
+
+    /// Diff one mounted slot against its descriptor.
+    fn present_slot(&mut self, at: usize, index: u32, entry: &Entry, browser: &Browser, context: &mut TileContext<'_>) {
+        let emphasis = if context.selection.contains(&entry.path) {
+            Emphasis::Selected
+        } else if context.focused == Some(&entry.path) {
+            Emphasis::Focused
+        } else if context.hovered == Some(index) {
+            Emphasis::Hovered
+        } else {
+            Emphasis::Resting
+        };
+        let ranges = if context.match_highlight { browser.match_ranges(entry).unwrap_or_default() } else { Vec::new() };
+        let (role, label) = self.cache.get(context.app, entry, self.label_width, context.layout, self.catalog.as_ref());
+        let paint = surfaces::surfaces(
+            emphasis,
+            context.resolved,
+            context.resting_base,
+            context.selected_surface,
+            context.selected_text,
+        );
+        let background = paint.background;
+        let flatten = paint.flatten;
+        let muted = context.hidden_muted && entry.is_hidden() && emphasis != Emphasis::Selected;
+        let tint = if muted { context.resolved.text_muted } else { paint.tint };
+        let label_fg =
+            if muted { crate::shell::theme_adapter::to_open_color(context.resolved.text_muted) } else { paint.text_fg };
+        let match_fg = paint.match_fg;
+        let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();
+
+        let Some(slot) = self.pool.get_mut(at) else { return };
+        if slot.mounted_index != Some(index) {
+            // A slide can present a slot the hook could not mount.
+            slot.index.set(index);
+            slot.mounted_index = Some(index);
+            slot.mounted = None;
+        }
+        if !slot.root.is_visible() {
+            slot.root.visible(true);
+        }
+        let mounted = slot.mounted.as_ref();
+        let text_stale = mounted.is_none_or(|m| m.label != label || m.ranges != signature);
+        if let Some(cell) = slot.cells.first() {
+            if text_stale {
+                if ranges.is_empty() {
+                    cell.set_text(label.clone());
+                } else {
+                    cell.set_text(label::render_content(
+                        context.app,
+                        &entry.name,
+                        self.label_width,
+                        context.layout,
+                        &ranges,
+                        match_fg,
+                    ));
+                }
+            }
+            if mounted.is_none_or(|m| m.label_fg != label_fg) {
+                cell.fg(label_fg);
+            }
+        }
+        if mounted.is_none_or(|m| m.background != background) {
+            slot.root.bg(background);
+        }
+        let icon_stale = mounted.is_none_or(|m| {
+            m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
+        });
+        if icon_stale {
+            let request = IconSemanticRequest::new(
+                &role,
+                IconSlotSize::new(self.metrics.icon_width(), self.metrics.icon_height()),
+                context.icons,
+                tint,
+                flatten,
+                false,
+            );
+            if context.icon_runtime.present_semantic(&mut slot.icon, request).is_ok() {
+                slot.mounted = Some(Mounted {
+                    role,
+                    label,
+                    ranges: signature,
+                    background,
+                    flatten,
+                    tint,
+                    label_fg,
+                    generation: context.generation,
+                });
+            } else {
+                slot.mounted = None;
+            }
+        } else if let Some(mounted) = &mut slot.mounted {
+            mounted.label = label;
+            mounted.ranges = signature;
+            mounted.background = background;
+            mounted.label_fg = label_fg;
+        }
+    }
 }
 
 /// The mounted grid and its reusable tiles.
 pub(crate) struct GridView {
+    slots: Rc<RefCell<Slots>>,
     scroll: ScrollBox,
-    tiles: Vec<Tile>,
-    proxy: AppProxy,
-    catalog: Option<Catalog>,
-    metrics: TileMetrics,
-    wrap: WrapMode,
-    focused_index: Option<usize>,
-    wheel_stride: std::rc::Rc<std::cell::Cell<u16>>,
-    cache: EntryCache,
-    gap: u16,
+    wheel_stride: Rc<Cell<u16>>,
+    shape: Option<Shape>,
 }
 
 impl GridView {
     /// Build the scrollable grid container.
-    pub(crate) fn new(app: &App, proxy: &AppProxy) -> Self {
-        let scroll = ScrollBox::new(app).direction(FlexDirection::Row).flex_wrap(Wrap::Wrap).gap(0).focusable(false);
+    pub(crate) fn new(app: &App, proxy: &AppProxy, resolved: ResolvedTheme) -> Self {
+        let scroll = ScrollBox::new(app).direction(FlexDirection::Column).gap(0).focusable(false);
+        let wheel_stride = Rc::new(Cell::new(5));
+        attach_wheel(&scroll, wheel_stride.clone());
         let empty_proxy = proxy.clone();
         scroll.on_click(move |_, _| {
             let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
         });
-        let catalog = Catalog::embedded().ok();
-        let wheel_stride = std::rc::Rc::new(std::cell::Cell::new(5));
-        attach_wheel(&scroll, wheel_stride.clone());
-        Self {
-            scroll,
-            tiles: Vec::new(),
+        let canvas = View::new(app).absolute().position(Edge::Left, 0u32).position(Edge::Top, 0u32);
+        scroll.add(&canvas);
+        let (selected_surface, selected_text) = surfaces::selected_colors(&resolved, resolved.surface_base);
+        let resting_base = resolved.surface_base.bumped();
+        let fallback = surfaces::surfaces(Emphasis::Resting, &resolved, resting_base, selected_surface, selected_text);
+        let slots = Rc::new(RefCell::new(Slots {
+            app: app.clone(),
+            scroll: scroll.clone(),
+            canvas,
             proxy: proxy.clone(),
-            catalog,
+            pool: Vec::new(),
+            window: RowWindow::new(true),
+            labels: BTreeMap::new(),
+            cache: EntryCache::default(),
+            catalog: Catalog::embedded().ok(),
+            focused: None,
+            hovered: None,
+            stride: 1,
+            tile_width: 1,
+            gap: 0,
+            entry_count: 0,
+            label_width: 1,
+            columns: 1,
+            viewport_rows: 1,
+            total_rows: 0,
             metrics: tile_metrics(BrowserLayout::default(), 0),
             wrap: WrapMode::None,
-            focused_index: None,
-            wheel_stride,
-            cache: EntryCache::default(),
-            gap: 0,
-        }
+            resolved,
+            resting_base,
+            selected_surface,
+            selected_text,
+            fallback,
+            generation: 0,
+            windowed: true,
+            pending_replaced: false,
+        }));
+        let hook_slots = slots.clone();
+        scroll.on_scroll(move |_, _| {
+            if let Ok(mut slots) = hook_slots.try_borrow_mut() {
+                slots.follow(ViewMode::Grid);
+            }
+        });
+        probe::reset_grid();
+        Self { slots, scroll, wheel_stride, shape: None }
     }
 
     /// The widget that belongs in the file region body.
@@ -174,11 +712,17 @@ impl GridView {
     /// Return the scroll position to the top after a navigation.
     pub(crate) fn reset_scroll(&mut self) {
         self.scroll.scroll_to(0.0, 0.0);
-        self.focused_index = None;
-        self.cache.clear();
+        let mut slots = self.slots.borrow_mut();
+        slots.window = RowWindow::new(slots.windowed);
+        slots.focused = None;
+        slots.hovered = None;
+        slots.cache.clear();
+        slots.labels.clear();
+        slots.pending_replaced = true;
     }
 
     /// Sync tiles with the browser state and the running layout.
+    #[allow(clippy::too_many_lines, reason = "one geometry, effect, cache, and present pass in order")]
     pub(crate) fn sync(
         &mut self,
         browser: &Browser,
@@ -189,231 +733,160 @@ impl GridView {
     ) {
         let (content_width, content_height) = area;
         let app = paint.app;
-        let icon_runtime = &mut *paint.icon_runtime;
-        let icons = paint.icons;
-        let resolved = paint.resolved;
-        let metrics = tile_metrics(layout, browser.preferences().zoom);
-        if layout.gap() != self.gap {
-            self.scroll.gap(f64::from(layout.gap()));
-            self.gap = layout.gap();
-        }
-        self.wheel_stride.set(metrics.height().saturating_add(layout.gap()).saturating_mul(paint.wheel_step));
-        if metrics != self.metrics || layout.wrap() != self.wrap {
-            self.scroll.clear();
-            self.tiles.clear();
-            self.metrics = metrics;
-            self.wrap = layout.wrap();
-            self.focused_index = None;
-            self.cache.clear();
-        }
-
         let entries = browser.visible_entries();
-        self.ensure_tiles(app, entries.len(), layout);
-
+        let metrics = tile_metrics(layout, browser.preferences().zoom);
+        let stride = metrics.height().saturating_add(layout.gap()).max(1);
+        let viewport_rows = (content_height / stride).max(1);
+        let columns_full = usize::from(
+            GridGeometry::new(content_width, content_height, metrics.width(), metrics.height(), layout.gap()).columns(),
+        )
+        .max(1);
+        let reserve = entries.len() > columns_full.saturating_mul(usize::from(viewport_rows));
+        let usable_width = if reserve { content_width.saturating_sub(1) } else { content_width };
+        let columns = usize::from(
+            GridGeometry::new(usable_width, content_height, metrics.width(), metrics.height(), layout.gap()).columns(),
+        )
+        .max(1);
+        let total_rows = u32::try_from(entries.len().div_ceil(columns)).unwrap_or(u32::MAX);
+        let shape = Shape {
+            metrics,
+            gap: layout.gap(),
+            wrap: layout.wrap(),
+            columns: u32::try_from(columns).unwrap_or(u32::MAX),
+            usable_width,
+        };
+        let shape_changed = self.shape != Some(shape);
+        let windowed = paint.windowed_rendering;
         let focused = match browser.focus() {
             Focus::Entry { path, .. } => Some(path.clone()),
             Focus::None => None,
         };
+        let focused_index = focused
+            .as_ref()
+            .and_then(|path| entries.iter().position(|entry| &entry.path == path))
+            .and_then(|index| u32::try_from(index).ok());
+        let hovered = hovered.and_then(|index| u32::try_from(index).ok());
+        let (selected_surface, selected_text) = surfaces::selected_colors(paint.resolved, paint.resolved.surface_base);
+        let generation = paint.icon_runtime.generation();
+        self.wheel_stride.set(stride.saturating_mul(paint.wheel_step));
+
+        let mut slots = self.slots.borrow_mut();
+        slots.resolved = *paint.resolved;
+        slots.resting_base = paint.resting_base;
+        slots.selected_surface = selected_surface;
+        slots.selected_text = selected_text;
+        slots.generation = generation;
+        slots.fallback =
+            surfaces::surfaces(Emphasis::Resting, paint.resolved, paint.resting_base, selected_surface, selected_text);
+        slots.stride = u32::from(stride);
+        slots.tile_width = u32::from(metrics.width());
+        slots.gap = u32::from(layout.gap());
+        slots.entry_count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+        slots.label_width = metrics.label_width();
+        slots.columns = u32::try_from(columns).unwrap_or(u32::MAX);
+        slots.viewport_rows = u32::from(viewport_rows);
+        slots.hovered = hovered;
+        slots.metrics = metrics;
+        slots.wrap = layout.wrap();
+
+        let viewport_rows = slots.viewport_rows;
+        let top = current_top(&slots.scroll, slots.stride);
+        let replaced = slots.pending_replaced || total_rows != slots.total_rows;
+        slots.pending_replaced = false;
+        let mut effect = if windowed != slots.windowed {
+            slots.window.set_windowed(windowed, top, viewport_rows, total_rows)
+        } else if replaced {
+            slots.window.replaced(top, viewport_rows, total_rows)
+        } else if shape_changed {
+            slots.window.shape_changed(top, viewport_rows, total_rows)
+        } else {
+            WindowEffect::Unchanged
+        };
+        if replaced && matches!(&effect, WindowEffect::Unchanged) {
+            effect = slots.window.replaced(top, viewport_rows, total_rows);
+        }
+
+        if focused_index != slots.focused {
+            if let Some(index) = focused_index {
+                let row = usize::try_from(index / slots.columns.max(1)).unwrap_or(usize::MAX);
+                surfaces::scroll_row_into_view(&slots.scroll, row, stride, content_height);
+            }
+            slots.focused = focused_index;
+        }
+
+        let follow_top = current_top(&slots.scroll, slots.stride);
+        let follow = slots.window.follow(follow_top, viewport_rows, total_rows);
+        effect = merge_effect(effect, follow);
+        slots.total_rows = total_rows;
+        slots.windowed = windowed;
+
+        if shape_changed {
+            // New metrics need new widgets: the tile size, label geometry, and
+            // wrap are baked into each slot at build time.
+            slots.unmount_all();
+            slots.pool.clear();
+            slots.canvas.clear();
+            slots.cache.clear();
+        }
+
+        slots.build_labels(browser, &entries, layout, focused.as_ref(), hovered, paint.hidden_muted);
+
         let selection = browser.selection();
-        let generation = icon_runtime.generation();
-        let highlight = paint.match_highlight;
-        let (selected_surface, selected_text) = surfaces::selected_colors(resolved, resolved.surface_base);
         let mut context = TileContext {
             app,
             layout,
-            icon_runtime,
-            icons,
-            resolved,
+            icon_runtime: &mut *paint.icon_runtime,
+            icons: paint.icons,
+            resolved: paint.resolved,
             generation,
+            selection,
+            hovered,
+            focused: focused.as_ref(),
+            resting_base: paint.resting_base,
             selected_surface,
             selected_text,
-            resting_base: paint.resting_base,
-            match_highlight: highlight,
+            match_highlight: paint.match_highlight,
             hidden_muted: paint.hidden_muted,
         };
-        let mut focused_index = None;
-        for index in 0..self.tiles.len() {
-            let Some(entry) = entries.get(index) else {
-                if let Some(tile) = self.tiles.get_mut(index) {
-                    if tile.visible {
-                        tile.root.visible(false);
-                        tile.visible = false;
-                    }
-                    tile.mounted = None;
-                }
-                continue;
-            };
-            if focused.as_ref() == Some(&entry.path) {
-                focused_index = Some(index);
-            }
-            let emphasis = if selection.contains(&entry.path) {
-                Emphasis::Selected
-            } else if focused.as_ref() == Some(&entry.path) {
-                Emphasis::Focused
-            } else if hovered == Some(index) {
-                Emphasis::Hovered
-            } else {
-                Emphasis::Resting
-            };
-            self.sync_tile(index, entry, &browser.match_ranges(entry).unwrap_or_default(), emphasis, &mut context);
-        }
+        slots.apply(&effect);
+        slots.present_window(browser, &entries, &mut context);
 
-        if focused_index != self.focused_index {
-            if let Some(index) = focused_index {
-                // The scrollbar takes one column when content overflows, so
-                // the wrapping width is the content width minus that column.
-                let geometry = crate::browser::geometry::GridGeometry::new(
-                    content_width.saturating_sub(1),
-                    content_height,
-                    metrics.width(),
-                    metrics.height(),
-                    layout.gap(),
-                );
-                let columns = usize::from(geometry.columns()).max(1);
-                let row = index / columns;
-                surfaces::scroll_row_into_view(
-                    &self.scroll,
-                    row,
-                    metrics.height().saturating_add(layout.gap()),
-                    content_height,
-                );
-            }
-            self.focused_index = focused_index;
-        }
-    }
-
-    /// Diff one tile against its mounted descriptor.
-    fn sync_tile(
-        &mut self,
-        index: usize,
-        entry: &crate::fs::listing::Entry,
-        ranges: &[std::ops::Range<usize>],
-        emphasis: Emphasis,
-        context: &mut TileContext<'_>,
-    ) {
-        let Some(tile) = self.tiles.get_mut(index) else {
-            return;
+        let canvas_height = if total_rows == 0 {
+            u32::from(content_height)
+        } else {
+            total_rows
+                .saturating_mul(slots.stride)
+                .saturating_sub(u32::from(layout.gap()))
+                .max(u32::from(content_height))
         };
-        let ranges: &[std::ops::Range<usize>] = if context.match_highlight { ranges } else { &[] };
-        if !tile.visible {
-            tile.root.visible(true);
-            tile.visible = true;
-        }
-
-        let (role, label) =
-            self.cache.get(context.app, entry, self.metrics.label_width(), context.layout, self.catalog.as_ref());
-        let paint = surfaces::surfaces(
-            emphasis,
-            context.resolved,
-            context.resting_base,
-            context.selected_surface,
-            context.selected_text,
-        );
-        let background = paint.background;
-        let flatten = paint.flatten;
-        let muted = context.hidden_muted && entry.is_hidden() && emphasis != Emphasis::Selected;
-        let tint = if muted { context.resolved.text_muted } else { paint.tint };
-        let label_fg =
-            if muted { crate::shell::theme_adapter::to_open_color(context.resolved.text_muted) } else { paint.text_fg };
-        let match_fg = paint.match_fg;
-        let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();
-
-        let mounted = tile.mounted.as_ref();
-        if mounted.is_none_or(|m| m.label != label || m.ranges != signature) {
-            if ranges.is_empty() {
-                tile.label.set_text(label.clone());
-            } else {
-                tile.label.set_text(label::render_content(
-                    context.app,
-                    &entry.name,
-                    self.metrics.label_width(),
-                    context.layout,
-                    ranges,
-                    match_fg,
-                ));
-            }
-        }
-        if mounted.is_none_or(|m| m.background != background) {
-            tile.root.bg(background);
-        }
-        if mounted.is_none_or(|m| m.label_fg != label_fg) {
-            tile.label.fg(label_fg);
-        }
-        let icon_stale = mounted.is_none_or(|m| {
-            m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
-        });
-        if icon_stale {
-            let request = IconSemanticRequest::new(
-                &role,
-                IconSlotSize::new(self.metrics.icon_width(), self.metrics.icon_height()),
-                context.icons,
-                tint,
-                flatten,
-                false,
-            );
-            if context.icon_runtime.present_semantic(&mut tile.icon, request).is_ok() {
-                tile.mounted = Some(Mounted {
-                    role,
-                    label,
-                    ranges: signature,
-                    background,
-                    flatten,
-                    tint,
-                    label_fg,
-                    generation: context.generation,
-                });
-            } else {
-                // Leave the descriptor unset so the next sync retries.
-                tile.mounted = None;
-            }
-        } else if let Some(mounted) = &mut tile.mounted {
-            mounted.label = label;
-            mounted.ranges = signature;
-            mounted.background = background;
-            mounted.label_fg = label_fg;
-        }
+        // The canvas is absolute, so it does not size the scroll content by
+        // itself. Setting the content height keeps the scroll range honest.
+        slots.scroll.content_view().height(canvas_height);
+        slots.canvas.width(usable_width).height(canvas_height);
+        slots.write_probe();
+        self.shape = Some(shape);
     }
+}
 
-    fn ensure_tiles(&mut self, app: &App, needed: usize, layout: BrowserLayout) {
-        while self.tiles.len() < needed {
-            let metrics = self.metrics;
-            let icon = IconView::new(app, metrics.icon_width(), metrics.icon_height());
-            let (text_wrap, label_height) = match layout.wrap() {
-                WrapMode::None => (TextWrap::None, 1),
-                WrapMode::Char => (TextWrap::Char, metrics.label_height()),
-                WrapMode::Word => (TextWrap::Word, metrics.label_height()),
-            };
-            let label = Text::new(app, "")
-                .width(metrics.label_width())
-                .height(label_height)
-                .wrap(text_wrap)
-                .truncate(false)
-                .align(Alignment::Center)
-                .selectable(false);
-            let root = View::new(app)
-                .column()
-                .width(metrics.width())
-                .height(metrics.height())
-                .justify(Justify::Start)
-                .align_items(Align::Center)
-                .mouse_pointer(MousePointer::POINTER)
-                .child(icon.slot())
-                .child(&label);
+/// The row the scroll position names.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "the scroll position is clamped non-negative and the row count is far below f64's exact range"
+)]
+fn current_top(scroll: &ScrollBox, stride: u32) -> u32 {
+    let position = scroll.scroll_position().1.max(0.0);
+    let row = (position / f64::from(stride.max(1))).floor();
+    u32::try_from(row as u64).unwrap_or(u32::MAX)
+}
 
-            let index = self.tiles.len();
-            let proxy = self.proxy.clone();
-            root.on_click(move |cx, event| {
-                cx.stop_propagation();
-                let _ = proxy.send(RuntimeEvent::FileClick { index, modifiers: event.modifiers });
-            });
-            let hover_proxy = self.proxy.clone();
-            root.on_hover(move |_, hovered| {
-                let index = if hovered { Some(index) } else { None };
-                let _ = hover_proxy.send(RuntimeEvent::FileHover(index));
-            });
-
-            self.scroll.add(&root);
-            self.tiles.push(Tile { root, icon, label, visible: true, mounted: None });
-        }
+/// Keep the strongest of two effects.
+fn merge_effect(current: WindowEffect, next: WindowEffect) -> WindowEffect {
+    match (&current, &next) {
+        (WindowEffect::Rebuild, _) | (_, WindowEffect::Rebuild) => WindowEffect::Rebuild,
+        (WindowEffect::Slide { .. }, _) => current,
+        (_, WindowEffect::Slide { .. }) => next,
+        _ => WindowEffect::Unchanged,
     }
 }

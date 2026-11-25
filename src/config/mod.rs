@@ -25,12 +25,16 @@
 //! flat color overrides. The UI section supports the solid or outline
 //! interface style, the off or force transparent background, filled or outline
 //! icons, three icon transparency modes, and explicit forced terminal glyphs.
+//! The advanced section carries the debug overlay toggle and its corner.
+//! The performance section carries the windowed-rendering toggle.
 //! Other settings remain deferred and produce exact warnings.
 
+pub mod advanced;
 pub mod behavior;
 pub mod browser;
 mod loader;
 mod path;
+pub mod performance;
 pub mod preview;
 pub mod schema;
 pub(crate) mod settings;
@@ -40,12 +44,14 @@ mod ui;
 mod warning;
 pub(crate) mod writer;
 
+pub use advanced::{AdvancedSettings, OverlayCorner};
 pub use behavior::{
     BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, DOUBLE_CLICK_MS_RANGE, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
 };
 pub use browser::{BrowserSettings, BrowserView};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
+pub use performance::{PerformanceSettings, WINDOWED_RENDERING_DEFAULT};
 pub use preview::{PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings};
 pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, TitlePosition};
 pub use status_bar::{

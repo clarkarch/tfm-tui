@@ -35,6 +35,7 @@ const REQUIRED_GLYPHS: &[&str] = &[
     CATEGORY_STATUS_BAR_ROLE,
     CATEGORY_BEHAVIOR_ROLE,
     CATEGORY_KEYS_ROLE,
+    CATEGORY_OPTIMIZATION_ROLE,
     CATEGORY_ADVANCED_ROLE,
     CHEVRON_LEFT_ROLE,
     CHEVRON_RIGHT_ROLE,
@@ -90,6 +91,8 @@ pub const CATEGORY_STATUS_BAR_ROLE: &str = "category-status-bar";
 pub const CATEGORY_BEHAVIOR_ROLE: &str = "category-behavior";
 /// The stable semantic role for the Settings Keys category.
 pub const CATEGORY_KEYS_ROLE: &str = "category-keys";
+/// The stable semantic role for the Settings Optimization category.
+pub const CATEGORY_OPTIMIZATION_ROLE: &str = "category-optimization";
 /// The stable semantic role for the Settings Advanced category.
 pub const CATEGORY_ADVANCED_ROLE: &str = "category-advanced";
 /// The stable semantic role for the top-bar Back button.
@@ -153,6 +156,7 @@ pub struct FontSource {
     name: String,
     version: String,
     sha256: String,
+    source_sha256: String,
 }
 
 impl FontSource {
@@ -172,6 +176,12 @@ impl FontSource {
     #[must_use]
     pub fn sha256(&self) -> &str {
         &self.sha256
+    }
+
+    /// The SHA-256 digest of the full source font.
+    #[must_use]
+    pub fn source_sha256(&self) -> &str {
+        &self.source_sha256
     }
 }
 
@@ -339,16 +349,21 @@ impl Catalog {
 }
 
 fn parse_font(table: &toml::Table) -> Result<FontSource, CatalogError> {
-    reject_unknown_fields(table, "font", &["name", "version", "sha256"])?;
+    reject_unknown_fields(table, "font", &["name", "version", "sha256", "source_sha256"])?;
     let name = required_string(table, "font", "name")?.to_owned();
     let version = required_string(table, "font", "version")?.to_owned();
-    let sha256 = required_string(table, "font", "sha256")?.to_ascii_lowercase();
+    let sha256 = parse_sha256(table, "sha256")?;
+    let source_sha256 = parse_sha256(table, "source_sha256")?;
 
-    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(CatalogError::InvalidFontSource { field: "sha256" });
+    Ok(FontSource { name, version, sha256, source_sha256 })
+}
+
+fn parse_sha256(table: &toml::Table, field: &'static str) -> Result<String, CatalogError> {
+    let value = required_string(table, "font", field)?.to_ascii_lowercase();
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(CatalogError::InvalidFontSource { field });
     }
-
-    Ok(FontSource { name, version, sha256 })
+    Ok(value)
 }
 
 fn parse_glyphs(table: &toml::Table) -> Result<(GlyphDefinitions, SemanticRoles), CatalogError> {

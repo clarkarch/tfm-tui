@@ -1,5 +1,6 @@
 //! The single schema for supported config settings.
 
+use super::advanced::OverlayCorner;
 use super::browser::BrowserView;
 use super::status_bar::{Alignment, BarPosition, CountStyle, SizeFormat, StatusClick, StatusSurface};
 use super::ui::{TransparentBg, UiStyle};
@@ -47,6 +48,10 @@ pub enum ConfigKey {
     Preview(PreviewKey),
     /// One status bar setting from `[status-bar]`.
     StatusBar(StatusBarKey),
+    /// One diagnostics setting from `[advanced]`.
+    Advanced(AdvancedKey),
+    /// One performance setting from `[performance]`.
+    Performance(PerformanceKey),
     /// The selected keymap preset.
     KeymapPreset,
     /// One action binding from `[keys]`.
@@ -168,6 +173,22 @@ pub enum StatusBarKey {
     TransientNavigation,
 }
 
+/// One diagnostics setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdvancedKey {
+    /// Whether the native debug overlay is shown.
+    DebugOverlay,
+    /// Where the debug overlay panel sits.
+    DebugOverlayCorner,
+}
+
+/// One performance setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerformanceKey {
+    /// Whether only the visible rows plus overscan are mounted.
+    WindowedRendering,
+}
+
 /// A category shown in the Settings panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsCategory {
@@ -185,7 +206,9 @@ pub enum SettingsCategory {
     Behavior,
     /// Keybindings and presets.
     Keys,
-    /// App-level maintenance actions.
+    /// Rendering and memory tradeoffs.
+    Optimization,
+    /// App-level maintenance and diagnostics actions.
     Advanced,
 }
 
@@ -201,6 +224,7 @@ impl SettingsCategory {
             Self::StatusBar => "Status bar",
             Self::Behavior => "Behavior",
             Self::Keys => "Keys",
+            Self::Optimization => "Optimization",
             Self::Advanced => "Advanced",
         }
     }
@@ -216,6 +240,7 @@ impl SettingsCategory {
             Self::StatusBar => crate::icons::catalog::CATEGORY_STATUS_BAR_ROLE,
             Self::Behavior => crate::icons::catalog::CATEGORY_BEHAVIOR_ROLE,
             Self::Keys => crate::icons::catalog::CATEGORY_KEYS_ROLE,
+            Self::Optimization => crate::icons::catalog::CATEGORY_OPTIMIZATION_ROLE,
             Self::Advanced => crate::icons::catalog::CATEGORY_ADVANCED_ROLE,
         }
     }
@@ -266,6 +291,8 @@ pub enum SettingKind {
     CountStyle,
     /// A status bar position.
     BarPosition,
+    /// A debug overlay corner.
+    OverlayCorner,
     /// A named keymap preset.
     KeymapPreset,
     /// A list of shortcut strings.
@@ -1059,6 +1086,48 @@ const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const WINDOWED_RENDERING_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::WindowedRendering),
+    section: "performance",
+    toml_key: "windowed-rendering",
+    kind: SettingKind::Boolean,
+    label: "Windowed rendering",
+    category: SettingsCategory::Optimization,
+    default_text: "true",
+    help: "Mount only the visible rows plus a small overscan.",
+    tradeoff: Some("Off mounts every file, which costs memory in very large folders."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const DEBUG_OVERLAY_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Advanced(AdvancedKey::DebugOverlay),
+    section: "advanced",
+    toml_key: "debug-overlay",
+    kind: SettingKind::Boolean,
+    label: "Debug overlay",
+    category: SettingsCategory::Advanced,
+    default_text: "false",
+    help: "Show native frame statistics. Costs one repaint per second while idle.",
+    tradeoff: Some("The panel covers 40x11 cells and needs at least a 42x13 terminal."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const DEBUG_OVERLAY_CORNER_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Advanced(AdvancedKey::DebugOverlayCorner),
+    section: "advanced",
+    toml_key: "debug-overlay-corner",
+    kind: SettingKind::OverlayCorner,
+    label: "Corner",
+    category: SettingsCategory::Advanced,
+    default_text: "top-right",
+    help: "Choose where the panel sits.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::Advanced(AdvancedKey::DebugOverlay), equals: "true" }),
+};
+
 fn binding_spec(action: Action) -> SettingSpec {
     SettingSpec {
         key: ConfigKey::Binding(action),
@@ -1131,6 +1200,9 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         DOUBLE_CLICK_MS_SPEC,
         WHEEL_STEP_SPEC,
         KEYMAP_PRESET_SPEC,
+        WINDOWED_RENDERING_SPEC,
+        DEBUG_OVERLAY_SPEC,
+        DEBUG_OVERLAY_CORNER_SPEC,
     ]
     .into_iter()
     .chain(ThemeOverrides::keys().map(override_spec))
@@ -1255,6 +1327,8 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             Ok(SettingValue::Boolean(enabled))
         }
         ConfigKey::StatusBar(status_key) => validate_status_bar(status_key, value),
+        ConfigKey::Advanced(advanced_key) => validate_advanced(advanced_key, value),
+        ConfigKey::Performance(performance_key) => validate_performance(performance_key, value),
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
     }
@@ -1392,6 +1466,32 @@ fn validate_status_bar(key: StatusBarKey, value: &Value) -> Result<SettingValue,
             };
             BarPosition::parse(text).map(SettingValue::StatusPosition).ok_or_else(ValidationError::status_position)
         }
+    }
+}
+
+fn validate_advanced(key: AdvancedKey, value: &Value) -> Result<SettingValue, ValidationError> {
+    match key {
+        AdvancedKey::DebugOverlay => match value.as_bool() {
+            Some(enabled) => Ok(SettingValue::Boolean(enabled)),
+            None => Err(ValidationError::advanced_debug_overlay()),
+        },
+        AdvancedKey::DebugOverlayCorner => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::advanced_debug_overlay_corner());
+            };
+            OverlayCorner::parse(text)
+                .map(SettingValue::OverlayCorner)
+                .ok_or_else(ValidationError::advanced_debug_overlay_corner)
+        }
+    }
+}
+
+fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingValue, ValidationError> {
+    match key {
+        PerformanceKey::WindowedRendering => match value.as_bool() {
+            Some(enabled) => Ok(SettingValue::Boolean(enabled)),
+            None => Err(ValidationError::performance_windowed_rendering()),
+        },
     }
 }
 
@@ -1576,6 +1676,8 @@ pub enum SettingValue {
     CountStyle(CountStyle),
     /// A validated status bar position.
     StatusPosition(BarPosition),
+    /// A validated debug overlay corner.
+    OverlayCorner(OverlayCorner),
     /// A validated boolean.
     Boolean(bool),
     /// A validated integer size.
@@ -1812,6 +1914,18 @@ impl ValidationError {
         Self { expected: "one of tfm, yazi", fallback: "'tfm'" }
     }
 
+    fn advanced_debug_overlay() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
+    fn performance_windowed_rendering() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn advanced_debug_overlay_corner() -> Self {
+        Self { expected: "one of top-left, top-right, bottom-left, bottom-right", fallback: "'top-right'" }
+    }
+
     fn shortcut_list() -> Self {
         Self { expected: "an array of shortcut strings", fallback: "the preset binding" }
     }
@@ -1847,7 +1961,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 155);
+        assert_eq!(rows.len(), 159);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1868,10 +1982,11 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one test pins every visible row's metadata")]
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 47);
+        assert_eq!(rows.len(), 50);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -1919,6 +2034,9 @@ mod tests {
         assert_eq!(rows[44].label, "Double-click window");
         assert_eq!(rows[45].label, "Wheel step");
         assert_eq!(rows[46].label, "Keymap preset");
+        assert_eq!(rows[47].label, "Windowed rendering");
+        assert_eq!(rows[48].label, "Debug overlay");
+        assert_eq!(rows[49].label, "Corner");
         assert!(rows[..6].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[6..17].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[17..26].iter().all(|row| row.category == SettingsCategory::Sidebar));
@@ -1926,6 +2044,13 @@ mod tests {
         assert!(rows[28..44].iter().all(|row| row.category == SettingsCategory::StatusBar));
         assert!(rows[44..46].iter().all(|row| row.category == SettingsCategory::Behavior));
         assert_eq!(rows[46].category, SettingsCategory::Keys);
+        assert_eq!(rows[47].category, SettingsCategory::Optimization);
+        assert!(rows[48..50].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert_eq!(
+            rows.iter().filter(|row| row.category == SettingsCategory::Optimization).count(),
+            1,
+            "the optimization category has exactly one row"
+        );
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
@@ -1933,6 +2058,12 @@ mod tests {
         assert_eq!(rows[4].help, "Choose filled or outline icon artwork.");
         assert_eq!(rows[5].help, "Use terminal Nerd Font characters instead of raster images.");
         assert_eq!(rows[16].help, "Tint dot-prefixed entries and their icons in the muted text color.");
+        assert_eq!(rows[47].help, "Mount only the visible rows plus a small overscan.");
+        assert_eq!(rows[48].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[49].help, "Choose where the panel sits.");
+        assert!(rows[47].tradeoff.is_some());
+        assert!(rows[48].tradeoff.is_some());
+        assert!(rows[49].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert_eq!(rows[7].gate, Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }));
@@ -1951,6 +2082,11 @@ mod tests {
         assert_eq!(
             rows[42].gate,
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Transient), equals: "true" })
+        );
+        assert_eq!(rows[47].gate, None);
+        assert_eq!(
+            rows[49].gate,
+            Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
         );
     }
 
@@ -1993,6 +2129,75 @@ mod tests {
         assert!(validate(ConfigKey::StatusBar(StatusBarKey::Align), &Value::Boolean(true)).is_err());
         assert!(validate(ConfigKey::StatusBar(StatusBarKey::Enabled), &Value::String("yes".to_owned())).is_err());
         assert_eq!(super::legacy_key("status-bar", "enabled"), None, "the new section needs no legacy alias");
+    }
+
+    #[test]
+    fn advanced_values_validate_and_fall_back() {
+        use super::{AdvancedKey, SettingValue};
+
+        for enabled in [true, false] {
+            assert_eq!(
+                validate(ConfigKey::Advanced(AdvancedKey::DebugOverlay), &Value::Boolean(enabled)),
+                Ok(SettingValue::Boolean(enabled))
+            );
+        }
+        for (text, corner) in [
+            ("top-left", crate::config::OverlayCorner::TopLeft),
+            ("top-right", crate::config::OverlayCorner::TopRight),
+            ("bottom-left", crate::config::OverlayCorner::BottomLeft),
+            ("bottom-right", crate::config::OverlayCorner::BottomRight),
+        ] {
+            assert_eq!(
+                validate(ConfigKey::Advanced(AdvancedKey::DebugOverlayCorner), &Value::String(text.to_owned())),
+                Ok(SettingValue::OverlayCorner(corner))
+            );
+        }
+        assert_eq!(
+            validate(ConfigKey::Advanced(AdvancedKey::DebugOverlayCorner), &Value::String("middle".to_owned())),
+            Err(super::ValidationError::advanced_debug_overlay_corner())
+        );
+        assert_eq!(
+            validate(ConfigKey::Advanced(AdvancedKey::DebugOverlay), &Value::String("yes".to_owned())),
+            Err(super::ValidationError::advanced_debug_overlay())
+        );
+        assert_eq!(super::ValidationError::advanced_debug_overlay_corner().fallback, "'top-right'");
+        assert_eq!(super::ValidationError::advanced_debug_overlay().fallback, "false");
+    }
+
+    #[test]
+    fn the_windowed_rendering_default_and_fallback_are_on() {
+        use super::{PerformanceKey, SettingValue};
+
+        let spec = specs()
+            .find(|spec| spec.key == ConfigKey::Performance(PerformanceKey::WindowedRendering))
+            .expect("the windowed-rendering spec exists");
+        assert_eq!(spec.section, "performance");
+        assert_eq!(spec.toml_key, "windowed-rendering");
+        assert_eq!(spec.default_text, "true");
+        assert_eq!(spec.category, SettingsCategory::Optimization);
+        assert_eq!(spec.kind, SettingKind::Boolean);
+        assert_eq!(
+            validate(ConfigKey::Performance(PerformanceKey::WindowedRendering), &Value::String("yes".to_owned())),
+            Err(super::ValidationError::performance_windowed_rendering())
+        );
+        assert_eq!(super::ValidationError::performance_windowed_rendering().fallback, "true");
+        assert_eq!(
+            validate(ConfigKey::Performance(PerformanceKey::WindowedRendering), &Value::Boolean(false)),
+            Ok(SettingValue::Boolean(false))
+        );
+
+        let example = include_str!("../../config.example.toml");
+        assert!(example.contains("\nwindowed-rendering = true"), "the example carries the default");
+
+        let path = std::env::temp_dir().join(format!("tfm-performance-{}.toml", std::process::id()));
+        std::fs::write(&path, "[performance]\nwindowed-rendering = \"yes\"\n").expect("the invalid config writes");
+        let loaded = crate::config::load_startup(Some(&path)).expect("the invalid config falls back");
+        let _ = std::fs::remove_file(&path);
+        assert!(loaded.config.performance.windowed_rendering(), "the invalid value falls back to on");
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "config warning: invalid value for 'performance.windowed-rendering': 'yes'; expected true or false; using true"
+        );
     }
 
     #[test]

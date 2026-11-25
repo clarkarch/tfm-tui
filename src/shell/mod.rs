@@ -63,6 +63,8 @@ mod label;
 mod layout;
 mod list;
 mod menu_view;
+mod overlay;
+mod probe;
 pub(crate) mod runtime;
 mod sidebar;
 mod state;
@@ -71,7 +73,9 @@ mod surfaces;
 mod theme_adapter;
 mod top_bar;
 mod view;
+mod view_window;
 
+pub use probe::{MountCounts, mount_counts};
 pub use runtime::ShellHandle;
 
 use crate::config::browser::BrowserSettings;
@@ -123,6 +127,8 @@ pub fn build_with_settings_and_warnings(
             behavior: crate::config::BehaviorSettings::default(),
             preview: crate::config::PreviewSettings::default(),
             status_bar: crate::config::StatusBarSettings::default(),
+            advanced: crate::config::AdvancedSettings::default(),
+            performance: crate::config::PerformanceSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: None,
@@ -168,6 +174,8 @@ pub fn build_with_loaded_config_and_places(
             behavior: loaded.config.behavior,
             preview: loaded.config.preview,
             status_bar: loaded.config.status_bar,
+            advanced: loaded.config.advanced,
+            performance: loaded.config.performance,
             keys: loaded.config.keys.clone(),
             startup_warnings,
             config_location: Some(loaded.location.clone()),
@@ -211,6 +219,8 @@ pub fn build_with_places_and_root_label(
             behavior: crate::config::BehaviorSettings::default(),
             preview: crate::config::PreviewSettings::default(),
             status_bar: crate::config::StatusBarSettings::default(),
+            advanced: crate::config::AdvancedSettings::default(),
+            performance: crate::config::PerformanceSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings: Vec::new(),
             config_location: None,
@@ -247,6 +257,8 @@ pub fn build_with_settings_and_warnings_and_location(
             behavior: crate::config::BehaviorSettings::default(),
             preview: crate::config::PreviewSettings::default(),
             status_bar: crate::config::StatusBarSettings::default(),
+            advanced: crate::config::AdvancedSettings::default(),
+            performance: crate::config::PerformanceSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: Some(config_location),
