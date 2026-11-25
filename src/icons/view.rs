@@ -72,6 +72,8 @@ pub struct IconView {
     raster: ImageView,
     fallback: Text,
     context: Context,
+    slot: (u16, u16),
+    raster_cells: (u16, u16),
     mounted: MountedIcon,
     dim_exemption: DimExemption,
     #[cfg(test)]
@@ -115,6 +117,8 @@ impl IconView {
             raster,
             fallback,
             context: app.session().context().clone(),
+            slot: (width_cells, height_cells),
+            raster_cells: (width_cells, height_cells),
             mounted: MountedIcon::Empty { generation: 0 },
             dim_exemption: DimExemption::Inherit,
             #[cfg(test)]
@@ -174,7 +178,9 @@ impl IconView {
     /// darkens it exactly like its neighbours.
     pub fn set_scrim_surface(&mut self, visible: bool, surface: Option<Color>) {
         let background = if visible {
-            surface.map_or(OpenColor::TRANSPARENT, |color| OpenColor::rgb(color.red(), color.green(), color.blue()))
+            surface.map_or(OpenColor::TRANSPARENT, |color| {
+                OpenColor::rgba(color.red(), color.green(), color.blue(), color.alpha())
+            })
         } else {
             OpenColor::TRANSPARENT
         };
@@ -210,6 +216,33 @@ impl IconView {
             return None;
         };
         image.info().ok().map(|info| (info.width, info.height))
+    }
+
+    /// The raster cell box the slot currently asks for.
+    #[cfg(test)]
+    pub(crate) fn raster_cells(&self) -> (u16, u16) {
+        self.raster_cells
+    }
+
+    /// Resize the raster; the empty and glyph states use the full slot.
+    fn resize_raster(&mut self, cells: (u16, u16)) {
+        self.raster_cells = cells;
+        self.raster.size(u32::from(cells.0), u32::from(cells.1));
+    }
+
+    /// Fit the mounted raster into the slot at the terminal's cell aspect.
+    ///
+    /// The slot stays a fixed cell box, so art still letterboxes when a cell is
+    /// not twice as tall as wide. Fitting to the real cell aspect draws the art
+    /// at its own ratio inside that box instead of leaving the box to guess,
+    /// and each side stays at least one cell.
+    fn fit_raster(&mut self) {
+        let (slot_width, slot_height) = self.slot;
+        let (width, height) =
+            self.raster.fitted_size(u32::from(slot_width), u32::from(slot_height), self.raster.cell_aspect());
+        let width = u16::try_from(width.max(1)).unwrap_or(slot_width);
+        let height = u16::try_from(height.max(1)).unwrap_or(slot_height);
+        self.resize_raster((width, height));
     }
 
     /// Prepare the slot for a raster without showing a terminal glyph.
@@ -260,6 +293,7 @@ impl IconView {
         }
         let image = Image::from_rgba(&self.context, pixels.width(), pixels.height(), pixels.bytes())?;
         self.raster.image(Some(image.clone()));
+        self.fit_raster();
         self.raster.visible(true);
         self.fallback.set_text("");
         self.fallback.visible(false);
@@ -274,7 +308,8 @@ impl IconView {
         }
         self.raster.image(None);
         self.raster.visible(false);
-        self.fallback.fg(OpenColor::rgb(tint.red(), tint.green(), tint.blue()));
+        self.resize_raster(self.slot);
+        self.fallback.fg(OpenColor::rgba(tint.red(), tint.green(), tint.blue(), tint.alpha()));
         self.fallback.set_text(glyph.to_string());
         self.fallback.visible(true);
         self.mounted = MountedIcon::Glyph { generation, glyph };
@@ -288,6 +323,7 @@ impl IconView {
         }
         self.raster.image(None);
         self.raster.visible(false);
+        self.resize_raster(self.slot);
         self.fallback.set_text("");
         self.fallback.visible(false);
         self.mounted = MountedIcon::Empty { generation };
@@ -331,11 +367,16 @@ impl From<opentui::Error> for IconViewError {
 mod tests {
     use super::{DimExemption, IconSlotPresentation, IconView, MountOutcome};
     use crate::icons::raster::RgbaPixels;
-    use opentui::prelude::Container;
+    use opentui::prelude::{Container, Widget};
     use opentui::testing::TestApp;
 
     fn pixels() -> RgbaPixels {
         RgbaPixels::from_rgba(2, 2, [20, 40, 60, 255].repeat(4)).expect("the pixel buffer should be valid")
+    }
+
+    fn raster(width: u32, height: u32) -> RgbaPixels {
+        let cells = usize::try_from(width.saturating_mul(height)).expect("the raster fits memory");
+        RgbaPixels::from_rgba(width, height, [20, 40, 60, 255].repeat(cells)).expect("the pixel buffer should be valid")
     }
 
     #[test]
@@ -399,6 +440,75 @@ mod tests {
         assert_eq!(icon.clear(2), MountOutcome::Accepted);
         assert!(!icon.has_image());
         assert_eq!(icon.presentation(), IconSlotPresentation::Empty);
+    }
+
+    #[test]
+    fn a_wide_raster_fits_the_slot_at_the_cell_aspect() {
+        let app = TestApp::new(20, 10);
+        let mut icon = IconView::new(&app, 10, 5);
+        app.root().add(icon.slot());
+        icon.mount_raster(&raster(3, 1), 1).expect("the image should mount");
+        let _ = app.render();
+
+        let slot = icon.slot().rect();
+        let image = icon.raster.rect();
+        assert_eq!(image.width, 10.0, "a wide raster fills the slot width");
+        assert!(
+            (2.0..=3.0).contains(&image.height),
+            "the height follows the 3:1 art at cell aspect 2: {}",
+            image.height
+        );
+        assert!(
+            image.screen_x >= slot.screen_x
+                && image.screen_x + f64::from(image.width) <= slot.screen_x + f64::from(slot.width)
+        );
+        assert!(
+            image.screen_y >= slot.screen_y
+                && image.screen_y + f64::from(image.height) <= slot.screen_y + f64::from(slot.height)
+        );
+    }
+
+    #[test]
+    fn a_tall_raster_gets_a_narrow_box_inside_the_slot() {
+        let app = TestApp::new(20, 10);
+        let mut icon = IconView::new(&app, 10, 5);
+        app.root().add(icon.slot());
+        icon.mount_raster(&raster(1, 3), 1).expect("the image should mount");
+        let _ = app.render();
+
+        let slot = icon.slot().rect();
+        let image = icon.raster.rect();
+        assert!(image.height >= 5.0, "a tall raster fills the slot height: {}", image.height);
+        assert!(image.width <= 4.0, "the width follows the 1:3 art at cell aspect 2: {}", image.width);
+        assert!(
+            image.screen_x >= slot.screen_x
+                && image.screen_x + f64::from(image.width) <= slot.screen_x + f64::from(slot.width)
+        );
+        assert!(
+            image.screen_y >= slot.screen_y
+                && image.screen_y + f64::from(image.height) <= slot.screen_y + f64::from(slot.height)
+        );
+    }
+
+    #[test]
+    fn a_glyph_and_a_clear_restore_the_full_slot_size() {
+        let app = TestApp::new(20, 10);
+        let mut icon = IconView::new(&app, 10, 5);
+        let slot = (10, 5);
+
+        icon.mount_raster(&raster(3, 1), 1).expect("the image should mount");
+        assert_ne!(icon.raster_cells(), slot, "the mounted raster takes its fitted box");
+
+        assert_eq!(
+            icon.mount_glyph('\u{f024b}', 2, crate::theme::Color::from_rgb(200, 200, 200)),
+            MountOutcome::Accepted
+        );
+        assert_eq!(icon.raster_cells(), slot, "the glyph state frees the whole slot");
+        assert!(icon.fallback.is_shown());
+
+        icon.mount_raster(&raster(3, 1), 3).expect("the image should mount");
+        assert_eq!(icon.clear(4), MountOutcome::Accepted);
+        assert_eq!(icon.raster_cells(), slot, "the empty state frees the whole slot");
     }
 
     #[test]

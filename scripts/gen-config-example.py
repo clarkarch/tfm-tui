@@ -66,6 +66,7 @@ for sec in ["appearance", "file-view", "sidebar", "preview", "status-bar", "beha
         lines.append((f"{sp['toml']} = {val}", sp['help']))
     if sec == "appearance":
         lines.append((None, "Flat color overrides, applied after the preset and mode resolve."))
+        lines.append((None, "Colors accept #rgb, #rgba, #rrggbb, or #rrggbbaa; the last byte is alpha."))
         lines.append((None, "Uncomment any line to pin that color. Values below are the Tokyo"))
         lines.append((None, "Night dark palette, so uncommenting one changes nothing by itself."))
         for key, fieldname in overrides:
@@ -74,6 +75,7 @@ for sec in ["appearance", "file-view", "sidebar", "preview", "status-bar", "beha
     if sec == "keys":
         lines.append((None, "One list per action. An empty list unbinds the action."))
         lines.append((None, "Aliases like enter/return and ctrl/control mean the same key."))
+        lines.append((None, "One item may be a comma list of keys, such as ctrl+a,ctrl+b."))
         prefix = None
         for command, shorts, help_text in actions:
             group = command.split('.')[0]

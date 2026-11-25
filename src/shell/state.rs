@@ -61,6 +61,9 @@
 //! - A focused Settings search pane only exists while the search field is
 //!   open. Collapsing the field clears the query and moves the pane back to
 //!   the category column.
+//! - The binding registration diagnostics are one list, replaced whole on
+//!   every reload. A shortcut that fails to parse keeps its row visible with
+//!   the engine message instead of a binding that never fires.
 
 use super::layout::{ShellLayout, ShellViewport};
 use crate::browser::SortMode;
@@ -547,6 +550,7 @@ pub(crate) struct ShellState {
     preview_width: u16,
     file_view: crate::config::BrowserView,
     key_config: crate::keys::config::KeyConfig,
+    binding_errors: Vec<(crate::keys::action::Action, String)>,
     type_to_search: bool,
     recursive_search: bool,
     match_highlight: bool,
@@ -587,6 +591,7 @@ impl ShellState {
             preview_width: preview.width(),
             file_view: browser.preferences().view,
             key_config: keys,
+            binding_errors: Vec::new(),
             type_to_search: browser.type_to_search(),
             recursive_search: browser.recursive_search(),
             match_highlight: browser.match_highlight(),
@@ -792,6 +797,20 @@ impl ShellState {
     /// The running keybinding configuration.
     pub(crate) const fn key_config(&self) -> &crate::keys::config::KeyConfig {
         &self.key_config
+    }
+
+    /// Every shortcut that the last layer registration could not parse.
+    ///
+    /// Each entry pairs the action with the engine message. The list is
+    /// replaced whole on every reload; an action without an entry parses.
+    #[must_use]
+    pub(crate) fn binding_errors(&self) -> &[(crate::keys::action::Action, String)] {
+        &self.binding_errors
+    }
+
+    /// Replace the registration diagnostics with the latest reload's list.
+    pub(crate) fn set_binding_errors(&mut self, errors: Vec<(crate::keys::action::Action, String)>) {
+        self.binding_errors = errors;
     }
 
     /// The current key-capture state. Only an open menu can capture.
@@ -2231,6 +2250,78 @@ mod tests {
     fn open_settings(state: &mut ShellState) {
         open_menu(state);
         state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+    }
+
+    #[test]
+    fn a_captured_keypad_enter_is_stored_canonically_and_validates() {
+        use crate::config::schema::{ConfigKey, SettingValue, validate};
+        use crate::keys::action::Action;
+        use toml::Value;
+
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Keys));
+        state.transition(ShellEvent::ActivateRow(SettingsRowId::Binding(Action::Quit)));
+        state.capture_press("kpenter".to_owned());
+
+        let stored = state.key_config().binding_table().get(Action::Quit).to_vec();
+        assert_eq!(stored, ["kpenter"]);
+        let value = Value::Array(stored.into_iter().map(Value::String).collect());
+        assert_eq!(
+            validate(ConfigKey::Binding(Action::Quit), &value),
+            Ok(SettingValue::ShortcutList(vec!["kpenter".to_owned()]))
+        );
+    }
+
+    #[test]
+    fn a_rejected_capture_stays_open_until_a_retry_binds() {
+        use crate::keys::action::Action;
+        use crate::keys::capture::{CaptureEvent, CaptureState};
+
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Keys));
+        state.transition(ShellEvent::ActivateRow(SettingsRowId::Binding(Action::Quit)));
+        state.capture_resolve(CaptureEvent::Rejected { message: "Invalid key".to_owned() });
+
+        assert_eq!(
+            state.capture(),
+            &CaptureState::Rejected { action: Action::Quit, message: "Invalid key".to_owned() }
+        );
+        assert_eq!(state.key_config().binding_table().get(Action::Quit), ["ctrl+q"], "nothing binds while rejected");
+
+        state.capture_press("ctrl+alt+z".to_owned());
+
+        assert_eq!(state.capture(), &CaptureState::Idle);
+        assert_eq!(state.key_config().binding_table().get(Action::Quit), ["ctrl+alt+z"]);
+    }
+
+    #[test]
+    fn escape_cancels_a_rejected_capture_without_binding() {
+        use crate::keys::action::Action;
+        use crate::keys::capture::{CaptureEvent, CaptureState};
+
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Keys));
+        state.transition(ShellEvent::ActivateRow(SettingsRowId::Binding(Action::Quit)));
+        state.capture_resolve(CaptureEvent::Rejected { message: "Invalid key".to_owned() });
+        state.capture_resolve(CaptureEvent::Cancel);
+
+        assert_eq!(state.capture(), &CaptureState::Idle);
+        assert_eq!(state.key_config().binding_table().get(Action::Quit), ["ctrl+q"]);
+    }
+
+    #[test]
+    fn registration_errors_are_replaced_whole() {
+        use crate::keys::action::Action;
+
+        let mut state = state(120, 24);
+        state.set_binding_errors(vec![(Action::Quit, "Invalid key".to_owned())]);
+        assert_eq!(state.binding_errors(), [(Action::Quit, "Invalid key".to_owned())]);
+
+        state.set_binding_errors(Vec::new());
+        assert_eq!(state.binding_errors().len(), 0);
     }
 
     #[test]

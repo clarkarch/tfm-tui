@@ -3,8 +3,9 @@
 //! The adapter is the only place the transparent-background mode touches
 //! published colors. The domain [`ResolvedTheme`] stays raw: Off nudges the
 //! canvas base one step so it cannot byte-equal the terminal default, and
-//! Force publishes a transparent canvas. Derived surfaces and interaction
-//! colors keep the preset's values.
+//! Force publishes a transparent canvas. The nudge only applies to an opaque
+//! configured surface; a translucent surface is published raw so its alpha
+//! survives. Derived surfaces and interaction colors keep the preset's values.
 
 use crate::config::TransparentBg;
 use crate::theme::{Color, ResolvedMode, ResolvedTheme, TerminalThemeInput};
@@ -15,9 +16,11 @@ pub(crate) fn to_opentui(theme: &ResolvedTheme, transparent_bg: TransparentBg) -
     // The scrollbar track is a cell background too (the fork's paintSlider
     // fills it), so it follows the canvas nudge. A raw track would be a
     // see-through strip under kitty opacity when the terminal default equals
-    // the preset background.
+    // the preset background. A translucent configured surface wins over the
+    // nudge, because nudging would not make it opaque anyway.
     let canvas = match transparent_bg {
-        TransparentBg::Off => to_open_color(theme.surface_base.bumped()),
+        TransparentBg::Off if theme.surface_base.is_opaque() => to_open_color(theme.surface_base.bumped()),
+        TransparentBg::Off => to_open_color(theme.surface_base),
         TransparentBg::Force => OpenColor::TRANSPARENT,
     };
     OpenTheme {
@@ -69,18 +72,18 @@ pub(crate) fn terminal_input(palette: Option<&TerminalPalette>, mode: Option<Ope
 
 /// Convert one domain color to its `OpenTUI` representation.
 pub(crate) fn to_open_color(color: Color) -> OpenColor {
-    OpenColor::rgb(color.red(), color.green(), color.blue())
+    OpenColor::rgba(color.red(), color.green(), color.blue(), color.alpha())
 }
 
 fn from_open_color(color: OpenColor) -> Color {
-    Color::from_rgb(color.r, color.g, color.b)
+    Color::from_rgba(color.r, color.g, color.b, color.a)
 }
 
 #[cfg(test)]
 mod tests {
     use super::to_opentui;
     use crate::config::TransparentBg;
-    use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
+    use crate::theme::{Color, TerminalThemeInput, ThemeSettings, resolve};
     use opentui::prelude::Color as OpenColor;
 
     fn resolved() -> crate::theme::ResolvedTheme {
@@ -109,6 +112,33 @@ mod tests {
         assert_eq!(open.background, OpenColor::TRANSPARENT);
         assert_eq!(open.track, OpenColor::TRANSPARENT);
         assert_eq!(open.surface, OpenColor::rgb(0x16, 0x16, 0x1e), "floats keep their fill source");
+    }
+
+    #[test]
+    fn a_translucent_surface_skips_the_nudge_and_publishes_raw() {
+        let mut theme = resolved();
+        theme.surface_base = Color::from_rgba(0x1a, 0x1b, 0x26, 0x80);
+        let open = to_opentui(&theme, TransparentBg::Off);
+        assert_eq!(open.background, OpenColor::rgba(0x1a, 0x1b, 0x26, 0x80));
+        assert_ne!(open.background, OpenColor::rgba(0x1a, 0x1b, 0x27, 0x80), "no nudge");
+        assert_eq!(open.track, open.background, "the track follows the raw surface");
+    }
+
+    #[test]
+    fn an_opaque_surface_still_nudges() {
+        let theme = resolved();
+        assert!(theme.surface_base.is_opaque());
+        let open = to_opentui(&theme, TransparentBg::Off);
+        assert_eq!(open.background, OpenColor::rgba(0x1a, 0x1b, 0x27, 255));
+    }
+
+    #[test]
+    fn colors_round_trip_alpha() {
+        let color = Color::from_rgba(1, 2, 3, 4);
+        let open = super::to_open_color(color);
+        assert_eq!(open, OpenColor::rgba(1, 2, 3, 4));
+        assert_eq!(super::from_open_color(open), color);
+        assert_eq!(super::to_open_color(Color::from_rgb(1, 2, 3)), OpenColor::rgb(1, 2, 3));
     }
 
     #[test]

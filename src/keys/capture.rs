@@ -4,18 +4,24 @@
 //!
 //! - `Idle` waits for a capture to begin.
 //! - `Capturing` waits for one key press for one action.
+//! - `Rejected` keeps the capture open on the same action after a press the
+//!   keymap could not parse, holding the engine message.
 //! - `Conflict` holds a pressed key already owned by another action.
 //!
 //! ## Events
 //!
 //! `Begin` starts a capture, `Pressed` records a validated key with its
-//! current occupant, `KeepBoth` and `Swap` resolve a conflict, and `Cancel`
-//! abandons the capture without changes.
+//! current occupant, `Rejected` keeps the capture open with a parse message,
+//! `KeepBoth` and `Swap` resolve a conflict, and `Cancel` abandons the
+//! capture without changes.
 //!
 //! ## Invariants
 //!
 //! - One capture is active at a time; `Begin` replaces any previous one.
 //! - A key owned by the captured action itself binds without a conflict.
+//! - `Capturing` and `Rejected` behave alike for a new press: the press
+//!   either binds, opens a conflict, or replaces the rejection message, so a
+//!   retry never needs a separate begin.
 //! - Only a conflict can produce `Swap` or `KeepBoth` effects.
 //! - `Cancel` and a completed bind return to `Idle` without side effects.
 
@@ -30,6 +36,13 @@ pub enum CaptureState {
     Capturing {
         /// The action being rebound.
         action: Action,
+    },
+    /// The last press could not be parsed; the capture stays open.
+    Rejected {
+        /// The action being rebound.
+        action: Action,
+        /// The engine's parse error.
+        message: String,
     },
     /// The pressed key already belongs to another action.
     Conflict {
@@ -53,6 +66,11 @@ pub enum CaptureEvent {
         shortcut: String,
         /// The action that currently owns it.
         occupant: Option<Action>,
+    },
+    /// A press that the keymap could not parse.
+    Rejected {
+        /// The engine's parse error.
+        message: String,
     },
     /// Keep both bindings.
     KeepBoth,
@@ -94,7 +112,7 @@ pub fn transition(state: &mut CaptureState, event: CaptureEvent) -> CaptureEffec
             CaptureEffect::None
         }
         CaptureEvent::Pressed { shortcut, occupant } => match state.clone() {
-            CaptureState::Capturing { action } => match occupant {
+            CaptureState::Capturing { action } | CaptureState::Rejected { action, .. } => match occupant {
                 Some(owner) if owner != action => {
                     *state = CaptureState::Conflict { action, shortcut, occupant: owner };
                     CaptureEffect::None
@@ -106,6 +124,12 @@ pub fn transition(state: &mut CaptureState, event: CaptureEvent) -> CaptureEffec
             },
             CaptureState::Idle | CaptureState::Conflict { .. } => CaptureEffect::None,
         },
+        CaptureEvent::Rejected { message } => {
+            if let CaptureState::Capturing { action } | CaptureState::Rejected { action, .. } = state.clone() {
+                *state = CaptureState::Rejected { action, message };
+            }
+            CaptureEffect::None
+        }
         CaptureEvent::KeepBoth => match state.clone() {
             CaptureState::Conflict { action, shortcut, .. } => {
                 *state = CaptureState::Idle;
@@ -218,5 +242,62 @@ mod tests {
         let mut state = CaptureState::Capturing { action: Action::Copy };
         assert_eq!(transition(&mut state, CaptureEvent::Cancel), CaptureEffect::None);
         assert_eq!(state, CaptureState::Idle);
+    }
+
+    #[test]
+    fn a_rejected_press_keeps_the_capture_open_with_the_message() {
+        let mut state = CaptureState::Capturing { action: Action::Copy };
+        let effect = transition(&mut state, CaptureEvent::Rejected { message: "Invalid key".to_owned() });
+        assert_eq!(effect, CaptureEffect::None);
+        assert_eq!(state, CaptureState::Rejected { action: Action::Copy, message: "Invalid key".to_owned() });
+    }
+
+    #[test]
+    fn a_retry_after_a_rejection_binds() {
+        let mut state = CaptureState::Rejected { action: Action::Copy, message: "Invalid key".to_owned() };
+        let effect = transition(&mut state, CaptureEvent::Pressed { shortcut: "ctrl+c".to_owned(), occupant: None });
+        assert_eq!(effect, CaptureEffect::Binding { action: Action::Copy, shortcuts: vec!["ctrl+c".to_owned()] });
+        assert_eq!(state, CaptureState::Idle);
+    }
+
+    #[test]
+    fn a_retry_after_a_rejection_can_reject_again_with_the_new_message() {
+        let mut state = CaptureState::Rejected { action: Action::Copy, message: "first".to_owned() };
+        let effect = transition(&mut state, CaptureEvent::Rejected { message: "second".to_owned() });
+        assert_eq!(effect, CaptureEffect::None);
+        assert_eq!(state, CaptureState::Rejected { action: Action::Copy, message: "second".to_owned() });
+    }
+
+    #[test]
+    fn escape_cancels_a_rejected_capture() {
+        let mut state = CaptureState::Rejected { action: Action::Copy, message: "Invalid key".to_owned() };
+        assert_eq!(transition(&mut state, CaptureEvent::Cancel), CaptureEffect::None);
+        assert_eq!(state, CaptureState::Idle);
+    }
+
+    #[test]
+    fn a_retry_after_a_rejection_still_reaches_conflict() {
+        let mut state = CaptureState::Rejected { action: Action::Paste, message: "Invalid key".to_owned() };
+        let effect = transition(
+            &mut state,
+            CaptureEvent::Pressed { shortcut: "ctrl+c".to_owned(), occupant: Some(Action::Copy) },
+        );
+        assert_eq!(effect, CaptureEffect::None);
+        assert_eq!(
+            state,
+            CaptureState::Conflict { action: Action::Paste, shortcut: "ctrl+c".to_owned(), occupant: Action::Copy }
+        );
+    }
+
+    #[test]
+    fn a_rejection_outside_a_capture_does_nothing() {
+        for mut state in [
+            CaptureState::Idle,
+            CaptureState::Conflict { action: Action::Paste, shortcut: "ctrl+c".to_owned(), occupant: Action::Copy },
+        ] {
+            let before = state.clone();
+            assert_eq!(transition(&mut state, CaptureEvent::Rejected { message: "x".to_owned() }), CaptureEffect::None);
+            assert_eq!(state, before);
+        }
     }
 }

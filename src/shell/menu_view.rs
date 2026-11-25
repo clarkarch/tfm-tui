@@ -33,6 +33,8 @@ pub(crate) struct MenuPaint<'a> {
     pub(crate) hovered_category: Option<SettingsCategory>,
     /// The save error shown above the footer.
     pub(crate) save_error: Option<&'a str>,
+    /// The registration error per action, if any.
+    pub(crate) binding_errors: &'a [(Action, String)],
     /// The close button's current state.
     pub(crate) close_button: HeaderButtonState,
     /// The header search button's current state.
@@ -545,6 +547,7 @@ impl MenuView {
                 self.set_footer(
                     rows.iter().find(|row| Some(row.id) == selected),
                     paint.capture,
+                    paint.binding_errors,
                     query,
                     highlight,
                     match_fg,
@@ -883,6 +886,7 @@ impl MenuView {
         &mut self,
         row: Option<&SettingsRow>,
         capture: &crate::keys::capture::CaptureState,
+        binding_errors: &[(Action, String)],
         query: &str,
         highlight: bool,
         match_fg: Color,
@@ -892,18 +896,26 @@ impl MenuView {
             CaptureState::Capturing { action } => {
                 format!("Press a key for {}. Esc cancels.", action.label())
             }
+            CaptureState::Rejected { action, message } => {
+                format!("{message} Press another key for {}. Esc cancels.", action.label())
+            }
             CaptureState::Conflict { action, shortcut, occupant } => format!(
                 "{shortcut} belongs to {}. S swaps it to {}, K keeps both, Esc cancels.",
                 occupant.label(),
                 action.label()
             ),
             CaptureState::Idle => row.map_or_else(String::new, |row| {
-                let mut text = row.help.to_owned();
-                if let Some(tradeoff) = row.tradeoff {
-                    text.push_str("  ");
-                    text.push_str(tradeoff);
-                }
-                text
+                // A shortcut that cannot parse binds nothing, so the row's own
+                // help would hide the reason. The diagnostic wins instead.
+                let Some(message) = binding_error(binding_errors, row.id) else {
+                    let mut text = row.help.to_owned();
+                    if let Some(tradeoff) = row.tradeoff {
+                        text.push_str("  ");
+                        text.push_str(tradeoff);
+                    }
+                    return text;
+                };
+                message.to_owned()
             }),
         };
         if highlight {
@@ -937,6 +949,13 @@ impl MenuView {
             }
         }
     }
+}
+
+fn binding_error(errors: &[(Action, String)], id: SettingsRowId) -> Option<&str> {
+    let SettingsRowId::Binding(action) = id else {
+        return None;
+    };
+    errors.iter().find(|(candidate, _)| *candidate == action).map(|(_, message)| message.as_str())
 }
 
 fn build_close_button(app: &App, proxy: &AppProxy) -> CloseButtonWidgets {

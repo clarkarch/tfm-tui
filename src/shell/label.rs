@@ -5,7 +5,6 @@
 //! the configured position, using native measurement to pick the cut point.
 
 use crate::browser::geometry::{BrowserLayout, TruncatePosition, WrapMode, display_name};
-use opentui::native::{TextBuffer, TextView};
 use opentui::prelude::{App, Color, Content, Span, Style};
 use std::ffi::OsStr;
 use std::ops::Range;
@@ -165,15 +164,11 @@ fn longest_flagged_suffix(app: &App, chars: &[(char, bool)], budget: u32) -> Vec
     chars.get(chars.len() - lo..).unwrap_or_default().to_vec()
 }
 
-/// A wrap width far beyond any file name, so measurement stays on one line.
-const MEASURE_WIDTH: u32 = 4096;
-
 /// The display width of one line, measured the way the terminal measures it.
+///
+/// Labels are single-line and keep the buffer's default tab width.
 fn measure(app: &App, text: &str) -> Option<u32> {
-    let buffer = TextBuffer::new(app.session().context(), app.width_method()).ok()?;
-    buffer.set_text(text).ok()?;
-    let view = TextView::new(&buffer).ok()?;
-    Some(view.measure(MEASURE_WIDTH).ok()?.width_max)
+    app.session().context().measure_edit_text(text, app.width_method(), 0).ok()
 }
 
 /// The char count, used only when native measurement is unavailable.
@@ -287,6 +282,22 @@ mod tests {
         // Each CJK character is two cells: four characters fill eight cells.
         assert_eq!(truncate(&app, "中文测试名字", 8, TruncatePosition::Right), "中文测…");
         assert_eq!(truncate(&app, "中文测试名字", 8, TruncatePosition::Left), "…试名字");
+        assert_eq!(truncate(&app, "中文测试名字", 5, TruncatePosition::Right), "中文…");
+    }
+
+    #[test]
+    fn emoji_names_truncate_by_their_display_cells() {
+        let app = TestApp::new(20, 5);
+        // Each emoji fills two cells, so a four-cell width keeps only one.
+        assert_eq!(truncate(&app, "😀😀😀😀😀", 4, TruncatePosition::Right), "😀…");
+        assert_eq!(truncate(&app, "😀😀😀😀😀", 4, TruncatePosition::Left), "…😀");
+    }
+
+    #[test]
+    fn a_long_label_measures_past_the_old_four_thousand_cell_cap() {
+        let app = TestApp::new(20, 5);
+        let label = "a".repeat(5000);
+        assert_eq!(super::width_of(&app, &label), 5000);
     }
 
     #[test]

@@ -20,9 +20,21 @@ const SIDEBAR_BREAKPOINT: u16 = 60;
 /// The width at which the preview appears.
 const PREVIEW_BREAKPOINT: u16 = 100;
 /// The largest terminal drawer height in cells.
-const MAX_TERMINAL_HEIGHT: u16 = 12;
+pub(crate) const MAX_TERMINAL_HEIGHT: u16 = 12;
 /// The optional notice row reserved outside the workspace.
 const GLOBAL_CHROME_ROWS: u16 = 1;
+
+/// The terminal drawer height in cells for a viewport.
+///
+/// The drawer takes forty percent of the full viewport, rounded and clamped to
+/// `1..=MAX_TERMINAL_HEIGHT`. The widget carries the same rule as a percentage
+/// basis, so a resize without a shell event still sizes it; this number serves
+/// the parts that need a value, such as the sidebar and file content sizes.
+fn drawer_height(viewport_height: u16) -> u16 {
+    // Forty percent, rounded half up, without a float: floor((4 * h + 5) / 10).
+    let height = (u32::from(viewport_height) * 4 + 5) / 10;
+    u16::try_from(height.clamp(1, u32::from(MAX_TERMINAL_HEIGHT))).unwrap_or(MAX_TERMINAL_HEIGHT)
+}
 
 /// Whether a region is visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,12 +64,7 @@ impl ShellLayout {
         preview_open: bool,
         preview_width: u16,
     ) -> Self {
-        let available_height = viewport.height.saturating_sub(GLOBAL_CHROME_ROWS);
-        let terminal_height = if available_height < 3 {
-            0
-        } else {
-            (available_height.saturating_mul(2) / 5).clamp(1, MAX_TERMINAL_HEIGHT)
-        };
+        let terminal_height = drawer_height(viewport.height);
 
         Self {
             sidebar: if viewport.width >= SIDEBAR_BREAKPOINT {
@@ -637,68 +644,41 @@ mod tests {
         assert!(visible.shows_preview());
     }
 
-    #[test]
-    fn the_terminal_drawer_never_takes_more_than_forty_percent() {
-        let layout = ShellLayout::calculate(
-            ShellViewport { width: 80, height: 24 },
+    fn drawer_height_at(height: u16) -> u16 {
+        ShellLayout::calculate(
+            ShellViewport { width: 80, height },
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
-        );
-        let available_height = 23;
+        )
+        .terminal_height()
+    }
 
-        assert_eq!(layout.terminal_height(), 9);
-        assert!(layout.terminal_height() * 5 <= available_height * 2);
+    fn forty_percent_of(height: u16) -> f64 {
+        (f64::from(height) * 0.4).round().clamp(1.0, 12.0)
+    }
+
+    #[test]
+    fn the_terminal_drawer_takes_forty_percent_of_the_full_viewport() {
+        for height in [5u16, 8, 10, 13, 24, 30] {
+            assert_eq!(f64::from(drawer_height_at(height)), forty_percent_of(height), "viewport {height}");
+        }
+        assert_eq!(drawer_height_at(24), 10, "9.6 rounds up");
+        assert_eq!(drawer_height_at(8), 3, "the notice row is not subtracted from the viewport");
     }
 
     #[test]
     fn the_terminal_drawer_has_a_small_height_cap() {
-        let layout = ShellLayout::calculate(
-            ShellViewport { width: 80, height: 100 },
-            crate::config::SIDEBAR_WIDTH_DEFAULT,
-            true,
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-        );
-
-        assert_eq!(layout.terminal_height(), 12);
+        assert_eq!(drawer_height_at(100), 12);
+        assert_eq!(drawer_height_at(u16::MAX), 12);
     }
 
     #[test]
-    fn the_terminal_drawer_stays_within_forty_percent_at_very_small_heights() {
-        let layout = ShellLayout::calculate(
-            ShellViewport { width: 80, height: 5 },
-            crate::config::SIDEBAR_WIDTH_DEFAULT,
-            true,
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-        );
-        let available_height = 4;
-
-        assert_eq!(layout.terminal_height(), 1);
-        assert!(layout.terminal_height() * 5 <= available_height * 2);
-    }
-
-    #[test]
-    fn the_terminal_drawer_uses_the_space_after_the_notice_row() {
-        let layout = ShellLayout::calculate(
-            ShellViewport { width: 80, height: 8 },
-            crate::config::SIDEBAR_WIDTH_DEFAULT,
-            true,
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-        );
-
-        assert_eq!(layout.terminal_height(), 2);
-    }
-
-    #[test]
-    fn the_terminal_drawer_height_calculation_does_not_overflow() {
-        let layout = ShellLayout::calculate(
-            ShellViewport { width: 80, height: u16::MAX },
-            crate::config::SIDEBAR_WIDTH_DEFAULT,
-            true,
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-        );
-
-        assert_eq!(layout.terminal_height(), 12);
+    fn the_terminal_drawer_stays_at_least_one_row_at_very_small_heights() {
+        assert_eq!(drawer_height_at(1), 1);
+        assert_eq!(drawer_height_at(2), 1);
+        assert_eq!(drawer_height_at(3), 1);
+        assert_eq!(f64::from(drawer_height_at(5)), forty_percent_of(5));
     }
 
     #[test]

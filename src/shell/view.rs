@@ -1,6 +1,6 @@
 //! `OpenTUI` widgets for the app shell.
 
-use super::layout::ShellLayout;
+use super::layout::{MAX_TERMINAL_HEIGHT, ShellLayout};
 use super::runtime::RuntimeEvent;
 use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
 use super::status::StatusTone;
@@ -12,8 +12,8 @@ use crate::icons::view::IconView;
 use crate::launch::Target;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Justify, MousePointer, ScrollBox,
-    Sides, Text, Theme, View, Widget, WrapMode,
+    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Justify, Length, MousePointer,
+    ScrollBox, Sides, Text, Theme, View, Widget, WrapMode,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -173,6 +173,9 @@ impl ShellView {
         let terminal = View::new(app)
             .column()
             .height(8)
+            .basis(Length::percent(40.0))
+            .min_height(1)
+            .max_height(MAX_TERMINAL_HEIGHT)
             .bg(theme.surface)
             .padding_x(1)
             .gap(1)
@@ -605,4 +608,62 @@ fn attach_click_handlers(sidebar: &View, files: &View, preview: &View, terminal:
     terminal.on_click(move |_, _| {
         let _ = terminal_proxy.send(RuntimeEvent::State(ShellEvent::FocusTerminal));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShellView;
+    use crate::config::status_bar::StatusBarSettings;
+    use crate::config::{TransparentBg, UiStyle};
+    use crate::launch::Target;
+    use crate::shell::layout::{MAX_TERMINAL_HEIGHT, ShellLayout, ShellViewport};
+    use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
+    use opentui::prelude::Widget;
+    use opentui::testing::TestApp;
+    use std::path::PathBuf;
+
+    fn build(app: &TestApp) -> ShellView {
+        let resolution =
+            resolve(&ThemeSettings::default(), &TerminalThemeInput::new()).expect("the default theme resolves");
+        let target = Target { directory: PathBuf::from("/"), selected: None, explicit: false };
+        ShellView::new(
+            app,
+            &target,
+            &app.proxy(),
+            UiStyle::Solid,
+            TransparentBg::Off,
+            *resolution.theme(),
+            StatusBarSettings::default(),
+        )
+    }
+
+    fn layout_for(height: u16) -> ShellLayout {
+        ShellLayout::calculate(
+            ShellViewport { width: 80, height },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            false,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        )
+    }
+
+    fn expected_rows(height: u16) -> u16 {
+        // round(0.4 * height), capped: floor((4h + 5) / 10).
+        let rows = (u32::from(height) * 4 + 5) / 10;
+        u16::try_from(rows.clamp(1, u32::from(MAX_TERMINAL_HEIGHT))).unwrap_or(MAX_TERMINAL_HEIGHT)
+    }
+
+    #[test]
+    fn the_drawer_rows_match_the_calculated_height_at_every_viewport() {
+        for height in [3u16, 24, 40] {
+            let app = TestApp::new(80, height);
+            let view = build(&app);
+            view.set_terminal_visible(true);
+            view.apply_layout(layout_for(height));
+            let _ = app.render();
+
+            let rows = view.terminal.rect().height;
+            assert_eq!(rows, f32::from(layout_for(height).terminal_height()), "viewport {height}");
+            assert_eq!(rows, f32::from(expected_rows(height)), "round forty percent of viewport {height}");
+        }
+    }
 }

@@ -73,7 +73,8 @@ impl CaptureGate {
     pub(super) fn sync(&self, capture: &CaptureState) {
         self.set(match capture {
             CaptureState::Idle => CaptureMode::Off,
-            CaptureState::Capturing { .. } => CaptureMode::Capturing,
+            // A rejected press keeps the same arm: the next key retries.
+            CaptureState::Capturing { .. } | CaptureState::Rejected { .. } => CaptureMode::Capturing,
             CaptureState::Conflict { .. } => CaptureMode::Conflict,
         });
     }
@@ -83,7 +84,9 @@ impl ShellRuntime {
     /// Reload the keymap layer and publish the live app-level shortcuts.
     pub(super) fn reload_bindings(&mut self, app: &App) {
         let table = self.state.key_config().binding_table();
-        self.keybindings.reload(&app.proxy(), &table);
+        let errors = self.keybindings.reload(&app.proxy(), &table);
+        self.state
+            .set_binding_errors(errors.into_iter().map(|error| (error.action(), error.message().to_owned())).collect());
         let app_keys = table
             .entries()
             .filter(|(action, _)| action.is_app_level())
@@ -274,7 +277,11 @@ impl ShellRuntime {
     }
 }
 
-#[allow(clippy::too_many_arguments, reason = "the key closure needs every framework gate and router")]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the key closure needs every framework gate and router"
+)]
 pub(super) fn install_input_handlers(
     app: &App,
     proxy: &AppProxy,
@@ -298,8 +305,19 @@ pub(super) fn install_input_handlers(
                     key.code,
                     KeyCode::Other(_) | KeyCode::CapsLock | KeyCode::ScrollLock | KeyCode::NumLock
                 ) {
-                    let shortcut = opentui::keymap::Stroke::from_event(key).to_string();
-                    let _ = key_proxy.send(RuntimeEvent::CapturePress(shortcut));
+                    // The recorded text is validated by the same parser the
+                    // binding layer uses, so a captured key is text that can
+                    // bind. Parsing the stroke would skip the text grammar,
+                    // which is where names such as `key57441` go wrong.
+                    let stroke = opentui::keymap::Stroke::from_event(key).to_string();
+                    match keymap.parse_key(stroke.as_str()) {
+                        Ok(part) => {
+                            let _ = key_proxy.send(RuntimeEvent::CapturePress(part.stroke.to_string()));
+                        }
+                        Err(message) => {
+                            let _ = key_proxy.send(RuntimeEvent::Capture(CaptureEvent::Rejected { message }));
+                        }
+                    }
                 }
                 return;
             }

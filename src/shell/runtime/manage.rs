@@ -21,6 +21,7 @@ impl ShellRuntime {
         let settings = self.state.menu_settings().cloned();
         let context = self.state.settings_context();
         let save_error = self.state.save_error().map(str::to_owned);
+        let binding_errors = self.state.binding_errors().to_vec();
         let close_button = self.state.close_button_state();
         let search_button = self.state.search_button_state();
         let hovered_category = self.state.hovered_category();
@@ -38,6 +39,7 @@ impl ShellRuntime {
             hover_text: resolved.text_selected,
             hovered_category,
             save_error: save_error.as_deref(),
+            binding_errors: &binding_errors,
             close_button,
             search_button,
             match_fg,

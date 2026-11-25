@@ -398,6 +398,9 @@ impl ShellRuntime {
         let root_label = topbar::resolve_root_label(root_label);
 
         let writer = config_location.map(ConfigWriter::new);
+        // The boot path calls `reload_bindings` below, which records the
+        // registration diagnostics, so the initial list is discarded here.
+        let (keybindings, _) = KeyBindings::new(proxy, &keys.binding_table());
         let mut runtime = Self {
             state,
             view,
@@ -415,7 +418,7 @@ impl ShellRuntime {
             grid,
             list,
             sidebar: sidebar_view,
-            keybindings: KeyBindings::new(proxy, &keys.binding_table()),
+            keybindings,
             click_state: ClickState::None,
             capture_gate: CaptureGate::new(),
             type_search_gate: input::TypeSearchGate::new(browser.type_to_search()),
@@ -430,6 +433,7 @@ impl ShellRuntime {
             status: StatusModel::new(),
             status_timer: None,
         };
+        runtime.state.set_binding_errors(Vec::new());
         runtime.sync_file_area(app);
         runtime.apply_browser_effect(app, effect);
         if runtime.places_environment.is_none() {

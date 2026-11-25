@@ -17,6 +17,7 @@ icon-style = "filled"                  # Choose filled or outline icon artwork.
 icon-transparency = "flatten"          # Choose how icon alpha reaches the terminal.
 forced-glyphs = false                  # Use terminal Nerd Font characters instead of raster images.
 # Flat color overrides, applied after the preset and mode resolve.
+# Colors accept #rgb, #rgba, #rrggbb, or #rrggbbaa; the last byte is alpha.
 # Uncomment any line to pin that color. Values below are the Tokyo
 # Night dark palette, so uncommenting one changes nothing by itself.
 # bg = "#1a1b26"
@@ -120,6 +121,7 @@ wheel-step = 1                         # Rows scrolled per wheel notch, from 1 t
 preset = "tfm"                         # Choose the TfM or Yazi key bindings.
 # One list per action. An empty list unbinds the action.
 # Aliases like enter/return and ctrl/control mean the same key.
+# One item may be a comma list of keys, such as ctrl+a,ctrl+b.
 # app actions
 "app.quit" = ["ctrl+q"]                # Leave tfm.
 "app.restart" = ["ctrl+alt+r"]         # Restart the application.

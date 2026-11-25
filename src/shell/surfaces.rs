@@ -149,3 +149,37 @@ pub(crate) fn scroll_range_into_view(scroll: &ScrollBox, top: f64, height: f64, 
     };
     scroll.scroll_to(0.0, target.max(0.0));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{selected_colors, status_colors};
+    use crate::config::status_bar::StatusSurface;
+    use crate::theme::{Color, TerminalThemeInput, ThemeSettings, resolve};
+    use opentui::prelude::Color as OpenColor;
+
+    fn resolved() -> crate::theme::ResolvedTheme {
+        let resolution =
+            resolve(&ThemeSettings::default(), &TerminalThemeInput::new()).expect("the default theme should resolve");
+        *resolution.theme()
+    }
+
+    #[test]
+    fn a_fully_transparent_surface_still_matches_transparent() {
+        let transparent = crate::shell::theme_adapter::to_open_color(Color::from_rgba(0, 0, 0, 0));
+        assert_eq!(transparent, OpenColor::TRANSPARENT);
+        let theme = resolved();
+        let (background, _, _) = status_colors(StatusSurface::File, &theme, transparent);
+        assert_eq!(background, OpenColor::TRANSPARENT, "the transparent file surface still wins");
+    }
+
+    #[test]
+    fn selection_derivation_keeps_alpha() {
+        let mut theme = resolved();
+        theme.accent = Color::from_rgba(0x7a, 0xa2, 0xf7, 128);
+        let base = Color::from_rgba(0x16, 0x16, 0x1e, 100);
+        let (surface, text) = selected_colors(&theme, base);
+        assert!(!surface.is_opaque(), "the base alpha survives the blend");
+        assert_eq!(surface.alpha(), 108, "alpha blends by the same 30 percent");
+        assert!(!text.is_opaque(), "the accent alpha survives the repair");
+    }
+}

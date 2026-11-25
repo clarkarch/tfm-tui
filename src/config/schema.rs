@@ -1511,10 +1511,12 @@ fn validate_shortcut_list(value: &Value) -> Result<SettingValue, ValidationError
         let Some(text) = item.as_str() else {
             return Err(ValidationError::shortcut_list());
         };
-        let Some(canonical) = crate::keys::presets::canonical_shortcut(text) else {
+        // A comma list is one config item but several keys, so it flattens
+        // into one canonical stroke each, exactly as the layer binds it.
+        let Ok(strokes) = crate::keys::presets::parse_shortcut(text) else {
             return Err(ValidationError::shortcut_list());
         };
-        shortcuts.push(canonical);
+        shortcuts.extend(strokes);
     }
     Ok(SettingValue::ShortcutList(shortcuts))
 }
@@ -2161,5 +2163,33 @@ mod tests {
         );
         assert!(validate(ConfigKey::TransparentBg, &Value::String("yes".to_owned())).is_err());
         assert!(validate(ConfigKey::TransparentBg, &Value::Integer(1)).is_err());
+    }
+
+    #[test]
+    fn shortcut_lists_normalize_aliases_and_flatten_comma_lists() {
+        let value = Value::Array(vec![
+            Value::String("enter".to_owned()),
+            Value::String("esc".to_owned()),
+            Value::String("ctrl+a,ctrl+b".to_owned()),
+        ]);
+        assert_eq!(
+            validate(ConfigKey::Binding(crate::keys::action::Action::Quit), &value),
+            Ok(super::SettingValue::ShortcutList(vec![
+                "enter".to_owned(),
+                "escape".to_owned(),
+                "ctrl+a".to_owned(),
+                "ctrl+b".to_owned(),
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_shortcut_list_rejects_an_invalid_shortcut() {
+        let key = ConfigKey::Binding(crate::keys::action::Action::Quit);
+        for item in ["ctrl+", "not+a+key", "ctrl+a,"] {
+            let value = Value::Array(vec![Value::String(item.to_owned())]);
+            assert_eq!(validate(key, &value), Err(super::ValidationError::shortcut_list()), "{item}");
+        }
+        assert_eq!(validate(key, &Value::String("ctrl+q".to_owned())), Err(super::ValidationError::shortcut_list()));
     }
 }

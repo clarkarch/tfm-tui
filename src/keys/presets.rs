@@ -2,8 +2,11 @@
 
 use super::action::Action;
 use crate::config::BrowserView;
-use opentui::keymap::Stroke;
-use opentui::prelude::KeyEvent;
+use opentui::keymap::{Disposer, KeySequencePart, Keymap, addons};
+
+/// The alias set the presets, config validation, capture, and the live layer share.
+pub(crate) const KEY_ALIASES: &[(&str, &str)] =
+    &[("enter", "return"), ("esc", "escape"), ("pgdown", "pagedown"), ("pgup", "pageup")];
 
 /// The named keymap preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,15 +75,55 @@ impl KeymapPreset {
     }
 }
 
-/// The canonical display form of one shortcut string.
+/// The canonical display form of one single-stroke shortcut string.
 ///
-/// The fork accepts aliases (`enter`/`return`, `esc`/`escape`,
-/// `control`/`ctrl`); comparing canonical forms keeps conflict detection
-/// from missing two bindings on the same physical key.
+/// The parser installs the same aliases the binding layer uses
+/// (`enter`/`return`, `esc`/`escape`, `pgdown`/`pagedown`,
+/// `pgup`/`pageup`), so comparing canonical forms keeps conflict detection
+/// from missing two bindings on the same physical key. Text that does not
+/// expand to exactly one sequence of exactly one part has no canonical form;
+/// a comma list and a multi-stroke chord answer `None`.
 #[must_use]
 pub fn canonical_shortcut(text: &str) -> Option<String> {
-    let event = KeyEvent::from_shortcut(text)?;
-    Some(Stroke::from_event(&event).to_string())
+    let (keymap, _expanders) = alias_keymap();
+    let sequences = keymap.parse_binding(text).ok()?;
+    let [sequence]: [Vec<KeySequencePart>; 1] = sequences.try_into().ok()?;
+    let [part]: [KeySequencePart; 1] = sequence.try_into().ok()?;
+    Some(part.stroke.to_string())
+}
+
+/// Parse one configured shortcut into its canonical strokes.
+///
+/// A comma list flattens to one stroke per listed key. A multi-stroke chord
+/// has no single canonical stroke, so it is rejected. Successful parses keep
+/// their engine display form, which is what [`canonical_shortcut`] compares.
+///
+/// # Errors
+///
+/// Return the engine message when the text does not parse, expands to
+/// nothing, or expands to a multi-stroke sequence.
+pub(crate) fn parse_shortcut(text: &str) -> Result<Vec<String>, String> {
+    let (keymap, _expanders) = alias_keymap();
+    let mut strokes = Vec::new();
+    for sequence in keymap.parse_binding(text)? {
+        match <[KeySequencePart; 1]>::try_from(sequence) {
+            Ok([part]) => strokes.push(part.stroke.to_string()),
+            Err(_) => {
+                return Err(format!("Invalid key \"{text}\": expected a single key stroke"));
+            }
+        }
+    }
+    if strokes.is_empty() {
+        return Err(format!("Invalid key \"{text}\": unknown key name"));
+    }
+    Ok(strokes)
+}
+
+/// A throwaway keymap that only exists to run the shared expanders.
+fn alias_keymap() -> (Keymap<()>, [Disposer; 2]) {
+    let keymap = Keymap::<()>::new();
+    let expanders = [addons::comma_bindings(&keymap), addons::key_aliases(&keymap, KEY_ALIASES)];
+    (keymap, expanders)
 }
 
 /// A pure table of action to shortcut list.
@@ -210,16 +253,52 @@ mod tests {
     }
 
     #[test]
-    fn every_preset_shortcut_parses() {
+    fn every_preset_shortcut_parses_and_has_a_canonical_form() {
         for preset in [KeymapPreset::Tfm, KeymapPreset::Yazi] {
             for (action, shortcuts) in preset.bindings().entries() {
                 for shortcut in shortcuts {
                     assert!(
-                        opentui::input::Shortcut::parse(shortcut).is_some(),
+                        super::parse_shortcut(shortcut).is_ok_and(|canonical| !canonical.is_empty()),
                         "{action:?} binding {shortcut:?} should parse"
+                    );
+                    assert!(
+                        super::canonical_shortcut(shortcut).is_some(),
+                        "{action:?} binding {shortcut:?} should have a canonical form"
                     );
                 }
             }
         }
+    }
+
+    #[test]
+    fn canonical_shortcuts_normalize_aliases() {
+        assert_eq!(super::canonical_shortcut("enter").as_deref(), Some("enter"));
+        assert_eq!(super::canonical_shortcut("return").as_deref(), Some("enter"));
+        assert_eq!(super::canonical_shortcut("esc").as_deref(), Some("escape"));
+        assert_eq!(super::canonical_shortcut("alt+enter").as_deref(), Some("meta+enter"));
+        assert_eq!(super::canonical_shortcut("ctrl+alt+pgdown").as_deref(), Some("ctrl+meta+pagedown"));
+    }
+
+    #[test]
+    fn canonical_shortcuts_reject_lists_sequences_and_bad_text() {
+        assert_eq!(super::canonical_shortcut("ctrl+a,ctrl+b"), None);
+        assert_eq!(super::canonical_shortcut("ctrl+"), None);
+        assert_eq!(super::canonical_shortcut(""), None);
+    }
+
+    #[test]
+    fn parse_shortcut_flattens_a_comma_list_and_normalizes_index() {
+        assert_eq!(super::parse_shortcut("enter,esc"), Ok(vec!["enter".to_owned(), "escape".to_owned()]));
+        assert!(super::parse_shortcut("ctrl+").is_err());
+    }
+
+    #[test]
+    fn captured_keypad_enter_has_a_canonical_form() {
+        let key = opentui::input::KeyEvent::new(opentui::input::KeyCode::Enter, opentui::input::Modifiers::NONE);
+        let keypad = opentui::input::KeyEvent { keypad: true, ..key };
+        let captured = opentui::keymap::Stroke::from_event(&keypad).to_string();
+        assert_eq!(captured, "kpenter");
+        assert_eq!(super::canonical_shortcut(&captured).as_deref(), Some("kpenter"));
+        assert_eq!(super::parse_shortcut(&captured), Ok(vec!["kpenter".to_owned()]));
     }
 }
