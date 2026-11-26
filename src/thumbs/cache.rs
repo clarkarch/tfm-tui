@@ -1,0 +1,482 @@
+//! The bounded pixel cache, failure sentinels, and versioned disk tier.
+//!
+//! ## Invariants
+//!
+//! - The decoded-pixel store is a least-recently-used map bounded by both a
+//!   byte cap and an entry cap.
+//! - A failure sentinel is keyed exactly like the pixels it replaces and is
+//!   bounded too.
+//! - Every disk write lands through a temporary file and a rename.
+//! - A disk read distinguishes an absent entry from a failed one.
+//! - A disk key hashes every key field, the decoder version, and a format
+//!   version, so an old file never decodes as a new key.
+
+use super::{ThumbnailKey, ThumbnailKind, ThumbnailPixels};
+use std::collections::VecDeque;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
+/// The disk format version folded into every file name.
+const DISK_VERSION: u32 = 1;
+/// The on-disk magic.
+const MAGIC: &[u8; 4] = b"TFMT";
+/// The default failure-sentinel bound.
+const FAILURE_CAP: usize = 1024;
+/// The startup disk budget in bytes.
+pub const DISK_BUDGET: u64 = 256 * 1024 * 1024;
+
+/// Distinguishes concurrent temporary names for the same key.
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Why a disk entry could not be read.
+#[derive(Debug)]
+pub struct DiskError {
+    /// The underlying I/O or format failure.
+    pub reason: String,
+}
+
+impl DiskError {
+    fn new(reason: impl Into<String>) -> Self {
+        Self { reason: reason.into() }
+    }
+}
+
+/// The versioned thumbnail directory.
+#[derive(Debug, Clone)]
+pub struct DiskTier {
+    root: PathBuf,
+}
+
+impl DiskTier {
+    /// Open or create the directory and prune it to `budget` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Return the directory failure when it cannot be created.
+    pub fn open(root: PathBuf, budget: u64) -> io::Result<Self> {
+        fs::create_dir_all(&root)?;
+        let tier = Self { root };
+        tier.prune(budget);
+        Ok(tier)
+    }
+
+    /// The directory root.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The file name one key hashes to.
+    #[must_use]
+    pub fn file_name(key: &ThumbnailKey) -> String {
+        format!("{:016x}.tfn", hash_key(key))
+    }
+
+    /// The full path one key hashes to.
+    #[must_use]
+    pub fn path_for(&self, key: &ThumbnailKey) -> PathBuf {
+        self.root.join(Self::file_name(key))
+    }
+
+    /// Read one key.
+    ///
+    /// `Ok(None)` means the entry is absent. An I/O or format failure is an
+    /// error, so a corrupt file never reads as a miss and is retried as a
+    /// decode instead of being trusted.
+    ///
+    /// # Errors
+    ///
+    /// Return [`DiskError`] when the file exists but cannot be read or parsed.
+    pub fn read(&self, key: &ThumbnailKey) -> Result<Option<ThumbnailPixels>, DiskError> {
+        let path = self.path_for(key);
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(DiskError::new(error.to_string())),
+        };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|error| DiskError::new(error.to_string()))?;
+        parse(&bytes, key).map(Some).ok_or_else(|| DiskError::new("corrupt thumbnail entry"))
+    }
+
+    /// Write one key atomically.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure when the temporary file or the rename fails.
+    pub fn write(&self, key: &ThumbnailKey, pixels: &ThumbnailPixels) -> io::Result<()> {
+        fs::create_dir_all(&self.root)?;
+        let path = self.path_for(key);
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temp = self.root.join(format!("{}.{}.{sequence}.tmp", Self::file_name(key), std::process::id()));
+        let mut file = File::create(&temp)?;
+        file.write_all(MAGIC)?;
+        file.write_all(&pixels.width().to_le_bytes())?;
+        file.write_all(&pixels.height().to_le_bytes())?;
+        file.write_all(pixels.bytes())?;
+        file.sync_all()?;
+        drop(file);
+        match fs::rename(&temp, &path) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = fs::remove_file(&temp);
+                Err(error)
+            }
+        }
+    }
+
+    /// Delete the oldest entries until the directory is under `budget`.
+    pub fn prune(&self, budget: u64) {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return;
+        };
+        let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.extension().is_none_or(|extension| extension != "tfn") {
+                    return None;
+                }
+                let metadata = entry.metadata().ok()?;
+                let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                Some((modified, metadata.len(), path))
+            })
+            .collect();
+        let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
+        if total <= budget {
+            return;
+        }
+        files.sort_by_key(|(modified, _, _)| *modified);
+        for (_, len, path) in files {
+            if total <= budget {
+                break;
+            }
+            if fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
+            }
+        }
+    }
+}
+
+/// Fold every key field into one stable hash.
+fn hash_key(key: &ThumbnailKey) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    };
+    feed(DISK_VERSION.to_le_bytes().as_slice());
+    feed(key.decoder().to_le_bytes().as_slice());
+    feed(match key.kind() {
+        ThumbnailKind::Image => b"image",
+        ThumbnailKind::Video => b"video",
+    });
+    feed(key.size().to_le_bytes().as_slice());
+    feed(key.pixels().width().to_le_bytes().as_slice());
+    feed(key.pixels().height().to_le_bytes().as_slice());
+    match key.modified() {
+        Some(modified) => feed(modified.as_nanos().to_le_bytes().as_slice()),
+        None => feed(b"none"),
+    }
+    feed(key.path().as_os_str().as_encoded_bytes());
+    hash
+}
+
+fn parse(bytes: &[u8], key: &ThumbnailKey) -> Option<ThumbnailPixels> {
+    if bytes.get(..4)? != MAGIC {
+        return None;
+    }
+    let width = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+    let height = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
+    if width != key.pixels().width() || height != key.pixels().height() {
+        return None;
+    }
+    let expected = usize::try_from(width).ok()?.saturating_mul(usize::try_from(height).ok()?).saturating_mul(4);
+    let pixels = bytes.get(12..12usize.saturating_add(expected))?;
+    ThumbnailPixels::from_rgba(width, height, pixels.to_vec()).ok()
+}
+
+/// The bounded decoded-pixel cache and failure sentinels.
+pub struct ThumbnailCache {
+    byte_cap: u64,
+    entry_cap: usize,
+    bytes: u64,
+    entries: VecDeque<(ThumbnailKey, Arc<ThumbnailPixels>)>,
+    failures: VecDeque<ThumbnailKey>,
+    failure_cap: usize,
+    disk: Option<DiskTier>,
+}
+
+impl std::fmt::Debug for ThumbnailCache {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ThumbnailCache")
+            .field("entries", &self.entries.len())
+            .field("bytes", &self.bytes)
+            .field("byte_cap", &self.byte_cap)
+            .field("entry_cap", &self.entry_cap)
+            .field("failures", &self.failures.len())
+            .field("failure_cap", &self.failure_cap)
+            .field("disk", &self.disk.is_some())
+            .finish()
+    }
+}
+
+impl ThumbnailCache {
+    /// Build an empty cache with both pixel bounds and an optional disk tier.
+    #[must_use]
+    pub fn new(byte_cap: u64, entry_cap: usize, disk: Option<DiskTier>) -> Self {
+        Self {
+            byte_cap,
+            entry_cap: entry_cap.max(1),
+            bytes: 0,
+            entries: VecDeque::new(),
+            failures: VecDeque::new(),
+            failure_cap: FAILURE_CAP,
+            disk,
+        }
+    }
+
+    /// The number of cached rasters.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the cache holds no rasters.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The total cached bytes.
+    #[must_use]
+    pub const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// The number of failure sentinels.
+    #[must_use]
+    pub fn failures_len(&self) -> usize {
+        self.failures.len()
+    }
+
+    /// Look up one key and mark it most recently used.
+    #[must_use]
+    pub fn get(&mut self, key: &ThumbnailKey) -> Option<Arc<ThumbnailPixels>> {
+        let at = self.entries.iter().position(|(cached, _)| cached == key)?;
+        let entry = self.entries.remove(at)?;
+        let pixels = Arc::clone(&entry.1);
+        self.entries.push_back(entry);
+        Some(pixels)
+    }
+
+    /// Store one raster, evicting until both caps hold.
+    pub fn insert(&mut self, key: ThumbnailKey, pixels: Arc<ThumbnailPixels>) {
+        let size = u64::try_from(pixels.bytes().len()).unwrap_or(u64::MAX);
+        if let Some(at) = self.entries.iter().position(|(cached, _)| *cached == key)
+            && let Some((_, old)) = self.entries.remove(at)
+        {
+            self.bytes = self.bytes.saturating_sub(u64::try_from(old.bytes().len()).unwrap_or(u64::MAX));
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= self.entry_cap || self.bytes.saturating_add(size) > self.byte_cap)
+        {
+            if let Some((_, old)) = self.entries.pop_front() {
+                self.bytes = self.bytes.saturating_sub(u64::try_from(old.bytes().len()).unwrap_or(u64::MAX));
+            }
+        }
+        self.bytes = self.bytes.saturating_add(size);
+        self.entries.push_back((key, pixels));
+    }
+
+    /// Whether one key already failed.
+    #[must_use]
+    pub fn is_failed(&self, key: &ThumbnailKey) -> bool {
+        self.failures.contains(key)
+    }
+
+    /// Record one failure, bounding the sentinel list.
+    pub fn mark_failed(&mut self, key: ThumbnailKey) {
+        if self.is_failed(&key) {
+            return;
+        }
+        while self.failures.len() >= self.failure_cap {
+            self.failures.pop_front();
+        }
+        self.failures.push_back(key);
+    }
+
+    /// The optional disk tier.
+    #[must_use]
+    pub fn disk(&self) -> Option<&DiskTier> {
+        self.disk.as_ref()
+    }
+
+    /// Read one key from the disk tier. `Ok(None)` means absent.
+    ///
+    /// # Errors
+    ///
+    /// Return [`DiskError`] for a failed or corrupt entry.
+    pub fn read_disk(&mut self, key: &ThumbnailKey) -> Result<Option<ThumbnailPixels>, DiskError> {
+        match self.disk.as_ref() {
+            Some(disk) => disk.read(key),
+            None => Ok(None),
+        }
+    }
+
+    /// Store one raster on disk after caching it in memory.
+    pub fn write_disk(&self, key: &ThumbnailKey, pixels: &ThumbnailPixels) {
+        if let Some(disk) = self.disk.as_ref() {
+            let _ = disk.write(key, pixels);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DiskTier, ThumbnailCache};
+    use crate::thumbs::{ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    fn key(name: &str) -> ThumbnailKey {
+        ThumbnailKey::new(
+            PathBuf::from(name),
+            Some(Duration::from_secs(1)),
+            10,
+            ThumbnailBox::clamped(2, 2),
+            ThumbnailKind::Image,
+        )
+    }
+
+    fn pixels(tint: u8) -> Arc<ThumbnailPixels> {
+        Arc::new(ThumbnailPixels::from_rgba(2, 2, [tint, 0, 0, 255].repeat(4)).expect("valid pixels"))
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("tfm-thumb-cache-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn the_byte_cap_evicts_the_least_recently_used_entry() {
+        let mut cache = ThumbnailCache::new(32, 8, None);
+        let first = key("a.png");
+        let second = key("b.png");
+        cache.insert(first.clone(), pixels(1));
+        cache.insert(second.clone(), pixels(2));
+        assert_eq!(cache.len(), 2);
+
+        // 3 x 16 = 48 bytes, so the oldest entry must go.
+        cache.insert(key("c.png"), pixels(3));
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&first).is_none());
+    }
+
+    #[test]
+    fn the_entry_cap_holds_even_when_bytes_allow_more() {
+        let mut cache = ThumbnailCache::new(1 << 20, 2, None);
+        cache.insert(key("a.png"), pixels(1));
+        cache.insert(key("b.png"), pixels(2));
+        cache.insert(key("c.png"), pixels(3));
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&key("a.png")).is_none());
+    }
+
+    #[test]
+    fn a_lookup_refreshes_recency() {
+        let mut cache = ThumbnailCache::new(32, 2, None);
+        let first = key("a.png");
+        cache.insert(first.clone(), pixels(1));
+        cache.insert(key("b.png"), pixels(2));
+        assert!(cache.get(&first).is_some());
+
+        cache.insert(key("c.png"), pixels(3));
+        assert!(cache.get(&first).is_some(), "the touched entry survives");
+        assert!(cache.get(&key("b.png")).is_none());
+    }
+
+    #[test]
+    fn failures_are_keyed_sentinels() {
+        let mut cache = ThumbnailCache::new(16, 2, None);
+        cache.mark_failed(key("a.png"));
+        assert!(cache.is_failed(&key("a.png")));
+        assert!(!cache.is_failed(&key("b.png")));
+        cache.mark_failed(key("a.png"));
+        assert_eq!(cache.failures_len(), 1, "a repeated failure is not stored twice");
+    }
+
+    #[test]
+    fn a_corrupt_disk_entry_reads_as_an_error_not_a_miss() {
+        let root = temp_root("corrupt");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let key = key("a.png");
+        assert!(tier.read(&key).expect("a missing entry is a miss").is_none());
+
+        std::fs::write(tier.path_for(&key), b"not a thumbnail").expect("the corrupt file writes");
+        assert!(tier.read(&key).is_err(), "a corrupt entry is not a miss");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_corrupt_oversized_header_is_a_miss_without_a_panic() {
+        let root = temp_root("oversized-header");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let key = ThumbnailKey::new(
+            PathBuf::from("a.png"),
+            Some(Duration::from_secs(1)),
+            10,
+            ThumbnailBox::clamped(super::super::MAX_SIDE, super::super::MAX_SIDE),
+            ThumbnailKind::Image,
+        );
+        let mut bytes = b"TFMT".to_vec();
+        bytes.extend_from_slice(&super::super::MAX_SIDE.to_le_bytes());
+        bytes.extend_from_slice(&super::super::MAX_SIDE.to_le_bytes());
+        std::fs::write(tier.path_for(&key), bytes).expect("the header writes");
+        assert!(tier.read(&key).is_err(), "the truncated payload is corrupt, not a panic");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_disk_round_trip_preserves_pixels() {
+        let root = temp_root("round-trip");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let key = key("a.png");
+        let pixels = ThumbnailPixels::from_rgba(2, 2, [9, 8, 7, 255].repeat(4)).expect("valid pixels");
+        tier.write(&key, &pixels).expect("the entry writes");
+
+        let loaded = tier.read(&key).expect("the entry reads").expect("the entry exists");
+        assert_eq!(loaded, pixels);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pruning_deletes_the_oldest_entries_to_the_budget() {
+        let root = temp_root("prune");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        for name in ["a.png", "b.png", "c.png"] {
+            let key = key(name);
+            let pixels = ThumbnailPixels::from_rgba(2, 2, [0, 0, 0, 255].repeat(4)).expect("valid pixels");
+            tier.write(&key, &pixels).expect("the entry writes");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = SystemTime::now();
+        tier.prune(24);
+        let remaining = std::fs::read_dir(&root).expect("the directory reads").flatten().count();
+        assert!(remaining <= 1, "older entries were pruned, {remaining} remain");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

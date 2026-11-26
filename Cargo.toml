@@ -14,6 +14,7 @@ fontdue = "=0.9.5"
 tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
 toml = "1.2.1"
 rustix = { version = "1.1.6", features = ["fs"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff", "ico", "bmp"] }
 
 [[example]]
 name = "icon-benchmark"

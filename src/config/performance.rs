@@ -3,34 +3,100 @@
 //! ## Invariants
 //!
 //! - The windowed renderer is on by default.
-//! - The flag only decides how many rows are mounted. It never changes the
-//!   layout path, so every cell keeps its absolute position either way.
+//! - The windowed flag only decides how many rows are mounted. It never changes
+//!   the layout path, so every cell keeps its absolute position either way.
+//! - Thumbnails are on by default and the cap defaults to 25 MiB.
+//! - The cap is an inclusive 1 to 256 MiB range and only gates new jobs.
+
+use super::{THUMBNAIL_FILE_CAP_DEFAULT, THUMBNAIL_FILE_CAP_MAX, THUMBNAIL_FILE_CAP_MIN};
 
 /// The default for `windowed-rendering`.
 pub const WINDOWED_RENDERING_DEFAULT: bool = true;
 
+/// The default for `thumbnails`.
+pub const THUMBNAILS_DEFAULT: bool = true;
+
+/// The default for `thumbnail-file-cap` in MiB.
+pub const THUMBNAIL_FILE_CAP_DEFAULT_MIB: u16 = THUMBNAIL_FILE_CAP_DEFAULT;
+
+/// The inclusive `thumbnail-file-cap` range in MiB.
+pub const THUMBNAIL_FILE_CAP_RANGE: (u16, u16) = (THUMBNAIL_FILE_CAP_MIN, THUMBNAIL_FILE_CAP_MAX);
+
 /// The validated performance settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent performance toggle")]
 pub struct PerformanceSettings {
     windowed_rendering: bool,
+    thumbnails: bool,
+    thumbnail_file_cap: u16,
 }
 
 impl Default for PerformanceSettings {
     fn default() -> Self {
-        Self::new(WINDOWED_RENDERING_DEFAULT)
+        Self::new(WINDOWED_RENDERING_DEFAULT, THUMBNAILS_DEFAULT, THUMBNAIL_FILE_CAP_DEFAULT_MIB)
     }
 }
 
 impl PerformanceSettings {
     /// Build one validated snapshot.
     #[must_use]
-    pub const fn new(windowed_rendering: bool) -> Self {
-        Self { windowed_rendering }
+    #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent toggles")]
+    pub const fn new(windowed_rendering: bool, thumbnails: bool, thumbnail_file_cap: u16) -> Self {
+        Self { windowed_rendering, thumbnails, thumbnail_file_cap }
     }
 
     /// Whether only the visible rows plus overscan are mounted.
     #[must_use]
     pub const fn windowed_rendering(self) -> bool {
         self.windowed_rendering
+    }
+
+    /// Whether thumbnails are generated.
+    #[must_use]
+    pub const fn thumbnails(self) -> bool {
+        self.thumbnails
+    }
+
+    /// The largest eligible thumbnail source in MiB.
+    #[must_use]
+    pub const fn thumbnail_file_cap(self) -> u16 {
+        self.thumbnail_file_cap
+    }
+
+    /// The largest eligible thumbnail source in bytes.
+    #[must_use]
+    pub fn thumbnail_file_cap_bytes(self) -> u64 {
+        u64::from(self.thumbnail_file_cap).saturating_mul(1024 * 1024)
+    }
+
+    /// Clamp one cap value into the accepted range.
+    #[must_use]
+    pub fn clamp_cap(value: u16) -> u16 {
+        if value < THUMBNAIL_FILE_CAP_RANGE.0 {
+            THUMBNAIL_FILE_CAP_RANGE.0
+        } else if value > THUMBNAIL_FILE_CAP_RANGE.1 {
+            THUMBNAIL_FILE_CAP_RANGE.1
+        } else {
+            value
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PerformanceSettings, THUMBNAIL_FILE_CAP_DEFAULT_MIB, THUMBNAIL_FILE_CAP_RANGE};
+
+    #[test]
+    fn thumbnails_and_the_cap_default_on() {
+        let settings = PerformanceSettings::default();
+        assert!(settings.thumbnails());
+        assert_eq!(settings.thumbnail_file_cap(), THUMBNAIL_FILE_CAP_DEFAULT_MIB);
+    }
+
+    #[test]
+    fn the_cap_clamps_at_both_ends() {
+        assert_eq!(PerformanceSettings::clamp_cap(0), THUMBNAIL_FILE_CAP_RANGE.0);
+        assert_eq!(PerformanceSettings::clamp_cap(999), THUMBNAIL_FILE_CAP_RANGE.1);
+        assert_eq!(PerformanceSettings::clamp_cap(64), 64);
     }
 }

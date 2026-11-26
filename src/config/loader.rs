@@ -3,7 +3,7 @@
 use super::browser::BrowserView;
 use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path};
 use super::schema::{ConfigKey, SettingValue, key, validate};
-use super::ui::{TransparentBg, UiSettings, UiStyle};
+use super::ui::{ThumbnailFit, TransparentBg, UiSettings, UiStyle};
 use super::warning::ConfigWarning;
 use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
 use crate::keys::action::Action;
@@ -215,7 +215,8 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         | ConfigKey::TransparentBg
         | ConfigKey::IconStyle
         | ConfigKey::IconTransparency
-        | ConfigKey::ForcedGlyphs => &mut buckets.ui,
+        | ConfigKey::ForcedGlyphs
+        | ConfigKey::ThumbnailFit => &mut buckets.ui,
         ConfigKey::Sidebar(_) => &mut buckets.sidebar,
         ConfigKey::FileView(_) => &mut buckets.file_view,
         ConfigKey::Behavior(_) => &mut buckets.behavior,
@@ -304,6 +305,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut icon_style = None;
     let mut icon_transparency = None;
     let mut forced_glyphs = None;
+    let mut thumbnail_fit = None;
     let mut sidebar = SidebarLoading::default();
     let mut browser = BrowserLoading::default();
     let mut behavior = BehaviorLoading::default();
@@ -338,6 +340,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
         &mut icon_style,
         &mut icon_transparency,
         &mut forced_glyphs,
+        &mut thumbnail_fit,
         &mut warnings,
     );
     apply_sidebar(&buckets.sidebar, &mut sidebar, &mut warnings);
@@ -355,7 +358,11 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     (
         Config {
             theme: ThemeSettings::new(name.unwrap_or_default(), mode.unwrap_or_default(), overrides),
-            ui: UiSettings::new(ui_style.unwrap_or_default(), transparent_bg.unwrap_or_default()),
+            ui: UiSettings::new(
+                ui_style.unwrap_or_default(),
+                transparent_bg.unwrap_or_default(),
+                thumbnail_fit.unwrap_or_default(),
+            ),
             sidebar: super::sidebar::SidebarSettings::new(
                 sidebar.width.unwrap_or(crate::config::SIDEBAR_WIDTH_DEFAULT),
                 sidebar.section_titles.unwrap_or(false),
@@ -418,6 +425,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             ),
             performance: super::performance::PerformanceSettings::new(
                 performance.windowed_rendering.unwrap_or(crate::config::WINDOWED_RENDERING_DEFAULT),
+                performance.thumbnails.unwrap_or(crate::config::THUMBNAILS_DEFAULT),
+                performance.thumbnail_file_cap.unwrap_or(crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB),
             ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
         },
@@ -471,6 +480,8 @@ struct AdvancedLoading {
 #[derive(Default)]
 struct PerformanceLoading {
     windowed_rendering: Option<bool>,
+    thumbnails: Option<bool>,
+    thumbnail_file_cap: Option<u16>,
 }
 
 fn apply_theme(
@@ -510,6 +521,7 @@ fn apply_theme(
                     | ConfigKey::IconStyle
                     | ConfigKey::IconTransparency
                     | ConfigKey::ForcedGlyphs
+                    | ConfigKey::ThumbnailFit
                     | ConfigKey::ThemeOverride(_)
                     | ConfigKey::Sidebar(_)
                     | ConfigKey::FileView(_)
@@ -543,6 +555,7 @@ fn apply_theme(
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "one bucket per independent appearance key")]
 fn apply_ui(
     entries: &[(ConfigKey, String, Value)],
     style: &mut Option<UiStyle>,
@@ -550,6 +563,7 @@ fn apply_ui(
     icon_style: &mut Option<IconStyle>,
     icon_transparency: &mut Option<IconTransparency>,
     forced_glyphs: &mut Option<bool>,
+    thumbnail_fit: &mut Option<ThumbnailFit>,
     warnings: &mut Vec<ConfigWarning>,
 ) {
     for (config_key, setting, value) in entries {
@@ -560,6 +574,7 @@ fn apply_ui(
             Ok(SettingValue::IconStyle(parsed)) => *icon_style = Some(parsed),
             Ok(SettingValue::IconTransparency(parsed)) => *icon_transparency = Some(parsed),
             Ok(SettingValue::ForcedGlyphs(parsed)) => *forced_glyphs = Some(parsed),
+            Ok(SettingValue::ThumbnailFit(parsed)) => *thumbnail_fit = Some(parsed),
             Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
@@ -574,6 +589,7 @@ fn apply_ui(
                     ConfigKey::IconStyle => *icon_style = Some(IconStyle::default()),
                     ConfigKey::IconTransparency => *icon_transparency = Some(IconTransparency::default()),
                     ConfigKey::ForcedGlyphs => *forced_glyphs = Some(false),
+                    ConfigKey::ThumbnailFit => *thumbnail_fit = Some(ThumbnailFit::default()),
                     ConfigKey::ThemeName
                     | ConfigKey::ThemeMode
                     | ConfigKey::ThemeOverride(_)
@@ -843,7 +859,20 @@ fn apply_performance(
     for (config_key, setting, value) in entries {
         let setting = setting.clone();
         match validate(*config_key, value) {
-            Ok(SettingValue::Boolean(enabled)) => performance.windowed_rendering = Some(enabled),
+            Ok(SettingValue::Boolean(enabled)) => match config_key {
+                ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering) => {
+                    performance.windowed_rendering = Some(enabled);
+                }
+                ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails) => {
+                    performance.thumbnails = Some(enabled);
+                }
+                _ => {}
+            },
+            Ok(SettingValue::Integer(number)) => {
+                if let Ok(cap) = u16::try_from(number) {
+                    performance.thumbnail_file_cap = Some(super::performance::PerformanceSettings::clamp_cap(cap));
+                }
+            }
             Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
@@ -852,8 +881,17 @@ fn apply_performance(
                     expected: error.expected.to_owned(),
                     fallback: error.fallback.to_owned(),
                 });
-                if matches!(config_key, ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering)) {
-                    performance.windowed_rendering = Some(crate::config::WINDOWED_RENDERING_DEFAULT);
+                match config_key {
+                    ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering) => {
+                        performance.windowed_rendering = Some(crate::config::WINDOWED_RENDERING_DEFAULT);
+                    }
+                    ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails) => {
+                        performance.thumbnails = Some(crate::config::THUMBNAILS_DEFAULT);
+                    }
+                    ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap) => {
+                        performance.thumbnail_file_cap = Some(crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB);
+                    }
+                    _ => {}
                 }
             }
         }

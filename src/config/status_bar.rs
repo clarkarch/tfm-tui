@@ -449,6 +449,9 @@ impl StatusBarSettings {
             | ConfigChange::TransparentBg(_)
             | ConfigChange::IconStyle(_)
             | ConfigChange::ForcedGlyphs(_)
+            | ConfigChange::ThumbnailFit(_)
+            | ConfigChange::Thumbnails(_)
+            | ConfigChange::ThumbnailFileCap(_)
             | ConfigChange::KeymapPreset(_)
             | ConfigChange::Binding { .. }
             | ConfigChange::BrowserLayout(_)

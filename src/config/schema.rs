@@ -34,6 +34,8 @@ pub enum ConfigKey {
     IconStyle,
     /// The selected icon transparency behavior.
     IconTransparency,
+    /// The selected thumbnail fit.
+    ThumbnailFit,
     /// Whether forced terminal-glyph mode is enabled.
     ForcedGlyphs,
     /// One flat theme color override.
@@ -187,6 +189,10 @@ pub enum AdvancedKey {
 pub enum PerformanceKey {
     /// Whether only the visible rows plus overscan are mounted.
     WindowedRendering,
+    /// Whether thumbnails are generated.
+    Thumbnails,
+    /// The largest eligible source file in MiB.
+    ThumbnailFileCap,
 }
 
 /// A category shown in the Settings panel.
@@ -207,7 +213,7 @@ pub enum SettingsCategory {
     /// Keybindings and presets.
     Keys,
     /// Rendering and memory tradeoffs.
-    Optimization,
+    Performance,
     /// App-level maintenance and diagnostics actions.
     Advanced,
 }
@@ -224,7 +230,7 @@ impl SettingsCategory {
             Self::StatusBar => "Status bar",
             Self::Behavior => "Behavior",
             Self::Keys => "Keys",
-            Self::Optimization => "Optimization",
+            Self::Performance => "Performance",
             Self::Advanced => "Advanced",
         }
     }
@@ -240,7 +246,7 @@ impl SettingsCategory {
             Self::StatusBar => crate::icons::catalog::CATEGORY_STATUS_BAR_ROLE,
             Self::Behavior => crate::icons::catalog::CATEGORY_BEHAVIOR_ROLE,
             Self::Keys => crate::icons::catalog::CATEGORY_KEYS_ROLE,
-            Self::Optimization => crate::icons::catalog::CATEGORY_OPTIMIZATION_ROLE,
+            Self::Performance => crate::icons::catalog::CATEGORY_OPTIMIZATION_ROLE,
             Self::Advanced => crate::icons::catalog::CATEGORY_ADVANCED_ROLE,
         }
     }
@@ -261,6 +267,8 @@ pub enum SettingKind {
     IconStyle,
     /// An icon transparency behavior.
     IconTransparency,
+    /// A thumbnail fit.
+    ThumbnailFit,
     /// A boolean setting.
     Boolean,
     /// An opaque color.
@@ -438,6 +446,20 @@ const FORCED_GLYPHS_SPEC: SettingSpec = SettingSpec {
     default_text: "false",
     help: "Use terminal Nerd Font characters instead of raster images.",
     tradeoff: Some("Your terminal font must contain the Nerd Font glyphs."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const THUMBNAIL_FIT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ThumbnailFit,
+    section: "appearance",
+    toml_key: "thumbnail-fit",
+    kind: SettingKind::ThumbnailFit,
+    label: "Thumbnail fit",
+    category: SettingsCategory::Appearance,
+    default_text: "fit",
+    help: "Fit letterboxes, crop fills the slot, and stretch distorts.",
+    tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
 };
@@ -1092,12 +1114,40 @@ const WINDOWED_RENDERING_SPEC: SettingSpec = SettingSpec {
     toml_key: "windowed-rendering",
     kind: SettingKind::Boolean,
     label: "Windowed rendering",
-    category: SettingsCategory::Optimization,
+    category: SettingsCategory::Performance,
     default_text: "true",
     help: "Mount only the visible rows plus a small overscan.",
     tradeoff: Some("Off mounts every file, which costs memory in very large folders."),
     presentation: SettingsPresentation::Choice,
     gate: None,
+};
+
+const THUMBNAILS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::Thumbnails),
+    section: "performance",
+    toml_key: "thumbnails",
+    kind: SettingKind::Boolean,
+    label: "Thumbnails",
+    category: SettingsCategory::Performance,
+    default_text: "true",
+    help: "Show image and video thumbnails instead of icons.",
+    tradeoff: Some("Off drops queued work and keeps every file's icon."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const THUMBNAIL_FILE_CAP_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::ThumbnailFileCap),
+    section: "performance",
+    toml_key: "thumbnail-file-cap",
+    kind: SettingKind::Integer,
+    label: "Thumbnail file cap",
+    category: SettingsCategory::Performance,
+    default_text: "25",
+    help: "Largest file in MiB that still gets a thumbnail, from 1 to 256.",
+    tradeoff: Some("Files above it keep their icon."),
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), equals: "true" }),
 };
 
 const DEBUG_OVERLAY_SPEC: SettingSpec = SettingSpec {
@@ -1154,6 +1204,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         ICON_STYLE_SPEC,
         ICON_TRANSPARENCY_SPEC,
         FORCED_GLYPHS_SPEC,
+        THUMBNAIL_FIT_SPEC,
         FILE_VIEW_VIEW_SPEC,
         FILE_VIEW_SHOW_HIDDEN_SPEC,
         FILE_VIEW_SORT_SPEC,
@@ -1201,6 +1252,8 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         WHEEL_STEP_SPEC,
         KEYMAP_PRESET_SPEC,
         WINDOWED_RENDERING_SPEC,
+        THUMBNAILS_SPEC,
+        THUMBNAIL_FILE_CAP_SPEC,
         DEBUG_OVERLAY_SPEC,
         DEBUG_OVERLAY_CORNER_SPEC,
     ]
@@ -1301,6 +1354,14 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             IconTransparency::parse(text)
                 .map(SettingValue::IconTransparency)
                 .ok_or_else(ValidationError::icon_transparency)
+        }
+        ConfigKey::ThumbnailFit => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::thumbnail_fit());
+            };
+            super::ui::ThumbnailFit::parse(text)
+                .map(SettingValue::ThumbnailFit)
+                .map_err(|_| ValidationError::thumbnail_fit())
         }
         ConfigKey::ForcedGlyphs => {
             let Some(enabled) = value.as_bool() else {
@@ -1492,6 +1553,15 @@ fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingVal
             Some(enabled) => Ok(SettingValue::Boolean(enabled)),
             None => Err(ValidationError::performance_windowed_rendering()),
         },
+        PerformanceKey::Thumbnails => match value.as_bool() {
+            Some(enabled) => Ok(SettingValue::Boolean(enabled)),
+            None => Err(ValidationError::performance_thumbnails()),
+        },
+        PerformanceKey::ThumbnailFileCap => validate_size(
+            value,
+            crate::config::THUMBNAIL_FILE_CAP_RANGE,
+            ValidationError::performance_thumbnail_file_cap,
+        ),
     }
 }
 
@@ -1636,6 +1706,8 @@ pub enum SettingValue {
     IconStyle(IconStyle),
     /// A validated icon transparency behavior.
     IconTransparency(IconTransparency),
+    /// A validated thumbnail fit.
+    ThumbnailFit(super::ui::ThumbnailFit),
     /// Whether forced terminal-glyph mode is enabled.
     ForcedGlyphs(bool),
     /// A validated opaque color.
@@ -1922,6 +1994,18 @@ impl ValidationError {
         Self { expected: "true or false", fallback: "true" }
     }
 
+    fn performance_thumbnails() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    fn performance_thumbnail_file_cap() -> Self {
+        Self { expected: "an integer from 1 to 256", fallback: "25" }
+    }
+
+    fn thumbnail_fit() -> Self {
+        Self { expected: "one of fit, crop, stretch", fallback: "'fit'" }
+    }
+
     fn advanced_debug_overlay_corner() -> Self {
         Self { expected: "one of top-left, top-right, bottom-left, bottom-right", fallback: "'top-right'" }
     }
@@ -1961,7 +2045,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 159);
+        assert_eq!(rows.len(), 162);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1977,7 +2061,9 @@ mod tests {
         assert_eq!(rows[3].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[5].presentation, SettingsPresentation::Hidden);
         assert_eq!(rows[6].presentation, SettingsPresentation::Choice);
-        assert_eq!(rows[7].presentation, SettingsPresentation::Hidden);
+        assert_eq!(rows[7].kind, SettingKind::ThumbnailFit);
+        assert_eq!(rows[7].presentation, SettingsPresentation::Choice);
+        assert_eq!(rows[8].presentation, SettingsPresentation::Hidden);
         assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 35);
     }
 
@@ -1986,70 +2072,73 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 50);
+        assert_eq!(rows.len(), 53);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
         assert_eq!(rows[3].label, "Transparent background");
         assert_eq!(rows[4].label, "Icon style");
         assert_eq!(rows[5].label, "Forced glyphs");
-        assert_eq!(rows[6].label, "Name wrap");
-        assert_eq!(rows[7].label, "Ellipsis position");
-        assert_eq!(rows[8].label, "Tile width");
-        assert_eq!(rows[9].label, "Tile height");
-        assert_eq!(rows[10].label, "Tile gap");
-        assert_eq!(rows[11].label, "Icon size");
-        assert_eq!(rows[12].label, "List row height");
-        assert_eq!(rows[13].label, "Type to search");
-        assert_eq!(rows[14].label, "Recursive search");
-        assert_eq!(rows[15].label, "Match highlight");
-        assert_eq!(rows[16].label, "Muted hidden entries");
-        assert_eq!(rows[17].label, "Sidebar width");
-        assert_eq!(rows[18].label, "Section titles");
-        assert_eq!(rows[19].label, "Title position");
-        assert_eq!(rows[20].label, "Recent");
-        assert_eq!(rows[21].label, "Starred");
-        assert_eq!(rows[22].label, "Trash");
-        assert_eq!(rows[23].label, "User folders");
-        assert_eq!(rows[24].label, "Bookmarks");
-        assert_eq!(rows[25].label, "Devices");
-        assert_eq!(rows[26].label, "Preview width");
-        assert_eq!(rows[27].label, "Preview on by default");
-        assert_eq!(rows[28].label, "Status bar");
-        assert_eq!(rows[29].label, "Alignment");
-        assert_eq!(rows[30].label, "Padding");
-        assert_eq!(rows[31].label, "Surface");
-        assert_eq!(rows[32].label, "Count");
-        assert_eq!(rows[33].label, "Show size");
-        assert_eq!(rows[34].label, "Size format");
-        assert_eq!(rows[35].label, "Show hidden count");
-        assert_eq!(rows[36].label, "Show breakdown");
-        assert_eq!(rows[37].label, "Show sort");
-        assert_eq!(rows[38].label, "Show view");
-        assert_eq!(rows[39].label, "Click action");
-        assert_eq!(rows[40].label, "Position");
-        assert_eq!(rows[41].label, "Transient messages");
-        assert_eq!(rows[42].label, "Transient duration");
-        assert_eq!(rows[43].label, "Navigation messages");
-        assert_eq!(rows[44].label, "Double-click window");
-        assert_eq!(rows[45].label, "Wheel step");
-        assert_eq!(rows[46].label, "Keymap preset");
-        assert_eq!(rows[47].label, "Windowed rendering");
-        assert_eq!(rows[48].label, "Debug overlay");
-        assert_eq!(rows[49].label, "Corner");
-        assert!(rows[..6].iter().all(|row| row.category == SettingsCategory::Appearance));
-        assert!(rows[6..17].iter().all(|row| row.category == SettingsCategory::FileView));
-        assert!(rows[17..26].iter().all(|row| row.category == SettingsCategory::Sidebar));
-        assert!(rows[26..28].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[28..44].iter().all(|row| row.category == SettingsCategory::StatusBar));
-        assert!(rows[44..46].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[46].category, SettingsCategory::Keys);
-        assert_eq!(rows[47].category, SettingsCategory::Optimization);
-        assert!(rows[48..50].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert_eq!(rows[6].label, "Thumbnail fit");
+        assert_eq!(rows[7].label, "Name wrap");
+        assert_eq!(rows[8].label, "Ellipsis position");
+        assert_eq!(rows[9].label, "Tile width");
+        assert_eq!(rows[10].label, "Tile height");
+        assert_eq!(rows[11].label, "Tile gap");
+        assert_eq!(rows[12].label, "Icon size");
+        assert_eq!(rows[13].label, "List row height");
+        assert_eq!(rows[14].label, "Type to search");
+        assert_eq!(rows[15].label, "Recursive search");
+        assert_eq!(rows[16].label, "Match highlight");
+        assert_eq!(rows[17].label, "Muted hidden entries");
+        assert_eq!(rows[18].label, "Sidebar width");
+        assert_eq!(rows[19].label, "Section titles");
+        assert_eq!(rows[20].label, "Title position");
+        assert_eq!(rows[21].label, "Recent");
+        assert_eq!(rows[22].label, "Starred");
+        assert_eq!(rows[23].label, "Trash");
+        assert_eq!(rows[24].label, "User folders");
+        assert_eq!(rows[25].label, "Bookmarks");
+        assert_eq!(rows[26].label, "Devices");
+        assert_eq!(rows[27].label, "Preview width");
+        assert_eq!(rows[28].label, "Preview on by default");
+        assert_eq!(rows[29].label, "Status bar");
+        assert_eq!(rows[30].label, "Alignment");
+        assert_eq!(rows[31].label, "Padding");
+        assert_eq!(rows[32].label, "Surface");
+        assert_eq!(rows[33].label, "Count");
+        assert_eq!(rows[34].label, "Show size");
+        assert_eq!(rows[35].label, "Size format");
+        assert_eq!(rows[36].label, "Show hidden count");
+        assert_eq!(rows[37].label, "Show breakdown");
+        assert_eq!(rows[38].label, "Show sort");
+        assert_eq!(rows[39].label, "Show view");
+        assert_eq!(rows[40].label, "Click action");
+        assert_eq!(rows[41].label, "Position");
+        assert_eq!(rows[42].label, "Transient messages");
+        assert_eq!(rows[43].label, "Transient duration");
+        assert_eq!(rows[44].label, "Navigation messages");
+        assert_eq!(rows[45].label, "Double-click window");
+        assert_eq!(rows[46].label, "Wheel step");
+        assert_eq!(rows[47].label, "Keymap preset");
+        assert_eq!(rows[48].label, "Windowed rendering");
+        assert_eq!(rows[49].label, "Thumbnails");
+        assert_eq!(rows[50].label, "Thumbnail file cap");
+        assert_eq!(rows[51].label, "Debug overlay");
+        assert_eq!(rows[52].label, "Corner");
+        assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
+        assert!(rows[7..18].iter().all(|row| row.category == SettingsCategory::FileView));
+        assert!(rows[18..27].iter().all(|row| row.category == SettingsCategory::Sidebar));
+        assert!(rows[27..29].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[29..45].iter().all(|row| row.category == SettingsCategory::StatusBar));
+        assert!(rows[45..47].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[47].category, SettingsCategory::Keys);
+        assert!(rows[48..51].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[51..53].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
-            rows.iter().filter(|row| row.category == SettingsCategory::Optimization).count(),
-            1,
-            "the optimization category has exactly one row"
+            rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
+            3,
+            "the performance category carries the two thumbnail keys next to windowing"
         );
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
@@ -2057,35 +2146,45 @@ mod tests {
         assert_eq!(rows[3].help, "Let the terminal background show through the workspace.");
         assert_eq!(rows[4].help, "Choose filled or outline icon artwork.");
         assert_eq!(rows[5].help, "Use terminal Nerd Font characters instead of raster images.");
-        assert_eq!(rows[16].help, "Tint dot-prefixed entries and their icons in the muted text color.");
-        assert_eq!(rows[47].help, "Mount only the visible rows plus a small overscan.");
-        assert_eq!(rows[48].help, "Show native frame statistics. Costs one repaint per second while idle.");
-        assert_eq!(rows[49].help, "Choose where the panel sits.");
-        assert!(rows[47].tradeoff.is_some());
+        assert_eq!(rows[6].help, "Fit letterboxes, crop fills the slot, and stretch distorts.");
+        assert_eq!(rows[17].help, "Tint dot-prefixed entries and their icons in the muted text color.");
+        assert_eq!(rows[48].help, "Mount only the visible rows plus a small overscan.");
+        assert_eq!(rows[49].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[50].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[51].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[52].help, "Choose where the panel sits.");
         assert!(rows[48].tradeoff.is_some());
-        assert!(rows[49].tradeoff.is_none());
+        assert!(rows[49].tradeoff.is_some());
+        assert!(rows[50].tradeoff.is_some());
+        assert!(rows[51].tradeoff.is_some());
+        assert!(rows[52].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
-        assert_eq!(rows[7].gate, Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }));
+        assert!(rows[6].tradeoff.is_none());
+        assert_eq!(rows[8].gate, Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }));
         assert_eq!(
-            rows[19].gate,
+            rows[20].gate,
             Some(SettingGate { key: ConfigKey::Sidebar(super::SidebarKey::SectionTitles), equals: "true" })
         );
         assert_eq!(
-            rows[34].gate,
+            rows[35].gate,
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::ShowSize), equals: "true" })
         );
         assert_eq!(
-            rows[36].gate,
+            rows[37].gate,
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Count), equals: "any" })
         );
         assert_eq!(
-            rows[42].gate,
+            rows[43].gate,
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Transient), equals: "true" })
         );
-        assert_eq!(rows[47].gate, None);
+        assert_eq!(rows[48].gate, None);
         assert_eq!(
-            rows[49].gate,
+            rows[50].gate,
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+        );
+        assert_eq!(
+            rows[52].gate,
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
         );
     }
@@ -2174,7 +2273,7 @@ mod tests {
         assert_eq!(spec.section, "performance");
         assert_eq!(spec.toml_key, "windowed-rendering");
         assert_eq!(spec.default_text, "true");
-        assert_eq!(spec.category, SettingsCategory::Optimization);
+        assert_eq!(spec.category, SettingsCategory::Performance);
         assert_eq!(spec.kind, SettingKind::Boolean);
         assert_eq!(
             validate(ConfigKey::Performance(PerformanceKey::WindowedRendering), &Value::String("yes".to_owned())),
@@ -2186,8 +2285,33 @@ mod tests {
             Ok(SettingValue::Boolean(false))
         );
 
+        assert_eq!(
+            validate(ConfigKey::Performance(PerformanceKey::Thumbnails), &Value::String("yes".to_owned())),
+            Err(super::ValidationError::performance_thumbnails())
+        );
+        assert_eq!(
+            validate(ConfigKey::Performance(PerformanceKey::ThumbnailFileCap), &Value::Integer(0)),
+            Err(super::ValidationError::performance_thumbnail_file_cap())
+        );
+        assert_eq!(
+            validate(ConfigKey::Performance(PerformanceKey::ThumbnailFileCap), &Value::Integer(256)),
+            Ok(SettingValue::Integer(256))
+        );
+        assert_eq!(
+            validate(ConfigKey::Performance(PerformanceKey::ThumbnailFileCap), &Value::Integer(257)),
+            Err(super::ValidationError::performance_thumbnail_file_cap())
+        );
+        assert_eq!(super::ValidationError::performance_thumbnail_file_cap().fallback, "25");
+        assert_eq!(
+            validate(ConfigKey::ThumbnailFit, &Value::String("crop".to_owned())),
+            Ok(SettingValue::ThumbnailFit(crate::config::ThumbnailFit::Crop))
+        );
+
         let example = include_str!("../../config.example.toml");
         assert!(example.contains("\nwindowed-rendering = true"), "the example carries the default");
+        assert!(example.contains("\nthumbnails = true"), "the example carries the thumbnail default");
+        assert!(example.contains("\nthumbnail-file-cap = 25"), "the example carries the cap default");
+        assert!(example.contains("\nthumbnail-fit = \"fit\""), "the example carries the fit default");
 
         let path = std::env::temp_dir().join(format!("tfm-performance-{}.toml", std::process::id()));
         std::fs::write(&path, "[performance]\nwindowed-rendering = \"yes\"\n").expect("the invalid config writes");

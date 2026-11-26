@@ -29,6 +29,7 @@ mod navigation;
 mod places;
 mod search;
 mod settings;
+pub(crate) mod thumbs;
 mod topbar;
 
 use super::grid::GridView;
@@ -49,7 +50,7 @@ use crate::config::writer::{ConfigChange, ConfigWriter};
 use crate::config::{ConfigLocation, SidebarSettings, UiSettings};
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
-use crate::icons::runtime::{IconRuntime, IconRuntimeDiagnostics};
+use crate::icons::runtime::{GraphicsSupport, IconRuntime, IconRuntimeDiagnostics};
 use crate::keys::capture::CaptureEvent;
 use crate::keys::config::KeyConfig;
 use crate::keys::runtime_bindings::KeyBindings;
@@ -65,6 +66,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use input::CaptureGate;
+pub(crate) use thumbs::{ThumbnailDecision, ThumbnailState};
 pub(crate) use topbar::RootLabel;
 
 /// A menu key handled by the floating menu.
@@ -184,6 +186,8 @@ pub(crate) enum RuntimeEvent {
         /// The stamped generation.
         generation: u64,
     },
+    /// One thumbnail worker settled.
+    ThumbnailSettled(crate::thumbs::pool::ThumbnailResult),
     /// A search worker settled.
     SearchSettled {
         /// The stamped generation.
@@ -304,6 +308,7 @@ struct ShellRuntime {
     theme: ThemeController,
     published_theme: ResolvedTheme,
     icon_runtime: IconRuntime,
+    thumbs: ThumbnailState,
     writer: Option<ConfigWriter>,
     browser: Browser,
     places: PlacesState,
@@ -391,6 +396,17 @@ impl ShellRuntime {
         menu.set_visible(false);
 
         let icon_runtime = icons::build_icon_runtime(app, ui);
+        let graphics = icons::graphics_support_from_app(app);
+        let cell = icon_runtime.metrics().cell();
+        let mut thumbs = ThumbnailState::new(
+            proxy,
+            performance.thumbnails(),
+            ui.thumbnail_fit(),
+            performance.thumbnail_file_cap(),
+            icons.forced_glyphs(),
+            matches!(graphics, GraphicsSupport::TextOnly),
+        );
+        thumbs.set_cell(cell.width(), cell.height());
 
         let grid = GridView::new(app, proxy, resolved);
         let list = ListView::new(app, proxy, resolved);
@@ -423,6 +439,7 @@ impl ShellRuntime {
             theme,
             published_theme: resolved,
             icon_runtime,
+            thumbs,
             writer,
             browser: browser_state,
             places: places_state,
@@ -531,11 +548,13 @@ impl ShellRuntime {
             RuntimeEvent::TerminalResized { width, height } => {
                 self.apply_state_event(cx, ShellEvent::ViewportResized { width: *width, height: *height });
                 self.icon_runtime.set_terminal_cells(*width, *height);
+                self.sync_thumbnail_cell();
                 self.repaint_icon_surfaces(cx.app());
             }
             RuntimeEvent::PixelResolution { width, height } => {
                 let metrics = self.icon_runtime.metrics();
                 self.icon_runtime.set_terminal_metrics(metrics.columns(), metrics.rows(), Some((*width, *height)));
+                self.sync_thumbnail_cell();
                 self.repaint_icon_surfaces(cx.app());
             }
             RuntimeEvent::TopBarClick(click) => self.handle_top_bar_click(cx, click.clone()),
@@ -549,6 +568,7 @@ impl ShellRuntime {
                 self.spinner_frame = self.spinner_frame.wrapping_add(1);
                 self.sync_file_area(cx.app());
             }
+            RuntimeEvent::ThumbnailSettled(result) => self.apply_thumbnail_settle(cx.app(), result),
             RuntimeEvent::SearchDue { generation } => {
                 self.apply_browser_event(cx.app(), BrowserEvent::SearchDue { generation: *generation });
             }
@@ -614,6 +634,7 @@ impl ShellRuntime {
             match effect {
                 ShellEffect::Quit => {
                     self.cancel_search_work(cx.app());
+                    self.thumbs.shutdown();
                     cx.quit();
                 }
                 ShellEffect::SettingChanged { settings, change } => {
@@ -930,6 +951,7 @@ mod tests {
     use crate::theme::ThemeSettings;
     use opentui::testing::TestApp;
     use std::path::PathBuf;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
@@ -966,6 +988,227 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.root);
             let _ = std::fs::remove_dir_all(&self.places_home);
         }
+    }
+
+    fn thumbnail_runtime(app: &TestApp, tree: &TempTree) -> Rc<std::cell::RefCell<ShellRuntime>> {
+        let settings = ThemeSettings::default();
+        let runtime = Rc::new(std::cell::RefCell::new(ShellRuntime::new(
+            app,
+            &tree.target(),
+            &app.proxy(),
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+            },
+        )));
+        let handler = Rc::clone(&runtime);
+        app.on_message(move |cx, event| {
+            if let Ok(mut runtime) = handler.try_borrow_mut() {
+                runtime.handle(cx, event);
+            }
+        });
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+            runtime.refresh_thumbnail_policy(app);
+        }
+        runtime
+    }
+
+    fn wait_thumbnail_ready(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> bool {
+        for _ in 0..500 {
+            let _ = app.render().text();
+            app.advance(Duration::from_millis(10));
+            if runtime.borrow().thumbs.ready_count() == 1 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// A valid 20x10 PNG fixture.
+    fn thumbnail_png() -> Vec<u8> {
+        use image::ImageEncoder;
+        let mut bytes = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+        let pixels = vec![180u8; 20 * 10 * 4];
+        encoder.write_image(&pixels, 20, 10, image::ExtendedColorType::Rgba8).expect("the fixture encodes");
+        bytes
+    }
+
+    #[test]
+    fn a_pending_thumbnail_reserves_and_then_mounts_wide() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        {
+            let runtime = runtime.borrow();
+            assert_eq!(
+                runtime.thumbs.pending_count(),
+                1,
+                "the first pass reserves the slot: presentation={:?}",
+                runtime.grid.icon_presentation(0)
+            );
+            assert!(runtime.grid.icon_presentation(0).is_some(), "the tile is mounted before the decode");
+        }
+        assert!(wait_thumbnail_ready(&app, &runtime), "the decode settles");
+
+        let (thumb, generation) = {
+            let runtime = runtime.borrow();
+            let Some((thumb, fit, generation)) = runtime.grid.thumbnail_descriptor(0) else {
+                panic!("index zero is mounted as a thumbnail");
+            };
+            assert_eq!(fit, crate::config::ThumbnailFit::Fit);
+            assert_eq!(runtime.grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
+            (thumb, generation)
+        };
+        let key = thumb.expect("the thumbnail key exists");
+        let stale = runtime.borrow_mut().grid.mount_thumbnail(
+            0,
+            &key,
+            &key,
+            &crate::thumbs::ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"),
+            crate::config::ThumbnailFit::Fit,
+            generation + 1,
+        );
+        assert!(!stale, "a newer generation rejects the stale mount");
+    }
+
+    #[test]
+    fn a_fit_change_refits_without_a_new_generation() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert!(wait_thumbnail_ready(&app, &runtime));
+
+        let (before, generation) = {
+            let runtime = runtime.borrow();
+            let (_, _, generation) = runtime.grid.thumbnail_descriptor(0).expect("index zero is mounted");
+            (runtime.grid.icon_raster_cells(0).expect("the raster exists"), generation)
+        };
+        let effects = runtime
+            .borrow_mut()
+            .state
+            .apply_config_change(ConfigChange::ThumbnailFit(crate::config::ThumbnailFit::Crop));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_thumbnail_policy(&app);
+        let runtime = runtime.borrow();
+        let (_, fit, after_generation) = runtime.grid.thumbnail_descriptor(0).expect("index zero is mounted");
+        assert_eq!(fit, crate::config::ThumbnailFit::Crop);
+        assert_eq!(after_generation, generation, "a fit change keeps the generation");
+        assert_ne!(runtime.grid.icon_raster_cells(0), Some(before), "crop fills the slot");
+    }
+
+    #[test]
+    fn turning_thumbnails_off_drops_owners_and_on_repaints() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert!(wait_thumbnail_ready(&app, &runtime));
+
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::Thumbnails(false));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_thumbnail_policy(&app);
+        {
+            let runtime = runtime.borrow();
+            assert_eq!(runtime.thumbs.owner_count(), 0);
+            assert_eq!(runtime.grid.thumbnail_descriptor(0).and_then(|(thumb, _, _)| thumb), None);
+        }
+
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::Thumbnails(true));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_thumbnail_policy(&app);
+        assert_eq!(runtime.borrow().thumbs.pending_count(), 1, "turning it back on plans again");
+    }
+
+    #[test]
+    fn a_forced_glyph_list_does_not_keep_the_wide_slot() {
+        use crate::browser::geometry::LayoutChange;
+        use crate::browser::{Event as BrowserEvent, ViewMode};
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        let effects =
+            runtime.borrow_mut().state.apply_config_change(ConfigChange::BrowserLayout(LayoutChange::ListRowHeight(2)));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(crate::config::BrowserView::List));
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::ForcedGlyphs(true));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_thumbnail_policy(&app);
+        let _ = app.render();
+
+        assert!(!runtime.borrow().thumbs.active());
+        assert_eq!(
+            runtime.borrow().list.icon_raster_cells(0),
+            Some((2, 1)),
+            "forced glyphs use the 2:1 icon slot, not the 4:2 thumbnail slot"
+        );
+        assert_eq!(runtime.borrow().browser.preferences().view, ViewMode::List);
+
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::ForcedGlyphs(false));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_thumbnail_policy(&app);
+        let _ = app.render();
+        assert!(runtime.borrow().thumbs.active());
+        assert_eq!(
+            runtime.borrow().list.icon_raster_cells(0).map(|(width, _)| width),
+            Some(4),
+            "the wide slot returns when thumbnails are active again"
+        );
+    }
+
+    #[test]
+    fn a_text_only_terminal_keeps_the_icon() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.icon_runtime.set_graphics_support(GraphicsSupport::TextOnly);
+            runtime.refresh_thumbnail_policy(&app);
+        }
+
+        let runtime = runtime.borrow();
+        assert_eq!(runtime.thumbs.owner_count(), 0);
+        assert!(matches!(
+            runtime.grid.icon_presentation(0),
+            Some(IconSlotPresentation::Glyph(_) | IconSlotPresentation::Raster)
+        ));
     }
 
     #[test]
@@ -1381,7 +1624,7 @@ mod tests {
             Some(IconSlotPresentation::Glyph('\u{f097b}'))
         );
         assert_eq!(
-            runtime.menu.category_icon_presentation(SettingsCategory::Optimization),
+            runtime.menu.category_icon_presentation(SettingsCategory::Performance),
             Some(IconSlotPresentation::Glyph('\u{f04e4}'))
         );
         assert_eq!(

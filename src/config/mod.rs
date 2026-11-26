@@ -26,7 +26,8 @@
 //! interface style, the off or force transparent background, filled or outline
 //! icons, three icon transparency modes, and explicit forced terminal glyphs.
 //! The advanced section carries the debug overlay toggle and its corner.
-//! The performance section carries the windowed-rendering toggle.
+//! The performance section carries the windowed-rendering and thumbnail
+//! toggles and the thumbnail file cap.
 //! Other settings remain deferred and produce exact warnings.
 
 pub mod advanced;
@@ -44,6 +45,7 @@ mod ui;
 mod warning;
 pub(crate) mod writer;
 
+pub use crate::thumbs::{THUMBNAIL_FILE_CAP_DEFAULT, THUMBNAIL_FILE_CAP_MAX, THUMBNAIL_FILE_CAP_MIN};
 pub use advanced::{AdvancedSettings, OverlayCorner};
 pub use behavior::{
     BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, DOUBLE_CLICK_MS_RANGE, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
@@ -51,12 +53,17 @@ pub use behavior::{
 pub use browser::{BrowserSettings, BrowserView};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
-pub use performance::{PerformanceSettings, WINDOWED_RENDERING_DEFAULT};
+pub use performance::{
+    PerformanceSettings, THUMBNAIL_FILE_CAP_DEFAULT_MIB, THUMBNAIL_FILE_CAP_RANGE, THUMBNAILS_DEFAULT,
+    WINDOWED_RENDERING_DEFAULT,
+};
 pub use preview::{PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings};
 pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, TitlePosition};
 pub use status_bar::{
     Alignment, BarPosition, CountStyle, STATUS_PADDING_DEFAULT, STATUS_PADDING_RANGE, SizeFormat, StatusBarSettings,
     StatusClick, StatusSurface, TRANSIENT_MS_DEFAULT, TRANSIENT_MS_RANGE,
 };
-pub use ui::{TransparentBg, UiSettings, UiStyle, UnknownTransparentBg, UnknownUiStyle};
+pub use ui::{
+    ThumbnailFit, TransparentBg, UiSettings, UiStyle, UnknownThumbnailFit, UnknownTransparentBg, UnknownUiStyle,
+};
 pub use warning::ConfigWarning;

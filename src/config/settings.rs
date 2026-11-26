@@ -8,7 +8,7 @@ use super::schema::{
 use super::status_bar::{
     Alignment, BarPosition, CountStyle, SizeFormat, StatusBarSettings, StatusClick, StatusSurface,
 };
-use super::ui::{TransparentBg, UiStyle};
+use super::ui::{ThumbnailFit, TransparentBg, UiStyle};
 use super::writer::ConfigChange;
 use crate::browser::geometry::{
     BrowserLayout, ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_GAP_RANGE, TILE_HEIGHT_RANGE,
@@ -44,6 +44,8 @@ pub(crate) enum SettingsRowId {
     TransparentBg,
     /// The icon artwork style row.
     IconStyle,
+    /// The thumbnail fit row.
+    ThumbnailFit,
     /// The forced terminal-glyph row.
     ForcedGlyphs,
     /// The grid tile width row.
@@ -132,6 +134,10 @@ pub(crate) enum SettingsRowId {
     DebugOverlayCorner,
     /// Whether only the visible rows are mounted.
     WindowedRendering,
+    /// Whether thumbnails are generated.
+    Thumbnails,
+    /// The largest thumbnail source in MiB.
+    ThumbnailFileCap,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The keymap preset row.
@@ -163,6 +169,7 @@ pub(crate) struct SettingsRow {
 pub(crate) struct SettingsContext {
     ui_style: UiStyle,
     transparent_bg: TransparentBg,
+    thumbnail_fit: ThumbnailFit,
     icons: IconSettings,
     layout: BrowserLayout,
     sidebar: super::sidebar::SidebarSettings,
@@ -179,6 +186,8 @@ pub(crate) struct SettingsContext {
     overlay_visible: bool,
     overlay_corner: OverlayCorner,
     windowed_rendering: bool,
+    thumbnails: bool,
+    thumbnail_file_cap: u16,
     keys: KeyConfig,
 }
 
@@ -193,6 +202,7 @@ impl SettingsContext {
     pub(crate) fn new(
         ui_style: UiStyle,
         transparent_bg: TransparentBg,
+        thumbnail_fit: ThumbnailFit,
         icons: IconSettings,
         layout: BrowserLayout,
         sidebar: super::sidebar::SidebarSettings,
@@ -209,11 +219,14 @@ impl SettingsContext {
         overlay_visible: bool,
         overlay_corner: OverlayCorner,
         windowed_rendering: bool,
+        thumbnails: bool,
+        thumbnail_file_cap: u16,
         keys: KeyConfig,
     ) -> Self {
         Self {
             ui_style,
             transparent_bg,
+            thumbnail_fit,
             icons,
             layout,
             sidebar,
@@ -230,6 +243,8 @@ impl SettingsContext {
             overlay_visible,
             overlay_corner,
             windowed_rendering,
+            thumbnails,
+            thumbnail_file_cap,
             keys,
         }
     }
@@ -237,6 +252,24 @@ impl SettingsContext {
     /// The running keybinding configuration.
     pub(crate) fn keys(&self) -> &KeyConfig {
         &self.keys
+    }
+
+    /// The running thumbnail fit.
+    #[must_use]
+    pub(crate) const fn thumbnail_fit(&self) -> ThumbnailFit {
+        self.thumbnail_fit
+    }
+
+    /// Whether thumbnails are enabled.
+    #[must_use]
+    pub(crate) const fn thumbnails(&self) -> bool {
+        self.thumbnails
+    }
+
+    /// The largest thumbnail source in MiB.
+    #[must_use]
+    pub(crate) const fn thumbnail_file_cap(&self) -> u16 {
+        self.thumbnail_file_cap
     }
 
     /// The running places sidebar settings.
@@ -497,6 +530,13 @@ impl SettingsModel {
                 let style = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::IconStyle(style) })
             }
+            SettingsRowId::ThumbnailFit => {
+                let choices = [ThumbnailFit::Fit, ThumbnailFit::Crop, ThumbnailFit::Stretch];
+                let current_index = choices.iter().position(|choice| *choice == context.thumbnail_fit())?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let fit = *choices.get(next_index)?;
+                Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::ThumbnailFit(fit) })
+            }
             SettingsRowId::ForcedGlyphs => {
                 let choices = [false, true];
                 let current_index = choices.iter().position(|choice| *choice == context.icons.forced_glyphs())?;
@@ -567,6 +607,18 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::WindowedRendering(!context.windowed_rendering()),
             }),
+            SettingsRowId::Thumbnails => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::Thumbnails(!context.thumbnails()),
+            }),
+            SettingsRowId::ThumbnailFileCap => Some(size_adjustment(
+                self,
+                context.thumbnail_file_cap(),
+                super::performance::THUMBNAIL_FILE_CAP_RANGE,
+                1,
+                direction,
+                ConfigChange::ThumbnailFileCap,
+            )),
             SettingsRowId::KeymapPreset => {
                 let choices = [KeymapPreset::Tfm, KeymapPreset::Yazi];
                 let current_index = choices.iter().position(|choice| *choice == context.keys().preset())?;
@@ -832,6 +884,7 @@ impl SettingsModel {
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
             ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => return None,
             ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
+            ConfigKey::ThumbnailFit => SettingsRowId::ThumbnailFit,
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
                 SidebarKey::Width => SettingsRowId::SidebarWidth,
                 SidebarKey::SectionTitles => SettingsRowId::SectionTitles,
@@ -894,6 +947,8 @@ impl SettingsModel {
             },
             ConfigKey::Performance(performance_key) => match performance_key {
                 PerformanceKey::WindowedRendering => SettingsRowId::WindowedRendering,
+                PerformanceKey::Thumbnails => SettingsRowId::Thumbnails,
+                PerformanceKey::ThumbnailFileCap => SettingsRowId::ThumbnailFileCap,
             },
         };
         let value = self.row_value(id, context);
@@ -916,6 +971,7 @@ impl SettingsModel {
             SettingsRowId::TransparentBg => context.transparent_bg.label().to_owned(),
             SettingsRowId::IconStyle => context.icons.style().label().to_owned(),
             SettingsRowId::ForcedGlyphs => on_off(context.icons.forced_glyphs()),
+            SettingsRowId::ThumbnailFit => context.thumbnail_fit().label().to_owned(),
             SettingsRowId::TileWidth => format!("{} cells", context.layout().tile_width()),
             SettingsRowId::Gap => format!("{} cells", context.layout().gap()),
             SettingsRowId::TileHeight => format!("{} cells", context.layout().tile_height()),
@@ -959,6 +1015,8 @@ impl SettingsModel {
             SettingsRowId::DebugOverlay => on_off(context.overlay_visible()),
             SettingsRowId::DebugOverlayCorner => context.overlay_corner().label().to_owned(),
             SettingsRowId::WindowedRendering => on_off(context.windowed_rendering()),
+            SettingsRowId::Thumbnails => on_off(context.thumbnails()),
+            SettingsRowId::ThumbnailFileCap => format!("{} MiB", context.thumbnail_file_cap()),
             // Reset and binding rows are built inline in rows(); this arm
             // only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
@@ -983,6 +1041,7 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
         ConfigKey::StatusBar(StatusBarKey::ShowSize) => context.status_bar().show_size() == (gate.equals == "true"),
         ConfigKey::StatusBar(StatusBarKey::Transient) => context.status_bar().transient() == (gate.equals == "true"),
         ConfigKey::Advanced(AdvancedKey::DebugOverlay) => context.overlay_visible() == (gate.equals == "true"),
+        ConfigKey::Performance(PerformanceKey::Thumbnails) => context.thumbnails() == (gate.equals == "true"),
         // An unknown gate key stays closed so a new gate cannot be forgotten.
         _ => false,
     }
@@ -1107,7 +1166,7 @@ mod tests {
         BrowserLayout, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
     };
     use crate::config::advanced::OverlayCorner;
-    use crate::config::ui::{TransparentBg, UiStyle};
+    use crate::config::ui::{ThumbnailFit, TransparentBg, UiStyle};
     use crate::config::writer::ConfigChange;
     use crate::icons::{IconMode, IconSettings, IconStyle};
     use crate::keys::config::KeyConfig;
@@ -1122,7 +1181,7 @@ mod tests {
     }
 
     fn context_with_bg(ui_style: UiStyle, transparent_bg: TransparentBg) -> SettingsContext {
-        context_full(ui_style, transparent_bg, false, OverlayCorner::TopRight, true)
+        context_full(ui_style, transparent_bg, false, OverlayCorner::TopRight, true, true)
     }
 
     #[allow(clippy::fn_params_excessive_bools, reason = "test-only snapshot builder carries independent live bools")]
@@ -1132,10 +1191,12 @@ mod tests {
         overlay_visible: bool,
         overlay_corner: OverlayCorner,
         windowed_rendering: bool,
+        thumbnails: bool,
     ) -> SettingsContext {
         SettingsContext::new(
             ui_style,
             transparent_bg,
+            ThumbnailFit::Fit,
             IconSettings::default(),
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
@@ -1152,6 +1213,8 @@ mod tests {
             overlay_visible,
             overlay_corner,
             windowed_rendering,
+            thumbnails,
+            25,
             KeyConfig::default(),
         )
     }
@@ -1160,56 +1223,59 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 116);
+        assert_eq!(rows.len(), 119);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
         assert_eq!(rows[3].id, SettingsRowId::TransparentBg);
         assert_eq!(rows[4].id, SettingsRowId::IconStyle);
         assert_eq!(rows[5].id, SettingsRowId::ForcedGlyphs);
-        assert_eq!(rows[6].id, SettingsRowId::Wrap);
-        assert_eq!(rows[7].id, SettingsRowId::TruncatePosition);
-        assert_eq!(rows[8].id, SettingsRowId::TileWidth);
-        assert_eq!(rows[9].id, SettingsRowId::TileHeight);
-        assert_eq!(rows[10].id, SettingsRowId::Gap);
-        assert_eq!(rows[11].id, SettingsRowId::IconSize);
-        assert_eq!(rows[12].id, SettingsRowId::TypeToSearch);
-        assert_eq!(rows[13].id, SettingsRowId::RecursiveSearch);
-        assert_eq!(rows[14].id, SettingsRowId::MatchHighlight);
-        assert_eq!(rows[15].id, SettingsRowId::HiddenMuted);
-        assert_eq!(rows[16].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[17].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[18].id, SettingsRowId::ShowRecent);
-        assert_eq!(rows[19].id, SettingsRowId::ShowStarred);
-        assert_eq!(rows[20].id, SettingsRowId::ShowTrash);
-        assert_eq!(rows[21].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[22].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[23].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[24].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[25].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[26].id, SettingsRowId::StatusEnabled);
-        assert_eq!(rows[27].id, SettingsRowId::StatusAlign);
-        assert_eq!(rows[28].id, SettingsRowId::StatusPadding);
-        assert_eq!(rows[29].id, SettingsRowId::StatusSurface);
-        assert_eq!(rows[30].id, SettingsRowId::StatusCount);
-        assert_eq!(rows[31].id, SettingsRowId::StatusShowSize);
-        assert_eq!(rows[32].id, SettingsRowId::StatusSizeFormat);
-        assert_eq!(rows[33].id, SettingsRowId::StatusShowHidden);
-        assert_eq!(rows[34].id, SettingsRowId::StatusShowBreakdown);
-        assert_eq!(rows[35].id, SettingsRowId::StatusShowSort);
-        assert_eq!(rows[36].id, SettingsRowId::StatusShowView);
-        assert_eq!(rows[37].id, SettingsRowId::StatusClick);
-        assert_eq!(rows[38].id, SettingsRowId::StatusPosition);
-        assert_eq!(rows[39].id, SettingsRowId::StatusTransient);
-        assert_eq!(rows[40].id, SettingsRowId::StatusTransientMs);
-        assert_eq!(rows[41].id, SettingsRowId::StatusTransientNavigation);
-        assert_eq!(rows[42].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[43].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[44].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[45].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[46].id, SettingsRowId::DebugOverlay);
-        assert_eq!(rows[47].id, SettingsRowId::Binding(crate::keys::action::Action::Quit));
-        assert_eq!(rows[115].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[6].id, SettingsRowId::ThumbnailFit);
+        assert_eq!(rows[7].id, SettingsRowId::Wrap);
+        assert_eq!(rows[8].id, SettingsRowId::TruncatePosition);
+        assert_eq!(rows[9].id, SettingsRowId::TileWidth);
+        assert_eq!(rows[10].id, SettingsRowId::TileHeight);
+        assert_eq!(rows[11].id, SettingsRowId::Gap);
+        assert_eq!(rows[12].id, SettingsRowId::IconSize);
+        assert_eq!(rows[13].id, SettingsRowId::TypeToSearch);
+        assert_eq!(rows[14].id, SettingsRowId::RecursiveSearch);
+        assert_eq!(rows[15].id, SettingsRowId::MatchHighlight);
+        assert_eq!(rows[16].id, SettingsRowId::HiddenMuted);
+        assert_eq!(rows[17].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[18].id, SettingsRowId::SectionTitles);
+        assert_eq!(rows[19].id, SettingsRowId::ShowRecent);
+        assert_eq!(rows[20].id, SettingsRowId::ShowStarred);
+        assert_eq!(rows[21].id, SettingsRowId::ShowTrash);
+        assert_eq!(rows[22].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[23].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[24].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[25].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[26].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[27].id, SettingsRowId::StatusEnabled);
+        assert_eq!(rows[28].id, SettingsRowId::StatusAlign);
+        assert_eq!(rows[29].id, SettingsRowId::StatusPadding);
+        assert_eq!(rows[30].id, SettingsRowId::StatusSurface);
+        assert_eq!(rows[31].id, SettingsRowId::StatusCount);
+        assert_eq!(rows[32].id, SettingsRowId::StatusShowSize);
+        assert_eq!(rows[33].id, SettingsRowId::StatusSizeFormat);
+        assert_eq!(rows[34].id, SettingsRowId::StatusShowHidden);
+        assert_eq!(rows[35].id, SettingsRowId::StatusShowBreakdown);
+        assert_eq!(rows[36].id, SettingsRowId::StatusShowSort);
+        assert_eq!(rows[37].id, SettingsRowId::StatusShowView);
+        assert_eq!(rows[38].id, SettingsRowId::StatusClick);
+        assert_eq!(rows[39].id, SettingsRowId::StatusPosition);
+        assert_eq!(rows[40].id, SettingsRowId::StatusTransient);
+        assert_eq!(rows[41].id, SettingsRowId::StatusTransientMs);
+        assert_eq!(rows[42].id, SettingsRowId::StatusTransientNavigation);
+        assert_eq!(rows[43].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[44].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[45].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[46].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[47].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[48].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[49].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[50].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[118].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 69);
@@ -1232,7 +1298,7 @@ mod tests {
             "the guarded trailing push never duplicates the category"
         );
 
-        let on = context_full(UiStyle::Solid, TransparentBg::Off, true, OverlayCorner::BottomLeft, true);
+        let on = context_full(UiStyle::Solid, TransparentBg::Off, true, OverlayCorner::BottomLeft, true, true);
         let rows = model().rows("", &on, Some(super::SettingsCategory::Advanced));
         let toggle = rows.iter().find(|row| row.id == SettingsRowId::DebugOverlay).expect("the toggle shows");
         assert_eq!(toggle.value, "On");
@@ -1249,7 +1315,7 @@ mod tests {
             .expect("the overlay should flip on");
         assert_eq!(adjustment.change, ConfigChange::DebugOverlay(true));
 
-        let on = context_full(UiStyle::Solid, TransparentBg::Off, true, OverlayCorner::TopRight, true);
+        let on = context_full(UiStyle::Solid, TransparentBg::Off, true, OverlayCorner::TopRight, true, true);
         let adjustment = model
             .adjust(SettingsRowId::DebugOverlayCorner, SettingDirection::Next, &on)
             .expect("the corner should cycle");
@@ -1264,19 +1330,34 @@ mod tests {
     fn the_optimization_row_shows_on_and_is_the_only_one_in_its_category() {
         let model = model();
         let on = context(UiStyle::Solid);
-        let rows = model.rows("", &on, Some(super::SettingsCategory::Optimization));
-        assert_eq!(rows.len(), 1, "the category holds the single windowed-rendering row");
+        let rows = model.rows("", &on, Some(super::SettingsCategory::Performance));
+        assert_eq!(rows.len(), 3, "the category holds windowing, thumbnails, and the cap");
         assert_eq!(rows[0].id, SettingsRowId::WindowedRendering);
         assert_eq!(rows[0].label, "Windowed rendering");
         assert_eq!(rows[0].value, "On");
+        assert_eq!(rows[1].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[1].value, "On");
+        assert_eq!(rows[2].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[2].value, "25 MiB");
 
-        let off = context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, false);
-        let rows = model.rows("", &off, Some(super::SettingsCategory::Optimization));
+        let off = context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, false, true);
+        let rows = model.rows("", &off, Some(super::SettingsCategory::Performance));
         assert_eq!(rows[0].value, "Off");
+
+        let without = context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, true, false);
+        let rows = model.rows("", &without, Some(super::SettingsCategory::Performance));
+        assert_eq!(rows.len(), 2, "the cap row hides while thumbnails are off");
+        assert_eq!(rows[1].value, "Off");
 
         let adjustment =
             model.adjust(SettingsRowId::WindowedRendering, SettingDirection::Next, &on).expect("the toggle flips");
         assert_eq!(adjustment.change, ConfigChange::WindowedRendering(false));
+        let adjustment =
+            model.adjust(SettingsRowId::Thumbnails, SettingDirection::Next, &on).expect("the thumbnail toggle flips");
+        assert_eq!(adjustment.change, ConfigChange::Thumbnails(false));
+        let adjustment =
+            model.adjust(SettingsRowId::ThumbnailFileCap, SettingDirection::Next, &on).expect("the cap steps");
+        assert_eq!(adjustment.change, ConfigChange::ThumbnailFileCap(26));
     }
 
     #[test]
@@ -1298,6 +1379,7 @@ mod tests {
         let list = SettingsContext::new(
             UiStyle::Solid,
             TransparentBg::Off,
+            ThumbnailFit::Fit,
             IconSettings::default(),
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
@@ -1314,6 +1396,8 @@ mod tests {
             false,
             OverlayCorner::TopRight,
             true,
+            true,
+            25,
             KeyConfig::default(),
         );
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
@@ -1326,6 +1410,7 @@ mod tests {
         let wrapped = SettingsContext::new(
             UiStyle::Solid,
             TransparentBg::Off,
+            ThumbnailFit::Fit,
             IconSettings::default(),
             BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
             crate::config::SidebarSettings::default(),
@@ -1342,6 +1427,8 @@ mod tests {
             false,
             OverlayCorner::TopRight,
             true,
+            true,
+            25,
             KeyConfig::default(),
         );
         let rows = model().rows("", &wrapped, None);
@@ -1362,6 +1449,7 @@ mod tests {
         let max = SettingsContext::new(
             UiStyle::Solid,
             TransparentBg::Off,
+            ThumbnailFit::Fit,
             IconSettings::default(),
             BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
             crate::config::SidebarSettings::default(),
@@ -1378,6 +1466,8 @@ mod tests {
             false,
             OverlayCorner::TopRight,
             true,
+            true,
+            25,
             KeyConfig::default(),
         );
         let adjustment =
@@ -1427,6 +1517,7 @@ mod tests {
         let off = SettingsContext::new(
             UiStyle::Solid,
             TransparentBg::Off,
+            ThumbnailFit::Fit,
             IconSettings::default(),
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
@@ -1446,6 +1537,8 @@ mod tests {
             false,
             OverlayCorner::TopRight,
             true,
+            true,
+            25,
             KeyConfig::default(),
         );
         let rows = model.rows("", &off, Some(super::SettingsCategory::StatusBar));
@@ -1481,6 +1574,7 @@ mod tests {
         let on = SettingsContext::new(
             UiStyle::Solid,
             TransparentBg::Off,
+            ThumbnailFit::Fit,
             IconSettings::default(),
             BrowserLayout::default(),
             crate::config::SidebarSettings::new(
@@ -1502,6 +1596,8 @@ mod tests {
             false,
             OverlayCorner::TopRight,
             true,
+            true,
+            25,
             KeyConfig::default(),
         );
         let rows = model.rows("", &on, Some(super::SettingsCategory::Sidebar));
@@ -1743,6 +1839,7 @@ mod tests {
         let forced = SettingsContext::new(
             UiStyle::Solid,
             TransparentBg::Off,
+            ThumbnailFit::Fit,
             IconSettings::default().with_style(IconStyle::Filled).with_mode(IconMode::ForcedGlyph),
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
@@ -1759,6 +1856,8 @@ mod tests {
             false,
             OverlayCorner::TopRight,
             true,
+            true,
+            25,
             KeyConfig::default(),
         );
         let adjustment = model

@@ -32,6 +32,8 @@ pub(crate) enum ConfigChange {
     IconStyle(IconStyle),
     /// Change whether forced terminal-glyph mode is enabled.
     ForcedGlyphs(bool),
+    /// Change the thumbnail fit.
+    ThumbnailFit(super::ui::ThumbnailFit),
     /// Change the keymap preset.
     KeymapPreset(KeymapPreset),
     /// Change one action's binding list.
@@ -115,6 +117,10 @@ pub(crate) enum ConfigChange {
     DebugOverlayCorner(super::advanced::OverlayCorner),
     /// Change whether only the visible rows are mounted.
     WindowedRendering(bool),
+    /// Change whether thumbnails are generated.
+    Thumbnails(bool),
+    /// Change the largest thumbnail source in MiB.
+    ThumbnailFileCap(u16),
 }
 
 impl ConfigChange {
@@ -126,6 +132,7 @@ impl ConfigChange {
             Self::TransparentBg(_) => ConfigKey::TransparentBg,
             Self::IconStyle(_) => ConfigKey::IconStyle,
             Self::ForcedGlyphs(_) => ConfigKey::ForcedGlyphs,
+            Self::ThumbnailFit(_) => ConfigKey::ThumbnailFit,
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
             Self::Binding { action, .. } => ConfigKey::Binding(*action),
             Self::BrowserLayout(change) => ConfigKey::FileView(layout_key(*change)),
@@ -167,6 +174,8 @@ impl ConfigChange {
             Self::DebugOverlay(_) => ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlay),
             Self::DebugOverlayCorner(_) => ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlayCorner),
             Self::WindowedRendering(_) => ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering),
+            Self::Thumbnails(_) => ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails),
+            Self::ThumbnailFileCap(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap),
         }
     }
 
@@ -185,6 +194,7 @@ impl ConfigChange {
             | Self::TransparentBg(_)
             | Self::IconStyle(_)
             | Self::ForcedGlyphs(_)
+            | Self::ThumbnailFit(_)
             | Self::KeymapPreset(_)
             | Self::Binding { .. }
             | Self::BrowserLayout(_)
@@ -216,7 +226,9 @@ impl ConfigChange {
             | Self::StatusBarTransientMs(_)
             | Self::StatusBarTransientNavigation(_)
             | Self::DebugOverlay(_)
-            | Self::WindowedRendering(_) => None,
+            | Self::WindowedRendering(_)
+            | Self::Thumbnails(_)
+            | Self::ThumbnailFileCap(_) => None,
         }
     }
 
@@ -230,6 +242,7 @@ impl ConfigChange {
             Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
             Self::TransparentBg(mode) => Value::String(mode.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
+            Self::ThumbnailFit(fit) => Value::String(fit.as_str().to_owned()),
             Self::ForcedGlyphs(enabled)
             | Self::PreviewEnabled(enabled)
             | Self::SidebarSectionTitles(enabled)
@@ -252,7 +265,8 @@ impl ConfigChange {
             | Self::StatusBarTransient(enabled)
             | Self::StatusBarTransientNavigation(enabled)
             | Self::DebugOverlay(enabled)
-            | Self::WindowedRendering(enabled) => Value::Boolean(*enabled),
+            | Self::WindowedRendering(enabled)
+            | Self::Thumbnails(enabled) => Value::Boolean(*enabled),
             Self::StatusBarPadding(value) | Self::StatusBarTransientMs(value) => Value::Integer(i64::from(*value)),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::SidebarTitlePosition(position) => Value::String(position.as_str().to_owned()),
@@ -260,7 +274,7 @@ impl ConfigChange {
             Self::BrowserLayout(change) => layout_value(*change),
             Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
             Self::DoubleClickMs(ms) => Value::Integer(i64::from(*ms)),
-            Self::WheelStep(step) => Value::Integer(i64::from(*step)),
+            Self::WheelStep(step) | Self::ThumbnailFileCap(step) => Value::Integer(i64::from(*step)),
             _ => Value::String(String::new()),
         }
     }

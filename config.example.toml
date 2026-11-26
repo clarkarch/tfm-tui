@@ -16,6 +16,7 @@ transparent-bg = "off"                 # Let the terminal background show throug
 icon-style = "filled"                  # Choose filled or outline icon artwork.
 icon-transparency = "flatten"          # Choose how icon alpha reaches the terminal.
 forced-glyphs = false                  # Use terminal Nerd Font characters instead of raster images.
+thumbnail-fit = "fit"                  # Fit letterboxes, crop fills the slot, and stretch distorts.
 # Flat color overrides, applied after the preset and mode resolve.
 # Colors accept #rgb, #rgba, #rrggbb, or #rrggbbaa; the last byte is alpha.
 # Uncomment any line to pin that color. Values below are the Tokyo
@@ -119,6 +120,8 @@ wheel-step = 1                         # Rows scrolled per wheel notch, from 1 t
 [performance]
 # Rendering and memory settings.
 windowed-rendering = true              # Mount only the visible rows plus a small overscan.
+thumbnails = true                      # Show image and video thumbnails instead of icons.
+thumbnail-file-cap = 25                # Largest file in MiB that still gets a thumbnail, from 1 to 256.
 
 [advanced]
 # Diagnostics and maintenance settings.

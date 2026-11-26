@@ -52,12 +52,18 @@ use super::view_window::{OVERSCAN_ROWS, RowWindow, WindowEffect};
 use crate::browser::ViewMode;
 use crate::browser::geometry::{BrowserLayout, WrapMode};
 use crate::browser::{Browser, Focus};
+use crate::config::ThumbnailFit;
 use crate::fs::listing::{Entry, EntryKind};
 use crate::icons::IconSettings;
 use crate::icons::catalog::Catalog;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
-use crate::icons::view::IconView;
+use crate::icons::view::{IconView, MountOutcome};
+use crate::shell::runtime::{ThumbnailDecision, ThumbnailState};
 use crate::theme::{Color, ResolvedTheme};
+use crate::thumbs::ThumbnailKey;
+use crate::thumbs::ThumbnailPixels;
+use crate::thumbs::pool::ThumbnailPriority;
+use opentui::native::ImageFit;
 use opentui::prelude::{
     Align, Alignment, App, AppProxy, Color as OpenColor, Container, Edge, FlexDirection, MousePointer, ScrollBox, Text,
     Theme, View, Widget, WrapMode as TextWrap,
@@ -105,6 +111,8 @@ pub(crate) struct ListPaint<'a> {
     pub(crate) hidden_muted: bool,
     /// Whether only the visible rows plus overscan are mounted.
     pub(crate) windowed_rendering: bool,
+    /// Thumbnail owners and their shared work.
+    pub(crate) thumbs: &'a mut ThumbnailState,
 }
 
 /// The shared presentation inputs for one sync pass.
@@ -125,6 +133,7 @@ struct RowContext<'a> {
     selected_text: Color,
     match_highlight: bool,
     hidden_muted: bool,
+    thumbs: &'a mut ThumbnailState,
 }
 
 /// The layout shape the mounted slots were built for.
@@ -149,6 +158,8 @@ struct Mounted {
     name_fg: OpenColor,
     meta_fg: OpenColor,
     generation: u64,
+    thumb: Option<ThumbnailKey>,
+    thumb_fit: ThumbnailFit,
 }
 
 /// The label cells and colors cached for one row.
@@ -202,6 +213,7 @@ struct Slots {
     generation: u64,
     windowed: bool,
     pending_replaced: bool,
+    visible_rows: Range<u32>,
 }
 
 impl Slots {
@@ -553,6 +565,24 @@ impl Slots {
         let meta_fg = paint.meta_fg;
         let match_fg = paint.match_fg;
         let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();
+        let thumb_cells = (
+            ICON_SLOT.width().saturating_mul(u16::try_from(self.row_height).unwrap_or(u16::MAX)).max(ICON_SLOT.width()),
+            u16::try_from(self.row_height).unwrap_or(1),
+        );
+        let priority = if self.visible_rows.contains(&index) {
+            ThumbnailPriority::Visible(index)
+        } else {
+            ThumbnailPriority::Backlog
+        };
+        let decision = context.thumbs.decide(
+            ViewMode::List,
+            index,
+            entry,
+            thumb_cells,
+            context.generation,
+            priority,
+            SystemTime::now(),
+        );
 
         let Some(slot) = self.pool.get_mut(at) else { return };
         if slot.mounted_index != Some(index) {
@@ -602,12 +632,32 @@ impl Slots {
         if mounted.is_none_or(|m| m.background != background) {
             slot.root.bg(background);
         }
+        let fit = context.thumbs.fit();
+        let latest = match &decision {
+            ThumbnailDecision::Ready { key, .. } | ThumbnailDecision::Pending { key, .. } => Some(key.clone()),
+            ThumbnailDecision::Icon => None,
+        };
+        let thumb_changed = mounted.and_then(|m| m.thumb.as_ref()) != latest.as_ref();
+        let generation_changed = mounted.is_none_or(|m| m.generation != context.generation);
+        let fit_changed = mounted.is_some_and(|m| m.thumb_fit != fit);
+        let thumb_slot = context.thumbs.active();
         let icon_stale = mounted.is_none_or(|m| {
             m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
-        });
-        if icon_stale {
-            let request = IconSemanticRequest::new(&role, ICON_SLOT, context.icons, tint, flatten, false);
-            if context.icon_runtime.present_semantic(&mut slot.icon, request).is_ok() {
+        }) || mounted.is_some_and(|m| m.thumb.is_some());
+
+        match &decision {
+            ThumbnailDecision::Ready { key, pixels } => {
+                if thumb_changed || generation_changed {
+                    let _ = slot.icon.prepare_thumbnail(
+                        thumb_cells.0,
+                        thumb_cells.1,
+                        context.thumbs.image_fit(),
+                        context.generation,
+                    );
+                    let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), context.generation);
+                } else if fit_changed {
+                    let _ = slot.icon.refit_thumbnail(context.thumbs.image_fit());
+                }
                 slot.mounted = Some(Mounted {
                     role,
                     name,
@@ -620,18 +670,72 @@ impl Slots {
                     name_fg,
                     meta_fg,
                     generation: context.generation,
+                    thumb: Some(key.clone()),
+                    thumb_fit: fit,
                 });
-            } else {
-                slot.mounted = None;
             }
-        } else if let Some(mounted) = &mut slot.mounted {
-            mounted.name = name;
-            mounted.ranges = signature;
-            mounted.size = size;
-            mounted.modified = modified;
-            mounted.background = background;
-            mounted.name_fg = name_fg;
-            mounted.meta_fg = meta_fg;
+            ThumbnailDecision::Pending { key, generation } => {
+                if thumb_changed || generation_changed || *generation != context.generation {
+                    let _ = slot.icon.prepare_thumbnail(
+                        thumb_cells.0,
+                        thumb_cells.1,
+                        context.thumbs.image_fit(),
+                        *generation,
+                    );
+                } else if fit_changed {
+                    let _ = slot.icon.refit_thumbnail(context.thumbs.image_fit());
+                }
+                slot.mounted = Some(Mounted {
+                    role,
+                    name,
+                    ranges: signature,
+                    size,
+                    modified,
+                    background,
+                    flatten,
+                    tint,
+                    name_fg,
+                    meta_fg,
+                    generation: *generation,
+                    thumb: Some(key.clone()),
+                    thumb_fit: fit,
+                });
+            }
+            ThumbnailDecision::Icon => {
+                if icon_stale {
+                    let request = IconSemanticRequest::new(&role, ICON_SLOT, context.icons, tint, flatten, false);
+                    if context.icon_runtime.present_semantic(&mut slot.icon, request).is_ok() {
+                        if thumb_slot {
+                            slot.icon.reserve_thumbnail_slot(thumb_cells.0, thumb_cells.1);
+                        }
+                        slot.mounted = Some(Mounted {
+                            role,
+                            name,
+                            ranges: signature,
+                            size,
+                            modified,
+                            background,
+                            flatten,
+                            tint,
+                            name_fg,
+                            meta_fg,
+                            generation: context.generation,
+                            thumb: None,
+                            thumb_fit: fit,
+                        });
+                    } else {
+                        slot.mounted = None;
+                    }
+                } else if let Some(mounted) = &mut slot.mounted {
+                    mounted.name = name;
+                    mounted.ranges = signature;
+                    mounted.size = size;
+                    mounted.modified = modified;
+                    mounted.background = background;
+                    mounted.name_fg = name_fg;
+                    mounted.meta_fg = meta_fg;
+                }
+            }
         }
     }
 }
@@ -686,6 +790,7 @@ impl ListView {
             generation: 0,
             windowed: true,
             pending_replaced: false,
+            visible_rows: 0..0,
         }));
         let hook_slots = slots.clone();
         scroll.on_scroll(move |_, _| {
@@ -700,6 +805,56 @@ impl ListView {
     /// The widget that belongs in the file region body.
     pub(crate) fn widget(&self) -> &ScrollBox {
         &self.scroll
+    }
+
+    /// Mount one settled thumbnail into the row that still reserves it.
+    pub(crate) fn mount_thumbnail(
+        &mut self,
+        index: u32,
+        key: &ThumbnailKey,
+        planned: &ThumbnailKey,
+        pixels: &ThumbnailPixels,
+        fit: ThumbnailFit,
+        generation: u64,
+    ) -> bool {
+        let mut slots = self.slots.borrow_mut();
+        let Some(at) = slots.pool.iter().position(|slot| slot.mounted_index == Some(index)) else {
+            return false;
+        };
+        let Some(slot) = slots.pool.get_mut(at) else {
+            return false;
+        };
+        let Some(mounted) = slot.mounted.as_ref() else {
+            return false;
+        };
+        if mounted.thumb.as_ref() != Some(planned) || mounted.generation != generation {
+            return false;
+        }
+        let image_fit = match fit {
+            ThumbnailFit::Fit => ImageFit::Contain,
+            ThumbnailFit::Crop => ImageFit::Cover,
+            ThumbnailFit::Stretch => ImageFit::Fill,
+        };
+        if !slot
+            .icon
+            .mount_thumbnail(pixels, image_fit, generation)
+            .is_ok_and(|outcome| outcome == MountOutcome::Accepted)
+        {
+            return false;
+        }
+        if let Some(mounted) = &mut slot.mounted {
+            mounted.thumb = Some(key.clone());
+            mounted.thumb_fit = fit;
+        }
+        true
+    }
+
+    /// The raster cell box for one index, for tests.
+    #[cfg(test)]
+    pub(crate) fn icon_raster_cells(&self, index: u32) -> Option<(u16, u16)> {
+        let slots = self.slots.borrow();
+        let slot = slots.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        Some(slot.icon.raster_cells())
     }
 
     /// Recolor the scrollbar after a theme change. Row colors follow `sync`.
@@ -743,7 +898,13 @@ impl ListView {
         let viewport_rows = (content_height / stride).max(1);
         let reserve = entries.len() > usize::from(viewport_rows);
         let usable_width = if reserve { content_width.saturating_sub(1) } else { content_width };
-        let name_width = usable_width.saturating_sub(NAME_CHROME).max(1);
+        let thumb_width = if paint.thumbs.active() {
+            ICON_SLOT.width().saturating_mul(row_height).max(ICON_SLOT.width())
+        } else {
+            ICON_SLOT.width()
+        };
+        let thumb_extra = thumb_width.saturating_sub(ICON_SLOT.width());
+        let name_width = usable_width.saturating_sub(NAME_CHROME.saturating_add(thumb_extra)).max(1);
         let total_rows = u32::try_from(entries.len()).unwrap_or(u32::MAX);
         let shape = Shape { row_height, name_width, wrap: layout.wrap(), usable_width };
         let shape_changed = self.shape != Some(shape);
@@ -779,6 +940,7 @@ impl ListView {
 
         let viewport_rows = slots.viewport_rows;
         let top = current_top(&slots.scroll, slots.stride);
+        slots.visible_rows = top..top.saturating_add(viewport_rows);
         let replaced = slots.pending_replaced || total_rows != slots.total_rows;
         slots.pending_replaced = false;
         let mut effect = if windowed != slots.windowed {
@@ -840,6 +1002,7 @@ impl ListView {
             selected_text,
             match_highlight: paint.match_highlight,
             hidden_muted: paint.hidden_muted,
+            thumbs: paint.thumbs,
         };
         slots.apply(&effect);
         slots.present_window(browser, &entries, &mut context);

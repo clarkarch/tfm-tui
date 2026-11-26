@@ -45,6 +45,54 @@ impl UiStyle {
     }
 }
 
+/// How a thumbnail fills its wide slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThumbnailFit {
+    /// Keep the aspect ratio and letterbox inside the slot.
+    #[default]
+    Fit,
+    /// Keep the aspect ratio and crop the overflow.
+    Crop,
+    /// Stretch to the slot.
+    Stretch,
+}
+
+impl ThumbnailFit {
+    /// Parse a stable thumbnail-fit name.
+    ///
+    /// # Errors
+    ///
+    /// Return [`UnknownThumbnailFit`] when the value is not one of the names.
+    pub fn parse(value: &str) -> Result<Self, UnknownThumbnailFit> {
+        match value {
+            "fit" => Ok(Self::Fit),
+            "crop" => Ok(Self::Crop),
+            "stretch" => Ok(Self::Stretch),
+            _ => Err(UnknownThumbnailFit { value: value.to_owned() }),
+        }
+    }
+
+    /// The stable public name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fit => "fit",
+            Self::Crop => "crop",
+            Self::Stretch => "stretch",
+        }
+    }
+
+    /// The human-readable name shown in Settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fit => "Fit",
+            Self::Crop => "Crop",
+            Self::Stretch => "Stretch",
+        }
+    }
+}
+
 /// The workspace background treatment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TransparentBg {
@@ -96,13 +144,14 @@ impl TransparentBg {
 pub struct UiSettings {
     style: UiStyle,
     transparent_bg: TransparentBg,
+    thumbnail_fit: ThumbnailFit,
 }
 
 impl UiSettings {
     /// Create interface settings from one validated value for each setting.
     #[must_use]
-    pub const fn new(style: UiStyle, transparent_bg: TransparentBg) -> Self {
-        Self { style, transparent_bg }
+    pub const fn new(style: UiStyle, transparent_bg: TransparentBg, thumbnail_fit: ThumbnailFit) -> Self {
+        Self { style, transparent_bg, thumbnail_fit }
     }
 
     /// The selected interface style.
@@ -117,10 +166,22 @@ impl UiSettings {
         self.transparent_bg
     }
 
+    /// The selected thumbnail fit.
+    #[must_use]
+    pub const fn thumbnail_fit(self) -> ThumbnailFit {
+        self.thumbnail_fit
+    }
+
     /// Return these settings with one background treatment.
     #[must_use]
     pub const fn with_transparent_bg(self, transparent_bg: TransparentBg) -> Self {
         Self { transparent_bg, ..self }
+    }
+
+    /// Return these settings with one thumbnail fit.
+    #[must_use]
+    pub const fn with_thumbnail_fit(self, thumbnail_fit: ThumbnailFit) -> Self {
+        Self { thumbnail_fit, ..self }
     }
 }
 
@@ -168,13 +229,36 @@ impl fmt::Display for UnknownTransparentBg {
 
 impl std::error::Error for UnknownTransparentBg {}
 
+/// Explain why a thumbnail-fit name is not valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownThumbnailFit {
+    value: String,
+}
+
+impl UnknownThumbnailFit {
+    /// The invalid thumbnail-fit value.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+impl fmt::Display for UnknownThumbnailFit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "unknown thumbnail fit {:?}", self.value)
+    }
+}
+
+impl std::error::Error for UnknownThumbnailFit {}
+
 #[cfg(test)]
 mod tests {
-    use super::{TransparentBg, UiSettings, UiStyle};
+    use super::{ThumbnailFit, TransparentBg, UiSettings, UiStyle};
 
     #[test]
     fn solid_is_the_default_style() {
         assert_eq!(UiSettings::default().style(), UiStyle::Solid);
+        assert_eq!(UiSettings::default().thumbnail_fit(), ThumbnailFit::Fit);
         assert_eq!(UiStyle::default(), UiStyle::Solid);
     }
 
@@ -200,8 +284,25 @@ mod tests {
 
     #[test]
     fn the_transparent_bg_builder_keeps_the_style() {
-        let settings = UiSettings::new(UiStyle::Outline, TransparentBg::Off).with_transparent_bg(TransparentBg::Force);
+        let settings = UiSettings::new(UiStyle::Outline, TransparentBg::Off, ThumbnailFit::Fit)
+            .with_transparent_bg(TransparentBg::Force);
         assert_eq!(settings.style(), UiStyle::Outline);
         assert_eq!(settings.transparent_bg(), TransparentBg::Force);
+    }
+
+    #[test]
+    fn the_thumbnail_fit_builder_keeps_the_background() {
+        let settings = UiSettings::new(UiStyle::Solid, TransparentBg::Off, ThumbnailFit::Fit)
+            .with_thumbnail_fit(ThumbnailFit::Crop);
+        assert_eq!(settings.transparent_bg(), TransparentBg::Off);
+        assert_eq!(settings.thumbnail_fit(), ThumbnailFit::Crop);
+    }
+
+    #[test]
+    fn every_public_thumbnail_fit_parses() {
+        assert_eq!(ThumbnailFit::parse("fit").expect("fit parses"), ThumbnailFit::Fit);
+        assert_eq!(ThumbnailFit::parse("crop").expect("crop parses"), ThumbnailFit::Crop);
+        assert_eq!(ThumbnailFit::parse("stretch").expect("stretch parses"), ThumbnailFit::Stretch);
+        assert!(ThumbnailFit::parse("cover").is_err());
     }
 }

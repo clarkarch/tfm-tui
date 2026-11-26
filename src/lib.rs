@@ -13,3 +13,4 @@ pub mod launch;
 pub mod places;
 pub mod shell;
 pub mod theme;
+pub mod thumbs;

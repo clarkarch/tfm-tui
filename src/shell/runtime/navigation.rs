@@ -59,6 +59,7 @@ impl ShellRuntime {
                 | BrowserEvent::ActivateSearch
         ) {
             self.hovered = None;
+            self.thumbs.clear_slots();
         }
         let generation = self.browser.search_generation();
         let effect = self.browser.transition(event);

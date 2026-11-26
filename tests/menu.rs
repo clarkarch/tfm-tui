@@ -91,7 +91,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
             preview: tfm::config::PreviewSettings::default(),
             keys: KeyConfig::default(),
             theme: ThemeSettings::default(),
-            ui: UiSettings::new(ui_style, tfm::config::TransparentBg::Off),
+            ui: UiSettings::new(ui_style, tfm::config::TransparentBg::Off, tfm::config::ThumbnailFit::Fit),
             sidebar: tfm::config::SidebarSettings::default(),
             icons: IconSettings::default(),
             status_bar: tfm::config::StatusBarSettings::default(),
@@ -1545,7 +1545,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
 
 #[test]
 fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
-    let app = TestApp::new(120, 12);
+    let app = TestApp::new(120, 13);
     let config = TempConfig::new("exactfit")?;
     let _shell = build(&app, &config)?;
 
@@ -1553,9 +1553,9 @@ fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
     app.press("down");
     app.press("enter");
     let text = app.render().text();
-    assert!(!text.contains("or wheel to scroll"), "six rows in six slots need no hint:\n{text}");
+    assert!(!text.contains("or wheel to scroll"), "seven rows in seven slots need no hint:\n{text}");
 
-    let app2 = TestApp::new(120, 11);
+    let app2 = TestApp::new(120, 12);
     let config2 = TempConfig::new("oneover")?;
     let _shell2 = build(&app2, &config2)?;
     app2.press("escape");

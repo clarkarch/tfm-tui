@@ -52,12 +52,18 @@ use super::view_window::{OVERSCAN_ROWS, RowWindow, WindowEffect};
 use crate::browser::ViewMode;
 use crate::browser::geometry::{BrowserLayout, GridGeometry, TileMetrics, WrapMode, tile_metrics};
 use crate::browser::{Browser, Focus};
+use crate::config::ThumbnailFit;
 use crate::fs::listing::Entry;
 use crate::icons::IconSettings;
 use crate::icons::catalog::Catalog;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
-use crate::icons::view::IconView;
+use crate::icons::view::{IconView, MountOutcome};
+use crate::shell::runtime::{ThumbnailDecision, ThumbnailState};
 use crate::theme::{Color, ResolvedTheme};
+use crate::thumbs::ThumbnailKey;
+use crate::thumbs::ThumbnailPixels;
+use crate::thumbs::pool::ThumbnailPriority;
+use opentui::native::ImageFit;
 use opentui::prelude::{
     Align, Alignment, App, AppProxy, Color as OpenColor, Container, Edge, FlexDirection, Justify, MousePointer,
     ScrollBox, Text, Theme, View, Widget, WrapMode as TextWrap,
@@ -114,6 +120,8 @@ pub(crate) struct GridPaint<'a> {
     pub(crate) hidden_muted: bool,
     /// Whether only the visible rows plus overscan are mounted.
     pub(crate) windowed_rendering: bool,
+    /// One owner per visible thumbnail slot.
+    pub(crate) thumbs: &'a mut ThumbnailState,
 }
 
 /// The shared presentation inputs for one sync pass.
@@ -133,6 +141,7 @@ struct TileContext<'a> {
     selected_text: Color,
     match_highlight: bool,
     hidden_muted: bool,
+    thumbs: &'a mut ThumbnailState,
 }
 
 /// The layout shape the mounted slots were built for.
@@ -155,6 +164,8 @@ struct Mounted {
     tint: Color,
     label_fg: OpenColor,
     generation: u64,
+    thumb: Option<ThumbnailKey>,
+    thumb_fit: ThumbnailFit,
 }
 
 /// The label cells and colors cached for one row.
@@ -210,6 +221,7 @@ struct Slots {
     generation: u64,
     windowed: bool,
     pending_replaced: bool,
+    visible_rows: Range<u32>,
 }
 
 impl Slots {
@@ -533,6 +545,7 @@ impl Slots {
     }
 
     /// Diff one mounted slot against its descriptor.
+    #[allow(clippy::too_many_lines, reason = "one tile's text, colors, and thumbnail diff together")]
     fn present_slot(&mut self, at: usize, index: u32, entry: &Entry, browser: &Browser, context: &mut TileContext<'_>) {
         let emphasis = if context.selection.contains(&entry.path) {
             Emphasis::Selected
@@ -560,6 +573,21 @@ impl Slots {
             if muted { crate::shell::theme_adapter::to_open_color(context.resolved.text_muted) } else { paint.text_fg };
         let match_fg = paint.match_fg;
         let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();
+        let thumb_cells = (self.metrics.width().saturating_sub(2).max(4), self.metrics.icon_height());
+        let priority = if self.visible_rows.contains(&(index / self.columns.max(1))) {
+            ThumbnailPriority::Visible(index)
+        } else {
+            ThumbnailPriority::Backlog
+        };
+        let decision = context.thumbs.decide(
+            ViewMode::Grid,
+            index,
+            entry,
+            thumb_cells,
+            context.generation,
+            priority,
+            std::time::SystemTime::now(),
+        );
 
         let Some(slot) = self.pool.get_mut(at) else { return };
         if slot.mounted_index != Some(index) {
@@ -595,19 +623,29 @@ impl Slots {
         if mounted.is_none_or(|m| m.background != background) {
             slot.root.bg(background);
         }
-        let icon_stale = mounted.is_none_or(|m| {
-            m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
-        });
-        if icon_stale {
-            let request = IconSemanticRequest::new(
-                &role,
-                IconSlotSize::new(self.metrics.icon_width(), self.metrics.icon_height()),
-                context.icons,
-                tint,
-                flatten,
-                false,
-            );
-            if context.icon_runtime.present_semantic(&mut slot.icon, request).is_ok() {
+        let fit = context.thumbs.fit();
+        let latest = match &decision {
+            ThumbnailDecision::Ready { key, .. } | ThumbnailDecision::Pending { key, .. } => Some(key.clone()),
+            ThumbnailDecision::Icon => None,
+        };
+        let thumb_changed = mounted.and_then(|m| m.thumb.as_ref()) != latest.as_ref();
+        let generation_changed = mounted.is_none_or(|m| m.generation != context.generation);
+        let fit_changed = mounted.is_some_and(|m| m.thumb_fit != fit);
+        let thumb_present = mounted.is_some_and(|m| m.thumb.is_some());
+
+        match &decision {
+            ThumbnailDecision::Ready { key, pixels } => {
+                if thumb_changed || generation_changed {
+                    slot.icon.prepare_thumbnail(
+                        thumb_cells.0,
+                        thumb_cells.1,
+                        context.thumbs.image_fit(),
+                        context.generation,
+                    );
+                    let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), context.generation);
+                } else if fit_changed {
+                    let _ = slot.icon.refit_thumbnail(context.thumbs.image_fit());
+                }
                 slot.mounted = Some(Mounted {
                     role,
                     label,
@@ -617,15 +655,74 @@ impl Slots {
                     tint,
                     label_fg,
                     generation: context.generation,
+                    thumb: Some(key.clone()),
+                    thumb_fit: fit,
                 });
-            } else {
-                slot.mounted = None;
             }
-        } else if let Some(mounted) = &mut slot.mounted {
-            mounted.label = label;
-            mounted.ranges = signature;
-            mounted.background = background;
-            mounted.label_fg = label_fg;
+            ThumbnailDecision::Pending { key, generation } => {
+                if thumb_changed || generation_changed || *generation != context.generation {
+                    let _ = slot.icon.prepare_thumbnail(
+                        thumb_cells.0,
+                        thumb_cells.1,
+                        context.thumbs.image_fit(),
+                        *generation,
+                    );
+                } else if fit_changed {
+                    let _ = slot.icon.refit_thumbnail(context.thumbs.image_fit());
+                }
+                slot.mounted = Some(Mounted {
+                    role,
+                    label,
+                    ranges: signature,
+                    background,
+                    flatten,
+                    tint,
+                    label_fg,
+                    generation: *generation,
+                    thumb: Some(key.clone()),
+                    thumb_fit: fit,
+                });
+            }
+            ThumbnailDecision::Icon => {
+                if thumb_present {
+                    slot.icon.restore_icon_slot();
+                }
+                let icon_stale = thumb_changed
+                    || mounted.is_none_or(|m| {
+                        m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
+                    });
+                if icon_stale {
+                    let request = IconSemanticRequest::new(
+                        &role,
+                        IconSlotSize::new(self.metrics.icon_width(), self.metrics.icon_height()),
+                        context.icons,
+                        tint,
+                        flatten,
+                        false,
+                    );
+                    if context.icon_runtime.present_semantic(&mut slot.icon, request).is_ok() {
+                        slot.mounted = Some(Mounted {
+                            role,
+                            label,
+                            ranges: signature,
+                            background,
+                            flatten,
+                            tint,
+                            label_fg,
+                            generation: context.generation,
+                            thumb: None,
+                            thumb_fit: fit,
+                        });
+                    } else {
+                        slot.mounted = None;
+                    }
+                } else if let Some(mounted) = &mut slot.mounted {
+                    mounted.label = label;
+                    mounted.ranges = signature;
+                    mounted.background = background;
+                    mounted.label_fg = label_fg;
+                }
+            }
         }
     }
 }
@@ -683,6 +780,7 @@ impl GridView {
             generation: 0,
             windowed: true,
             pending_replaced: false,
+            visible_rows: 0..0,
         }));
         let hook_slots = slots.clone();
         scroll.on_scroll(move |_, _| {
@@ -697,6 +795,76 @@ impl GridView {
     /// The widget that belongs in the file region body.
     pub(crate) fn widget(&self) -> &ScrollBox {
         &self.scroll
+    }
+
+    /// Mount one settled thumbnail into the slot that still reserves it.
+    ///
+    /// The slot must still show the planned descriptor and generation, so a
+    /// late result cannot paint into a reused tile.
+    pub(crate) fn mount_thumbnail(
+        &mut self,
+        index: u32,
+        key: &ThumbnailKey,
+        planned: &ThumbnailKey,
+        pixels: &ThumbnailPixels,
+        fit: ThumbnailFit,
+        generation: u64,
+    ) -> bool {
+        let mut slots = self.slots.borrow_mut();
+        let Some(at) = slots.pool.iter().position(|slot| slot.mounted_index == Some(index)) else {
+            return false;
+        };
+        let Some(slot) = slots.pool.get_mut(at) else {
+            return false;
+        };
+        let Some(mounted) = slot.mounted.as_ref() else {
+            return false;
+        };
+        if mounted.thumb.as_ref() != Some(planned) || mounted.generation != generation {
+            return false;
+        }
+        let image_fit = match fit {
+            ThumbnailFit::Fit => ImageFit::Contain,
+            ThumbnailFit::Crop => ImageFit::Cover,
+            ThumbnailFit::Stretch => ImageFit::Fill,
+        };
+        if !slot
+            .icon
+            .mount_thumbnail(pixels, image_fit, generation)
+            .is_ok_and(|outcome| outcome == MountOutcome::Accepted)
+        {
+            return false;
+        }
+        if let Some(mounted) = &mut slot.mounted {
+            mounted.thumb = Some(key.clone());
+            mounted.thumb_fit = fit;
+        }
+        true
+    }
+
+    /// The mounted thumbnail descriptor for one index, for tests.
+    #[cfg(test)]
+    pub(crate) fn thumbnail_descriptor(&self, index: u32) -> Option<(Option<ThumbnailKey>, ThumbnailFit, u64)> {
+        let slots = self.slots.borrow();
+        let slot = slots.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        let mounted = slot.mounted.as_ref()?;
+        Some((mounted.thumb.clone(), mounted.thumb_fit, mounted.generation))
+    }
+
+    /// The icon presentation for one index, for tests.
+    #[cfg(test)]
+    pub(crate) fn icon_presentation(&self, index: u32) -> Option<crate::icons::view::IconSlotPresentation> {
+        let slots = self.slots.borrow();
+        let slot = slots.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        Some(slot.icon.presentation())
+    }
+
+    /// The raster cell box for one index, for tests.
+    #[cfg(test)]
+    pub(crate) fn icon_raster_cells(&self, index: u32) -> Option<(u16, u16)> {
+        let slots = self.slots.borrow();
+        let slot = slots.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        Some(slot.icon.raster_cells())
     }
 
     /// Recolor the scrollbar after a theme change. Tile colors follow `sync`.
@@ -791,6 +959,7 @@ impl GridView {
 
         let viewport_rows = slots.viewport_rows;
         let top = current_top(&slots.scroll, slots.stride);
+        slots.visible_rows = top..top.saturating_add(viewport_rows);
         let replaced = slots.pending_replaced || total_rows != slots.total_rows;
         slots.pending_replaced = false;
         let mut effect = if windowed != slots.windowed {
@@ -847,6 +1016,7 @@ impl GridView {
             selected_text,
             match_highlight: paint.match_highlight,
             hidden_muted: paint.hidden_muted,
+            thumbs: paint.thumbs,
         };
         slots.apply(&effect);
         slots.present_window(browser, &entries, &mut context);

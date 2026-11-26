@@ -91,7 +91,7 @@ pub const CATEGORY_STATUS_BAR_ROLE: &str = "category-status-bar";
 pub const CATEGORY_BEHAVIOR_ROLE: &str = "category-behavior";
 /// The stable semantic role for the Settings Keys category.
 pub const CATEGORY_KEYS_ROLE: &str = "category-keys";
-/// The stable semantic role for the Settings Optimization category.
+/// The stable semantic role for the Settings Performance category.
 pub const CATEGORY_OPTIMIZATION_ROLE: &str = "category-optimization";
 /// The stable semantic role for the Settings Advanced category.
 pub const CATEGORY_ADVANCED_ROLE: &str = "category-advanced";

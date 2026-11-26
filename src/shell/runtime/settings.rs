@@ -122,7 +122,12 @@ impl ShellRuntime {
             }
             ConfigChange::IconStyle(_) | ConfigChange::ForcedGlyphs(_) => {
                 self.icon_runtime.invalidate();
+                self.refresh_thumbnail_policy(cx.app());
                 self.repaint_icon_surfaces(cx.app());
+            }
+            ConfigChange::ThumbnailFit(_) | ConfigChange::Thumbnails(_) | ConfigChange::ThumbnailFileCap(_) => {
+                self.refresh_thumbnail_policy(cx.app());
+                self.sync_menu();
             }
             ConfigChange::BrowserLayout(_) => {
                 // The shell state already applied the layout; repaint the

@@ -60,6 +60,14 @@ impl ShellRuntime {
     /// capability leaves the generation alone.
     pub(super) fn refresh_graphics_support(&mut self, app: &App) {
         self.icon_runtime.set_graphics_support(graphics_support_from_app(app));
+        let text_only = self.icon_runtime.graphics_support() == GraphicsSupport::TextOnly;
+        let icons = self.state.icons();
+        self.thumbs.apply_policy(
+            self.state.thumbnails(),
+            icons.forced_glyphs(),
+            text_only,
+            self.state.thumbnail_file_cap(),
+        );
     }
 
     /// Re-present every icon surface after a metrics, theme, or setting change.

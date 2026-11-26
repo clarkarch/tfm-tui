@@ -248,6 +248,7 @@ impl ShellRuntime {
                     match_highlight: self.state.match_highlight(),
                     hidden_muted: self.state.hidden_muted(),
                     windowed_rendering: self.state.windowed_rendering(),
+                    thumbs: &mut self.thumbs,
                 };
                 self.grid.sync(&self.browser, layout, self.hovered, (content_width, content_height), &mut paint);
             }
@@ -262,6 +263,7 @@ impl ShellRuntime {
                     match_highlight: self.state.match_highlight(),
                     hidden_muted: self.state.hidden_muted(),
                     windowed_rendering: self.state.windowed_rendering(),
+                    thumbs: &mut self.thumbs,
                 };
                 self.list.sync(
                     &self.browser,

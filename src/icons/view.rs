@@ -74,6 +74,8 @@ pub struct IconView {
     context: Context,
     slot: (u16, u16),
     raster_cells: (u16, u16),
+    thumbnail_cells: Option<(u16, u16)>,
+    thumbnail_fit: ImageFit,
     mounted: MountedIcon,
     dim_exemption: DimExemption,
     #[cfg(test)]
@@ -119,6 +121,8 @@ impl IconView {
             context: app.session().context().clone(),
             slot: (width_cells, height_cells),
             raster_cells: (width_cells, height_cells),
+            thumbnail_cells: None,
+            thumbnail_fit: ImageFit::Contain,
             mounted: MountedIcon::Empty { generation: 0 },
             dim_exemption: DimExemption::Inherit,
             #[cfg(test)]
@@ -232,16 +236,113 @@ impl IconView {
 
     /// Fit the mounted raster into the slot at the terminal's cell aspect.
     ///
-    /// The slot stays a fixed cell box, so art still letterboxes when a cell is
-    /// not twice as tall as wide. Fitting to the real cell aspect draws the art
-    /// at its own ratio inside that box instead of leaving the box to guess,
-    /// and each side stays at least one cell.
+    /// A contained raster keeps its ratio inside the box, so art still
+    /// letterboxes when a cell is not twice as tall as wide. A cropped or
+    /// stretched thumbnail fills the whole reserved box and lets the native
+    /// fit crop or scale it.
     fn fit_raster(&mut self) {
-        let (slot_width, slot_height) = self.slot;
+        let cells = self.thumbnail_cells.unwrap_or(self.slot);
+        if !matches!(self.thumbnail_fit, ImageFit::Contain) {
+            self.resize_raster(cells);
+            return;
+        }
+        let (slot_width, slot_height) = cells;
         let (width, height) =
             self.raster.fitted_size(u32::from(slot_width), u32::from(slot_height), self.raster.cell_aspect());
         let width = u16::try_from(width.max(1)).unwrap_or(slot_width);
         let height = u16::try_from(height.max(1)).unwrap_or(slot_height);
+        self.resize_raster((width, height));
+    }
+
+    /// Reserve a wide thumbnail slot and clear the mounted presentation.
+    ///
+    /// The empty wide slot stays reserved while the pixels load, so an icon
+    /// never flashes before the photo.
+    pub fn prepare_thumbnail(
+        &mut self,
+        width_cells: u16,
+        height_cells: u16,
+        fit: ImageFit,
+        generation: u64,
+    ) -> MountOutcome {
+        if self.is_stale(generation) {
+            return MountOutcome::Stale;
+        }
+        self.thumbnail_cells = Some((width_cells, height_cells));
+        self.thumbnail_fit = fit;
+        self.root.width(width_cells).height(height_cells);
+        self.resize_raster((width_cells, height_cells));
+        self.raster.fit(fit);
+        self.raster.image(None);
+        self.raster.visible(false);
+        self.fallback.set_text("");
+        self.fallback.visible(false);
+        self.mounted = MountedIcon::Empty { generation };
+        MountOutcome::Accepted
+    }
+
+    /// Reserve a wide slot without clearing the mounted presentation.
+    ///
+    /// An icon keeps its own square, contained fit inside the wide slot. A
+    /// later thumbnail preparation sets the configured fit itself.
+    pub fn reserve_thumbnail_slot(&mut self, width_cells: u16, height_cells: u16) {
+        self.thumbnail_cells = Some((width_cells, height_cells));
+        self.thumbnail_fit = ImageFit::Contain;
+        self.root.width(width_cells).height(height_cells);
+        self.raster.fit(ImageFit::Contain);
+        if self.raster.is_shown() {
+            self.fit_raster();
+        } else {
+            self.resize_raster((width_cells, height_cells));
+        }
+    }
+
+    /// Mount thumbnail pixels into an already reserved wide slot.
+    ///
+    /// # Errors
+    ///
+    /// Return [`IconViewError`] when `OpenTUI` cannot create the native image.
+    pub fn mount_thumbnail(
+        &mut self,
+        pixels: &RgbaPixels,
+        fit: ImageFit,
+        generation: u64,
+    ) -> Result<MountOutcome, IconViewError> {
+        if self.is_stale(generation) {
+            return Ok(MountOutcome::Stale);
+        }
+        let image = Image::from_rgba(&self.context, pixels.width(), pixels.height(), pixels.bytes())?;
+        self.thumbnail_fit = fit;
+        self.raster.fit(fit);
+        self.raster.image(Some(image.clone()));
+        self.fit_raster();
+        self.raster.visible(true);
+        self.fallback.set_text("");
+        self.fallback.visible(false);
+        self.mounted = MountedIcon::Raster { generation, image };
+        Ok(MountOutcome::Accepted)
+    }
+
+    /// Change the thumbnail fit of the mounted raster without remounting it.
+    pub fn refit_thumbnail(&mut self, fit: ImageFit) -> MountOutcome {
+        if self.thumbnail_cells.is_none() {
+            return MountOutcome::Stale;
+        }
+        self.thumbnail_fit = fit;
+        self.raster.fit(fit);
+        self.fit_raster();
+        MountOutcome::Accepted
+    }
+
+    /// Return the slot to its ordinary icon box.
+    pub fn restore_icon_slot(&mut self) {
+        if self.thumbnail_cells.take().is_none() {
+            return;
+        }
+        self.thumbnail_fit = ImageFit::Contain;
+        self.raster.fit(ImageFit::Contain);
+        let (width, height) = self.slot;
+        self.root.width(width).height(height);
         self.resize_raster((width, height));
     }
 
@@ -291,6 +392,7 @@ impl IconView {
             self.mount_fault = MountFault::None;
             return Err(IconViewError::Injected);
         }
+        self.restore_icon_slot();
         let image = Image::from_rgba(&self.context, pixels.width(), pixels.height(), pixels.bytes())?;
         self.raster.image(Some(image.clone()));
         self.fit_raster();
@@ -306,6 +408,7 @@ impl IconView {
         if self.is_stale(generation) {
             return MountOutcome::Stale;
         }
+        self.restore_icon_slot();
         self.raster.image(None);
         self.raster.visible(false);
         self.resize_raster(self.slot);
@@ -321,6 +424,7 @@ impl IconView {
         if self.is_stale(generation) {
             return MountOutcome::Stale;
         }
+        self.restore_icon_slot();
         self.raster.image(None);
         self.raster.visible(false);
         self.resize_raster(self.slot);
@@ -367,6 +471,7 @@ impl From<opentui::Error> for IconViewError {
 mod tests {
     use super::{DimExemption, IconSlotPresentation, IconView, MountOutcome};
     use crate::icons::raster::RgbaPixels;
+    use opentui::native::ImageFit;
     use opentui::prelude::{Container, Widget};
     use opentui::testing::TestApp;
 
@@ -509,6 +614,22 @@ mod tests {
         icon.mount_raster(&raster(3, 1), 3).expect("the image should mount");
         assert_eq!(icon.clear(4), MountOutcome::Accepted);
         assert_eq!(icon.raster_cells(), slot, "the empty state frees the whole slot");
+    }
+
+    #[test]
+    fn a_reserved_wide_slot_keeps_an_icon_square() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+        icon.mount_raster(&raster(2, 2), 1).expect("the icon should mount");
+
+        icon.reserve_thumbnail_slot(8, 2);
+        let (width, height) = icon.raster_cells();
+        assert_ne!((width, height), (8, 2), "the icon does not fill the wide slot");
+        assert_eq!(width, height * 2, "a square icon keeps its 2:1 cell box");
+
+        icon.prepare_thumbnail(8, 2, ImageFit::Fill, 2);
+        icon.mount_thumbnail(&raster(8, 2), ImageFit::Fill, 2).expect("the thumbnail should mount");
+        assert_eq!(icon.raster_cells(), (8, 2), "a stretched thumbnail fills the reserved slot");
     }
 
     #[test]
