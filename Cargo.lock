@@ -486,6 +486,7 @@ dependencies = [
  "image",
  "jpeg-decoder",
  "opentui",
+ "rayon",
  "rustix",
  "tiny-skia",
  "toml",

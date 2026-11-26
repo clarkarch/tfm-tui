@@ -1,28 +1,158 @@
-//! The debounced search query, its worker, and cancellation.
+//! The debounced search query, its directory work pool, and cancellation.
 //!
 //! The browser owns the query and the results. This module only schedules the
-//! debounce, spawns one worker per current generation, and settles its outcome.
-//! The generation is the identity of every timer and worker, so a stale one can
-//! never land. Closing or replacing a query cancels both.
+//! debounce, enqueues one job per directory, and settles the walk. The
+//! generation is the identity of every timer and walk, so a stale one can never
+//! land. Closing or replacing a query cancels both.
+//!
+//! ## Completion protocol
+//!
+//! One walk owns one `Arc<SearchCompletion>`. Its state starts
+//! `Running { remaining: 1 }` for the root job and becomes `Finished` once:
+//! either the cancel flag or a read failure settles it, or the last job
+//! decrements `remaining` to zero. A job increments `remaining` for each child
+//! before it enqueues that child, then decrements once for itself, so a zero
+//! means no job is queued or in flight. The single settle sends exactly one
+//! [`RuntimeEvent::SearchSettled`]; a job that finds the walk finished drops.
 //!
 //! ## Invariants
 //!
-//! - At most one timer and one worker are live at a time.
-//! - A cancelled worker's outcome is dropped by the generation check.
-//! - The cancel flag is set before a timer or worker is replaced.
-//! - A settled outcome is applied only by the runtime, never by the worker.
+//! - At most one timer and one unsettled walk are live at a time.
+//! - A cancelled walk's outcome is dropped by the generation check.
+//! - The cancel flag is set before a timer or walk is replaced, and the queued
+//!   jobs are cleared without joining the pool.
+//! - The pool is created once on the first walk and lives for the runtime.
+//! - Exactly one settle is sent per walk, and a settled outcome is applied only
+//!   by the runtime.
 
 use super::{RuntimeEvent, ShellRuntime};
 use crate::browser::Event as BrowserEvent;
-use crate::fs::search::{SearchOptions, SearchOutcome, search_tree};
+use crate::fs::search::{SearchDir, SearchOptions, SearchOutcome, SearchSession, open_root};
 use crate::shell::state::ShellEvent;
-use opentui::prelude::{App, Cx};
-use std::sync::Arc;
+use crate::work::{Priority, WorkPool};
+use opentui::prelude::{App, AppProxy, Cx};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The quiet period after the last keystroke before a walk starts.
 const DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// The worker bound: two directories at once keeps a deep tree moving without
+/// starving the UI.
+const SEARCH_WORKERS: usize = 2;
+
+/// One directory handed to a search worker.
+pub(super) struct SearchDirJob {
+    session: Arc<SearchSession>,
+    completion: Arc<SearchCompletion>,
+    dir: SearchDir,
+}
+
+enum CompletionState {
+    Running { remaining: usize },
+    Finished,
+}
+
+/// The single settle owner of one walk.
+struct SearchCompletion {
+    state: Mutex<CompletionState>,
+    proxy: AppProxy,
+    generation: u64,
+    pool: Arc<WorkPool<SearchDirJob>>,
+}
+
+impl SearchCompletion {
+    fn is_finished(&self) -> bool {
+        self.state.lock().is_ok_and(|state| matches!(*state, CompletionState::Finished))
+    }
+
+    fn add(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock()
+            && let CompletionState::Running { remaining } = &mut *state
+        {
+            *remaining = remaining.saturating_add(count);
+        }
+    }
+
+    fn enqueue(self: &Arc<Self>, dir: SearchDir, session: &Arc<SearchSession>) {
+        self.pool.enqueue(
+            SearchDirJob { session: Arc::clone(session), completion: Arc::clone(self), dir },
+            Priority::Backlog,
+            Duration::ZERO,
+        );
+    }
+
+    /// Finish the walk once with `outcome`, unless it already finished.
+    fn settle(&self, outcome: SearchOutcome) {
+        let send = match self.state.lock() {
+            Ok(mut state) => {
+                if matches!(*state, CompletionState::Finished) {
+                    false
+                } else {
+                    *state = CompletionState::Finished;
+                    true
+                }
+            }
+            Err(_) => false,
+        };
+        if send {
+            let _ = self.proxy.send(RuntimeEvent::SearchSettled { generation: self.generation, outcome });
+        }
+    }
+
+    /// Drop this job's count, settling with the hits when it was the last one.
+    fn complete_one(&self, session: &SearchSession) {
+        let last = match self.state.lock() {
+            Ok(mut state) => match &mut *state {
+                CompletionState::Running { remaining } => {
+                    *remaining = remaining.saturating_sub(1);
+                    if *remaining == 0 {
+                        *state = CompletionState::Finished;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                CompletionState::Finished => false,
+            },
+            Err(_) => false,
+        };
+        if last {
+            let _ =
+                self.proxy.send(RuntimeEvent::SearchSettled { generation: self.generation, outcome: session.finish() });
+        }
+    }
+}
+
+/// Process one directory job on a pool worker.
+#[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
+fn process_search_job(job: SearchDirJob) {
+    if job.completion.is_finished() {
+        return;
+    }
+    if job.session.is_canceled() {
+        job.completion.settle(SearchOutcome::Canceled);
+        return;
+    }
+    let children = job.session.run(&job.dir);
+    if let Some(error) = job.session.failure() {
+        job.completion.settle(SearchOutcome::Failed(error));
+        return;
+    }
+    if job.session.is_canceled() {
+        job.completion.settle(SearchOutcome::Canceled);
+        return;
+    }
+    job.completion.add(children.len());
+    for dir in children {
+        job.completion.enqueue(dir, &job.session);
+    }
+    job.completion.complete_one(&job.session);
+}
 
 impl ShellRuntime {
     /// Open the search box from any workspace region with a seed query.
@@ -81,19 +211,22 @@ impl ShellRuntime {
         match effect {
             crate::browser::Effect::ScheduleSearch { generation } => self.schedule_search(app, *generation),
             crate::browser::Effect::Walk { root, query, generation, show_hidden } => {
-                self.spawn_search(app, root.clone(), query.clone(), *generation, *show_hidden);
+                self.spawn_search(app, root, query, *generation, *show_hidden);
             }
             _ => {}
         }
     }
 
-    /// Stop any pending timer or running worker.
+    /// Stop any pending timer and running walk without joining the pool.
     pub(super) fn cancel_search_work(&mut self, app: &App) {
         if let Some(timer) = self.search_timer.take() {
             app.cancel_timer(timer);
         }
         if let Some(cancel) = self.search_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(pool) = &self.search_pool {
+            pool.clear();
         }
     }
 
@@ -105,27 +238,34 @@ impl ShellRuntime {
         }));
     }
 
-    fn spawn_search(&mut self, app: &App, root: std::path::PathBuf, query: String, generation: u64, hidden: bool) {
+    fn spawn_search(&mut self, app: &App, root: &std::path::Path, query: &str, generation: u64, hidden: bool) {
         self.cancel_search_work(app);
+        let pool = self.ensure_search_pool();
+        let dir = match open_root(root) {
+            Ok(dir) => dir,
+            Err(error) => {
+                let _ =
+                    self.proxy.send(RuntimeEvent::SearchSettled { generation, outcome: SearchOutcome::Failed(error) });
+                return;
+            }
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.search_cancel = Some(Arc::clone(&cancel));
-        let proxy = self.proxy.clone();
-        let fallback_root = root.clone();
-        let spawned = std::thread::Builder::new().name("tfm-search".to_owned()).spawn(move || {
-            let outcome = search_tree(&root, &query, SearchOptions { show_hidden: hidden }, &cancel)
-                .unwrap_or_else(SearchOutcome::Failed);
-            let _ = proxy.send(RuntimeEvent::SearchSettled { generation, outcome });
+        let session = Arc::new(SearchSession::new(query, SearchOptions { show_hidden: hidden }, cancel));
+        let completion = Arc::new(SearchCompletion {
+            state: Mutex::new(CompletionState::Running { remaining: 1 }),
+            proxy: self.proxy.clone(),
+            generation,
+            pool,
         });
-        if spawned.is_err() {
-            self.search_cancel = None;
-            let _ = self.proxy.send(RuntimeEvent::SearchSettled {
-                generation,
-                outcome: SearchOutcome::Failed(crate::fs::search::SearchError::Open {
-                    path: fallback_root,
-                    source: rustix::io::Errno::AGAIN,
-                }),
-            });
-        }
+        completion.enqueue(dir, &session);
+    }
+
+    /// The one long-lived search pool, spawned on the first walk.
+    fn ensure_search_pool(&mut self) -> Arc<WorkPool<SearchDirJob>> {
+        self.search_pool
+            .get_or_insert_with(|| Arc::new(WorkPool::new(SEARCH_WORKERS, Arc::new(process_search_job))))
+            .clone()
     }
 
     /// The centered state for the current search phase.

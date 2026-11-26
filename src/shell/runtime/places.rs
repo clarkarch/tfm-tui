@@ -1,8 +1,9 @@
 //! The sidebar place sources, its cursor, and the device probe.
 //!
-//! The probe runs off the event loop on a detached thread and answers with a
-//! generation, so a stale probe can never replace a newer device list. A
-//! failed probe keeps the previous list.
+//! The probe runs on a one-worker device pool and polls `lsblk` output with a
+//! hard deadline, so a wedged helper is killed instead of holding a thread. It
+//! answers with a generation, so a stale probe can never replace a newer device
+//! list. A failed probe keeps the previous list.
 
 use super::ShellRuntime;
 use crate::places::{self, DeviceProbe, PlacesEnvironment, PlacesState};
@@ -10,8 +11,32 @@ use crate::shell::layout::ShellLayout;
 use crate::shell::sidebar::SidebarPaint;
 use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
 use crate::shell::surfaces;
+use crate::sys::proc::{self, PollOutcome, ReadState};
+use crate::work::{Priority, WorkPool};
 use opentui::prelude::{App, AppProxy, Cx};
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+/// The hard deadline for one `lsblk` probe.
+const PROBE_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The probe output cap.
+const PROBE_READ_MAX: usize = 1024 * 1024;
+
+/// One queued device probe.
+pub(super) struct DeviceJob {
+    command: std::process::Command,
+    proxy: AppProxy,
+    generation: u64,
+}
+
+/// Run one probe job on the device worker and answer with its generation.
+#[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
+fn process_device_probe(job: DeviceJob) {
+    let outcome = probe_with(&job.command, PROBE_DEADLINE);
+    let _ = job.proxy.send(super::RuntimeEvent::DevicesProbed { generation: job.generation, outcome });
+}
 
 impl ShellRuntime {
     /// One page of place rows, from the real sidebar viewport.
@@ -53,21 +78,25 @@ impl ShellRuntime {
         }
     }
 
-    /// Start one device probe on a worker thread with a hard deadline.
+    /// Start one device probe on the device pool with a hard deadline.
     ///
-    /// The thread is detached: a wedged `lsblk` is killed at the deadline,
-    /// a send after the app closed is dropped, and process exit reaps the
-    /// thread. A newer probe supersedes an older one by generation.
+    /// A newer probe supersedes an older one by generation, and a send after
+    /// the app closed is dropped. The pool is created on the first probe and
+    /// lives for the runtime, so the UI thread never joins it.
     pub(super) fn probe_devices(&mut self, proxy: &AppProxy) {
         self.device_generation = self.device_generation.saturating_add(1);
         let generation = self.device_generation;
-        let proxy = proxy.clone();
         let mut command = std::process::Command::new("lsblk");
         command.args(["-P", "-o", "NAME,PATH,RM,TRAN,LABEL,FSTYPE,MOUNTPOINTS,PKNAME"]);
-        let _ = std::thread::Builder::new().name("tfm-devices".to_owned()).spawn(move || {
-            let outcome = probe_with(command, Duration::from_secs(10));
-            let _ = proxy.send(super::RuntimeEvent::DevicesProbed { generation, outcome });
-        });
+        let pool = self.ensure_device_pool();
+        pool.enqueue(DeviceJob { command, proxy: proxy.clone(), generation }, Priority::Backlog, Duration::ZERO);
+    }
+
+    /// The one long-lived device pool, spawned on the first probe.
+    fn ensure_device_pool(&mut self) -> std::sync::Arc<WorkPool<DeviceJob>> {
+        self.device_pool
+            .get_or_insert_with(|| std::sync::Arc::new(WorkPool::new(1, std::sync::Arc::new(process_device_probe))))
+            .clone()
     }
 
     /// Apply one settled probe, dropping stale generations and failures.
@@ -158,44 +187,62 @@ pub(super) fn bootstrap_places(
 
 /// Run one device probe command under a hard deadline.
 ///
-/// A wedged helper is killed at the deadline instead of stalling the probe
-/// forever. Success parses the pairs output; every other outcome is a
-/// failed probe, which keeps the previous device list.
-pub(super) fn probe_with(mut command: std::process::Command, deadline: Duration) -> DeviceProbe {
+/// Only the program and args of `command` are used. The child's stdout is
+/// polled, read capped at [`PROBE_READ_MAX`], and killed plus reaped on
+/// expiry. EOF ends the read. Success parses the pairs output;
+/// every other outcome is a failed probe, which keeps the previous device list.
+pub(super) fn probe_with(command: &std::process::Command, deadline: Duration) -> DeviceProbe {
     use crate::places::parse_lsblk_pairs;
-    let Ok(mut child) = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
+    let program = command.get_program().to_owned();
+    let args: Vec<OsString> = command.get_args().map(OsStr::to_owned).collect();
+    let arg_refs: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+    let Ok(mut child) = proc::spawn_piped(Path::new(&program), &arg_refs) else {
         return DeviceProbe::Failed;
     };
-    let deadline = Instant::now() + deadline;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = proc::kill_and_wait(&mut child);
+        return DeviceProbe::Failed;
+    };
+    if proc::set_nonblock(&stdout).is_err() {
+        let _ = proc::kill_and_wait(&mut child);
+        return DeviceProbe::Failed;
+    }
+
+    let started = Instant::now();
+    let mut bytes = Vec::new();
+    let mut expired = false;
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return DeviceProbe::Failed;
-                }
-                let Some(mut stdout) = child.stdout.take() else {
-                    return DeviceProbe::Failed;
-                };
-                let mut bytes = Vec::new();
-                if std::io::Read::read_to_end(&mut stdout, &mut bytes).is_err() {
-                    return DeviceProbe::Failed;
-                }
-                return DeviceProbe::Found(parse_lsblk_pairs(&String::from_utf8_lossy(&bytes)));
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return DeviceProbe::Failed;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(_) => return DeviceProbe::Failed,
+        let remaining = deadline.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            expired = true;
+            break;
         }
+        match proc::poll_deadline(&stdout, remaining) {
+            Ok(PollOutcome::TimedOut) => {
+                expired = true;
+                break;
+            }
+            Ok(PollOutcome::Ready) => match proc::read_fd_capped(&stdout, &mut bytes, PROBE_READ_MAX) {
+                Ok(ReadState::Eof | ReadState::Full) => break,
+                Ok(ReadState::WouldBlock) => {}
+                Err(_) => {
+                    let _ = proc::kill_and_wait(&mut child);
+                    return DeviceProbe::Failed;
+                }
+            },
+            Err(_) => {
+                let _ = proc::kill_and_wait(&mut child);
+                return DeviceProbe::Failed;
+            }
+        }
+    }
+    if expired {
+        let _ = proc::kill_and_wait(&mut child);
+        return DeviceProbe::Failed;
+    }
+    let remaining = deadline.saturating_sub(started.elapsed());
+    match proc::wait_deadline(&mut child, remaining) {
+        Ok(Some(status)) if status.success() => DeviceProbe::Found(parse_lsblk_pairs(&String::from_utf8_lossy(&bytes))),
+        _ => DeviceProbe::Failed,
     }
 }

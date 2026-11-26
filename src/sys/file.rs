@@ -1,0 +1,597 @@
+//! File descriptors and capped I/O.
+//!
+//! APIs: [`open_read`], [`open_write_new`], [`create_exclusive_at`], [`read_capped`],
+//! [`read_to_string_capped`], [`write_all`], [`fsync`], [`fsync_dir`],
+//! [`write_atomic`], [`fchmod`], [`futimens`], [`copy_file_range`],
+//! [`sendfile`], [`flistxattr`], [`fgetxattr`], [`fsetxattr`].
+//!
+//! [`open_write_new`] passes mode `0o666` so the process umask still applies.
+//! [`write_atomic`] writes a caller-named temporary file, syncs it, renames it
+//! over the target, and syncs the directory. The caller picks the temporary
+//! name so a retry can reuse the pattern; the helper removes the temporary file
+//! when a step fails.
+
+use rustix::fd::{AsFd, OwnedFd};
+use rustix::fs::{AtFlags, Mode, OFlags, Stat, Timespec, Timestamps, XattrFlags, open, openat, renameat, unlinkat};
+use rustix::io::{Errno, read, write};
+use std::ffi::{CStr, CString};
+use std::fmt;
+use std::path::Path;
+use std::string::FromUtf8Error;
+
+/// Cap for a config file read.
+pub const CONFIG_READ_MAX: usize = 4 * 1024 * 1024;
+
+/// Chunk size for a capped read.
+const READ_CHUNK: usize = 16 * 1024;
+
+/// New file mode. The umask clears the bits the user does not want.
+const NEW_FILE_MODE: Mode = Mode::from_raw_mode(0o666);
+
+/// A capped read.
+#[derive(Debug)]
+pub struct CappedRead {
+    /// The bytes read.
+    pub bytes: Vec<u8>,
+    /// Whether the cap stopped the read before end of file.
+    pub truncated: bool,
+}
+
+/// A capped UTF-8 read.
+#[derive(Debug)]
+pub struct CappedText {
+    /// The decoded text.
+    pub text: String,
+    /// Whether the cap stopped the read before end of file.
+    pub truncated: bool,
+}
+
+/// Why a capped text read failed.
+#[derive(Debug)]
+pub enum ReadTextError {
+    /// The failing syscall.
+    Syscall(Errno),
+    /// The bytes were not UTF-8.
+    Utf8(FromUtf8Error),
+}
+
+impl fmt::Display for ReadTextError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Syscall(error) => write!(formatter, "{error}"),
+            Self::Utf8(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ReadTextError {}
+
+impl From<Errno> for ReadTextError {
+    fn from(error: Errno) -> Self {
+        Self::Syscall(error)
+    }
+}
+
+impl From<FromUtf8Error> for ReadTextError {
+    fn from(error: FromUtf8Error) -> Self {
+        Self::Utf8(error)
+    }
+}
+
+/// Opens `path` for reading.
+///
+/// # Errors
+///
+/// The error of the failing `open`.
+pub fn open_read(path: &Path) -> Result<OwnedFd, Errno> {
+    open(path, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())
+}
+
+/// Creates or truncates `path` for writing, with mode `0o666` before umask.
+///
+/// # Errors
+///
+/// The error of the failing `open`.
+pub fn open_write_new(path: &Path) -> Result<OwnedFd, Errno> {
+    open(path, OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC, NEW_FILE_MODE)
+}
+
+/// Creates a new file below `dirfd`, failing with [`Errno::EXIST`] when the
+/// name is already taken.
+///
+/// A temporary name must be freshly claimed, so a leftover file from a crashed
+/// run cannot be silently overwritten.
+///
+/// # Errors
+///
+/// [`Errno::EXIST`] for a taken name, or the error of the failing `openat`.
+pub fn create_exclusive_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> {
+    openat(dirfd, name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::TRUNC | OFlags::CLOEXEC, NEW_FILE_MODE)
+}
+
+/// Reads `fd` to end of file, stopping after `cap` bytes.
+///
+/// A file larger than `cap` is read as its first `cap` bytes and reports
+/// `truncated`. A file of exactly `cap` bytes reports complete, which costs one
+/// extra probe byte.
+///
+/// # Errors
+///
+/// The error of the failing `read`, or [`Errno::FAULT`] when a chunk slice
+/// cannot be formed.
+pub fn read_capped<Fd: AsFd>(fd: &Fd, cap: usize) -> Result<CappedRead, Errno> {
+    let mut out = Vec::with_capacity(cap.min(READ_CHUNK));
+    let mut chunk = [0_u8; READ_CHUNK];
+    loop {
+        let remaining = cap.saturating_sub(out.len());
+        if remaining == 0 {
+            let mut probe = [0_u8; 1];
+            let bytes = match read(fd, &mut probe) {
+                Ok(count) => count,
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(error),
+            };
+            return Ok(CappedRead { bytes: out, truncated: bytes > 0 });
+        }
+        let length = chunk.len().min(remaining);
+        let Some(target) = chunk.get_mut(..length) else {
+            return Err(Errno::FAULT);
+        };
+        match read(fd, &mut *target) {
+            Ok(0) => return Ok(CappedRead { bytes: out, truncated: false }),
+            Ok(count) => {
+                if let Some(bytes) = target.get(..count) {
+                    out.extend_from_slice(bytes);
+                }
+            }
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Reads `fd` as UTF-8 text, stopping after `cap` bytes.
+///
+/// Config files use [`CONFIG_READ_MAX`].
+///
+/// # Errors
+///
+/// [`ReadTextError::Syscall`] for a failing read, or [`ReadTextError::Utf8`]
+/// when the bytes are not UTF-8.
+pub fn read_to_string_capped<Fd: AsFd>(fd: &Fd, cap: usize) -> Result<CappedText, ReadTextError> {
+    let read = read_capped(fd, cap)?;
+    Ok(CappedText { text: String::from_utf8(read.bytes)?, truncated: read.truncated })
+}
+
+/// Writes every byte of `bytes` to `fd`.
+///
+/// # Errors
+///
+/// The error of the failing `write`.
+pub fn write_all<Fd: AsFd>(fd: &Fd, bytes: &[u8]) -> Result<(), Errno> {
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let Some(rest) = bytes.get(offset..) else {
+            return Err(Errno::FAULT);
+        };
+        match write(fd, rest) {
+            Ok(0) => return Err(Errno::IO),
+            Ok(count) => offset += count,
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Sets the permission bits of `fd` to `mode`.
+///
+/// `O_PATH` handles are not supported by the kernel here, so the caller must
+/// hold a regular or directory handle.
+///
+/// # Errors
+///
+/// The error of the failing `fchmod`.
+pub fn fchmod<Fd: AsFd>(fd: &Fd, mode: Mode) -> Result<(), Errno> {
+    rustix::fs::fchmod(fd, mode)
+}
+
+/// Sets the access and modification times of `fd` from `metadata`.
+///
+/// # Errors
+///
+/// [`Errno::OVERFLOW`] when a timestamp field does not fit, or the error of the
+/// failing `futimens`.
+pub fn futimens<Fd: AsFd>(fd: &Fd, metadata: &Stat) -> Result<(), Errno> {
+    let Ok(access_nanos) = i64::try_from(metadata.st_atime_nsec) else {
+        return Err(Errno::OVERFLOW);
+    };
+    let Ok(modified_nanos) = i64::try_from(metadata.st_mtime_nsec) else {
+        return Err(Errno::OVERFLOW);
+    };
+    let times = Timestamps {
+        last_access: Timespec { tv_sec: metadata.st_atime, tv_nsec: access_nanos },
+        last_modification: Timespec { tv_sec: metadata.st_mtime, tv_nsec: modified_nanos },
+    };
+    rustix::fs::futimens(fd, &times)
+}
+
+/// Copies up to `len` bytes from the current source offset to the current
+/// destination offset with `copy_file_range`.
+///
+/// Returns the copied count; zero is end of file.
+///
+/// # Errors
+///
+/// [`Errno::XDEV`] across devices, [`Errno::NOSYS`] where the kernel lacks the
+/// syscall, or another error of the failing call. A caller falls back to
+/// [`sendfile`] or a buffered loop.
+pub fn copy_file_range<InFd: AsFd, OutFd: AsFd>(src: &InFd, dst: &OutFd, len: usize) -> Result<usize, Errno> {
+    rustix::fs::copy_file_range(src, None, dst, None, len)
+}
+
+/// Sends up to `len` bytes from the current `src` offset to `dst`.
+///
+/// Returns the sent count; zero is end of file.
+///
+/// # Errors
+///
+/// [`Errno::INVAL`] for an unsupported file pair, [`Errno::NOSYS`] where the
+/// kernel lacks the syscall, or another error of the failing call.
+pub fn sendfile<OutFd: AsFd, InFd: AsFd>(dst: &OutFd, src: &InFd, len: usize) -> Result<usize, Errno> {
+    rustix::fs::sendfile(dst, src, None, len)
+}
+
+/// Lists the extended attribute names on `fd`.
+///
+/// The names come back as owned C strings without their trailing terminator.
+///
+/// # Errors
+///
+/// [`Errno::NOTSUP`] where the filesystem has no extended attributes, or the
+/// error of the failing `flistxattr`.
+pub fn flistxattr<Fd: AsFd>(fd: &Fd) -> Result<Vec<CString>, Errno> {
+    let size = rustix::fs::flistxattr_query(fd)?;
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    let mut buffer = vec![0_u8; size];
+    let count = rustix::fs::flistxattr(fd, buffer.as_mut_slice())?;
+    let Some(bytes) = buffer.get(..count) else {
+        return Err(Errno::INVAL);
+    };
+    let mut names = Vec::new();
+    for name in bytes.split(|byte| *byte == 0) {
+        if name.is_empty() {
+            continue;
+        }
+        names.push(CString::new(name).map_err(|_| Errno::INVAL)?);
+    }
+    Ok(names)
+}
+
+/// Reads the extended attribute `name` from `fd`.
+///
+/// # Errors
+///
+/// [`Errno::NODATA`] for a missing attribute, [`Errno::NOTSUP`] where the
+/// filesystem has no extended attributes, or the error of the failing
+/// `fgetxattr`.
+pub fn fgetxattr<Fd: AsFd>(fd: &Fd, name: &CStr) -> Result<Vec<u8>, Errno> {
+    let size = rustix::fs::fgetxattr_query(fd, name)?;
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    let mut buffer = vec![0_u8; size];
+    let count = rustix::fs::fgetxattr(fd, name, buffer.as_mut_slice())?;
+    buffer.truncate(count);
+    Ok(buffer)
+}
+
+/// Sets the extended attribute `name` on `fd` to `value`.
+///
+/// # Errors
+///
+/// [`Errno::NOTSUP`] where the filesystem has no extended attributes, or the
+/// error of the failing `fsetxattr`.
+pub fn fsetxattr<Fd: AsFd>(fd: &Fd, name: &CStr, value: &[u8]) -> Result<(), Errno> {
+    rustix::fs::fsetxattr(fd, name, value, XattrFlags::empty())
+}
+
+/// Syncs `fd` to stable storage.
+///
+/// # Errors
+///
+/// The error of the failing `fsync`.
+pub fn fsync<Fd: AsFd>(fd: &Fd) -> Result<(), Errno> {
+    rustix::fs::fsync(fd)
+}
+
+/// Syncs an open directory after a rename inside it.
+///
+/// # Errors
+///
+/// The error of the failing `fsync`.
+pub fn fsync_dir<Fd: AsFd>(dirfd: &Fd) -> Result<(), Errno> {
+    rustix::fs::fsync(dirfd)
+}
+
+/// Replaces `target_name` below `dirfd` with `bytes` atomically.
+///
+/// The data goes to `temp_name` in the same directory first, so the rename is
+/// on one filesystem. A failed step removes the temporary file, and the caller
+/// owns choosing the unique temporary name.
+///
+/// # Errors
+///
+/// The error of the failing open, write, sync, or rename.
+pub fn write_atomic<Fd: AsFd>(dirfd: &Fd, temp_name: &Path, target_name: &Path, bytes: &[u8]) -> Result<(), Errno> {
+    let result = write_atomic_inner(dirfd, temp_name, target_name, bytes);
+    if result.is_err() {
+        let _ = unlinkat(dirfd, temp_name, AtFlags::empty());
+    }
+    result
+}
+
+fn write_atomic_inner<Fd: AsFd>(dirfd: &Fd, temp_name: &Path, target_name: &Path, bytes: &[u8]) -> Result<(), Errno> {
+    let file = create_exclusive_at(dirfd, temp_name)?;
+    write_all(&file, bytes)?;
+    fsync(&file)?;
+    renameat(dirfd, temp_name, dirfd, target_name)?;
+    fsync_dir(dirfd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CONFIG_READ_MAX, ReadTextError, copy_file_range, fchmod, fgetxattr, flistxattr, fsetxattr, futimens, open_read,
+        open_write_new, read_capped, read_to_string_capped, sendfile, write_all, write_atomic,
+    };
+    use crate::sys::dir::open_dir;
+    use rustix::fs::Mode;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct TempTree {
+        root: PathBuf,
+    }
+
+    impl TempTree {
+        fn new() -> Self {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("tfm-sys-file-{}-{id}", std::process::id()));
+            std::fs::create_dir_all(&root).expect("the temporary directory should be created");
+            Self { root }
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.root.join(name)
+        }
+
+        fn fd(&self) -> rustix::fd::OwnedFd {
+            open_dir(&self.root).expect("the root should open")
+        }
+    }
+
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn read_capped_stops_at_the_cap() {
+        let tree = TempTree::new();
+        let path = tree.join("big");
+        std::fs::write(&path, vec![b'x'; 100]).expect("the file should be written");
+        let fd = open_read(&path).expect("the file should open");
+
+        let read = read_capped(&fd, 10).expect("the read should succeed");
+        assert_eq!(read.bytes, vec![b'x'; 10]);
+        assert!(read.truncated);
+    }
+
+    #[test]
+    fn read_capped_returns_a_small_file_whole() {
+        let tree = TempTree::new();
+        let path = tree.join("small");
+        std::fs::write(&path, b"tiny").expect("the file should be written");
+        let fd = open_read(&path).expect("the file should open");
+
+        let read = read_capped(&fd, 100).expect("the read should succeed");
+        assert_eq!(read.bytes, b"tiny");
+        assert!(!read.truncated);
+    }
+
+    #[test]
+    fn a_text_read_decodes_utf8_and_rejects_other_bytes() {
+        let tree = TempTree::new();
+        let good = tree.join("good");
+        std::fs::write(&good, "hello".as_bytes()).expect("the file should be written");
+        let good_fd = open_read(&good).expect("the file should open");
+        let text = read_to_string_capped(&good_fd, CONFIG_READ_MAX).expect("the text should decode");
+        assert_eq!(text.text, "hello");
+        assert!(!text.truncated);
+
+        let bad = tree.join("bad");
+        std::fs::write(&bad, [0xff, 0xfe]).expect("the file should be written");
+        let bad_fd = open_read(&bad).expect("the file should open");
+        let error = read_to_string_capped(&bad_fd, CONFIG_READ_MAX).expect_err("the bytes are not utf8");
+        assert!(matches!(error, ReadTextError::Utf8(_)));
+    }
+
+    #[test]
+    fn read_capped_reports_an_exact_cap_as_complete() {
+        let tree = TempTree::new();
+        let path = tree.join("exact");
+        std::fs::write(&path, vec![b'x'; 10]).expect("the file should be written");
+        let fd = open_read(&path).expect("the file should open");
+
+        let read = read_capped(&fd, 10).expect("the read should succeed");
+        assert_eq!(read.bytes.len(), 10);
+        assert!(!read.truncated);
+    }
+
+    #[test]
+    fn write_all_writes_every_byte() {
+        let tree = TempTree::new();
+        let path = tree.join("out");
+        let fd = open_write_new(&path).expect("the file should open");
+        write_all(&fd, b"payload").expect("the write should succeed");
+        drop(fd);
+
+        assert_eq!(std::fs::read(&path).expect("the file should read"), b"payload");
+    }
+
+    #[test]
+    fn open_write_new_truncates() {
+        let tree = TempTree::new();
+        let path = tree.join("out");
+        std::fs::write(&path, b"old content").expect("the file should be written");
+        let fd = open_write_new(&path).expect("the file should open");
+        write_all(&fd, b"new").expect("the write should succeed");
+        drop(fd);
+
+        assert_eq!(std::fs::read(&path).expect("the file should read"), b"new");
+        assert_eq!(CONFIG_READ_MAX, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn write_atomic_replaces_the_target_and_leaves_no_temp() {
+        let tree = TempTree::new();
+        std::fs::write(tree.join("target"), b"old").expect("the target should be written");
+        let fd = tree.fd();
+
+        write_atomic(&fd, std::path::Path::new("temp"), std::path::Path::new("target"), b"new")
+            .expect("the write should succeed");
+
+        assert_eq!(std::fs::read(tree.join("target")).expect("the target should read"), b"new");
+        assert!(!tree.join("temp").exists());
+    }
+
+    #[test]
+    fn write_atomic_claims_the_temp_exclusively() {
+        let tree = TempTree::new();
+        std::fs::write(tree.join("target"), b"old").expect("the target should be written");
+        std::fs::write(tree.join("temp"), b"stale").expect("the stale temp should be written");
+        let fd = tree.fd();
+
+        let error = write_atomic(&fd, std::path::Path::new("temp"), std::path::Path::new("target"), b"new")
+            .expect_err("an existing temp is claimed by someone else");
+
+        assert_eq!(error, rustix::io::Errno::EXIST);
+        assert_eq!(std::fs::read(tree.join("target")).expect("the target should read"), b"old");
+        assert!(!tree.join("temp").exists(), "the helper removes the stale temp");
+    }
+
+    #[test]
+    fn write_atomic_removes_the_temp_when_the_rename_fails() {
+        let tree = TempTree::new();
+        std::fs::create_dir(tree.join("target")).expect("the target directory should be created");
+        let fd = tree.fd();
+
+        write_atomic(&fd, std::path::Path::new("temp"), std::path::Path::new("target"), b"new")
+            .expect_err("a file cannot replace a directory without a flag");
+
+        assert!(!tree.join("temp").exists());
+        assert!(tree.join("target").is_dir());
+    }
+
+    #[test]
+    fn fchmod_sets_the_mode() {
+        let tree = TempTree::new();
+        let path = tree.join("file");
+        std::fs::write(&path, b"x").expect("the file should be written");
+        let fd = open_read(&path).expect("the file should open");
+
+        fchmod(&fd, Mode::from_raw_mode(0o640)).expect("the mode should be set");
+
+        let mode = std::fs::metadata(&path).expect("the file should stat").permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o640);
+    }
+
+    #[test]
+    fn futimens_sets_the_source_times() {
+        let tree = TempTree::new();
+        let source = tree.join("source");
+        let target = tree.join("target");
+        let stamp = SystemTime::UNIX_EPOCH + Duration::from_millis(1_234_567);
+        let handle = std::fs::File::create(&source).expect("the source should be created");
+        handle.set_modified(stamp).expect("the time should be set");
+        drop(handle);
+        std::fs::write(&target, b"x").expect("the target should be written");
+        let metadata = crate::sys::stat::lstat(&source).expect("the source should stat");
+        let fd = open_read(&target).expect("the target should open");
+
+        futimens(&fd, &metadata).expect("the times should be set");
+        drop(fd);
+
+        let modified = std::fs::metadata(&target).expect("the target should stat").modified().expect("a time");
+        assert_eq!(modified, stamp);
+    }
+
+    #[test]
+    fn copy_file_range_copies_until_zero() {
+        let tree = TempTree::new();
+        let source = tree.join("source");
+        let target = tree.join("target");
+        std::fs::write(&source, b"payload").expect("the source should be written");
+        let src = open_read(&source).expect("the source should open");
+        let dst = open_write_new(&target).expect("the target should open");
+
+        let mut copied = 0;
+        loop {
+            let count = copy_file_range(&src, &dst, 4).expect("the range copy should succeed");
+            if count == 0 {
+                break;
+            }
+            copied += count;
+        }
+        drop(dst);
+
+        assert_eq!(copied, 7);
+        assert_eq!(std::fs::read(&target).expect("the target should read"), b"payload");
+    }
+
+    #[test]
+    fn xattrs_round_trip_through_the_helpers() {
+        let tree = TempTree::new();
+        let path = tree.join("file");
+        std::fs::write(&path, b"x").expect("the file should be written");
+        let fd = open_read(&path).expect("the file should open");
+        let name = c"user.tfm-test";
+
+        fsetxattr(&fd, name, b"value").expect("the attribute should be set");
+
+        let names = flistxattr(&fd).expect("the names should list");
+        assert!(names.iter().any(|entry| entry.as_c_str() == name));
+        assert_eq!(fgetxattr(&fd, name).expect("the attribute should read"), b"value");
+    }
+
+    #[test]
+    fn sendfile_copies_until_zero() {
+        let tree = TempTree::new();
+        let source = tree.join("source");
+        let target = tree.join("target");
+        std::fs::write(&source, b"payload").expect("the source should be written");
+        let src = open_read(&source).expect("the source should open");
+        let dst = open_write_new(&target).expect("the target should open");
+
+        let mut copied = 0;
+        loop {
+            let count = sendfile(&dst, &src, 4).expect("the send should succeed");
+            if count == 0 {
+                break;
+            }
+            copied += count;
+        }
+        drop(dst);
+
+        assert_eq!(copied, 7);
+        assert_eq!(std::fs::read(&target).expect("the target should read"), b"payload");
+    }
+}

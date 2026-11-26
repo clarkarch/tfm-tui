@@ -14,8 +14,8 @@ use super::model::{HomePlace, Place, PlaceIcon, PlaceTarget, PlacesData, TrashPl
 use crate::fs::location::Location;
 use crate::fs::uri::file_uri_to_path;
 use crate::fs::virtual_places::trash_files_dir;
+use crate::sys;
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The injected directories the place sources read from.
@@ -133,6 +133,16 @@ const XDG_LABELS: [(&str, &str); 6] = [
     ("XDG_VIDEOS_DIR", "Videos"),
 ];
 
+/// Cap for one place source file.
+const SOURCE_READ_MAX: usize = 1024 * 1024;
+
+/// Read one place source file as text, or nothing when it is missing, fails,
+/// or is not UTF-8.
+fn read_source(path: &Path) -> Option<String> {
+    let fd = sys::file::open_read(path).ok()?;
+    sys::file::read_to_string_capped(&fd, SOURCE_READ_MAX).ok().map(|read| read.text)
+}
+
 /// Read the XDG user dirs from `user-dirs.dirs` under the config home.
 ///
 /// Unknown keys, entries pointing at home itself, and paths that are not
@@ -140,7 +150,7 @@ const XDG_LABELS: [(&str, &str); 6] = [
 #[must_use]
 pub fn read_user_dirs(config_home: &Path, home: &Path) -> Vec<Place> {
     let path = config_home.join("user-dirs.dirs");
-    let Ok(text) = fs::read_to_string(path) else {
+    let Some(text) = read_source(&path) else {
         return Vec::new();
     };
     let mut found: Vec<(&str, &str, PathBuf)> = Vec::new();
@@ -161,7 +171,7 @@ pub fn read_user_dirs(config_home: &Path, home: &Path) -> Vec<Place> {
         };
         // The XDG rule, shared with Nautilus: pointing at $HOME disables the
         // entry, and only existing directories are places.
-        if target == home || !fs::metadata(&target).is_ok_and(|metadata| metadata.is_dir()) {
+        if target == home || !sys::stat::stat(&target).is_ok_and(|stat| sys::stat::is_dir(&stat)) {
             continue;
         }
         found.push((key, label, target));
@@ -202,7 +212,7 @@ fn expand_user_dir(value: &str, home: &Path) -> Option<PathBuf> {
 #[must_use]
 pub fn read_bookmarks(config_home: &Path) -> Vec<Place> {
     let path = config_home.join("gtk-3.0").join("bookmarks");
-    let Ok(text) = fs::read_to_string(path) else {
+    let Some(text) = read_source(&path) else {
         return Vec::new();
     };
     let mut places = Vec::new();
@@ -221,7 +231,7 @@ pub fn read_bookmarks(config_home: &Path) -> Vec<Place> {
         let Ok(target) = file_uri_to_path(uri) else {
             continue;
         };
-        if !fs::metadata(&target).is_ok_and(|metadata| metadata.is_dir()) {
+        if !sys::stat::stat(&target).is_ok_and(|stat| sys::stat::is_dir(&stat)) {
             continue;
         }
         let label = if label.is_empty() {

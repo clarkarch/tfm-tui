@@ -13,8 +13,11 @@ use crate::fs::path_display;
 use crate::fs::virtual_places::{read_recent, read_starred};
 use crate::launch::Target;
 use crate::shell::state::ShellEvent;
+use crate::work::{Priority, WorkPool};
 use opentui::prelude::App;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Seed the navigation history with the launch location as its first entry.
 pub(super) fn seed_history(target: &Target) -> History {
@@ -111,12 +114,16 @@ impl ShellRuntime {
                 .spawn()
             {
                 Ok(child) => {
-                    // The desktop handler is the visible outcome. Reap the
-                    // child on a detached thread so it cannot become a zombie.
-                    let _ = std::thread::Builder::new().name("tfm-open".to_owned()).spawn(move || {
-                        let mut child = child;
-                        let _ = child.wait();
+                    // The desktop handler is the visible outcome. One shared
+                    // reaper worker waits children out so none becomes a zombie.
+                    let reaper = self.reaper.get_or_insert_with(|| {
+                        let processor: Arc<dyn Fn(std::process::Child) + Send + Sync> =
+                            Arc::new(|mut child: std::process::Child| {
+                                let _ = child.wait();
+                            });
+                        Arc::new(WorkPool::new(1, processor))
                     });
+                    reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
                 }
                 Err(error) => {
                     self.show_notice(app, format!("could not open {}: {error}", path_display::encode_path(&path)));

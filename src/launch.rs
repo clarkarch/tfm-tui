@@ -12,9 +12,10 @@
 //! - Never change the process working directory.
 
 use crate::fs::uri::{UriError, file_uri_to_path};
+use crate::sys;
+use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -119,13 +120,13 @@ pub fn resolve_launch(requested: Option<&OsStr>, base_directory: &Path) -> Resul
 
     let requested_path = decode_requested_path(requested)?;
     let absolute_path = if requested_path.is_absolute() { requested_path } else { base_directory.join(requested_path) };
-    let metadata = fs::metadata(&absolute_path).map_err(|error| io_error(&absolute_path, error))?;
+    let metadata = sys::stat::stat(&absolute_path).map_err(|error| io_error(&absolute_path, error))?;
 
-    if metadata.is_dir() {
+    if sys::stat::is_dir(&metadata) {
         return Ok(Target { directory: canonical_directory(&absolute_path)?, selected: None, explicit: true });
     }
 
-    if metadata.is_file() {
+    if sys::stat::is_file(&metadata) {
         return resolve_file_target(&absolute_path);
     }
 
@@ -143,9 +144,13 @@ fn decode_requested_path(requested: &OsStr) -> Result<PathBuf, ResolveError> {
 }
 
 fn canonical_directory(path: &Path) -> Result<PathBuf, ResolveError> {
-    let canonical = fs::canonicalize(path).map_err(|error| io_error(path, error))?;
-    let metadata = fs::metadata(&canonical).map_err(|error| io_error(&canonical, error))?;
-    if metadata.is_dir() { Ok(canonical) } else { Err(ResolveError::UnsupportedFileType { path: canonical }) }
+    let canonical = sys::path::canonicalize(path).map_err(|error| io_error(path, error))?;
+    let metadata = sys::stat::stat(&canonical).map_err(|error| io_error(&canonical, error))?;
+    if sys::stat::is_dir(&metadata) {
+        Ok(canonical)
+    } else {
+        Err(ResolveError::UnsupportedFileType { path: canonical })
+    }
 }
 
 fn resolve_file_target(path: &Path) -> Result<Target, ResolveError> {
@@ -153,20 +158,20 @@ fn resolve_file_target(path: &Path) -> Result<Target, ResolveError> {
     let file_name = path.file_name().ok_or_else(|| ResolveError::InvalidPath { path: path.to_path_buf() })?;
     let directory = canonical_directory(parent)?;
     let selected = directory.join(file_name);
-    let metadata = fs::metadata(&selected).map_err(|error| io_error(&selected, error))?;
+    let metadata = sys::stat::stat(&selected).map_err(|error| io_error(&selected, error))?;
 
-    if !metadata.is_file() {
+    if !sys::stat::is_file(&metadata) {
         return Err(ResolveError::UnsupportedFileType { path: selected });
     }
 
     Ok(Target { directory, selected: Some(selected), explicit: true })
 }
 
-fn io_error(path: &Path, error: io::Error) -> ResolveError {
-    if error.kind() == io::ErrorKind::NotFound {
+fn io_error(path: &Path, error: Errno) -> ResolveError {
+    if error == Errno::NOENT {
         ResolveError::NotFound { path: path.to_path_buf() }
     } else {
-        ResolveError::Access { path: path.to_path_buf(), source: error }
+        ResolveError::Access { path: path.to_path_buf(), source: io::Error::from(error) }
     }
 }
 

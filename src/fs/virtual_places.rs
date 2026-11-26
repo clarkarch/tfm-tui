@@ -19,8 +19,19 @@
 
 use super::listing::{Entry, virtual_entry};
 use super::uri::file_uri_to_path;
+use crate::sys;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+/// Cap for one virtual store file.
+const STORE_READ_MAX: usize = 1024 * 1024;
+
+/// Read one virtual store as text, or nothing when it is missing, fails, or is
+/// not UTF-8.
+fn read_store(path: &Path) -> Option<String> {
+    let fd = sys::file::open_read(path).ok()?;
+    sys::file::read_to_string_capped(&fd, STORE_READ_MAX).ok().map(|read| read.text)
+}
 
 /// The XDG trash files directory under one data home.
 #[must_use]
@@ -32,7 +43,7 @@ pub fn trash_files_dir(data_home: &Path) -> PathBuf {
 #[must_use]
 pub fn read_recent(data_home: &Path) -> Vec<Entry> {
     let path = data_home.join("recently-used.xbel");
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Some(text) = read_store(&path) else {
         return Vec::new();
     };
     parse_xbel(&text).into_iter().filter_map(|(path, modified)| virtual_entry(&path, modified)).collect()
@@ -42,7 +53,7 @@ pub fn read_recent(data_home: &Path) -> Vec<Entry> {
 #[must_use]
 pub fn read_starred(state_home: &Path) -> Vec<Entry> {
     let path = state_home.join("tfm").join("starred.list");
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Some(text) = read_store(&path) else {
         return Vec::new();
     };
     text.lines()

@@ -6,10 +6,13 @@ use super::ui::{TransparentBg, UiStyle};
 use crate::icons::IconStyle;
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
+use crate::sys;
 use crate::theme::{ThemeMode, ThemeName, ThemeOverrides};
+use rustix::fd::OwnedFd;
+use rustix::io::Errno;
+use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -361,67 +364,86 @@ impl ConfigWriter {
     fn write_table(&self, table: &Table) -> Result<(), ConfigSaveError> {
         let path = &self.location.path;
         let rendered = render_table(table)?;
+        let parent = parent_directory(path).unwrap_or_else(|| Path::new("."));
+        let anchor = if parent.is_absolute() { Path::new("/") } else { Path::new(".") };
+        let anchor_fd = sys::dir::open_dir(anchor).map_err(|source| ConfigSaveError::CreateDirectory {
+            path: parent.to_owned(),
+            source: io::Error::from(source),
+        })?;
+        sys::dir::create_dir_all_at(&anchor_fd, parent).map_err(|source| ConfigSaveError::CreateDirectory {
+            path: parent.to_owned(),
+            source: io::Error::from(source),
+        })?;
 
-        if let Some(parent) = parent_directory(path) {
-            fs::create_dir_all(parent)
-                .map_err(|source| ConfigSaveError::CreateDirectory { path: parent.to_owned(), source })?;
-        }
-
-        let (temp_path, mut file) = Self::create_temporary(path)?;
-        let mut temporary = TemporaryPath::new(temp_path.clone());
-        if let Err(source) = file.write_all(rendered.as_bytes()) {
-            return Err(ConfigSaveError::WriteTemporary { path: temp_path, source });
-        }
-        if let Err(source) = file.sync_all() {
-            return Err(ConfigSaveError::SyncTemporary { path: temp_path, source });
-        }
-        drop(file);
-
-        fs::rename(&temp_path, path)
-            .map_err(|source| ConfigSaveError::ReplaceTarget { path: path.to_owned(), source })?;
+        let directory = sys::dir::open_dir(parent).map_err(|source| ConfigSaveError::CreateTemporary {
+            path: parent.to_owned(),
+            source: io::Error::from(source),
+        })?;
+        let file_name = path.file_name().unwrap_or_else(|| OsStr::new("config.toml"));
+        let mut temporary = write_temporary(&directory, parent, Path::new(file_name), file_name, rendered.as_bytes())?;
         temporary.persist();
-
-        #[cfg(unix)]
-        if let Some(parent) = parent_directory(path) {
-            File::open(parent)
-                .and_then(|directory| directory.sync_all())
-                .map_err(|source| ConfigSaveError::SyncDirectory { path: parent.to_owned(), source })?;
-        }
-
         Ok(())
     }
 
     fn read_table(path: &Path) -> Result<Table, ConfigSaveError> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Table::new()),
-            Err(source) => return Err(ConfigSaveError::ReadExisting { path: path.to_owned(), source }),
+        let fd = match sys::file::open_read(path) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(Table::new()),
+            Err(source) => {
+                return Err(ConfigSaveError::ReadExisting { path: path.to_owned(), source: io::Error::from(source) });
+            }
         };
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|source| ConfigSaveError::Utf8Existing { path: path.to_owned(), source })?;
+        let read = sys::file::read_capped(&fd, sys::file::CONFIG_READ_MAX).map_err(|source| {
+            ConfigSaveError::ReadExisting { path: path.to_owned(), source: io::Error::from(source) }
+        })?;
+        let text = String::from_utf8(read.bytes)
+            .map_err(|source| ConfigSaveError::Utf8Existing { path: path.to_owned(), source: source.utf8_error() })?;
         text.parse::<Table>().map_err(|source| ConfigSaveError::ParseExisting { path: path.to_owned(), source })
     }
+}
 
-    fn create_temporary(target: &Path) -> Result<(PathBuf, File), ConfigSaveError> {
-        let parent = parent_directory(target).unwrap_or_else(|| Path::new("."));
-        let file_name = target.file_name().unwrap_or_else(|| std::ffi::OsStr::new("config.toml"));
-        for _ in 0..128 {
-            let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let mut candidate = parent.to_owned();
-            candidate.push(format!("{}.tfm-tmp-{}-{sequence}", file_name.to_string_lossy(), std::process::id()));
-            match OpenOptions::new().write(true).create_new(true).open(&candidate) {
-                Ok(file) => return Ok((candidate, file)),
-                Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(source) => {
-                    return Err(ConfigSaveError::CreateTemporary { path: candidate, source });
-                }
+fn write_temporary(
+    directory: &OwnedFd,
+    parent: &Path,
+    target_name: &Path,
+    file_name: &OsStr,
+    bytes: &[u8],
+) -> Result<TemporaryPath, ConfigSaveError> {
+    for _ in 0..128 {
+        let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{}.tfm-tmp-{}-{sequence}", file_name.to_string_lossy(), std::process::id());
+        let name_path = Path::new(&name);
+        let temp_path = parent.join(name_path);
+        let file = match sys::file::create_exclusive_at(directory, name_path) {
+            Ok(file) => file,
+            Err(Errno::EXIST) => continue,
+            Err(error) => {
+                return Err(ConfigSaveError::CreateTemporary { path: temp_path, source: io::Error::from(error) });
             }
+        };
+        let temporary = TemporaryPath::new(temp_path.clone());
+        if let Err(source) = sys::file::write_all(&file, bytes) {
+            return Err(ConfigSaveError::WriteTemporary { path: temp_path, source: io::Error::from(source) });
         }
-        Err(ConfigSaveError::CreateTemporary {
-            path: parent.to_owned(),
-            source: io::Error::new(io::ErrorKind::AlreadyExists, "could not create a unique temporary config file"),
-        })
+        if let Err(source) = sys::file::fsync(&file) {
+            return Err(ConfigSaveError::SyncTemporary { path: temp_path, source: io::Error::from(source) });
+        }
+        drop(file);
+        if let Err(source) = sys::dir::rename_at(directory, name_path, directory, target_name) {
+            return Err(ConfigSaveError::ReplaceTarget {
+                path: parent.join(target_name),
+                source: io::Error::from(source),
+            });
+        }
+        if let Err(source) = sys::file::fsync_dir(directory) {
+            return Err(ConfigSaveError::SyncDirectory { path: parent.to_owned(), source: io::Error::from(source) });
+        }
+        return Ok(temporary);
     }
+    Err(ConfigSaveError::CreateTemporary {
+        path: parent.to_owned(),
+        source: io::Error::new(io::ErrorKind::AlreadyExists, "could not create a unique temporary config file"),
+    })
 }
 
 /// Explain why tfm could not save a setting.
@@ -581,7 +603,13 @@ impl TemporaryPath {
 impl Drop for TemporaryPath {
     fn drop(&mut self) {
         if let Self::Armed(path) = self {
-            let _ = fs::remove_file(path);
+            let (Some(parent), Some(name)) = (parent_directory(path), path.file_name()) else {
+                return;
+            };
+            let Ok(directory) = sys::dir::open_dir(parent) else {
+                return;
+            };
+            let _ = sys::dir::remove_file_at(&directory, Path::new(name));
         }
     }
 }

@@ -6,3 +6,4 @@
 .*
 !.github/
 !.gitignore
+/scripts/async-benchmark/target

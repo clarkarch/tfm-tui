@@ -8,9 +8,10 @@ use super::warning::ConfigWarning;
 use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
+use crate::sys;
 use crate::theme::{ResolvedMode, ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
+use rustix::io::Errno;
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
@@ -85,6 +86,13 @@ pub enum ConfigError {
         /// The UTF-8 error.
         source: Utf8Error,
     },
+    /// The config file is larger than the read cap.
+    TooLarge {
+        /// The selected path.
+        path: PathBuf,
+        /// The byte cap that stopped the read.
+        cap: usize,
+    },
     /// The config file is not valid TOML.
     Parse {
         /// The selected path.
@@ -110,6 +118,9 @@ impl fmt::Display for ConfigError {
             Self::Utf8 { path, source } => {
                 write!(formatter, "cannot read config {}: file is not valid UTF-8: {source}", quoted_path(path))
             }
+            Self::TooLarge { path, cap } => {
+                write!(formatter, "cannot read config {}: file is larger than {cap} bytes", quoted_path(path))
+            }
             Self::Parse { path, source } => {
                 write!(formatter, "cannot parse config {}: {source}", quoted_path(path))
             }
@@ -121,7 +132,7 @@ impl std::error::Error for ConfigError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Resolve(error) => Some(error),
-            Self::Missing { .. } | Self::NotRegularFile { .. } => None,
+            Self::Missing { .. } | Self::NotRegularFile { .. } | Self::TooLarge { .. } => None,
             Self::Read { source, .. } => Some(source),
             Self::Utf8 { source, .. } => Some(source),
             Self::Parse { source, .. } => Some(source),
@@ -153,24 +164,35 @@ pub fn load_with_environment(
     environment: &ConfigEnvironment,
 ) -> Result<LoadedConfig, ConfigError> {
     let location = resolve_config_path(command_line, environment).map_err(ConfigError::Resolve)?;
-    let metadata = match fs::metadata(&location.path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound && location.origin == ConfigOrigin::Default => {
+    let stat = match sys::stat::stat(&location.path) {
+        Ok(stat) => stat,
+        Err(error) if error == Errno::NOENT && location.origin == ConfigOrigin::Default => {
             return Ok(LoadedConfig { config: Config::default(), location, warnings: Vec::new() });
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error) if error == Errno::NOENT => {
             return Err(ConfigError::Missing { path: location.path, origin: location.origin });
         }
-        Err(source) => return Err(ConfigError::Read { path: location.path, source }),
+        Err(error) => return Err(ConfigError::Read { path: location.path, source: io::Error::from(error) }),
     };
 
-    if !metadata.is_file() {
+    if !sys::stat::is_file(&stat) {
         return Err(ConfigError::NotRegularFile { path: location.path });
     }
 
-    let bytes = fs::read(&location.path).map_err(|source| ConfigError::Read { path: location.path.clone(), source })?;
-    let text =
-        std::str::from_utf8(&bytes).map_err(|source| ConfigError::Utf8 { path: location.path.clone(), source })?;
+    let fd = sys::file::open_read(&location.path)
+        .map_err(|error| ConfigError::Read { path: location.path.clone(), source: io::Error::from(error) })?;
+    let read = sys::file::read_to_string_capped(&fd, sys::file::CONFIG_READ_MAX).map_err(|error| match error {
+        sys::file::ReadTextError::Syscall(error) => {
+            ConfigError::Read { path: location.path.clone(), source: io::Error::from(error) }
+        }
+        sys::file::ReadTextError::Utf8(error) => {
+            ConfigError::Utf8 { path: location.path.clone(), source: error.utf8_error() }
+        }
+    })?;
+    if read.truncated {
+        return Err(ConfigError::TooLarge { path: location.path, cap: sys::file::CONFIG_READ_MAX });
+    }
+    let text = read.text;
     let table =
         text.parse::<toml::Table>().map_err(|source| ConfigError::Parse { path: location.path.clone(), source })?;
     let (config, mut warnings) = apply_document(&table);
@@ -1071,6 +1093,19 @@ mod tests {
         fs::create_dir(&path.path).expect("the config directory should be created");
         let error = load_with_environment(None, &environment_for(&path.path)).expect_err("the directory should fail");
         assert!(matches!(error, ConfigError::NotRegularFile { .. }));
+    }
+
+    #[test]
+    fn a_file_over_the_read_cap_is_rejected() {
+        let path = TestPath::new("too-large");
+        let cap = crate::sys::file::CONFIG_READ_MAX;
+        path.write_bytes(&vec![b'#'; cap + 1]).expect("the oversized config should be written");
+
+        let error =
+            load_with_environment(None, &environment_for(&path.path)).expect_err("the oversized config should fail");
+
+        assert!(matches!(error, ConfigError::TooLarge { ref cap, .. } if *cap == crate::sys::file::CONFIG_READ_MAX));
+        assert!(error.to_string().contains(&cap.to_string()), "the message should name the cap");
     }
 
     #[test]

@@ -26,6 +26,18 @@ scripts/search-benchmark/target/release/tfm-search-benchmark target/search-bench
 
 Results and caveats are in `scripts/search-benchmark/results.md`.
 
+## Async benchmark
+
+The isolated crate in `scripts/async-benchmark/` compares a sync `rustix` plus `rayon` design against `tokio::fs` and `spawn_blocking` for listing and decode. It records wall time, context switches, and thread count, and verifies that every method returns the same entries and bytes.
+
+```sh
+cargo build --release --manifest-path scripts/async-benchmark/Cargo.toml
+scripts/async-benchmark/target/release/tfm-async-benchmark listing target/async-benchmark 20000 on 9 3
+scripts/async-benchmark/target/release/tfm-async-benchmark dispatch 20000 7 2
+```
+
+Results and caveats are in `scripts/async-benchmark/results.md`.
+
 ## Font subset
 
 `scripts/subset-font.py` regenerates the bundled icon font subset from the manifest and the pinned source font. It needs `pyftsubset` from fontTools on the maintainer machine only. Run `python3 scripts/subset-font.py --check` before committing a manifest or source font change.

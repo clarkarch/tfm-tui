@@ -4,7 +4,7 @@
 //! names so non-UTF-8 paths survive a round trip through the browser.
 
 use rustix::fd::OwnedFd;
-use rustix::fs::{FileType, Mode, OFlags, RawDir};
+use rustix::fs::{FileType, Stat};
 use rustix::io::Errno;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -12,6 +12,8 @@ use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use crate::sys::{dir, stat};
 
 /// One entry in a directory listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,89 +120,74 @@ pub fn read_directory(path: &Path) -> Result<Vec<Entry>, ListingError> {
 }
 
 fn read_directory_with_buffer(path: &Path, initial_capacity: usize) -> Result<Vec<Entry>, ListingError> {
-    let directory = open_directory(path)?;
+    let directory = dir::open_dir(path).map_err(|source| ListingError::Open { path: path.to_owned(), source })?;
     let mut buffer = Vec::<u8>::with_capacity(initial_capacity);
+    let mut batch = Vec::<dir::DirEntryName>::new();
     let mut entries = Vec::new();
 
     loop {
-        let mut retry = false;
-        {
-            let mut iterator = RawDir::new(&directory, buffer.spare_capacity_mut());
-            while let Some(result) = iterator.next() {
-                let raw = match result {
-                    Ok(raw) => raw,
-                    Err(Errno::INVAL) => {
-                        retry = true;
-                        break;
-                    }
-                    Err(source) => return Err(ListingError::Read { path: path.to_owned(), source }),
-                };
-                let name_bytes = raw.file_name().to_bytes();
-                if name_bytes == b"." || name_bytes == b".." {
-                    continue;
-                }
-                let name = OsString::from_vec(name_bytes.to_vec());
-                let entry_path = path.join(OsStr::from_bytes(name_bytes));
-                let kind = classify(&entry_path, raw.file_type());
-                let (size, modified) = stat_values(&entry_path);
-                entries.push(Entry { path: entry_path, name, kind, size, modified });
+        match dir::read_names(&directory, &mut buffer, &mut batch) {
+            Ok(()) => {
+                collect_entries(&directory, path, &batch, &mut entries);
+                break;
             }
+            Err(Errno::INVAL) => {
+                collect_entries(&directory, path, &batch, &mut entries);
+                batch.clear();
+                let next = buffer.capacity().saturating_mul(2).max(initial_capacity.saturating_mul(2));
+                buffer.reserve(next);
+            }
+            Err(source) => return Err(ListingError::Read { path: path.to_owned(), source }),
         }
-        if !retry {
-            break;
-        }
-        let next = buffer.capacity().saturating_mul(2).max(initial_capacity.saturating_mul(2));
-        buffer.reserve(next);
     }
 
     Ok(entries)
 }
 
-fn open_directory(path: &Path) -> Result<OwnedFd, ListingError> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    rustix::fs::open(path, flags, Mode::empty()).map_err(|source| ListingError::Open { path: path.to_owned(), source })
-}
-
-fn classify(path: &Path, file_type: FileType) -> EntryKind {
-    match file_type {
-        FileType::Directory => EntryKind::Directory,
-        FileType::RegularFile => EntryKind::File,
-        FileType::Symlink => EntryKind::Symlink(symlink_kind(path)),
-        FileType::Unknown => classify_unknown(path),
-        FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice => EntryKind::Other,
+/// Turn one read batch into entries, stat'ing each name on the open fd.
+fn collect_entries(directory: &OwnedFd, path: &Path, batch: &[dir::DirEntryName], entries: &mut Vec<Entry>) {
+    for entry in batch {
+        entries.push(build_entry(directory, path, entry));
     }
 }
 
-fn classify_unknown(path: &Path) -> EntryKind {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return EntryKind::Other;
-    };
-    let kind = metadata.file_type();
-    if kind.is_dir() {
-        EntryKind::Directory
-    } else if kind.is_file() {
-        EntryKind::File
-    } else if kind.is_symlink() {
-        EntryKind::Symlink(symlink_kind(path))
+fn build_entry(directory: &OwnedFd, path: &Path, entry: &dir::DirEntryName) -> Entry {
+    let name_bytes = entry.name().as_bytes();
+    let name_path = Path::new(OsStr::from_bytes(name_bytes));
+    let report = stat::stat_at(directory, name_path).ok();
+    let reported = entry.file_type();
+    let resolved = if reported == FileType::Unknown {
+        report.as_ref().map(|metadata| FileType::from_raw_mode(metadata.st_mode))
     } else {
-        EntryKind::Other
-    }
+        Some(reported)
+    };
+    let kind = match resolved {
+        Some(FileType::Directory) => EntryKind::Directory,
+        Some(FileType::RegularFile) => EntryKind::File,
+        Some(FileType::Symlink) => EntryKind::Symlink(symlink_kind(stat::stat_at_following(directory, name_path))),
+        Some(
+            FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice | FileType::Unknown,
+        )
+        | None => EntryKind::Other,
+    };
+    let size = report.as_ref().and_then(size_of);
+    let modified = report.as_ref().and_then(stat::modified_time);
+    Entry { path: path.join(name_path), name: OsString::from_vec(name_bytes.to_vec()), kind, size, modified }
 }
 
-fn symlink_kind(path: &Path) -> SymlinkKind {
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.is_dir() => SymlinkKind::Directory,
-        Ok(metadata) if metadata.is_file() => SymlinkKind::File,
-        Ok(_) => SymlinkKind::Other,
+fn symlink_kind(target: Result<Stat, Errno>) -> SymlinkKind {
+    match target {
+        Ok(metadata) => match FileType::from_raw_mode(metadata.st_mode) {
+            FileType::Directory => SymlinkKind::Directory,
+            FileType::RegularFile => SymlinkKind::File,
+            _ => SymlinkKind::Other,
+        },
         Err(_) => SymlinkKind::Missing,
     }
 }
 
-fn stat_values(path: &Path) -> (Option<u64>, Option<SystemTime>) {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) => (Some(metadata.len()), metadata.modified().ok()),
-        Err(_) => (None, None),
-    }
+fn size_of(metadata: &Stat) -> Option<u64> {
+    u64::try_from(metadata.st_size).ok()
 }
 
 /// Build one entry for a virtual place (Recent, Starred) from its path.
@@ -210,20 +197,23 @@ fn stat_values(path: &Path) -> (Option<u64>, Option<SystemTime>) {
 /// filesystem mtime; size and link semantics stay the link's own.
 #[must_use]
 pub fn virtual_entry(path: &Path, modified: Option<SystemTime>) -> Option<Entry> {
-    let metadata = std::fs::symlink_metadata(path).ok()?;
-    let file_type = metadata.file_type();
-    let kind = if file_type.is_dir() {
-        EntryKind::Directory
-    } else if file_type.is_file() {
-        EntryKind::File
-    } else if file_type.is_symlink() {
-        EntryKind::Symlink(symlink_kind(path))
-    } else {
-        EntryKind::Other
+    let metadata = stat::lstat(path).ok()?;
+    let kind = match FileType::from_raw_mode(metadata.st_mode) {
+        FileType::Directory => EntryKind::Directory,
+        FileType::RegularFile => EntryKind::File,
+        FileType::Symlink => EntryKind::Symlink(symlink_kind(stat::stat(path))),
+        FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice | FileType::Unknown => {
+            EntryKind::Other
+        }
     };
-    let (size, fs_modified) = stat_values(path);
     let name = path.file_name().map_or_else(|| path.as_os_str().to_owned(), OsStr::to_owned);
-    Some(Entry { path: path.to_owned(), name, kind, size, modified: modified.or(fs_modified) })
+    Some(Entry {
+        path: path.to_owned(),
+        name,
+        kind,
+        size: size_of(&metadata),
+        modified: modified.or_else(|| stat::modified_time(&metadata)),
+    })
 }
 
 #[cfg(test)]
@@ -355,6 +345,56 @@ mod tests {
 
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].kind, EntryKind::Symlink(SymlinkKind::Missing));
+    }
+
+    #[test]
+    fn a_file_link_and_a_dangling_link_keep_their_target_kind() {
+        let tree = TempTree::new();
+        fs::write(tree.path("target"), b"x").expect("the target should be written");
+        std::os::unix::fs::symlink("target", tree.path("to-file")).expect("the symlink should be created");
+        std::os::unix::fs::symlink("vanished", tree.path("dangling")).expect("the symlink should be created");
+
+        let entries = read_directory(&tree.root).expect("the directory should list");
+        let kind = |name: &str| entries.iter().find(|entry| entry.name.to_str() == Some(name)).map(|entry| entry.kind);
+
+        assert_eq!(kind("to-file"), Some(EntryKind::Symlink(SymlinkKind::File)));
+        assert_eq!(kind("dangling"), Some(EntryKind::Symlink(SymlinkKind::Missing)));
+    }
+
+    #[test]
+    fn an_entry_gone_before_the_stat_keeps_no_size_or_time() {
+        let tree = TempTree::new();
+        fs::write(tree.path("gone"), b"x").expect("the file should be written");
+        let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
+        let mut buffer = Vec::new();
+        let mut batch = Vec::new();
+        crate::sys::dir::read_names(&directory, &mut buffer, &mut batch).expect("the names should be read");
+        fs::remove_file(tree.path("gone")).expect("the entry should be removed before the stat");
+
+        let mut entries = Vec::new();
+        super::collect_entries(&directory, &tree.root, &batch, &mut entries);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.name.to_str() == Some("gone"))
+            .expect("the removed entry should still be in the batch");
+
+        assert_eq!(entry.size, None);
+        assert_eq!(entry.modified, None);
+    }
+
+    #[test]
+    fn keeps_a_modification_time_before_the_epoch() {
+        let tree = TempTree::new();
+        let path = tree.path("old");
+        let file = fs::File::create(&path).expect("the file should be created");
+        let old = std::time::SystemTime::UNIX_EPOCH - std::time::Duration::from_millis(1_500);
+        file.set_modified(old).expect("the time should be set");
+        drop(file);
+
+        let entries = read_directory(&tree.root).expect("the directory should list");
+        let entry = entries.iter().find(|entry| entry.name.to_str() == Some("old")).expect("the file should be listed");
+
+        assert_eq!(entry.modified, Some(old));
     }
 
     #[test]

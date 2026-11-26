@@ -7,8 +7,17 @@
 //!
 //! ## States
 //!
-//! A walk either completes with its best ranked hits, stops on the cancel flag,
-//! or fails to start or read. No state is held between calls.
+//! One walk is a [`SearchSession`] shared by its per-directory jobs. A session
+//! either completes with its best ranked hits, stops on the cancel flag, or
+//! records the first read failure. The runtime owns the completion count and
+//! settles it once; the session itself holds only inputs and partial results.
+//!
+//! ## Events
+//!
+//! - [`open_root`] opens the first directory or reports why it cannot.
+//! - [`SearchSession::run`] reads one directory, pushes its matches, and returns
+//!   its opened child directories.
+//! - [`SearchSession::finish`] sorts and truncates the hits.
 //!
 //! ## Invariants
 //!
@@ -19,12 +28,16 @@
 //! - The cap keeps the best [`SEARCH_RESULT_LIMIT`] ranks, never the first seen.
 //! - Hidden entries follow the caller's toggle, and symlinked directories are
 //!   never descended.
-//! - The walk stops between entries as soon as the cancel flag is set.
+//! - One directory is read by one job with its own entry list, so jobs never
+//!   share a read buffer.
+//! - Every job stops between entries as soon as the cancel flag is set.
+//! - The first read failure wins and the runtime settles once.
 
 use crate::fs::listing::{Entry, EntryKind, SymlinkKind};
 use crate::fs::path_display;
+use crate::sys;
 use rustix::fd::OwnedFd;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawDir, Stat};
+use rustix::fs::{FileType, Stat};
 use rustix::io::Errno;
 use std::cmp::Ordering;
 use std::error::Error;
@@ -32,8 +45,8 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The largest number of recursive hits kept.
 pub const SEARCH_RESULT_LIMIT: usize = 200;
@@ -238,94 +251,163 @@ const fn kind_rank(kind: EntryKind) -> u8 {
     }
 }
 
-/// Search one real subtree for a non-empty query.
+/// One open directory job: its handle, absolute path, and relative name.
+///
+/// The handle is opened by the parent job, so a child never resolves its path
+/// again and a rename during the walk stays coherent.
+#[derive(Debug)]
+pub struct SearchDir {
+    fd: OwnedFd,
+    absolute: PathBuf,
+    relative: OsString,
+}
+
+/// The shared inputs and partial results of one walk.
+///
+/// Jobs clone the session behind an `Arc` and call [`Self::run`] on separate
+/// threads. The hit vector sits behind a mutex and is ordered on every insert,
+/// so wall order never reaches the caller.
+#[derive(Debug)]
+pub struct SearchSession {
+    query: String,
+    show_hidden: bool,
+    cancel: std::sync::Arc<AtomicBool>,
+    hits: Mutex<Vec<SearchHit>>,
+    failure: Mutex<Option<SearchError>>,
+}
+
+impl SearchSession {
+    /// Start one session for `query` and the caller's live options.
+    #[must_use]
+    pub fn new(query: &str, options: SearchOptions, cancel: std::sync::Arc<AtomicBool>) -> Self {
+        Self {
+            query: query.to_owned(),
+            show_hidden: options.show_hidden,
+            cancel,
+            hits: Mutex::new(Vec::new()),
+            failure: Mutex::new(None),
+        }
+    }
+
+    /// Whether the cancel flag is set.
+    #[must_use]
+    pub fn is_canceled(&self) -> bool {
+        self.cancel.load(AtomicOrdering::Relaxed)
+    }
+
+    /// The first read failure, if any job recorded one.
+    #[must_use]
+    pub fn failure(&self) -> Option<SearchError> {
+        self.failure.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Read one directory, push matching hits, and return opened child
+    /// directories.
+    ///
+    /// A child that fails to open is skipped. A read failure is recorded in the
+    /// session and ends this job early with the children found so far.
+    #[must_use]
+    pub fn run(&self, dir: &SearchDir) -> Vec<SearchDir> {
+        let mut children = Vec::new();
+        let mut buffer = Vec::with_capacity(BUFFER_SIZE);
+        let mut entries = Vec::new();
+        if let Err(source) = sys::dir::read_names(&dir.fd, &mut buffer, &mut entries) {
+            self.record_failure(SearchError::Read { path: dir.absolute.clone(), source });
+            return children;
+        }
+        for entry in entries {
+            if self.is_canceled() {
+                break;
+            }
+            let name = entry.name().as_bytes();
+            if name.first() == Some(&b'.') && !self.show_hidden {
+                continue;
+            }
+            let relative = join_relative(&dir.relative, name);
+            let display = path_display::encode(&relative);
+            let matched = match_name(&display, &self.query);
+            let absolute = dir.absolute.join(OsStr::from_bytes(name));
+            if let Some(rank) = matched
+                && let Some(entry) = stat_entry(&dir.fd, name, absolute, relative.clone())
+            {
+                push_hit_locked(&self.hits, SearchHit { entry, rank });
+            }
+            if entry.file_type() == FileType::Directory
+                && let Ok(fd) = sys::dir::open_dir_at(&dir.fd, Path::new(OsStr::from_bytes(name)))
+            {
+                children.push(SearchDir { fd, absolute: dir.absolute.join(OsStr::from_bytes(name)), relative });
+            }
+        }
+        children
+    }
+
+    /// Sort, truncate, and return the best ranked hits.
+    #[must_use]
+    pub fn finish(&self) -> SearchOutcome {
+        match self.hits.lock() {
+            Ok(mut hits) => {
+                hits.sort_by(compare_hits);
+                hits.truncate(SEARCH_RESULT_LIMIT);
+                SearchOutcome::Found(std::mem::take(&mut *hits))
+            }
+            Err(_) => SearchOutcome::Found(Vec::new()),
+        }
+    }
+
+    fn record_failure(&self, error: SearchError) {
+        if let Ok(mut slot) = self.failure.lock()
+            && slot.is_none()
+        {
+            *slot = Some(error);
+        }
+    }
+}
+
+/// Opens the walk root after the directory check.
 ///
 /// # Errors
 ///
-/// Return [`SearchError`] when the root cannot be opened or a directory
-/// iterator fails. An unreadable child directory is skipped.
+/// [`SearchError::NotDirectory`] when `root` is not a directory, or
+/// [`SearchError::Open`] when the stat or open fails.
+pub fn open_root(root: &Path) -> Result<SearchDir, SearchError> {
+    let metadata = sys::stat::stat(root).map_err(|source| match source {
+        Errno::NOTDIR => SearchError::NotDirectory { path: root.to_owned() },
+        source => SearchError::Open { path: root.to_owned(), source },
+    })?;
+    if !sys::stat::is_dir(&metadata) {
+        return Err(SearchError::NotDirectory { path: root.to_owned() });
+    }
+    let fd = sys::dir::open_dir(root).map_err(|source| SearchError::Open { path: root.to_owned(), source })?;
+    Ok(SearchDir { fd, absolute: root.to_owned(), relative: OsString::new() })
+}
+
+/// Search one real subtree for a non-empty query on one thread.
+///
+/// The runtime uses the job path instead; this serial wrapper keeps the
+/// single-directory contract and the tests independent of the work pool.
+///
+/// # Errors
+///
+/// Return [`SearchError`] when the root cannot be opened. A read failure settles
+/// as [`SearchOutcome::Failed`], and an unreadable child directory is skipped.
 pub fn search_tree(
     root: &Path,
     query: &str,
     options: SearchOptions,
-    cancel: &AtomicBool,
+    cancel: std::sync::Arc<AtomicBool>,
 ) -> Result<SearchOutcome, SearchError> {
-    let metadata = rustix::fs::stat(root).map_err(|source| match source {
-        Errno::NOTDIR => SearchError::NotDirectory { path: root.to_owned() },
-        source => SearchError::Open { path: root.to_owned(), source },
-    })?;
-    if FileType::from_raw_mode(metadata.st_mode) != FileType::Directory {
-        return Err(SearchError::NotDirectory { path: root.to_owned() });
-    }
-    let root_fd = rustix::fs::open(root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
-        .map_err(|source| SearchError::Open { path: root.to_owned(), source })?;
-    let mut stack = vec![Frame { fd: root_fd, absolute: root.to_owned(), relative: OsString::new() }];
-    let mut hits: Vec<SearchHit> = Vec::new();
-    let mut buffer = Vec::<u8>::with_capacity(BUFFER_SIZE);
-
-    while let Some(frame) = stack.pop() {
-        if canceled(cancel) {
+    let session = SearchSession::new(query, options, cancel);
+    let mut stack = vec![open_root(root)?];
+    while let Some(dir) = stack.pop() {
+        if session.is_canceled() {
             return Ok(SearchOutcome::Canceled);
         }
-        loop {
-            let mut retry = false;
-            {
-                let mut iterator = RawDir::new(&frame.fd, buffer.spare_capacity_mut());
-                while let Some(result) = iterator.next() {
-                    if canceled(cancel) {
-                        return Ok(SearchOutcome::Canceled);
-                    }
-                    let raw = match result {
-                        Ok(raw) => raw,
-                        Err(Errno::INVAL) => {
-                            retry = true;
-                            break;
-                        }
-                        Err(source) => return Err(SearchError::Read { path: frame.absolute.clone(), source }),
-                    };
-                    let name = raw.file_name().to_bytes();
-                    if name == b"." || name == b".." || (name.first() == Some(&b'.') && !options.show_hidden) {
-                        continue;
-                    }
-                    let relative = join_relative(&frame.relative, name);
-                    let display = path_display::encode(&relative);
-                    let matched = match_name(&display, query);
-                    let file_type = raw.file_type();
-                    if let Some(rank) = matched {
-                        let absolute = frame.absolute.join(OsStr::from_bytes(name));
-                        if let Some(entry) = stat_entry(&frame.fd, name, absolute, relative.clone()) {
-                            push_hit(&mut hits, SearchHit { entry, rank });
-                        }
-                    }
-                    if file_type == FileType::Directory
-                        && let Ok(fd) = open_directory(OsStr::from_bytes(name), &frame.fd)
-                    {
-                        stack.push(Frame {
-                            fd,
-                            absolute: frame.absolute.join(OsStr::from_bytes(name)),
-                            relative: relative.clone(),
-                        });
-                    }
-                }
-            }
-            if !retry {
-                break;
-            }
-            let next = buffer.capacity().saturating_mul(2).max(BUFFER_SIZE);
-            buffer.reserve(next);
+        stack.extend(session.run(&dir));
+        if let Some(error) = session.failure() {
+            return Ok(SearchOutcome::Failed(error));
         }
     }
-
-    hits.sort_by(compare_hits);
-    hits.truncate(SEARCH_RESULT_LIMIT);
-    Ok(SearchOutcome::Found(hits))
-}
-
-/// One open directory on the walk stack.
-struct Frame {
-    fd: OwnedFd,
-    absolute: PathBuf,
-    relative: OsString,
+    Ok(session.finish())
 }
 
 fn join_relative(parent: &OsStr, name: &[u8]) -> OsString {
@@ -339,17 +421,8 @@ fn join_relative(parent: &OsStr, name: &[u8]) -> OsString {
     }
 }
 
-fn canceled(cancel: &AtomicBool) -> bool {
-    cancel.load(AtomicOrdering::Relaxed)
-}
-
-fn open_directory(name: &OsStr, dir: &OwnedFd) -> Result<OwnedFd, Errno> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    rustix::fs::openat(dir, name, flags, Mode::empty())
-}
-
 fn stat_entry(dir: &OwnedFd, name: &[u8], absolute: PathBuf, relative: OsString) -> Option<Entry> {
-    let stat = rustix::fs::statat(dir, OsStr::from_bytes(name), AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    let stat = sys::stat::stat_at(dir, Path::new(OsStr::from_bytes(name))).ok()?;
     let kind = match FileType::from_raw_mode(stat.st_mode) {
         FileType::Directory => EntryKind::Directory,
         FileType::RegularFile => EntryKind::File,
@@ -358,12 +431,18 @@ fn stat_entry(dir: &OwnedFd, name: &[u8], absolute: PathBuf, relative: OsString)
             EntryKind::Other
         }
     };
-    Some(Entry { path: absolute, name: relative, kind, size: stat_size(&stat), modified: stat_modified(&stat) })
+    Some(Entry {
+        path: absolute,
+        name: relative,
+        kind,
+        size: stat_size(&stat),
+        modified: sys::stat::modified_time(&stat),
+    })
 }
 
 /// Classify a symlink by its target, as a directory listing does.
 fn link_kind(dir: &OwnedFd, name: &[u8]) -> SymlinkKind {
-    match rustix::fs::statat(dir, OsStr::from_bytes(name), AtFlags::empty()) {
+    match sys::stat::stat_at_following(dir, Path::new(OsStr::from_bytes(name))) {
         Ok(target) => match FileType::from_raw_mode(target.st_mode) {
             FileType::Directory => SymlinkKind::Directory,
             FileType::RegularFile => SymlinkKind::File,
@@ -377,12 +456,6 @@ fn stat_size(stat: &Stat) -> Option<u64> {
     u64::try_from(stat.st_size).ok()
 }
 
-fn stat_modified(stat: &Stat) -> Option<SystemTime> {
-    let seconds = u64::try_from(stat.st_mtime).ok()?;
-    let nanos = u32::try_from(stat.st_mtime_nsec).ok()?;
-    UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))
-}
-
 /// Keep the best bounded set of hits by inserting in rank order.
 fn push_hit(hits: &mut Vec<SearchHit>, hit: SearchHit) {
     let index = hits.partition_point(|candidate| compare_hits(candidate, &hit) == Ordering::Less);
@@ -392,15 +465,23 @@ fn push_hit(hits: &mut Vec<SearchHit>, hit: SearchHit) {
     }
 }
 
+/// Push one hit into the session's shared vector.
+fn push_hit_locked(hits: &Mutex<Vec<SearchHit>>, hit: SearchHit) {
+    if let Ok(mut hits) = hits.lock() {
+        push_hit(&mut hits, hit);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         EntryKind, Rank, RankClass, SEARCH_RESULT_LIMIT, SearchError, SearchHit, SearchOptions, SearchOutcome,
-        match_name, search_tree,
+        SearchSession, match_name, open_root, search_tree,
     };
     use crate::fs::listing::Entry;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -440,7 +521,8 @@ mod tests {
     }
 
     fn search(root: &Path, query: &str, show_hidden: bool) -> SearchOutcome {
-        search_tree(root, query, SearchOptions { show_hidden }, &AtomicBool::new(false)).expect("the walk should run")
+        search_tree(root, query, SearchOptions { show_hidden }, Arc::new(AtomicBool::new(false)))
+            .expect("the walk should run")
     }
 
     fn names(outcome: SearchOutcome) -> Vec<String> {
@@ -563,9 +645,9 @@ mod tests {
         for index in 0..100 {
             tree.file(&format!("needle-{index}.txt"));
         }
-        let cancel = AtomicBool::new(true);
+        let cancel = Arc::new(AtomicBool::new(true));
 
-        let outcome = search_tree(&tree.root, "needle", SearchOptions { show_hidden: false }, &cancel)
+        let outcome = search_tree(&tree.root, "needle", SearchOptions { show_hidden: false }, cancel)
             .expect("the walk should run");
 
         assert_eq!(outcome, SearchOutcome::Canceled);
@@ -578,7 +660,7 @@ mod tests {
         assert_eq!(names(search(&tree.root, "", false)).len(), 0);
 
         let missing = tree.root.join("missing");
-        let error = search_tree(&missing, "x", SearchOptions { show_hidden: false }, &AtomicBool::new(false))
+        let error = search_tree(&missing, "x", SearchOptions { show_hidden: false }, Arc::new(AtomicBool::new(false)))
             .expect_err("the root should fail");
         assert!(matches!(error, SearchError::Open { .. } | SearchError::NotDirectory { .. }));
     }
@@ -652,5 +734,44 @@ mod tests {
         let names = names(search(&tree.root, "needle", false));
 
         assert_eq!(names, vec!["needle-folder", "needle.txt"]);
+    }
+
+    #[test]
+    fn one_job_reads_one_directory_and_returns_its_children() {
+        let tree = TempTree::new();
+        tree.file("needle.txt");
+        tree.dir("needle-folder");
+        let session =
+            SearchSession::new("needle", SearchOptions { show_hidden: false }, Arc::new(AtomicBool::new(false)));
+
+        let root = open_root(&tree.root).expect("the root should open");
+        let children = session.run(&root);
+
+        assert_eq!(children.len(), 1, "only the directory is a child job");
+        assert_eq!(names(session.finish()), vec!["needle-folder", "needle.txt"]);
+    }
+
+    #[test]
+    fn a_canceled_job_returns_no_children_and_no_hits() {
+        let tree = TempTree::new();
+        tree.file("needle.txt");
+        tree.dir("needle-folder");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let session = SearchSession::new("needle", SearchOptions { show_hidden: false }, Arc::clone(&cancel));
+        let root = open_root(&tree.root).expect("the root should open");
+        cancel.store(true, Ordering::Relaxed);
+
+        assert!(session.is_canceled());
+        assert!(session.run(&root).is_empty());
+        assert_eq!(names(session.finish()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn opening_a_root_types_a_regular_file_and_a_missing_path() {
+        let tree = TempTree::new();
+        let file = tree.file("plain.txt");
+
+        assert!(matches!(open_root(&file), Err(SearchError::NotDirectory { .. })));
+        assert!(matches!(open_root(&tree.root.join("missing")), Err(SearchError::Open { .. })));
     }
 }

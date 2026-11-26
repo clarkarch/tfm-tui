@@ -35,13 +35,14 @@ use crate::browser::ViewMode;
 use crate::config::ThumbnailFit;
 use crate::fs::listing::Entry;
 use crate::thumbs::cache::{DISK_BUDGET, DiskTier, ThumbnailCache};
-use crate::thumbs::pool::{
-    self, ThumbnailOutcome, ThumbnailPool, ThumbnailPriority, ThumbnailRequest, ThumbnailResult,
-};
+use crate::thumbs::pool::{self, ThumbJob, ThumbnailOutcome, ThumbnailPriority, ThumbnailRequest, ThumbnailResult};
 use crate::thumbs::{
     COOL_OFF, CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailPixels, ThumbnailPolicy, ThumbnailSlot,
     cool_off_remaining, eligible,
 };
+use crate::work::WorkPool;
+use crate::work::cpu::CpuPool;
+use crate::work::gate::Gate;
 use opentui::native::ImageFit;
 use opentui::prelude::{App, AppProxy};
 use std::collections::BTreeMap;
@@ -57,6 +58,12 @@ const MEMORY_ENTRIES: usize = 512;
 /// so a big folder cannot flood the CPU, and never below two.
 fn worker_count() -> usize {
     std::thread::available_parallelism().map_or(4, std::num::NonZero::get).clamp(2, 8)
+}
+
+/// The CPU bound and decode permit count: one core left for the UI, clamped to
+/// the range that keeps the rayon queue shallow.
+fn cpu_count() -> usize {
+    std::thread::available_parallelism().map_or(4, std::num::NonZero::get).saturating_sub(1).clamp(1, 4)
 }
 
 #[derive(Clone, Debug)]
@@ -141,7 +148,9 @@ pub(crate) struct ThumbnailState {
     active: bool,
     cell: (u32, u32),
     cache: Arc<Mutex<ThumbnailCache>>,
-    pool: ThumbnailPool,
+    cpu: Arc<CpuPool>,
+    gate: Arc<Gate>,
+    pool: Arc<WorkPool<ThumbJob>>,
 }
 
 impl std::fmt::Debug for ThumbnailState {
@@ -151,6 +160,8 @@ impl std::fmt::Debug for ThumbnailState {
             .field("owners", &self.owners.len())
             .field("enabled", &self.enabled)
             .field("fit", &self.fit)
+            .field("cpu", &self.cpu)
+            .field("gate", &self.gate)
             .finish_non_exhaustive()
     }
 }
@@ -206,7 +217,10 @@ impl ThumbnailState {
             let _ = sink_proxy.send(RuntimeEvent::ThumbnailSettled(result));
         });
         let has_ffmpeg = ffmpeg.is_some();
-        let pool = ThumbnailPool::new(worker_count(), &cache, ffmpeg, &sink);
+        let cpu_threads = cpu_count();
+        let cpu = Arc::new(CpuPool::new(cpu_threads));
+        let gate = Arc::new(Gate::new(cpu_threads));
+        let pool = pool::new(worker_count(), &cache, ffmpeg, &cpu, &gate, &sink);
         Self {
             owners: BTreeMap::new(),
             next_token: 1,
@@ -221,6 +235,8 @@ impl ThumbnailState {
             active: enabled && !forced_glyphs && !text_only,
             cell: (8, 16),
             cache,
+            cpu,
+            gate,
             pool,
         }
     }
@@ -307,7 +323,9 @@ impl ThumbnailState {
 
     /// Stop the workers and join them.
     pub(super) fn shutdown(&mut self) {
-        self.pool.shutdown();
+        if let Some(pool) = Arc::get_mut(&mut self.pool) {
+            pool.shutdown();
+        }
     }
 
     fn policy(&self) -> ThumbnailPolicy {
@@ -396,7 +414,7 @@ impl ThumbnailState {
             delay: cool_off_remaining(entry.modified, now, COOL_OFF),
             cap_bytes: self.cap_bytes,
         };
-        self.pool.enqueue(request);
+        pool::enqueue(&self.pool, request);
     }
 
     /// Accept one worker result while its owner still matches.

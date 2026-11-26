@@ -7,20 +7,23 @@
 //! ## Invariants
 //!
 //! - A run never waits longer than its deadline.
+//! - The child's stdout is nonblocking and polled against the remaining
+//!   deadline, so no reader thread exists per frame.
 //! - A timeout is distinct from a decode failure, so only the latter retries
 //!   at zero seconds.
-//! - A successful run returns the first frame's PNG bytes.
+//! - A successful run returns the first frame's PNG bytes, capped at 16 MiB.
 
 use super::ThumbnailBox;
-use std::ffi::OsString;
-use std::io::Read;
+use crate::sys::proc::{self, PollOutcome, ReadState};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// The default deadline for one extraction.
 pub const VIDEO_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The frame output cap.
+const FRAME_MAX: usize = 16 * 1024 * 1024;
 
 /// Why one video extraction failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,46 +113,55 @@ fn run(
     seconds: u8,
     deadline: Duration,
 ) -> Result<Vec<u8>, VideoError> {
-    let mut child = Command::new(ffmpeg)
-        .args(video_argv(path, target, seconds))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| VideoError::Unavailable)?;
-    let Some(mut stdout) = child.stdout.take() else {
-        let _ = child.kill();
+    let argv = video_argv(path, target, seconds);
+    let arg_refs: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
+    let mut child = proc::spawn_piped(ffmpeg, &arg_refs).map_err(|_| VideoError::Unavailable)?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = proc::kill_and_wait(&mut child);
         return Err(VideoError::Failed);
     };
-    let (sender, receiver) = mpsc::channel();
-    let reader = std::thread::Builder::new().name("tfm-ffmpeg-read".to_owned()).spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout.read_to_end(&mut bytes);
-        let _ = sender.send((result.is_ok(), bytes));
-    });
+    if proc::set_nonblock(&stdout).is_err() {
+        let _ = proc::kill_and_wait(&mut child);
+        return Err(VideoError::Failed);
+    }
 
     let started = Instant::now();
+    let mut bytes = Vec::new();
+    let mut expired = false;
+    loop {
+        let remaining = deadline.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            expired = true;
+            break;
+        }
+        match proc::poll_deadline(&stdout, remaining) {
+            Ok(PollOutcome::TimedOut) => {
+                expired = true;
+                break;
+            }
+            Ok(PollOutcome::Ready) => match proc::read_fd_capped(&stdout, &mut bytes, FRAME_MAX) {
+                Ok(ReadState::Eof | ReadState::Full) => break,
+                Ok(ReadState::WouldBlock) => {}
+                Err(_) => {
+                    let _ = proc::kill_and_wait(&mut child);
+                    return Err(VideoError::Failed);
+                }
+            },
+            Err(_) => {
+                let _ = proc::kill_and_wait(&mut child);
+                return Err(VideoError::Failed);
+            }
+        }
+    }
+    if expired {
+        let _ = proc::kill_and_wait(&mut child);
+        return Err(VideoError::Timeout);
+    }
     let remaining = deadline.saturating_sub(started.elapsed());
-    let outcome = receiver.recv_timeout(remaining);
-    let status = match outcome {
-        Ok((true, bytes)) if !bytes.is_empty() => {
-            let _ = child.wait();
-            let _ = reader.map(std::thread::JoinHandle::join);
-            return Ok(bytes);
-        }
-        Ok(_) => child.wait().ok(),
-        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-            let _ = child.kill();
-            child.wait().ok()
-        }
-    };
-    let _ = reader.map(std::thread::JoinHandle::join);
-    if status.is_some_and(|status| status.success()) {
-        Err(VideoError::Failed)
-    } else if started.elapsed() >= deadline {
-        Err(VideoError::Timeout)
-    } else {
-        Err(VideoError::Failed)
+    match proc::wait_deadline(&mut child, remaining) {
+        Ok(Some(status)) if status.success() && !bytes.is_empty() => Ok(bytes),
+        Ok(None) => Err(VideoError::Timeout),
+        _ => Err(VideoError::Failed),
     }
 }
 
@@ -192,6 +204,16 @@ mod tests {
         let outcome = extract(&script, Path::new("clip.mp4"), ThumbnailBox::clamped(4, 4), Duration::from_millis(120));
         let _ = std::fs::remove_file(&script);
         assert_eq!(outcome, Err(VideoError::Timeout));
+    }
+
+    #[test]
+    fn a_frame_on_stdout_is_returned_before_the_deadline() {
+        let script = std::env::temp_dir().join(format!("tfm-frame-ffmpeg-{}.sh", std::process::id()));
+        std::fs::write(&script, "#!/bin/sh\nprintf frame\n").expect("the script writes");
+        let _ = std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+        let outcome = extract(&script, Path::new("clip.mp4"), ThumbnailBox::clamped(4, 4), Duration::from_secs(5));
+        let _ = std::fs::remove_file(&script);
+        assert_eq!(outcome, Ok(b"frame".to_vec()));
     }
 
     #[test]

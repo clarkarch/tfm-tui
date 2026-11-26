@@ -11,7 +11,9 @@ use crate::fs::location::{Location, resolve_target};
 use crate::shell::layout::ShellLayout;
 use crate::shell::state::{ShellEvent, ToolbarMode, WorkspaceRegion};
 use crate::shell::top_bar::{NavButton, TopBarClick, TopBarHover, TopBarModel, TopBarPaint};
+use crate::sys;
 use opentui::prelude::{App, Cx};
+use std::path::Path;
 
 /// Where the root crumb's label comes from.
 ///
@@ -30,8 +32,9 @@ pub(crate) enum RootLabel {
 /// The hostname file is the one source that works without extra crates. An
 /// unreadable or empty file leaves the root crumb on its `Root` fallback.
 fn machine_name() -> Option<String> {
-    let contents = std::fs::read_to_string("/etc/hostname").ok()?;
-    hostname_from(&contents)
+    let fd = sys::file::open_read(Path::new("/etc/hostname")).ok()?;
+    let read = sys::file::read_to_string_capped(&fd, 256).ok()?;
+    hostname_from(&read.text)
 }
 
 /// The trimmed hostname in raw file contents, when it is usable.

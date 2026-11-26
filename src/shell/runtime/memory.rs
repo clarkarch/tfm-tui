@@ -4,14 +4,18 @@
 //! nothing, so the overlay keeps the last figures and hides the row while both
 //! values are still zero. Sampling never errors the app.
 
+use crate::sys;
 use opentui::prelude::App;
 
 /// Push the current resident and peak RSS to the overlay, in bytes.
 pub(super) fn report(app: &App) {
-    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+    let Ok(bytes) = sys::proc::read_status_bytes() else {
         return;
     };
-    let Some((resident, peak)) = sample(&status) else {
+    let Ok(status) = std::str::from_utf8(&bytes) else {
+        return;
+    };
+    let Some((resident, peak)) = sample(status) else {
         return;
     };
     app.set_memory_stats(saturate(resident), saturate(peak), 0);

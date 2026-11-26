@@ -6,8 +6,9 @@
 //! not a virtual scheme.
 
 use super::path_display;
+use crate::sys;
+use rustix::io::Errno;
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -180,17 +181,18 @@ pub fn resolve_target(text: &str, current: &Location, home: Option<&Path>) -> Re
         path = base.join(path);
     }
 
-    let metadata = fs::metadata(&path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
+    let metadata = sys::stat::stat(&path).map_err(|error| {
+        if error == Errno::NOENT {
             TargetError::NotFound { path: path.clone() }
         } else {
-            TargetError::Access { path: path.clone(), source: error }
+            TargetError::Access { path: path.clone(), source: io::Error::from(error) }
         }
     })?;
-    if !metadata.is_dir() {
+    if !sys::stat::is_dir(&metadata) {
         return Err(TargetError::NotDirectory { path });
     }
-    let canonical = fs::canonicalize(&path).map_err(|source| TargetError::Access { path: path.clone(), source })?;
+    let canonical = sys::path::canonicalize(&path)
+        .map_err(|source| TargetError::Access { path: path.clone(), source: io::Error::from(source) })?;
     Ok(Location::Directory(canonical))
 }
 

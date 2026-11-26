@@ -8,7 +8,7 @@
 //! - [`places`]: the sidebar place sources, cursor, and device probe.
 //! - [`topbar`]: the directory bar, breadcrumbs, sort popup, and path editor.
 //! - [`navigation`]: directory reads, history, and open handling.
-//! - [`search`]: the debounced query, the subtree worker, and its cancellation.
+//! - [`search`]: the debounced query, the directory work pool, and its cancellation.
 //! - [`files`]: the file area, its geometry, and pointer input.
 //! - [`input`]: key capture, action routing, and binding reloads.
 //! - [`settings`]: theme and config application, saves, and reset.
@@ -57,6 +57,7 @@ use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
 use crate::places::{DeviceProbe, PlacesEnvironment, PlacesState};
 use crate::theme::{ResolvedMode, ResolvedTheme, TerminalThemeInput, ThemeController, ThemeEvent};
+use crate::work::WorkPool;
 use opentui::app::ProxyError;
 use opentui::app::TimerId;
 use opentui::prelude::{App, AppProxy, Cx, Modifiers, MouseButton, MouseEventKind};
@@ -66,6 +67,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use input::CaptureGate;
+use places::DeviceJob;
+use search::SearchDirJob;
 pub(crate) use thumbs::{ThumbnailDecision, ThumbnailState};
 pub(crate) use topbar::RootLabel;
 
@@ -327,6 +330,10 @@ struct ShellRuntime {
     proxy: AppProxy,
     search_timer: Option<TimerId>,
     search_cancel: Option<Arc<AtomicBool>>,
+    search_pool: Option<Arc<WorkPool<SearchDirJob>>>,
+    device_pool: Option<Arc<WorkPool<DeviceJob>>>,
+    /// One worker waiting out opened children so they never become zombies.
+    reaper: Option<Arc<WorkPool<std::process::Child>>>,
     spinner_timer: Option<TimerId>,
     spinner_frame: u8,
     hovered: Option<usize>,
@@ -458,6 +465,9 @@ impl ShellRuntime {
             proxy: proxy.clone(),
             search_timer: None,
             search_cancel: None,
+            search_pool: None,
+            device_pool: None,
+            reaper: None,
             spinner_timer: None,
             spinner_frame: 0,
             hovered: None,
@@ -636,6 +646,11 @@ impl ShellRuntime {
                 ShellEffect::Quit => {
                     self.cancel_search_work(cx.app());
                     self.thumbs.shutdown();
+                    if let Some(mut reaper) = self.reaper.take()
+                        && let Some(pool) = Arc::get_mut(&mut reaper)
+                    {
+                        pool.shutdown();
+                    }
                     cx.quit();
                 }
                 ShellEffect::SettingChanged { settings, change } => {
@@ -938,6 +953,7 @@ fn install_with_icon_setup(
 mod tests {
     use super::topbar::RootLabel;
     use super::{ShellInstall, ShellRuntime, ShellStartup};
+    use crate::browser::Event as BrowserEvent;
     use crate::config::browser::BrowserSettings;
     use crate::config::schema::SettingsCategory;
     use crate::config::writer::ConfigChange;
@@ -1255,7 +1271,7 @@ mod tests {
         );
         let mut command = std::process::Command::new("printf");
         command.args(["%s", sample]);
-        let outcome = super::places::probe_with(command, Duration::from_secs(5));
+        let outcome = super::places::probe_with(&command, Duration::from_secs(5));
         let places::DeviceProbe::Found(places) = outcome else {
             panic!("the canned probe should succeed: {outcome:?}");
         };
@@ -1266,19 +1282,52 @@ mod tests {
 
     #[test]
     fn a_failing_or_wedged_probe_is_a_failure_not_an_empty_list() {
-        let failing = super::places::probe_with(std::process::Command::new("false"), Duration::from_secs(5));
+        let failing = super::places::probe_with(&std::process::Command::new("false"), Duration::from_secs(5));
         assert_eq!(failing, places::DeviceProbe::Failed);
 
         let missing =
-            super::places::probe_with(std::process::Command::new("tfm-no-such-probe-binary"), Duration::from_secs(5));
+            super::places::probe_with(&std::process::Command::new("tfm-no-such-probe-binary"), Duration::from_secs(5));
         assert_eq!(missing, places::DeviceProbe::Failed);
 
         let start = Instant::now();
         let mut wedged_command = std::process::Command::new("sleep");
         wedged_command.arg("30");
-        let wedged = super::places::probe_with(wedged_command, Duration::from_millis(100));
+        let wedged = super::places::probe_with(&wedged_command, Duration::from_millis(100));
         assert_eq!(wedged, places::DeviceProbe::Failed);
         assert!(start.elapsed() < Duration::from_secs(5), "the deadline kills the wedged helper");
+    }
+
+    #[test]
+    fn a_recursive_walk_settles_hits_through_the_pool() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("needle.txt"), b"x").expect("the needle should be written");
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.apply_browser_event(&app, BrowserEvent::OpenSearch { query: "needle".to_owned(), recursive: true });
+        }
+
+        let mut found = false;
+        for _ in 0..500 {
+            let _ = app.render().text();
+            app.advance(Duration::from_millis(10));
+            let ready = match runtime.borrow().browser.search() {
+                crate::browser::Search::Open {
+                    scope: crate::browser::SearchScope::Recursive(crate::browser::SearchPhase::Ready { hits }),
+                    ..
+                } => hits.iter().any(|hit| hit.entry.name.to_string_lossy() == "needle.txt"),
+                _ => false,
+            };
+            if ready {
+                found = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(found, "the walk pool settles the hit");
+        assert!(runtime.borrow().search_pool.is_some(), "the long-lived pool exists after the first walk");
     }
 
     #[test]

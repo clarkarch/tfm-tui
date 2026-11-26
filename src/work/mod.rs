@@ -1,0 +1,316 @@
+//! A bounded worker pool with priority ordering.
+//!
+//! ## States
+//!
+//! - `Idle` has an empty queue and no runnable work.
+//! - `Running` has queued work or a worker in flight.
+//! - `Stopped` refuses new work and lets the workers exit.
+//!
+//! ## Events
+//!
+//! - `enqueue` pushes one job and wakes one worker.
+//! - `clear` drops queued jobs but keeps the workers alive.
+//! - `shutdown` stops the queue, wakes all workers, and joins them.
+//!
+//! ## Invariants
+//!
+//! - A `Visible` job outranks every `Backlog` job.
+//! - Jobs of the same rank keep their enqueue order.
+//! - A stopped pool refuses work.
+//! - A job's delay is slept off the lock, after its worker pops it.
+//! - A worker that pops a job is counted in flight until the processor returns.
+//! - The phase returns to `Idle` only when no job is queued and none is in
+//!   flight.
+//! - The pool is shared behind an `Arc`, so `enqueue` takes `&self` and the
+//!   sequence number is a relaxed atomic.
+//! - The pool knows nothing about the job type; the processor closure owns the
+//!   domain work and any sink it needs.
+
+pub mod cpu;
+pub mod gate;
+
+use crate::sys;
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+/// How soon a job should run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    /// Behind every visible index.
+    Backlog,
+    /// One visible index; lower indices run first.
+    Visible(u32),
+}
+
+impl Priority {
+    fn rank(self) -> (u8, u32) {
+        match self {
+            Self::Backlog => (0, u32::MAX),
+            Self::Visible(index) => (1, u32::MAX.saturating_sub(index)),
+        }
+    }
+}
+
+/// The public phase view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhaseView {
+    /// No runnable work.
+    Idle,
+    /// Work is queued or in flight.
+    Running,
+    /// The pool will not accept work.
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Running,
+    Stopped,
+}
+
+struct Queued<J> {
+    seq: u64,
+    job: J,
+    priority: Priority,
+    delay: Duration,
+}
+
+impl<J> PartialEq for Queued<J> {
+    fn eq(&self, other: &Self) -> bool {
+        self.seq == other.seq
+    }
+}
+
+impl<J> Eq for Queued<J> {}
+
+impl<J> PartialOrd for Queued<J> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<J> Ord for Queued<J> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.priority.rank().cmp(&other.priority.rank()).then_with(|| other.seq.cmp(&self.seq))
+    }
+}
+
+struct Queue<J> {
+    jobs: BinaryHeap<Queued<J>>,
+    /// Workers that popped a job and have not settled it.
+    working: usize,
+    phase: Phase,
+}
+
+struct Shared<J> {
+    queue: Mutex<Queue<J>>,
+    wake: Condvar,
+}
+
+/// A fixed set of workers draining a priority queue.
+pub struct WorkPool<J: Send + 'static> {
+    shared: Arc<Shared<J>>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+    next_seq: AtomicU64,
+}
+
+impl<J: Send + 'static> std::fmt::Debug for WorkPool<J> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("WorkPool").field("workers", &self.handles.len()).finish_non_exhaustive()
+    }
+}
+
+impl<J: Send + 'static> WorkPool<J> {
+    /// Spawn a pool with `workers` threads running `processor`.
+    #[must_use]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the pool takes ownership of the processor and hands clones to its workers"
+    )]
+    pub fn new(workers: usize, processor: Arc<dyn Fn(J) + Send + Sync>) -> Self {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue { jobs: BinaryHeap::new(), working: 0, phase: Phase::Idle }),
+            wake: Condvar::new(),
+        });
+        let mut handles = Vec::with_capacity(workers.max(1));
+        for index in 0..workers.max(1) {
+            let worker_shared = Arc::clone(&shared);
+            let worker_processor = Arc::clone(&processor);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name(format!("tfm-work-{index}"))
+                .spawn(move || work(&worker_shared, &worker_processor))
+            {
+                handles.push(handle);
+            }
+        }
+        Self { shared, handles, next_seq: AtomicU64::new(0) }
+    }
+
+    /// The running phase.
+    #[must_use]
+    pub fn phase(&self) -> PhaseView {
+        match self.shared.queue.lock().map(|queue| queue.phase) {
+            Ok(Phase::Running) => PhaseView::Running,
+            Ok(Phase::Stopped) => PhaseView::Stopped,
+            Ok(Phase::Idle) | Err(_) => PhaseView::Idle,
+        }
+    }
+
+    /// The queued job count, excluding jobs in flight.
+    #[must_use]
+    pub fn queued(&self) -> usize {
+        self.shared.queue.lock().map_or(0, |queue| queue.jobs.len())
+    }
+
+    /// Push one job, to run after `delay`.
+    ///
+    /// A stopped pool refuses the job.
+    pub fn enqueue(&self, job: J, priority: Priority, delay: Duration) {
+        let Ok(mut queue) = self.shared.queue.lock() else {
+            return;
+        };
+        if queue.phase == Phase::Stopped {
+            return;
+        }
+        let seq = self.next_seq.fetch_add(1, AtomicOrdering::Relaxed);
+        queue.jobs.push(Queued { seq, job, priority, delay });
+        queue.phase = Phase::Running;
+        drop(queue);
+        self.shared.wake.notify_one();
+    }
+
+    /// Drop every queued job. In-flight jobs still settle.
+    pub fn clear(&self) {
+        let Ok(mut queue) = self.shared.queue.lock() else {
+            return;
+        };
+        queue.jobs.clear();
+        if queue.working == 0 && queue.phase == Phase::Running {
+            queue.phase = Phase::Idle;
+        }
+    }
+
+    /// Stop the queue, wake every worker, and join them.
+    pub fn shutdown(&mut self) {
+        if let Ok(mut queue) = self.shared.queue.lock() {
+            queue.phase = Phase::Stopped;
+            queue.jobs.clear();
+        }
+        self.shared.wake.notify_all();
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl<J: Send + 'static> Drop for WorkPool<J> {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn work<J: Send + 'static>(shared: &Arc<Shared<J>>, processor: &Arc<dyn Fn(J) + Send + Sync>) {
+    loop {
+        let (job, delay) = {
+            let Ok(mut queue) = shared.queue.lock() else {
+                return;
+            };
+            loop {
+                if queue.phase == Phase::Stopped {
+                    return;
+                }
+                if let Some(queued) = queue.jobs.pop() {
+                    queue.working = queue.working.saturating_add(1);
+                    break (queued.job, queued.delay);
+                }
+                if queue.working == 0 {
+                    queue.phase = Phase::Idle;
+                }
+                let Ok(next) = shared.wake.wait(queue) else {
+                    return;
+                };
+                queue = next;
+            }
+        };
+        if !delay.is_zero() {
+            let _ = sys::time::sleep(delay);
+        }
+        (processor)(job);
+        if let Ok(mut queue) = shared.queue.lock() {
+            queue.working = queue.working.saturating_sub(1);
+            if queue.working == 0 && queue.jobs.is_empty() && queue.phase != Phase::Stopped {
+                queue.phase = Phase::Idle;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PhaseView, Priority, Queued, WorkPool};
+    use std::collections::BinaryHeap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn drain(jobs: Vec<(u64, Priority)>) -> Vec<u64> {
+        let mut heap = BinaryHeap::new();
+        for (seq, (job, priority)) in jobs.into_iter().enumerate() {
+            heap.push(Queued { seq: u64::try_from(seq).expect("small"), job, priority, delay: Duration::ZERO });
+        }
+        let mut order = Vec::new();
+        while let Some(queued) = heap.pop() {
+            order.push(queued.job);
+        }
+        order
+    }
+
+    #[test]
+    fn visible_jobs_outrank_the_backlog() {
+        let order = drain(vec![
+            (1, Priority::Backlog),
+            (2, Priority::Visible(4)),
+            (3, Priority::Visible(0)),
+            (4, Priority::Backlog),
+        ]);
+        assert_eq!(order, vec![3, 2, 1, 4]);
+    }
+
+    #[test]
+    fn shutdown_stops_the_queue_and_joins_the_workers() {
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(|_: u64| {});
+        let mut pool = WorkPool::new(2, processor);
+        assert_eq!(pool.phase(), PhaseView::Idle);
+        pool.enqueue(1, Priority::Visible(0), Duration::from_millis(150));
+        assert_eq!(pool.phase(), PhaseView::Running, "queued or in-flight work is running");
+        pool.shutdown();
+        assert_eq!(pool.phase(), PhaseView::Stopped);
+        pool.enqueue(2, Priority::Backlog, Duration::ZERO);
+        assert_eq!(pool.queued(), 0, "a stopped pool refuses work");
+    }
+
+    #[test]
+    fn in_flight_work_holds_the_phase_at_running() {
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(|_: u64| {});
+        let mut pool = WorkPool::new(1, processor);
+        pool.enqueue(1, Priority::Visible(0), Duration::from_millis(150));
+        for _ in 0..500 {
+            if pool.queued() == 0 && pool.phase() == PhaseView::Running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(pool.queued(), 0, "the worker popped the job");
+        assert_eq!(pool.phase(), PhaseView::Running, "a popped job is still in flight");
+        pool.shutdown();
+    }
+
+    #[test]
+    fn the_same_rank_stays_stable() {
+        let order = drain(vec![(1, Priority::Visible(2)), (2, Priority::Visible(2)), (3, Priority::Visible(2))]);
+        assert_eq!(order, vec![1, 2, 3], "equal ranks keep enqueue order");
+    }
+}

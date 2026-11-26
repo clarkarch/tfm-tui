@@ -8,13 +8,18 @@
 //!   bounded too.
 //! - Every disk write lands through a temporary file and a rename.
 //! - A disk read distinguishes an absent entry from a failed one.
+//! - A disk read is capped, and a truncated read is a corrupt entry.
 //! - A disk key hashes every key field, the decoder version, and a format
 //!   version, so an old file never decodes as a new key.
 
 use super::{CacheMode, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
+use crate::sys;
+use rustix::fd::OwnedFd;
+use rustix::io::Errno;
 use std::collections::VecDeque;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::ffi::OsStr;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +31,8 @@ const DISK_VERSION: u32 = 1;
 const MAGIC: &[u8; 4] = b"TFMT";
 /// The default failure-sentinel bound.
 const FAILURE_CAP: usize = 1024;
+/// The largest accepted entry file.
+const CACHE_ENTRY_MAX: usize = 8 * 1024 * 1024;
 /// The startup disk budget in bytes.
 pub const DISK_BUDGET: u64 = 256 * 1024 * 1024;
 
@@ -58,8 +65,8 @@ impl DiskTier {
     ///
     /// Return the directory failure when it cannot be created.
     pub fn open(root: PathBuf, budget: u64) -> io::Result<Self> {
-        fs::create_dir_all(&root)?;
         let tier = Self { root };
+        drop(tier.open_root()?);
         tier.prune(budget);
         Ok(tier)
     }
@@ -82,6 +89,14 @@ impl DiskTier {
         self.root.join(Self::file_name(key))
     }
 
+    /// Create the root directory through an anchor fd and open it.
+    fn open_root(&self) -> io::Result<OwnedFd> {
+        let anchor = if self.root.is_absolute() { Path::new("/") } else { Path::new(".") };
+        let anchor_fd = sys::dir::open_dir(anchor).map_err(io::Error::from)?;
+        sys::dir::create_dir_all_at(&anchor_fd, &self.root).map_err(io::Error::from)?;
+        sys::dir::open_dir(&self.root).map_err(io::Error::from)
+    }
+
     /// Read one key.
     ///
     /// `Ok(None)` means the entry is absent. An I/O or format failure is an
@@ -90,73 +105,77 @@ impl DiskTier {
     ///
     /// # Errors
     ///
-    /// Return [`DiskError`] when the file exists but cannot be read or parsed.
+    /// Return [`DiskError`] when the file exists but cannot be read, is over
+    /// the 8 MiB entry cap, or cannot be parsed.
     pub fn read(&self, key: &ThumbnailKey) -> Result<Option<ThumbnailPixels>, DiskError> {
         let path = self.path_for(key);
-        let mut file = match File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(DiskError::new(error.to_string())),
+        let fd = match sys::file::open_read(&path) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(DiskError::new(io::Error::from(error).to_string())),
         };
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(|error| DiskError::new(error.to_string()))?;
-        parse(&bytes, key).map(Some).ok_or_else(|| DiskError::new("corrupt thumbnail entry"))
+        let read = sys::file::read_capped(&fd, CACHE_ENTRY_MAX)
+            .map_err(|error| DiskError::new(io::Error::from(error).to_string()))?;
+        if read.truncated {
+            return Err(DiskError::new("corrupt thumbnail entry"));
+        }
+        parse(&read.bytes, key).map(Some).ok_or_else(|| DiskError::new("corrupt thumbnail entry"))
     }
 
     /// Write one key atomically.
     ///
     /// # Errors
     ///
-    /// Return the I/O failure when the temporary file or the rename fails.
+    /// Return the I/O failure when the directory, the temporary file, or the
+    /// rename fails.
     pub fn write(&self, key: &ThumbnailKey, pixels: &ThumbnailPixels) -> io::Result<()> {
-        fs::create_dir_all(&self.root)?;
-        let path = self.path_for(key);
+        let directory = self.open_root()?;
+        let file_name = Self::file_name(key);
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temp = self.root.join(format!("{}.{}.{sequence}.tmp", Self::file_name(key), std::process::id()));
-        let mut file = File::create(&temp)?;
-        file.write_all(MAGIC)?;
-        file.write_all(&pixels.width().to_le_bytes())?;
-        file.write_all(&pixels.height().to_le_bytes())?;
-        file.write_all(pixels.bytes())?;
-        // The rename makes the entry atomic; a cache does not need an fsync
-        // per thumbnail, and one would dominate the write cost.
-        drop(file);
-        match fs::rename(&temp, &path) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let _ = fs::remove_file(&temp);
-                Err(error)
-            }
-        }
+        let temp_name = format!("{file_name}.{}.{sequence}.tmp", std::process::id());
+        let mut bytes = Vec::with_capacity(12usize.saturating_add(pixels.bytes().len()));
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&pixels.width().to_le_bytes());
+        bytes.extend_from_slice(&pixels.height().to_le_bytes());
+        bytes.extend_from_slice(pixels.bytes());
+        sys::file::write_atomic(&directory, Path::new(&temp_name), Path::new(&file_name), &bytes)
+            .map_err(io::Error::from)
     }
 
     /// Delete the oldest entries until the directory is under `budget`.
     pub fn prune(&self, budget: u64) {
-        let Ok(entries) = fs::read_dir(&self.root) else {
+        let Ok(directory) = self.open_root() else {
             return;
         };
-        let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                if path.extension().is_none_or(|extension| extension != "tfn") {
-                    return None;
-                }
-                let metadata = entry.metadata().ok()?;
-                let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                Some((modified, metadata.len(), path))
-            })
-            .collect();
+        let mut buffer = Vec::new();
+        let mut names = Vec::new();
+        if sys::dir::read_names(&directory, &mut buffer, &mut names).is_err() {
+            return;
+        }
+        let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::with_capacity(names.len());
+        for entry in &names {
+            let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
+            if name.extension().is_none_or(|extension| extension != "tfn") {
+                continue;
+            }
+            let Ok(metadata) = sys::stat::stat_at(&directory, name) else {
+                continue;
+            };
+            let Ok(len) = u64::try_from(metadata.st_size) else {
+                continue;
+            };
+            files.push((sys::stat::modified_time(&metadata).unwrap_or(SystemTime::UNIX_EPOCH), len, name.to_owned()));
+        }
         let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
         if total <= budget {
             return;
         }
         files.sort_by_key(|(modified, _, _)| *modified);
-        for (_, len, path) in files {
+        for (_, len, name) in files {
             if total <= budget {
                 break;
             }
-            if fs::remove_file(&path).is_ok() {
+            if sys::dir::remove_file_at(&directory, &name).is_ok() {
                 total = total.saturating_sub(len);
             }
         }
@@ -377,14 +396,15 @@ impl ThumbnailCache {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
-    use super::{DiskTier, ThumbnailCache};
+    use std::time::Duration;
+
+    use super::{CACHE_ENTRY_MAX, DiskTier, ThumbnailCache};
     use crate::thumbs::{CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::{Duration, SystemTime};
+    use std::time::SystemTime;
 
     fn key(name: &str) -> ThumbnailKey {
         ThumbnailKey::new(
@@ -495,6 +515,19 @@ mod tests {
 
         std::fs::write(tier.path_for(&key), b"not a thumbnail").expect("the corrupt file writes");
         assert!(tier.read(&key).is_err(), "a corrupt entry is not a miss");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_truncated_entry_read_is_a_corrupt_entry() {
+        let root = temp_root("truncated-read");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let key = key("a.png");
+
+        std::fs::write(tier.path_for(&key), vec![0_u8; CACHE_ENTRY_MAX + 1]).expect("the oversized file writes");
+        let error = tier.read(&key).expect_err("an over-cap read is corrupt, not trusted");
+        assert!(error.reason.contains("corrupt"), "{}", error.reason);
         let _ = std::fs::remove_dir_all(&root);
     }
 
