@@ -121,6 +121,8 @@ pub(crate) enum ConfigChange {
     Thumbnails(bool),
     /// Change the largest thumbnail source in MiB.
     ThumbnailFileCap(u16),
+    /// Change the thumbnail cache mode.
+    ThumbnailCache(crate::thumbs::CacheMode),
 }
 
 impl ConfigChange {
@@ -176,6 +178,7 @@ impl ConfigChange {
             Self::WindowedRendering(_) => ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering),
             Self::Thumbnails(_) => ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails),
             Self::ThumbnailFileCap(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap),
+            Self::ThumbnailCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailCache),
         }
     }
 
@@ -228,7 +231,8 @@ impl ConfigChange {
             | Self::DebugOverlay(_)
             | Self::WindowedRendering(_)
             | Self::Thumbnails(_)
-            | Self::ThumbnailFileCap(_) => None,
+            | Self::ThumbnailFileCap(_)
+            | Self::ThumbnailCache(_) => None,
         }
     }
 
@@ -243,6 +247,7 @@ impl ConfigChange {
             Self::TransparentBg(mode) => Value::String(mode.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
             Self::ThumbnailFit(fit) => Value::String(fit.as_str().to_owned()),
+            Self::ThumbnailCache(mode) => Value::String(mode.as_str().to_owned()),
             Self::ForcedGlyphs(enabled)
             | Self::PreviewEnabled(enabled)
             | Self::SidebarSectionTitles(enabled)

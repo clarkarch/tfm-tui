@@ -427,6 +427,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 performance.windowed_rendering.unwrap_or(crate::config::WINDOWED_RENDERING_DEFAULT),
                 performance.thumbnails.unwrap_or(crate::config::THUMBNAILS_DEFAULT),
                 performance.thumbnail_file_cap.unwrap_or(crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB),
+                performance.thumbnail_cache.unwrap_or(crate::config::THUMBNAIL_CACHE_DEFAULT),
             ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
         },
@@ -482,6 +483,7 @@ struct PerformanceLoading {
     windowed_rendering: Option<bool>,
     thumbnails: Option<bool>,
     thumbnail_file_cap: Option<u16>,
+    thumbnail_cache: Option<crate::thumbs::CacheMode>,
 }
 
 fn apply_theme(
@@ -868,6 +870,9 @@ fn apply_performance(
                 }
                 _ => {}
             },
+            Ok(SettingValue::ThumbnailCache(mode)) => {
+                performance.thumbnail_cache = Some(mode);
+            }
             Ok(SettingValue::Integer(number)) => {
                 if let Ok(cap) = u16::try_from(number) {
                     performance.thumbnail_file_cap = Some(super::performance::PerformanceSettings::clamp_cap(cap));
@@ -890,6 +895,9 @@ fn apply_performance(
                     }
                     ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap) => {
                         performance.thumbnail_file_cap = Some(crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB);
+                    }
+                    ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailCache) => {
+                        performance.thumbnail_cache = Some(crate::config::THUMBNAIL_CACHE_DEFAULT);
                     }
                     _ => {}
                 }
@@ -1472,6 +1480,25 @@ mod tests {
             "config warning: invalid value for 'performance.windowed-rendering': 'yes'; expected true or false; using true"
         );
         assert!(!matches!(loaded.warnings[0], ConfigWarning::UnsupportedSection { .. }));
+    }
+
+    #[test]
+    fn thumbnail_cache_modes_load_and_fall_back() {
+        let path = TestPath::new("thumbnail-cache");
+        let loaded =
+            load_text(&path, "[performance]\nthumbnail-cache = \"memory\"\n").expect("the cache mode should load");
+        assert_eq!(loaded.config.performance.thumbnail_cache(), crate::thumbs::CacheMode::Memory);
+        assert_eq!(loaded.warnings, Vec::new());
+
+        let path = TestPath::new("invalid-thumbnail-cache");
+        let loaded = load_text(&path, "[performance]\nthumbnail-cache = \"sometimes\"\n")
+            .expect("the cache mode should fall back");
+        assert_eq!(loaded.config.performance.thumbnail_cache(), crate::thumbs::CacheMode::Disk);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "config warning: invalid value for 'performance.thumbnail-cache': 'sometimes'; expected one of off, memory, disk; using 'disk'"
+        );
     }
 
     #[test]

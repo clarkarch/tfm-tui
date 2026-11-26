@@ -39,7 +39,8 @@ use crate::thumbs::pool::{
     self, ThumbnailOutcome, ThumbnailPool, ThumbnailPriority, ThumbnailRequest, ThumbnailResult,
 };
 use crate::thumbs::{
-    COOL_OFF, ThumbnailBox, ThumbnailKey, ThumbnailPixels, ThumbnailPolicy, ThumbnailSlot, cool_off_remaining, eligible,
+    COOL_OFF, CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailPixels, ThumbnailPolicy, ThumbnailSlot,
+    cool_off_remaining, eligible,
 };
 use opentui::native::ImageFit;
 use opentui::prelude::{App, AppProxy};
@@ -71,6 +72,7 @@ enum Owner {
     Ready {
         planned: ThumbnailKey,
         key: ThumbnailKey,
+        pixels: Option<Arc<ThumbnailPixels>>,
     },
     Failed {
         planned: ThumbnailKey,
@@ -132,6 +134,7 @@ pub(crate) struct ThumbnailState {
     forced_glyphs: bool,
     text_only: bool,
     fit: ThumbnailFit,
+    cache_mode: CacheMode,
     cap_mib: u16,
     cap_bytes: u64,
     ffmpeg: bool,
@@ -161,6 +164,7 @@ impl ThumbnailState {
         enabled: bool,
         fit: ThumbnailFit,
         cap_mib: u16,
+        cache_mode: CacheMode,
         forced_glyphs: bool,
         text_only: bool,
     ) -> Self {
@@ -170,6 +174,7 @@ impl ThumbnailState {
             enabled,
             fit,
             cap_mib,
+            cache_mode,
             forced_glyphs,
             text_only,
             crate::thumbs::video::find_ffmpeg(),
@@ -187,12 +192,15 @@ impl ThumbnailState {
         enabled: bool,
         fit: ThumbnailFit,
         cap_mib: u16,
+        cache_mode: CacheMode,
         forced_glyphs: bool,
         text_only: bool,
         ffmpeg: Option<PathBuf>,
         disk: Option<DiskTier>,
     ) -> Self {
-        let cache = Arc::new(Mutex::new(ThumbnailCache::new(MEMORY_BYTES, MEMORY_ENTRIES, disk)));
+        let mut cache = ThumbnailCache::new(MEMORY_BYTES, MEMORY_ENTRIES, disk);
+        cache.set_mode(cache_mode);
+        let cache = Arc::new(Mutex::new(cache));
         let sink_proxy = proxy.clone();
         let sink: pool::ThumbnailSink = Arc::new(move |result: ThumbnailResult| {
             let _ = sink_proxy.send(RuntimeEvent::ThumbnailSettled(result));
@@ -206,6 +214,7 @@ impl ThumbnailState {
             forced_glyphs,
             text_only,
             fit,
+            cache_mode,
             cap_mib,
             cap_bytes: u64::from(cap_mib).saturating_mul(1024 * 1024),
             ffmpeg: has_ffmpeg,
@@ -283,6 +292,14 @@ impl ThumbnailState {
         self.fit = fit;
     }
 
+    /// Replace the cache mode, freeing cached pixels when it turns off.
+    pub(super) fn set_cache_mode(&mut self, mode: CacheMode) {
+        self.cache_mode = mode;
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.set_mode(mode);
+        }
+    }
+
     /// Drop every owner. In-flight results become stale.
     pub(super) fn clear_slots(&mut self) {
         self.owners.clear();
@@ -328,7 +345,10 @@ impl ThumbnailState {
         };
 
         match self.owners.get(&slot).cloned() {
-            Some(Owner::Ready { planned, key: ready }) if planned == key => {
+            Some(Owner::Ready { planned, key: ready, pixels }) if planned == key => {
+                if let Some(pixels) = pixels {
+                    return ThumbnailDecision::Ready { key: ready, pixels };
+                }
                 if let Some(pixels) = self.cache.lock().ok().and_then(|mut cache| cache.get(&ready)) {
                     return ThumbnailDecision::Ready { key: ready, pixels };
                 }
@@ -396,7 +416,11 @@ impl ThumbnailState {
         let generation = *generation;
         match &result.outcome {
             ThumbnailOutcome::Ready { key: final_key, pixels } => {
-                self.owners.insert(slot, Owner::Ready { planned: result.planned_key.clone(), key: final_key.clone() });
+                let held = (self.cache_mode == CacheMode::Off).then(|| Arc::clone(pixels));
+                self.owners.insert(
+                    slot,
+                    Owner::Ready { planned: result.planned_key.clone(), key: final_key.clone(), pixels: held },
+                );
                 Some(ThumbnailSettle::Ready {
                     view,
                     index,
@@ -424,12 +448,17 @@ impl ThumbnailState {
     #[cfg(test)]
     pub(super) fn for_test(proxy: &AppProxy, ffmpeg: Option<PathBuf>, cache_root: Option<PathBuf>) -> Self {
         let disk = cache_root.and_then(|root| DiskTier::open(root, DISK_BUDGET).ok());
-        Self::with_parts(proxy, true, ThumbnailFit::Fit, 25, false, false, ffmpeg, disk)
+        Self::with_parts(proxy, true, ThumbnailFit::Fit, 25, CacheMode::Disk, false, false, ffmpeg, disk)
     }
 
     #[cfg(test)]
     pub(super) fn cap_mib(&self) -> u16 {
         self.cap_mib
+    }
+
+    #[cfg(test)]
+    pub(super) fn cache_mode(&self) -> CacheMode {
+        self.cache.lock().map_or(CacheMode::Disk, |cache| cache.mode())
     }
 }
 
@@ -452,6 +481,7 @@ impl ShellRuntime {
     /// Re-read the live thumbnail policy and optionally repaint.
     pub(super) fn refresh_thumbnail_policy(&mut self, app: &App) {
         self.thumbs.set_fit(self.state.thumbnail_fit());
+        self.thumbs.set_cache_mode(self.state.thumbnail_cache());
         let icons = self.state.icons();
         let text_only = self.icon_runtime.graphics_support() == crate::icons::runtime::GraphicsSupport::TextOnly;
         self.thumbs.apply_policy(
@@ -496,7 +526,7 @@ mod tests {
     use crate::browser::ViewMode;
     use crate::fs::listing::{Entry, EntryKind};
     use crate::thumbs::pool::{ThumbnailOutcome, ThumbnailPriority, ThumbnailResult};
-    use crate::thumbs::{ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels, ThumbnailSlot};
+    use crate::thumbs::{CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels, ThumbnailSlot};
     use opentui::testing::TestApp;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -854,6 +884,38 @@ mod tests {
         assert!(!state.active());
         state.apply_policy(true, false, false, 25);
         assert!(state.active());
+    }
+
+    #[test]
+    fn off_mode_keeps_the_mounted_result_without_a_new_request() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        state.set_cache_mode(CacheMode::Off);
+        let entry = make_entry("a.png");
+        let now = SystemTime::now();
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now);
+        let token = match state.owners.get(&(ViewMode::Grid, 0)) {
+            Some(super::Owner::Pending { token, .. }) => *token,
+            _ => 0,
+        };
+        let key = ThumbnailKey::from_entry(&entry, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image)
+            .expect("the key");
+        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"));
+        let ready = ThumbnailResult {
+            token,
+            slot: ThumbnailSlot { view: ViewMode::Grid, index: 0 },
+            path: entry.path.clone(),
+            planned_key: key.clone(),
+            box_pixels: ThumbnailBox::from_cells(4, 2, 8, 16),
+            outcome: ThumbnailOutcome::Ready { key, pixels },
+        };
+        assert!(matches!(state.settle(&ready), Some(super::ThumbnailSettle::Ready { .. })));
+
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now),
+            ThumbnailDecision::Ready { .. }
+        ));
+        assert_eq!(state.pending_count(), 0, "off mode serves the slot result without a new job");
     }
 
     #[test]

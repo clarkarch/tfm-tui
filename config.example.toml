@@ -121,6 +121,7 @@ wheel-step = 1                         # Rows scrolled per wheel notch, from 1 t
 # Rendering and memory settings.
 windowed-rendering = true              # Mount only the visible rows plus a small overscan.
 thumbnails = true                      # Show image and video thumbnails instead of icons.
+thumbnail-cache = "disk"               # Keep decoded thumbnails off, in memory, or on disk across restarts.
 thumbnail-file-cap = 25                # Largest file in MiB that still gets a thumbnail, from 1 to 256.
 
 [advanced]

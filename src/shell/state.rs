@@ -578,6 +578,7 @@ pub(crate) struct ShellState {
     windowed_rendering: bool,
     thumbnails: bool,
     thumbnail_file_cap: u16,
+    thumbnail_cache: crate::thumbs::CacheMode,
 }
 
 impl ShellState {
@@ -626,6 +627,7 @@ impl ShellState {
             windowed_rendering: performance.windowed_rendering(),
             thumbnails: performance.thumbnails(),
             thumbnail_file_cap: performance.thumbnail_file_cap(),
+            thumbnail_cache: performance.thumbnail_cache(),
         }
     }
 
@@ -844,6 +846,12 @@ impl ShellState {
         self.thumbnail_file_cap
     }
 
+    /// The running thumbnail cache mode.
+    #[must_use]
+    pub(crate) const fn thumbnail_cache(&self) -> crate::thumbs::CacheMode {
+        self.thumbnail_cache
+    }
+
     /// Track the live file view so view-gated Settings rows follow it.
     pub(crate) const fn set_file_view(&mut self, view: crate::config::BrowserView) {
         self.file_view = view;
@@ -913,6 +921,7 @@ impl ShellState {
             self.windowed_rendering,
             self.thumbnails,
             self.thumbnail_file_cap,
+            self.thumbnail_cache,
             self.key_config.clone(),
         )
     }
@@ -1744,6 +1753,7 @@ impl ShellState {
             self.windowed_rendering = crate::config::WINDOWED_RENDERING_DEFAULT;
             self.thumbnails = crate::config::THUMBNAILS_DEFAULT;
             self.thumbnail_file_cap = crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB;
+            self.thumbnail_cache = crate::config::THUMBNAIL_CACHE_DEFAULT;
             self.key_config = crate::keys::config::KeyConfig::default();
             if let Some(capture) = self.capture_mut() {
                 *capture = crate::keys::capture::CaptureState::Idle;
@@ -1807,6 +1817,7 @@ impl ShellState {
             ConfigChange::ThumbnailFileCap(cap) => {
                 self.thumbnail_file_cap = crate::config::PerformanceSettings::clamp_cap(*cap);
             }
+            ConfigChange::ThumbnailCache(mode) => self.thumbnail_cache = *mode,
             ConfigChange::KeymapPreset(preset) => {
                 self.type_to_search = !preset.disables_type_to_search();
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());

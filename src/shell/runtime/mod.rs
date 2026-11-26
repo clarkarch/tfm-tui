@@ -403,6 +403,7 @@ impl ShellRuntime {
             performance.thumbnails(),
             ui.thumbnail_fit(),
             performance.thumbnail_file_cap(),
+            performance.thumbnail_cache(),
             icons.forced_glyphs(),
             matches!(graphics, GraphicsSupport::TextOnly),
         );
@@ -1189,6 +1190,33 @@ mod tests {
             Some(4),
             "the wide slot returns when thumbnails are active again"
         );
+    }
+
+    #[test]
+    fn the_cache_setting_reaches_the_cache() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert_eq!(runtime.borrow().thumbs.cache_mode(), crate::thumbs::CacheMode::Disk);
+
+        let effects =
+            runtime.borrow_mut().state.apply_config_change(ConfigChange::ThumbnailCache(crate::thumbs::CacheMode::Off));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_thumbnail_policy(&app);
+        assert_eq!(runtime.borrow().thumbs.cache_mode(), crate::thumbs::CacheMode::Off);
+
+        let effects = runtime
+            .borrow_mut()
+            .state
+            .apply_config_change(ConfigChange::ThumbnailCache(crate::thumbs::CacheMode::Memory));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_thumbnail_policy(&app);
+        assert_eq!(runtime.borrow().thumbs.cache_mode(), crate::thumbs::CacheMode::Memory);
     }
 
     #[test]

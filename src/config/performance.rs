@@ -9,12 +9,16 @@
 //! - The cap is an inclusive 1 to 256 MiB range and only gates new jobs.
 
 use super::{THUMBNAIL_FILE_CAP_DEFAULT, THUMBNAIL_FILE_CAP_MAX, THUMBNAIL_FILE_CAP_MIN};
+use crate::thumbs::CacheMode;
 
 /// The default for `windowed-rendering`.
 pub const WINDOWED_RENDERING_DEFAULT: bool = true;
 
 /// The default for `thumbnails`.
 pub const THUMBNAILS_DEFAULT: bool = true;
+
+/// The default thumbnail cache mode.
+pub const THUMBNAIL_CACHE_DEFAULT: CacheMode = CacheMode::Disk;
 
 /// The default for `thumbnail-file-cap` in MiB.
 pub const THUMBNAIL_FILE_CAP_DEFAULT_MIB: u16 = THUMBNAIL_FILE_CAP_DEFAULT;
@@ -29,11 +33,17 @@ pub struct PerformanceSettings {
     windowed_rendering: bool,
     thumbnails: bool,
     thumbnail_file_cap: u16,
+    thumbnail_cache: CacheMode,
 }
 
 impl Default for PerformanceSettings {
     fn default() -> Self {
-        Self::new(WINDOWED_RENDERING_DEFAULT, THUMBNAILS_DEFAULT, THUMBNAIL_FILE_CAP_DEFAULT_MIB)
+        Self::new(
+            WINDOWED_RENDERING_DEFAULT,
+            THUMBNAILS_DEFAULT,
+            THUMBNAIL_FILE_CAP_DEFAULT_MIB,
+            THUMBNAIL_CACHE_DEFAULT,
+        )
     }
 }
 
@@ -41,8 +51,13 @@ impl PerformanceSettings {
     /// Build one validated snapshot.
     #[must_use]
     #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent toggles")]
-    pub const fn new(windowed_rendering: bool, thumbnails: bool, thumbnail_file_cap: u16) -> Self {
-        Self { windowed_rendering, thumbnails, thumbnail_file_cap }
+    pub const fn new(
+        windowed_rendering: bool,
+        thumbnails: bool,
+        thumbnail_file_cap: u16,
+        thumbnail_cache: CacheMode,
+    ) -> Self {
+        Self { windowed_rendering, thumbnails, thumbnail_file_cap, thumbnail_cache }
     }
 
     /// Whether only the visible rows plus overscan are mounted.
@@ -61,6 +76,12 @@ impl PerformanceSettings {
     #[must_use]
     pub const fn thumbnail_file_cap(self) -> u16 {
         self.thumbnail_file_cap
+    }
+
+    /// How much of a generated thumbnail is cached.
+    #[must_use]
+    pub const fn thumbnail_cache(self) -> CacheMode {
+        self.thumbnail_cache
     }
 
     /// The largest eligible thumbnail source in bytes.
@@ -85,12 +106,14 @@ impl PerformanceSettings {
 #[cfg(test)]
 mod tests {
     use super::{PerformanceSettings, THUMBNAIL_FILE_CAP_DEFAULT_MIB, THUMBNAIL_FILE_CAP_RANGE};
+    use crate::thumbs::CacheMode;
 
     #[test]
     fn thumbnails_and_the_cap_default_on() {
         let settings = PerformanceSettings::default();
         assert!(settings.thumbnails());
         assert_eq!(settings.thumbnail_file_cap(), THUMBNAIL_FILE_CAP_DEFAULT_MIB);
+        assert_eq!(settings.thumbnail_cache(), CacheMode::Disk);
     }
 
     #[test]

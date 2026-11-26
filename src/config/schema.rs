@@ -193,6 +193,8 @@ pub enum PerformanceKey {
     Thumbnails,
     /// The largest eligible source file in MiB.
     ThumbnailFileCap,
+    /// How much of a generated thumbnail is cached.
+    ThumbnailCache,
 }
 
 /// A category shown in the Settings panel.
@@ -269,6 +271,8 @@ pub enum SettingKind {
     IconTransparency,
     /// A thumbnail fit.
     ThumbnailFit,
+    /// A thumbnail cache mode.
+    ThumbnailCache,
     /// A boolean setting.
     Boolean,
     /// An opaque color.
@@ -1136,6 +1140,20 @@ const THUMBNAILS_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const THUMBNAIL_CACHE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::ThumbnailCache),
+    section: "performance",
+    toml_key: "thumbnail-cache",
+    kind: SettingKind::ThumbnailCache,
+    label: "Thumbnail cache",
+    category: SettingsCategory::Performance,
+    default_text: "disk",
+    help: "Keep decoded thumbnails off, in memory, or on disk across restarts.",
+    tradeoff: Some("Disk caching keeps restarts fast but uses up to 256 MiB; off re-decodes every visit."),
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), equals: "true" }),
+};
+
 const THUMBNAIL_FILE_CAP_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Performance(PerformanceKey::ThumbnailFileCap),
     section: "performance",
@@ -1254,6 +1272,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         WINDOWED_RENDERING_SPEC,
         THUMBNAILS_SPEC,
         THUMBNAIL_FILE_CAP_SPEC,
+        THUMBNAIL_CACHE_SPEC,
         DEBUG_OVERLAY_SPEC,
         DEBUG_OVERLAY_CORNER_SPEC,
     ]
@@ -1562,6 +1581,14 @@ fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingVal
             crate::config::THUMBNAIL_FILE_CAP_RANGE,
             ValidationError::performance_thumbnail_file_cap,
         ),
+        PerformanceKey::ThumbnailCache => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::performance_thumbnail_cache());
+            };
+            crate::thumbs::CacheMode::parse(text)
+                .map(SettingValue::ThumbnailCache)
+                .map_err(|_| ValidationError::performance_thumbnail_cache())
+        }
     }
 }
 
@@ -1708,6 +1735,8 @@ pub enum SettingValue {
     IconTransparency(IconTransparency),
     /// A validated thumbnail fit.
     ThumbnailFit(super::ui::ThumbnailFit),
+    /// A validated thumbnail cache mode.
+    ThumbnailCache(crate::thumbs::CacheMode),
     /// Whether forced terminal-glyph mode is enabled.
     ForcedGlyphs(bool),
     /// A validated opaque color.
@@ -2002,6 +2031,10 @@ impl ValidationError {
         Self { expected: "an integer from 1 to 256", fallback: "25" }
     }
 
+    fn performance_thumbnail_cache() -> Self {
+        Self { expected: "one of off, memory, disk", fallback: "'disk'" }
+    }
+
     fn thumbnail_fit() -> Self {
         Self { expected: "one of fit, crop, stretch", fallback: "'fit'" }
     }
@@ -2045,7 +2078,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 162);
+        assert_eq!(rows.len(), 163);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2072,7 +2105,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 53);
+        assert_eq!(rows.len(), 54);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2124,8 +2157,9 @@ mod tests {
         assert_eq!(rows[48].label, "Windowed rendering");
         assert_eq!(rows[49].label, "Thumbnails");
         assert_eq!(rows[50].label, "Thumbnail file cap");
-        assert_eq!(rows[51].label, "Debug overlay");
-        assert_eq!(rows[52].label, "Corner");
+        assert_eq!(rows[51].label, "Thumbnail cache");
+        assert_eq!(rows[52].label, "Debug overlay");
+        assert_eq!(rows[53].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..18].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[18..27].iter().all(|row| row.category == SettingsCategory::Sidebar));
@@ -2133,12 +2167,12 @@ mod tests {
         assert!(rows[29..45].iter().all(|row| row.category == SettingsCategory::StatusBar));
         assert!(rows[45..47].iter().all(|row| row.category == SettingsCategory::Behavior));
         assert_eq!(rows[47].category, SettingsCategory::Keys);
-        assert!(rows[48..51].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[51..53].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[48..52].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[52..54].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
-            3,
-            "the performance category carries the two thumbnail keys next to windowing"
+            4,
+            "the performance category carries the three thumbnail keys next to windowing"
         );
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
@@ -2151,13 +2185,15 @@ mod tests {
         assert_eq!(rows[48].help, "Mount only the visible rows plus a small overscan.");
         assert_eq!(rows[49].help, "Show image and video thumbnails instead of icons.");
         assert_eq!(rows[50].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[51].help, "Show native frame statistics. Costs one repaint per second while idle.");
-        assert_eq!(rows[52].help, "Choose where the panel sits.");
+        assert_eq!(rows[51].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[52].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[53].help, "Choose where the panel sits.");
         assert!(rows[48].tradeoff.is_some());
         assert!(rows[49].tradeoff.is_some());
         assert!(rows[50].tradeoff.is_some());
         assert!(rows[51].tradeoff.is_some());
-        assert!(rows[52].tradeoff.is_none());
+        assert!(rows[52].tradeoff.is_some());
+        assert!(rows[53].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());
@@ -2184,7 +2220,11 @@ mod tests {
             Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
         );
         assert_eq!(
-            rows[52].gate,
+            rows[51].gate,
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+        );
+        assert_eq!(
+            rows[53].gate,
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
         );
     }

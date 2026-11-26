@@ -11,7 +11,7 @@
 //! - A disk key hashes every key field, the decoder version, and a format
 //!   version, so an old file never decodes as a new key.
 
-use super::{ThumbnailKey, ThumbnailKind, ThumbnailPixels};
+use super::{CacheMode, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -213,6 +213,7 @@ fn parse(bytes: &[u8], key: &ThumbnailKey) -> Option<ThumbnailPixels> {
 
 /// The bounded decoded-pixel cache and failure sentinels.
 pub struct ThumbnailCache {
+    mode: CacheMode,
     byte_cap: u64,
     entry_cap: usize,
     bytes: u64,
@@ -226,6 +227,7 @@ impl std::fmt::Debug for ThumbnailCache {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ThumbnailCache")
+            .field("mode", &self.mode)
             .field("entries", &self.entries.len())
             .field("bytes", &self.bytes)
             .field("byte_cap", &self.byte_cap)
@@ -242,6 +244,7 @@ impl ThumbnailCache {
     #[must_use]
     pub fn new(byte_cap: u64, entry_cap: usize, disk: Option<DiskTier>) -> Self {
         Self {
+            mode: CacheMode::Disk,
             byte_cap,
             entry_cap: entry_cap.max(1),
             bytes: 0,
@@ -250,6 +253,21 @@ impl ThumbnailCache {
             failure_cap: FAILURE_CAP,
             disk,
         }
+    }
+
+    /// The cache mode.
+    #[must_use]
+    pub const fn mode(&self) -> CacheMode {
+        self.mode
+    }
+
+    /// Replace the cache mode. Turning it off frees the decoded pixels.
+    pub fn set_mode(&mut self, mode: CacheMode) {
+        if mode == CacheMode::Off {
+            self.entries.clear();
+            self.bytes = 0;
+        }
+        self.mode = mode;
     }
 
     /// The number of cached rasters.
@@ -279,6 +297,9 @@ impl ThumbnailCache {
     /// Look up one key and mark it most recently used.
     #[must_use]
     pub fn get(&mut self, key: &ThumbnailKey) -> Option<Arc<ThumbnailPixels>> {
+        if self.mode == CacheMode::Off {
+            return None;
+        }
         let at = self.entries.iter().position(|(cached, _)| cached == key)?;
         let entry = self.entries.remove(at)?;
         let pixels = Arc::clone(&entry.1);
@@ -288,6 +309,9 @@ impl ThumbnailCache {
 
     /// Store one raster, evicting until both caps hold.
     pub fn insert(&mut self, key: ThumbnailKey, pixels: Arc<ThumbnailPixels>) {
+        if self.mode == CacheMode::Off {
+            return;
+        }
         let size = u64::try_from(pixels.bytes().len()).unwrap_or(u64::MAX);
         if let Some(at) = self.entries.iter().position(|(cached, _)| *cached == key)
             && let Some((_, old)) = self.entries.remove(at)
@@ -334,6 +358,9 @@ impl ThumbnailCache {
     ///
     /// Return [`DiskError`] for a failed or corrupt entry.
     pub fn read_disk(&mut self, key: &ThumbnailKey) -> Result<Option<ThumbnailPixels>, DiskError> {
+        if self.mode != CacheMode::Disk {
+            return Ok(None);
+        }
         match self.disk.as_ref() {
             Some(disk) => disk.read(key),
             None => Ok(None),
@@ -342,6 +369,9 @@ impl ThumbnailCache {
 
     /// Store one raster on disk after caching it in memory.
     pub fn write_disk(&self, key: &ThumbnailKey, pixels: &ThumbnailPixels) {
+        if self.mode != CacheMode::Disk {
+            return;
+        }
         if let Some(disk) = self.disk.as_ref() {
             let _ = disk.write(key, pixels);
         }
@@ -351,7 +381,7 @@ impl ThumbnailCache {
 #[cfg(test)]
 mod tests {
     use super::{DiskTier, ThumbnailCache};
-    use crate::thumbs::{ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
+    use crate::thumbs::{CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
@@ -410,6 +440,39 @@ mod tests {
         cache.insert(key("c.png"), pixels(3));
         assert!(cache.get(&first).is_some(), "the touched entry survives");
         assert!(cache.get(&key("b.png")).is_none());
+    }
+
+    #[test]
+    fn off_mode_keeps_nothing_and_memory_mode_skips_the_disk() {
+        let root = temp_root("modes");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let mut cache = ThumbnailCache::new(1024, 4, Some(tier));
+        let key = key("a.png");
+
+        cache.set_mode(CacheMode::Off);
+        cache.insert(key.clone(), pixels(1));
+        assert_eq!(cache.len(), 0);
+        assert!(!cache.is_failed(&key));
+        cache.write_disk(&key, &pixels(1));
+        assert_eq!(std::fs::read_dir(&root).expect("the dir reads").flatten().count(), 0);
+
+        cache.set_mode(CacheMode::Memory);
+        cache.insert(key.clone(), pixels(2));
+        assert_eq!(cache.len(), 1);
+        cache.write_disk(&key, &pixels(2));
+        assert_eq!(std::fs::read_dir(&root).expect("the dir reads").flatten().count(), 0);
+
+        cache.set_mode(CacheMode::Disk);
+        cache.write_disk(&key, &pixels(3));
+        assert_eq!(std::fs::read_dir(&root).expect("the dir reads").flatten().count(), 1);
+        assert!(cache.read_disk(&key).expect("the entry reads").is_some());
+
+        cache.set_mode(CacheMode::Memory);
+        assert!(cache.read_disk(&key).expect("memory mode skips the disk").is_none());
+        cache.set_mode(CacheMode::Off);
+        assert!(cache.read_disk(&key).expect("off mode skips the disk").is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -125,7 +125,10 @@ impl ShellRuntime {
                 self.refresh_thumbnail_policy(cx.app());
                 self.repaint_icon_surfaces(cx.app());
             }
-            ConfigChange::ThumbnailFit(_) | ConfigChange::Thumbnails(_) | ConfigChange::ThumbnailFileCap(_) => {
+            ConfigChange::ThumbnailFit(_)
+            | ConfigChange::Thumbnails(_)
+            | ConfigChange::ThumbnailFileCap(_)
+            | ConfigChange::ThumbnailCache(_) => {
                 self.refresh_thumbnail_policy(cx.app());
                 self.sync_menu();
             }

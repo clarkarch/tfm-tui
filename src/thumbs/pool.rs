@@ -350,7 +350,8 @@ fn process(
         request.kind,
     );
 
-    let disk = cache.lock().ok().and_then(|cache| cache.disk().cloned());
+    let (disk, mode) =
+        cache.lock().map_or((None, super::CacheMode::Off), |cache| (cache.disk().cloned(), cache.mode()));
     {
         let Ok(mut cache) = cache.lock() else {
             return;
@@ -380,7 +381,8 @@ fn process(
             return;
         }
     }
-    if let Some(disk) = disk.as_ref()
+    if mode == super::CacheMode::Disk
+        && let Some(disk) = disk.as_ref()
         && let Ok(Some(pixels)) = disk.read(&key)
     {
         let pixels = Arc::new(pixels);
@@ -422,7 +424,9 @@ fn process(
             if let Ok(mut cache) = cache.lock() {
                 cache.insert(key.clone(), Arc::clone(&pixels));
             }
-            if let Some(disk) = disk.as_ref() {
+            if mode == super::CacheMode::Disk
+                && let Some(disk) = disk.as_ref()
+            {
                 let _ = disk.write(&key, &pixels);
             }
             (sink)(ThumbnailResult {

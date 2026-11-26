@@ -138,6 +138,8 @@ pub(crate) enum SettingsRowId {
     Thumbnails,
     /// The largest thumbnail source in MiB.
     ThumbnailFileCap,
+    /// The thumbnail cache mode.
+    ThumbnailCache,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The keymap preset row.
@@ -188,6 +190,7 @@ pub(crate) struct SettingsContext {
     windowed_rendering: bool,
     thumbnails: bool,
     thumbnail_file_cap: u16,
+    thumbnail_cache: crate::thumbs::CacheMode,
     keys: KeyConfig,
 }
 
@@ -221,6 +224,7 @@ impl SettingsContext {
         windowed_rendering: bool,
         thumbnails: bool,
         thumbnail_file_cap: u16,
+        thumbnail_cache: crate::thumbs::CacheMode,
         keys: KeyConfig,
     ) -> Self {
         Self {
@@ -245,6 +249,7 @@ impl SettingsContext {
             windowed_rendering,
             thumbnails,
             thumbnail_file_cap,
+            thumbnail_cache,
             keys,
         }
     }
@@ -270,6 +275,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn thumbnail_file_cap(&self) -> u16 {
         self.thumbnail_file_cap
+    }
+
+    /// The running thumbnail cache mode.
+    #[must_use]
+    pub(crate) const fn thumbnail_cache(&self) -> crate::thumbs::CacheMode {
+        self.thumbnail_cache
     }
 
     /// The running places sidebar settings.
@@ -619,6 +630,14 @@ impl SettingsModel {
                 direction,
                 ConfigChange::ThumbnailFileCap,
             )),
+            SettingsRowId::ThumbnailCache => {
+                let choices =
+                    [crate::thumbs::CacheMode::Off, crate::thumbs::CacheMode::Memory, crate::thumbs::CacheMode::Disk];
+                let current_index = choices.iter().position(|choice| *choice == context.thumbnail_cache())?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let mode = *choices.get(next_index)?;
+                Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::ThumbnailCache(mode) })
+            }
             SettingsRowId::KeymapPreset => {
                 let choices = [KeymapPreset::Tfm, KeymapPreset::Yazi];
                 let current_index = choices.iter().position(|choice| *choice == context.keys().preset())?;
@@ -949,6 +968,7 @@ impl SettingsModel {
                 PerformanceKey::WindowedRendering => SettingsRowId::WindowedRendering,
                 PerformanceKey::Thumbnails => SettingsRowId::Thumbnails,
                 PerformanceKey::ThumbnailFileCap => SettingsRowId::ThumbnailFileCap,
+                PerformanceKey::ThumbnailCache => SettingsRowId::ThumbnailCache,
             },
         };
         let value = self.row_value(id, context);
@@ -1017,6 +1037,7 @@ impl SettingsModel {
             SettingsRowId::WindowedRendering => on_off(context.windowed_rendering()),
             SettingsRowId::Thumbnails => on_off(context.thumbnails()),
             SettingsRowId::ThumbnailFileCap => format!("{} MiB", context.thumbnail_file_cap()),
+            SettingsRowId::ThumbnailCache => context.thumbnail_cache().label().to_owned(),
             // Reset and binding rows are built inline in rows(); this arm
             // only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
@@ -1215,6 +1236,7 @@ mod tests {
             windowed_rendering,
             thumbnails,
             25,
+            crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
         )
     }
@@ -1223,7 +1245,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 119);
+        assert_eq!(rows.len(), 120);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1273,9 +1295,10 @@ mod tests {
         assert_eq!(rows[46].id, SettingsRowId::WindowedRendering);
         assert_eq!(rows[47].id, SettingsRowId::Thumbnails);
         assert_eq!(rows[48].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[49].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[50].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[118].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[49].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[50].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[51].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[119].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 69);
@@ -1331,7 +1354,7 @@ mod tests {
         let model = model();
         let on = context(UiStyle::Solid);
         let rows = model.rows("", &on, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows.len(), 3, "the category holds windowing, thumbnails, and the cap");
+        assert_eq!(rows.len(), 4, "the category holds windowing, thumbnails, the cap, and the cache");
         assert_eq!(rows[0].id, SettingsRowId::WindowedRendering);
         assert_eq!(rows[0].label, "Windowed rendering");
         assert_eq!(rows[0].value, "On");
@@ -1339,6 +1362,8 @@ mod tests {
         assert_eq!(rows[1].value, "On");
         assert_eq!(rows[2].id, SettingsRowId::ThumbnailFileCap);
         assert_eq!(rows[2].value, "25 MiB");
+        assert_eq!(rows[3].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[3].value, "Disk");
 
         let off = context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, false, true);
         let rows = model.rows("", &off, Some(super::SettingsCategory::Performance));
@@ -1346,7 +1371,7 @@ mod tests {
 
         let without = context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, true, false);
         let rows = model.rows("", &without, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows.len(), 2, "the cap row hides while thumbnails are off");
+        assert_eq!(rows.len(), 2, "the cap and cache rows hide while thumbnails are off");
         assert_eq!(rows[1].value, "Off");
 
         let adjustment =
@@ -1358,6 +1383,9 @@ mod tests {
         let adjustment =
             model.adjust(SettingsRowId::ThumbnailFileCap, SettingDirection::Next, &on).expect("the cap steps");
         assert_eq!(adjustment.change, ConfigChange::ThumbnailFileCap(26));
+        let adjustment =
+            model.adjust(SettingsRowId::ThumbnailCache, SettingDirection::Next, &on).expect("the cache cycles");
+        assert_eq!(adjustment.change, ConfigChange::ThumbnailCache(crate::thumbs::CacheMode::Off));
     }
 
     #[test]
@@ -1398,6 +1426,7 @@ mod tests {
             true,
             true,
             25,
+            crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
         );
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
@@ -1429,6 +1458,7 @@ mod tests {
             true,
             true,
             25,
+            crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
         );
         let rows = model().rows("", &wrapped, None);
@@ -1468,6 +1498,7 @@ mod tests {
             true,
             true,
             25,
+            crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
         );
         let adjustment =
@@ -1539,6 +1570,7 @@ mod tests {
             true,
             true,
             25,
+            crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
         );
         let rows = model.rows("", &off, Some(super::SettingsCategory::StatusBar));
@@ -1598,6 +1630,7 @@ mod tests {
             true,
             true,
             25,
+            crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
         );
         let rows = model.rows("", &on, Some(super::SettingsCategory::Sidebar));
@@ -1858,6 +1891,7 @@ mod tests {
             true,
             true,
             25,
+            crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
         );
         let adjustment = model
