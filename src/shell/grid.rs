@@ -41,6 +41,9 @@
 //! - Selection uses the accent-derived surface, hover the subtle palette
 //!   surface, and keyboard focus the transient surface.
 //! - The focused tile is scrolled into view when the focus index changes.
+//! - A wheel notch moves whole terminal cells, so the first and last tile rows
+//!   can be partially visible. The window's two-row overscan covers the extra
+//!   row, and `visible_rows` still names every row the viewport touches.
 //! - Tile clicks stop propagation; only empty-area clicks clear the selection.
 
 use super::entry_cache::EntryCache;
@@ -80,11 +83,13 @@ use std::rc::Rc;
 /// over a whole screen still fits without growing.
 const POOL_OVERSCAN_ROWS: u32 = OVERSCAN_ROWS * 2;
 
-/// Translate wheel events into vertical scroll steps.
+/// Translate wheel events into vertical scroll steps of `cells` terminal cells.
 ///
 /// The adapter owns wheel handling so every scroll surface behaves the same,
 /// independent of how the framework routes wheel hits through wrapped rows.
-pub(crate) fn attach_wheel(scroll: &ScrollBox, stride: Rc<Cell<u16>>) {
+/// The step is in cells, so a caller with multi-cell rows decides whether a
+/// notch moves a whole row or a single cell.
+pub(crate) fn attach_wheel(scroll: &ScrollBox, cells: Rc<Cell<u16>>) {
     let owned = scroll.clone();
     scroll.on_mouse(move |cx, event| {
         let direction = match event.kind {
@@ -93,8 +98,7 @@ pub(crate) fn attach_wheel(scroll: &ScrollBox, stride: Rc<Cell<u16>>) {
             _ => return,
         };
         cx.stop_propagation();
-        // One wheel notch moves one row, not one cell.
-        owned.scroll_by(0.0, direction * f64::from(stride.get()));
+        owned.scroll_by(0.0, direction * f64::from(cells.get().max(1)));
     });
 }
 
@@ -109,7 +113,7 @@ pub(crate) struct GridPaint<'a> {
     pub(crate) icons: IconSettings,
     /// The published theme.
     pub(crate) resolved: &'a ResolvedTheme,
-    /// The wheel step in rows per notch.
+    /// The wheel step in cells per notch.
     pub(crate) wheel_step: u16,
     /// The surface behind resting tiles: the canvas base, or the detected
     /// terminal background under Force.
@@ -731,7 +735,7 @@ impl Slots {
 pub(crate) struct GridView {
     slots: Rc<RefCell<Slots>>,
     scroll: ScrollBox,
-    wheel_stride: Rc<Cell<u16>>,
+    wheel_cells: Rc<Cell<u16>>,
     shape: Option<Shape>,
 }
 
@@ -739,8 +743,8 @@ impl GridView {
     /// Build the scrollable grid container.
     pub(crate) fn new(app: &App, proxy: &AppProxy, resolved: ResolvedTheme) -> Self {
         let scroll = ScrollBox::new(app).direction(FlexDirection::Column).gap(0).focusable(false);
-        let wheel_stride = Rc::new(Cell::new(5));
-        attach_wheel(&scroll, wheel_stride.clone());
+        let wheel_cells = Rc::new(Cell::new(1));
+        attach_wheel(&scroll, wheel_cells.clone());
         let empty_proxy = proxy.clone();
         scroll.on_click(move |_, _| {
             let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
@@ -789,7 +793,7 @@ impl GridView {
             }
         });
         probe::reset_grid();
-        Self { slots, scroll, wheel_stride, shape: None }
+        Self { slots, scroll, wheel_cells, shape: None }
     }
 
     /// The widget that belongs in the file region body.
@@ -936,7 +940,9 @@ impl GridView {
         let hovered = hovered.and_then(|index| u32::try_from(index).ok());
         let (selected_surface, selected_text) = surfaces::selected_colors(paint.resolved, paint.resolved.surface_base);
         let generation = paint.icon_runtime.generation();
-        self.wheel_stride.set(stride.saturating_mul(paint.wheel_step));
+        // A grid row is several cells tall, so the wheel step counts cells
+        // here instead of tile rows. One notch then moves one terminal row.
+        self.wheel_cells.set(paint.wheel_step.max(1));
 
         let mut slots = self.slots.borrow_mut();
         slots.resolved = *paint.resolved;
@@ -958,8 +964,9 @@ impl GridView {
         slots.wrap = layout.wrap();
 
         let viewport_rows = slots.viewport_rows;
-        let top = current_top(&slots.scroll, slots.stride);
-        slots.visible_rows = top..top.saturating_add(viewport_rows);
+        let visible = visible_rows(&slots.scroll, slots.stride, content_height, total_rows);
+        let top = visible.start;
+        slots.visible_rows = visible;
         let replaced = slots.pending_replaced || total_rows != slots.total_rows;
         slots.pending_replaced = false;
         let mut effect = if windowed != slots.windowed {
@@ -1046,8 +1053,39 @@ impl GridView {
     reason = "the scroll position is clamped non-negative and the row count is far below f64's exact range"
 )]
 fn current_top(scroll: &ScrollBox, stride: u32) -> u32 {
+    row_at(scroll.scroll_position().1, stride)
+}
+
+/// The tile rows the viewport touches at the current cell offset.
+///
+/// A wheel notch moves whole cells, so the first and last tile rows can be
+/// partially visible. The window's overscan covers the extra row.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "the scroll position is clamped non-negative and the row count is far below f64's exact range"
+)]
+fn visible_rows(scroll: &ScrollBox, stride: u32, viewport: u16, total_rows: u32) -> Range<u32> {
+    if total_rows == 0 {
+        return 0..0;
+    }
     let position = scroll.scroll_position().1.max(0.0);
-    let row = (position / f64::from(stride.max(1))).floor();
+    let first = row_at(position, stride);
+    let last_cell = position + f64::from(viewport.saturating_sub(1));
+    let last = row_at(last_cell, stride).min(total_rows.saturating_sub(1));
+    first.min(last)..last.saturating_add(1)
+}
+
+/// The row a cell offset names.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "the scroll position is clamped non-negative and the row count is far below f64's exact range"
+)]
+fn row_at(position: f64, stride: u32) -> u32 {
+    let row = (position.max(0.0) / f64::from(stride.max(1))).floor();
     u32::try_from(row as u64).unwrap_or(u32::MAX)
 }
 

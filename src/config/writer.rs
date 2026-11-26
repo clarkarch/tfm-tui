@@ -68,7 +68,7 @@ pub(crate) enum ConfigChange {
     SidebarShowDevices(bool),
     /// Change the double-click window.
     DoubleClickMs(u16),
-    /// Change the wheel step in rows per notch.
+    /// Change the wheel step per notch.
     WheelStep(u16),
     /// Change the preview width.
     PreviewWidth(u16),

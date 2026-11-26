@@ -4,7 +4,7 @@
 pub const DOUBLE_CLICK_MS_DEFAULT: u16 = 300;
 /// The inclusive double-click window range.
 pub const DOUBLE_CLICK_MS_RANGE: (u16, u16) = (100, 2000);
-/// The default wheel step in rows per notch.
+/// The default wheel step per notch.
 pub const WHEEL_STEP_DEFAULT: u16 = 1;
 /// The inclusive wheel step range.
 pub const WHEEL_STEP_RANGE: (u16, u16) = (1, 5);
@@ -38,7 +38,7 @@ impl BehaviorSettings {
         self.double_click_ms
     }
 
-    /// The wheel step in rows per notch.
+    /// The wheel step per notch.
     #[must_use]
     pub const fn wheel_step(self) -> u16 {
         self.wheel_step

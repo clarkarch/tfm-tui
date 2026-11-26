@@ -54,7 +54,7 @@ pub(crate) struct SidebarPaint<'a> {
     pub(crate) icons: IconSettings,
     /// The published theme.
     pub(crate) resolved: &'a ResolvedTheme,
-    /// The wheel step in rows per notch.
+    /// The wheel step in cells per notch.
     pub(crate) wheel_step: u16,
     /// Whether groups are named instead of divided.
     pub(crate) section_titles: bool,

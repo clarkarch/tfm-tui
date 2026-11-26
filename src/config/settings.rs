@@ -82,7 +82,7 @@ pub(crate) enum SettingsRowId {
     ShowDevices,
     /// The double-click window row.
     DoubleClickMs,
-    /// The wheel step in rows per notch.
+    /// The wheel step per notch: list rows or grid cells.
     WheelStep,
     /// The preview pane width.
     PreviewWidth,
@@ -301,7 +301,7 @@ impl SettingsContext {
         self.double_click_ms
     }
 
-    /// The wheel step in rows per notch.
+    /// The wheel step per notch: list rows or grid cells.
     #[must_use]
     pub(crate) const fn wheel_step(&self) -> u16 {
         self.wheel_step
@@ -1009,7 +1009,10 @@ impl SettingsModel {
             SettingsRowId::ShowBookmarks => on_off(context.sidebar().visibility().bookmarks()),
             SettingsRowId::ShowDevices => on_off(context.sidebar().visibility().devices()),
             SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
-            SettingsRowId::WheelStep => format!("{} rows", context.wheel_step()),
+            SettingsRowId::WheelStep => match context.view() {
+                crate::config::BrowserView::Grid => format!("{} cells", context.wheel_step()),
+                crate::config::BrowserView::List => format!("{} rows", context.wheel_step()),
+            },
             SettingsRowId::PreviewWidth => format!("{} cells", context.preview_width()),
             SettingsRowId::PreviewEnabled => on_off(context.preview_enabled()),
             SettingsRowId::TypeToSearch => on_off(context.type_to_search()),

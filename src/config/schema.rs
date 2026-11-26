@@ -134,7 +134,7 @@ pub enum PreviewKey {
 pub enum BehaviorKey {
     /// The double-click window in milliseconds.
     DoubleClickMs,
-    /// The wheel step in rows per notch.
+    /// The wheel step per notch.
     WheelStep,
 }
 
@@ -1092,7 +1092,7 @@ const WHEEL_STEP_SPEC: SettingSpec = SettingSpec {
     label: "Wheel step",
     category: SettingsCategory::Behavior,
     default_text: "1",
-    help: "Rows scrolled per wheel notch, from 1 to 5.",
+    help: "Wheel notch step, from 1 to 5: rows in list view, cells in grid view.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,

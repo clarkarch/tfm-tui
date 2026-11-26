@@ -768,7 +768,7 @@ impl ShellState {
         self.double_click_ms
     }
 
-    /// The wheel step in rows per notch.
+    /// The wheel step per notch.
     #[must_use]
     pub(crate) const fn wheel_step(&self) -> u16 {
         self.wheel_step

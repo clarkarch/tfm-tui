@@ -1055,20 +1055,21 @@ fn enter_opens_the_focused_directory() -> TestResult {
 }
 
 #[test]
-fn one_wheel_notch_scrolls_the_grid_one_row() -> TestResult {
+fn one_wheel_notch_scrolls_the_grid_one_cell() -> TestResult {
     let tree = TempTree::new("wheelgrid")?;
     for index in 0..60 {
         tree.file(&format!("f{index:03}.txt"), b"x")?;
     }
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
-    let _ = app.render();
+    let before = find(&app.render(), "f000.txt")?.1;
 
     app.scroll(40, 10, true);
 
-    let text = app.render().text();
-    assert!(!text.contains("f000.txt"), "one notch moved a full row:\n{text}");
-    assert!(text.contains("f005.txt"), "the second row is in view:\n{text}");
+    let frame = app.render();
+    let after = find(&frame, "f000.txt")?.1;
+    assert_eq!(after + 1, before, "one notch moved one cell:\n{}", frame.text());
+    assert!(frame.text().contains("f005.txt"), "the next tile row stays mounted:\n{}", frame.text());
     Ok(())
 }
 
@@ -1470,7 +1471,7 @@ fn the_tile_gap_row_adjusts_from_settings() -> TestResult {
 }
 
 #[test]
-fn the_wheel_step_config_scrolls_multiple_rows() -> TestResult {
+fn the_wheel_step_config_scrolls_multiple_cells() -> TestResult {
     let tree = TempTree::new("wheelstep")?;
     for index in 0..60 {
         tree.file(&format!("f{index:03}.txt"), b"x")?;
@@ -1479,13 +1480,14 @@ fn the_wheel_step_config_scrolls_multiple_rows() -> TestResult {
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
-    let _ = app.render();
+    let before = find(&app.render(), "f000.txt")?.1;
 
     app.scroll(40, 10, true);
 
-    let text = app.render().text();
-    assert!(!text.contains("f003.txt"), "one notch moved two rows:\n{text}");
-    assert!(text.contains("f010.txt"), "the third row is in view:\n{text}");
+    let frame = app.render();
+    let after = find(&frame, "f000.txt")?.1;
+    assert_eq!(after + 2, before, "wheel-step 2 moved two cells:\n{}", frame.text());
+    assert!(frame.text().contains("f003.txt"), "the first tile row is still partly visible:\n{}", frame.text());
     Ok(())
 }
 
@@ -1509,7 +1511,7 @@ fn switching_to_list_swaps_the_gated_settings_rows() -> TestResult {
 }
 
 #[test]
-fn a_live_wheel_step_adjustment_scrolls_two_rows() -> TestResult {
+fn a_live_wheel_step_adjustment_scrolls_two_cells() -> TestResult {
     let tree = TempTree::new("livewheel")?;
     for index in 0..60 {
         tree.file(&format!("f{index:03}.txt"), b"x")?;
@@ -1529,13 +1531,14 @@ fn a_live_wheel_step_adjustment_scrolls_two_rows() -> TestResult {
     app.press("down");
     app.press("right");
     app.press("escape");
-    let _ = app.render();
+    let before = find(&app.render(), "f000.txt")?.1;
 
     app.scroll(40, 10, true);
 
-    let text = app.render().text();
-    assert!(!text.contains("f003.txt"), "one notch moved two rows:\n{text}");
-    assert!(text.contains("f010.txt"), "the third row is in view:\n{text}");
+    let frame = app.render();
+    let after = find(&frame, "f000.txt")?.1;
+    assert_eq!(after + 2, before, "wheel-step 2 moved two cells:\n{}", frame.text());
+    assert!(frame.text().contains("f003.txt"), "the first tile row is still partly visible:\n{}", frame.text());
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("wheel-step = 2"), "the step was saved:\n{saved}");
     Ok(())
@@ -1625,7 +1628,7 @@ fn a_thousand_entries_mount_only_the_window_in_both_views() -> TestResult {
 }
 
 #[test]
-fn one_wheel_notch_slides_the_window_in_one_frame() -> TestResult {
+fn one_tile_row_of_wheel_steps_slides_the_window_in_one_frame() -> TestResult {
     let tree = TempTree::new("slide")?;
     many_files(&tree, 60)?;
     let app = TestApp::new(120, 40);
@@ -1633,11 +1636,13 @@ fn one_wheel_notch_slides_the_window_in_one_frame() -> TestResult {
     let _ = app.render();
     let before = mount_counts();
 
-    app.scroll(40, 10, true);
+    for _ in 0..5 {
+        app.scroll(40, 10, true);
+    }
 
     let text = app.render().text();
-    assert!(!text.contains("f000.txt"), "the first row left the window:\n{text}");
-    assert!(text.contains("f004.txt"), "the second row is now at the top:\n{text}");
+    assert!(!text.contains("f000.txt"), "the first tile row left the window:\n{text}");
+    assert!(text.contains("f005.txt"), "the second tile row is now at the top:\n{text}");
     assert!(text.contains("f020.txt"), "a later row is in view:\n{text}");
     let after = mount_counts();
     assert!(after.grid_mounted <= after.grid_bound, "the slide stays inside the bound");
@@ -1648,18 +1653,18 @@ fn one_wheel_notch_slides_the_window_in_one_frame() -> TestResult {
 #[test]
 fn a_wheel_burst_rebuilds_in_one_frame() -> TestResult {
     let tree = TempTree::new("fling")?;
-    many_files(&tree, 60)?;
+    many_files(&tree, 300)?;
     let app = TestApp::new(120, 40);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
     let _ = app.render();
 
-    for _ in 0..5 {
+    for _ in 0..60 {
         app.scroll(40, 10, true);
     }
 
     let text = app.render().text();
-    assert!(!text.contains("f003.txt"), "five rows left the window:\n{text}");
-    assert!(text.contains("f020.txt"), "the burst landed five rows down:\n{text}");
+    assert!(!text.contains("f047.txt"), "twelve tile rows left the window:\n{text}");
+    assert!(text.contains("f048.txt"), "the burst landed twelve tile rows down:\n{text}");
     Ok(())
 }
 
@@ -1709,16 +1714,18 @@ fn a_click_after_a_slide_reports_the_painted_entry() -> TestResult {
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
     let _ = app.render();
 
-    app.scroll(40, 10, true);
+    for _ in 0..5 {
+        app.scroll(40, 10, true);
+    }
     let frame = app.render();
-    let resting = background(&frame, "f004.txt")?;
-    let (x, y) = find(&frame, "f005.txt")?;
+    let resting = background(&frame, "f009.txt")?;
+    let (x, y) = find(&frame, "f010.txt")?;
     app.click(x, y);
 
     let frame = app.render();
     assert!(frame.text().contains("1 selected"), "the click selected one entry:\n{}", frame.text());
-    assert_ne!(background(&frame, "f005.txt")?, resting, "the clicked entry carries the focus surface");
-    assert_eq!(background(&frame, "f004.txt")?, resting, "its neighbour stays resting");
+    assert_ne!(background(&frame, "f010.txt")?, resting, "the clicked entry carries the focus surface");
+    assert_eq!(background(&frame, "f009.txt")?, resting, "its neighbour stays resting");
     Ok(())
 }
 
@@ -1735,8 +1742,12 @@ fn sliding_a_hovered_tile_out_clears_the_hover() -> TestResult {
     app.hover(x, y);
     assert_ne!(background(&app.render(), "f020.txt")?, resting, "the hover paints");
 
-    app.scroll(40, 10, true);
-    app.scroll(40, 10, false);
+    for _ in 0..5 {
+        app.scroll(40, 10, true);
+    }
+    for _ in 0..5 {
+        app.scroll(40, 10, false);
+    }
     assert_ne!(background(&app.render(), "f020.txt")?, resting, "the hover survives while the entry stays mounted");
 
     app.press("end");

@@ -115,7 +115,7 @@ transient-navigation = true            # Name the target folder after navigation
 [behavior]
 # Interaction threshold settings.
 double-click-ms = 300                  # Milliseconds between two clicks that open an entry, from 100 to 2000.
-wheel-step = 1                         # Rows scrolled per wheel notch, from 1 to 5.
+wheel-step = 1                         # Wheel notch step, from 1 to 5: rows in list view, cells in grid view.
 
 [performance]
 # Rendering and memory settings.

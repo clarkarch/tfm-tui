@@ -35,7 +35,9 @@
 //! - `count <= total_rows` and `first + count <= total_rows`.
 //! - `Follow` clamps `top` to `total_rows.saturating_sub(viewport_rows.max(1))`,
 //!   so a zero-height viewport still names a real row.
-//! - The window always covers the visible viewport after `Follow`.
+//! - The window always covers the visible viewport after `Follow`. Grid rows
+//!   can sit at a partial cell offset, which makes the viewport touch one extra
+//!   row at the bottom; the two-row overscan covers it.
 //! - A slide names two ordered, disjoint bands inside the new window that
 //!   never overlap a kept row. The adapter unmounts everything outside the new
 //!   window first, then mounts the bands, so occupancy never exceeds the new
