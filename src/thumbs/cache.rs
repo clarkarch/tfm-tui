@@ -118,7 +118,8 @@ impl DiskTier {
         file.write_all(&pixels.width().to_le_bytes())?;
         file.write_all(&pixels.height().to_le_bytes())?;
         file.write_all(pixels.bytes())?;
-        file.sync_all()?;
+        // The rename makes the entry atomic; a cache does not need an fsync
+        // per thumbnail, and one would dominate the write cost.
         drop(file);
         match fs::rename(&temp, &path) {
             Ok(()) => Ok(()),
@@ -196,11 +197,17 @@ fn parse(bytes: &[u8], key: &ThumbnailKey) -> Option<ThumbnailPixels> {
     }
     let width = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
     let height = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
-    if width != key.pixels().width() || height != key.pixels().height() {
+    // The producer keeps the source aspect, so the stored pixels are at most
+    // the requested box, often smaller. Only the box is in the key.
+    if width == 0 || height == 0 || width > key.pixels().width() || height > key.pixels().height() {
         return None;
     }
     let expected = usize::try_from(width).ok()?.saturating_mul(usize::try_from(height).ok()?).saturating_mul(4);
-    let pixels = bytes.get(12..12usize.saturating_add(expected))?;
+    let end = 12usize.saturating_add(expected);
+    let pixels = bytes.get(12..end)?;
+    if bytes.len() != end {
+        return None;
+    }
     ThumbnailPixels::from_rgba(width, height, pixels.to_vec()).ok()
 }
 
@@ -459,6 +466,24 @@ mod tests {
 
         let loaded = tier.read(&key).expect("the entry reads").expect("the entry exists");
         assert_eq!(loaded, pixels);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_fitted_output_smaller_than_the_box_round_trips() {
+        let root = temp_root("fitted");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let key = ThumbnailKey::new(
+            PathBuf::from("a.png"),
+            Some(Duration::from_secs(1)),
+            10,
+            ThumbnailBox::clamped(4, 4),
+            ThumbnailKind::Image,
+        );
+        let pixels = ThumbnailPixels::from_rgba(4, 2, [1, 2, 3, 255].repeat(8)).expect("valid pixels");
+        tier.write(&key, &pixels).expect("the entry writes");
+        assert_eq!(tier.read(&key).expect("the entry reads"), Some(pixels));
         let _ = std::fs::remove_dir_all(&root);
     }
 

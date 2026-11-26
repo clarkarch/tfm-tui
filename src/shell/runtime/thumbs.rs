@@ -52,8 +52,11 @@ use std::time::SystemTime;
 const MEMORY_BYTES: u64 = 64 * 1024 * 1024;
 /// The decoded memory cache entry cap.
 const MEMORY_ENTRIES: usize = 512;
-/// The worker count.
-const WORKERS: usize = 2;
+/// The worker bound: enough parallel decodes to fill the first screen, capped
+/// so a big folder cannot flood the CPU, and never below two.
+fn worker_count() -> usize {
+    std::thread::available_parallelism().map_or(4, std::num::NonZero::get).clamp(2, 8)
+}
 
 #[derive(Clone, Debug)]
 enum Owner {
@@ -195,7 +198,7 @@ impl ThumbnailState {
             let _ = sink_proxy.send(RuntimeEvent::ThumbnailSettled(result));
         });
         let has_ffmpeg = ffmpeg.is_some();
-        let pool = ThumbnailPool::new(WORKERS, &cache, ffmpeg, &sink);
+        let pool = ThumbnailPool::new(worker_count(), &cache, ffmpeg, &sink);
         Self {
             owners: BTreeMap::new(),
             next_token: 1,
@@ -497,7 +500,7 @@ mod tests {
     use opentui::testing::TestApp;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     fn make_entry(name: &str) -> Entry {
         Entry { path: PathBuf::from(name), name: name.into(), kind: EntryKind::File, size: Some(10), modified: None }
@@ -689,6 +692,115 @@ mod tests {
         );
         assert!(state.settle(&result).is_none());
         assert_eq!(state.owner_count(), 0);
+    }
+
+    #[test]
+    fn a_restart_serves_the_disk_cache() {
+        use crate::thumbs::cache::DiskTier;
+        use crate::thumbs::decode;
+        use std::cell::RefCell;
+        use std::fs::FileTimes;
+        use std::rc::Rc;
+
+        fn attach(app: &TestApp, state: &Rc<RefCell<ThumbnailState>>) {
+            let handler = Rc::clone(state);
+            app.on_message(move |_, event| {
+                if let super::RuntimeEvent::ThumbnailSettled(result) = event
+                    && let Ok(mut state) = handler.try_borrow_mut()
+                {
+                    let _ = state.settle(result);
+                }
+            });
+        }
+
+        fn wait_ready(app: &TestApp, state: &Rc<RefCell<ThumbnailState>>) -> bool {
+            for _ in 0..500 {
+                app.advance(Duration::from_millis(5));
+                if state.borrow().ready_count() == 1 {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            false
+        }
+
+        let root = std::env::temp_dir().join(format!("tfm-thumb-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the source directory");
+        let path = root.join("a.png");
+        std::fs::write(&path, super::super::tests::thumbnail_png()).expect("the fixture writes");
+        let metadata = std::fs::metadata(&path).expect("the fixture stats");
+        let modified = metadata.modified().expect("the fixture has a time");
+        let entry = Entry {
+            path: path.clone(),
+            name: "a.png".into(),
+            kind: EntryKind::File,
+            size: Some(metadata.len()),
+            modified: Some(modified),
+        };
+        let cache_root = root.join("cache");
+        let box_pixels = ThumbnailBox::from_cells(4, 2, 8, 16);
+
+        let app1 = TestApp::new(120, 24);
+        let first = Rc::new(RefCell::new(ThumbnailState::for_test(&app1.proxy(), None, Some(cache_root.clone()))));
+        attach(&app1, &first);
+        let _ = first.borrow_mut().decide(
+            ViewMode::Grid,
+            0,
+            &entry,
+            (4, 2),
+            1,
+            ThumbnailPriority::Visible(0),
+            SystemTime::now(),
+        );
+        assert!(wait_ready(&app1, &first), "the first run generates and writes the disk entry");
+        let written = std::fs::read_dir(&cache_root).expect("the cache lists").flatten().count();
+        assert_eq!(written, 1, "one disk entry exists before the restart");
+
+        // Keep the size and time, but replace the pixels with something no
+        // decoder accepts. A ready second run therefore proves the disk hit.
+        let garbage = vec![0u8; usize::try_from(metadata.len()).expect("the fixture fits")];
+        std::fs::write(&path, &garbage).expect("the corrupt fixture writes");
+        let file = std::fs::OpenOptions::new().write(true).open(&path).expect("the fixture opens");
+        file.set_times(FileTimes::new().set_modified(modified)).expect("the fixture time restores");
+        assert!(decode::decode(&garbage, box_pixels).is_err(), "the corrupt fixture no longer decodes");
+        assert!(DiskTier::open(cache_root.clone(), 1024 * 1024).is_ok());
+
+        let first_key = ThumbnailKey::from_entry(&entry, box_pixels, ThumbnailKind::Image).expect("the first key");
+        let on_disk: Vec<String> = std::fs::read_dir(&cache_root)
+            .expect("the cache lists")
+            .flatten()
+            .map(|item| item.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(on_disk, vec![DiskTier::file_name(&first_key)], "the disk entry keeps the first final key");
+        let restored = std::fs::metadata(&path).and_then(|metadata| metadata.modified()).expect("the time reads");
+        let restored_key = ThumbnailKey::new(
+            path.clone(),
+            crate::thumbs::modified_from(Some(restored)),
+            metadata.len(),
+            box_pixels,
+            ThumbnailKind::Image,
+        );
+        assert_eq!(
+            DiskTier::file_name(&restored_key),
+            DiskTier::file_name(&first_key),
+            "the restored time keys the same entry"
+        );
+
+        let app2 = TestApp::new(120, 24);
+        let second = Rc::new(RefCell::new(ThumbnailState::for_test(&app2.proxy(), None, Some(cache_root))));
+        attach(&app2, &second);
+        let _ = second.borrow_mut().decide(
+            ViewMode::Grid,
+            0,
+            &entry,
+            (4, 2),
+            1,
+            ThumbnailPriority::Visible(0),
+            SystemTime::now(),
+        );
+        assert!(wait_ready(&app2, &second), "a restart must reuse the disk entry");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

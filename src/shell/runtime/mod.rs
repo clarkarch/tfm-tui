@@ -1042,7 +1042,7 @@ mod tests {
     }
 
     /// A valid 20x10 PNG fixture.
-    fn thumbnail_png() -> Vec<u8> {
+    pub(super) fn thumbnail_png() -> Vec<u8> {
         use image::ImageEncoder;
         let mut bytes = Vec::new();
         let encoder = image::codecs::png::PngEncoder::new(&mut bytes);
