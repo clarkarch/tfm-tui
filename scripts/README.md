@@ -38,6 +38,16 @@ scripts/async-benchmark/target/release/tfm-async-benchmark dispatch 20000 7 2
 
 Results and caveats are in `scripts/async-benchmark/results.md`.
 
+## Cold-cache startup probe
+
+`scripts/cold-cache.sh` drops dentry and inode caches (page cache too with `MODE=3`) and starts tfm on one path, so a cold `/bin` is reproducible without a reboot. `scripts/startup-kitty-probe.py` fakes a Kitty terminal and reports time to first frame, settle time, image frames, bytes, and CPU; `scripts/startup-pty-probe.py` is the plain pty version.
+
+```sh
+TIMEFORMAT='%3R s'
+time scripts/cold-cache.sh /bin
+python3 scripts/startup-kitty-probe.py target/release/tfm /bin 12 50 180
+```
+
 ## Font subset
 
 `scripts/subset-font.py` regenerates the bundled icon font subset from the manifest and the pinned source font. It needs `pyftsubset` from fontTools on the maintainer machine only. Run `python3 scripts/subset-font.py --check` before committing a manifest or source font change.

@@ -2,6 +2,26 @@
 //!
 //! The listing reads a single directory and never recurses. It keeps raw byte
 //! names so non-UTF-8 paths survive a round trip through the browser.
+//!
+//! ## Two passes
+//!
+//! [`scan_names`] reads names and dirent kinds only. A regular file needs no
+//! stat; only a symlink's target kind is resolved, because sorting and opening
+//! need it. Size and modification time stay `None`. [`read_directory`] composes
+//! the names pass with a stat loop for callers that need the full metadata.
+//!
+//! ## Events
+//!
+//! - `scan_names` reads one batch of names and appends entries.
+//! - A cancel check runs between batches and before the symlink phase.
+//! - `stat_entries` stats a caller-chosen name list over one open directory.
+//!
+//! ## Invariants
+//!
+//! - A names scan never stats a regular file.
+//! - A names scan leaves `size` and `modified` unset.
+//! - A superseded scan skips its symlink phase and returns the names it has.
+//! - A failed stat on one entry leaves that entry's size and time unset.
 
 use rustix::fd::OwnedFd;
 use rustix::fs::{FileType, Stat};
@@ -11,6 +31,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use crate::sys::{dir, stat};
@@ -109,7 +130,44 @@ impl Error for ListingError {}
 /// The buffer size used by production listings.
 const BUFFER_SIZE: usize = 32 * 1024;
 
-/// Read the entries of one directory.
+/// One metadata patch for a listed path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatUpdate {
+    /// The entry path.
+    pub path: PathBuf,
+    /// The size in bytes, when the stat succeeded.
+    pub size: Option<u64>,
+    /// The modification time, when the stat succeeded.
+    pub modified: Option<SystemTime>,
+}
+
+/// Read the names of one directory without stat'ing regular files.
+///
+/// # Errors
+///
+/// Return [`ListingError`] when the directory cannot be opened or its iterator
+/// fails.
+pub fn scan_names(path: &Path) -> Result<Vec<Entry>, ListingError> {
+    scan_names_with_cancel(path, &AtomicBool::new(false))
+}
+
+/// Read the names of one directory and stop between batches when `cancel` is
+/// set. A superseded scan skips its symlink phase.
+///
+/// # Errors
+///
+/// Return [`ListingError`] when the directory cannot be opened or its iterator
+/// fails before the cancel check.
+pub fn scan_names_with_cancel(path: &Path, cancel: &AtomicBool) -> Result<Vec<Entry>, ListingError> {
+    let directory = dir::open_dir(path).map_err(|source| ListingError::Open { path: path.to_owned(), source })?;
+    let (mut entries, symlinks) = read_name_entries(&directory, path, BUFFER_SIZE, Some(cancel))?;
+    if !cancel.load(Ordering::Relaxed) {
+        resolve_symlinks(&directory, &mut entries, &symlinks, cancel);
+    }
+    Ok(entries)
+}
+
+/// Read the entries of one directory with size and modification time.
 ///
 /// # Errors
 ///
@@ -119,60 +177,184 @@ pub fn read_directory(path: &Path) -> Result<Vec<Entry>, ListingError> {
     read_directory_with_buffer(path, BUFFER_SIZE)
 }
 
+/// Read one directory with metadata for every entry, for a size or modified
+/// sort, over the same opened handle.
+///
+/// # Errors
+///
+/// Return [`ListingError`] when the directory cannot be opened or its iterator
+/// fails before the cancel check.
+pub fn scan_names_with_stats_cancel(path: &Path, cancel: &AtomicBool) -> Result<Vec<Entry>, ListingError> {
+    let directory = dir::open_dir(path).map_err(|source| ListingError::Open { path: path.to_owned(), source })?;
+    let (mut entries, symlinks) = read_name_entries(&directory, path, BUFFER_SIZE, Some(cancel))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(entries);
+    }
+    resolve_symlinks(&directory, &mut entries, &symlinks, cancel);
+    let names: Vec<OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
+    let updates = stat_entries(&directory, &names);
+    apply_updates(&mut entries, &updates);
+    Ok(entries)
+}
+
 fn read_directory_with_buffer(path: &Path, initial_capacity: usize) -> Result<Vec<Entry>, ListingError> {
     let directory = dir::open_dir(path).map_err(|source| ListingError::Open { path: path.to_owned(), source })?;
+    let (mut entries, symlinks) = read_name_entries(&directory, path, initial_capacity, None)?;
+    resolve_symlinks(&directory, &mut entries, &symlinks, &AtomicBool::new(false));
+    let names: Vec<OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
+    let updates = stat_entries(&directory, &names);
+    apply_updates(&mut entries, &updates);
+    Ok(entries)
+}
+
+/// Read every name batch, collecting names-only entries and symlink indices.
+fn read_name_entries(
+    directory: &OwnedFd,
+    path: &Path,
+    initial_capacity: usize,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<Entry>, Vec<usize>), ListingError> {
     let mut buffer = Vec::<u8>::with_capacity(initial_capacity);
     let mut batch = Vec::<dir::DirEntryName>::new();
     let mut entries = Vec::new();
+    let mut symlinks = Vec::new();
 
     loop {
-        match dir::read_names(&directory, &mut buffer, &mut batch) {
+        match dir::read_names(directory, &mut buffer, &mut batch) {
             Ok(()) => {
-                collect_entries(&directory, path, &batch, &mut entries);
+                collect_names(directory, path, &batch, &mut entries, &mut symlinks);
                 break;
             }
             Err(Errno::INVAL) => {
-                collect_entries(&directory, path, &batch, &mut entries);
+                collect_names(directory, path, &batch, &mut entries, &mut symlinks);
                 batch.clear();
+                if canceled(cancel) {
+                    break;
+                }
                 let next = buffer.capacity().saturating_mul(2).max(initial_capacity.saturating_mul(2));
                 buffer.reserve(next);
             }
             Err(source) => return Err(ListingError::Read { path: path.to_owned(), source }),
         }
+        if canceled(cancel) {
+            break;
+        }
     }
 
-    Ok(entries)
+    Ok((entries, symlinks))
 }
 
-/// Turn one read batch into entries, stat'ing each name on the open fd.
-fn collect_entries(directory: &OwnedFd, path: &Path, batch: &[dir::DirEntryName], entries: &mut Vec<Entry>) {
+fn canceled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+}
+
+/// Turn one names batch into entries. A symlink starts unresolved.
+fn collect_names(
+    directory: &OwnedFd,
+    path: &Path,
+    batch: &[dir::DirEntryName],
+    entries: &mut Vec<Entry>,
+    symlinks: &mut Vec<usize>,
+) {
     for entry in batch {
-        entries.push(build_entry(directory, path, entry));
+        let index = entries.len();
+        let entry = build_name_entry(directory, path, entry);
+        if matches!(entry.kind, EntryKind::Symlink(_)) {
+            symlinks.push(index);
+        }
+        entries.push(entry);
     }
 }
 
-fn build_entry(directory: &OwnedFd, path: &Path, entry: &dir::DirEntryName) -> Entry {
+/// Build one names-only entry. Only an unknown dirent type needs a stat, and
+/// that stat is the sole classification source for it.
+fn build_name_entry(directory: &OwnedFd, path: &Path, entry: &dir::DirEntryName) -> Entry {
     let name_bytes = entry.name().as_bytes();
     let name_path = Path::new(OsStr::from_bytes(name_bytes));
-    let report = stat::stat_at(directory, name_path).ok();
     let reported = entry.file_type();
-    let resolved = if reported == FileType::Unknown {
-        report.as_ref().map(|metadata| FileType::from_raw_mode(metadata.st_mode))
+    let file_type = if reported == FileType::Unknown {
+        stat::stat_at(directory, name_path)
+            .map_or(FileType::Unknown, |metadata| FileType::from_raw_mode(metadata.st_mode))
     } else {
-        Some(reported)
+        reported
     };
-    let kind = match resolved {
-        Some(FileType::Directory) => EntryKind::Directory,
-        Some(FileType::RegularFile) => EntryKind::File,
-        Some(FileType::Symlink) => EntryKind::Symlink(symlink_kind(stat::stat_at_following(directory, name_path))),
-        Some(
-            FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice | FileType::Unknown,
-        )
-        | None => EntryKind::Other,
+    let kind = match file_type {
+        FileType::Directory => EntryKind::Directory,
+        FileType::RegularFile => EntryKind::File,
+        FileType::Symlink => EntryKind::Symlink(SymlinkKind::Other),
+        FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice | FileType::Unknown => {
+            EntryKind::Other
+        }
     };
-    let size = report.as_ref().and_then(size_of);
-    let modified = report.as_ref().and_then(stat::modified_time);
-    Entry { path: path.join(name_path), name: OsString::from_vec(name_bytes.to_vec()), kind, size, modified }
+    Entry {
+        path: path.join(name_path),
+        name: OsString::from_vec(name_bytes.to_vec()),
+        kind,
+        size: None,
+        modified: None,
+    }
+}
+
+/// Resolve each collected symlink against the open directory.
+fn resolve_symlinks(directory: &OwnedFd, entries: &mut [Entry], symlinks: &[usize], cancel: &AtomicBool) {
+    for index in symlinks {
+        let Some(entry) = entries.get_mut(*index) else { continue };
+        let name_path = Path::new(entry.name.as_os_str());
+        entry.kind = EntryKind::Symlink(symlink_kind(stat::stat_at_following(directory, name_path)));
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+    }
+}
+
+/// Stat `names` over one open directory and return one patch per bare name.
+///
+/// A failed stat yields a patch with both fields unset, so the caller can mark
+/// that path failed instead of retrying it.
+#[must_use]
+pub fn stat_entries(directory: &OwnedFd, names: &[OsString]) -> Vec<StatUpdate> {
+    names
+        .iter()
+        .map(|name| {
+            let name_path = Path::new(name);
+            match stat::stat_at(directory, name_path) {
+                Ok(metadata) => StatUpdate {
+                    path: PathBuf::from(name),
+                    size: size_of(&metadata),
+                    modified: stat::modified_time(&metadata),
+                },
+                Err(_) => StatUpdate { path: PathBuf::from(name), size: None, modified: None },
+            }
+        })
+        .collect()
+}
+
+/// Open `dir` once and stat `names` over that handle, returning full paths.
+#[must_use]
+pub fn stat_paths(dir: &Path, names: &[OsString]) -> Vec<StatUpdate> {
+    let updates = match dir::open_dir(dir) {
+        Ok(directory) => stat_entries(&directory, names),
+        Err(_) => {
+            names.iter().map(|name| StatUpdate { path: PathBuf::from(name), size: None, modified: None }).collect()
+        }
+    };
+    updates.into_iter().map(|update| StatUpdate { path: dir.join(update.path), ..update }).collect()
+}
+
+/// Patch bare-name updates into entries by one name index.
+fn apply_updates(entries: &mut [Entry], updates: &[StatUpdate]) {
+    let index: std::collections::HashMap<&OsStr, usize> =
+        entries.iter().enumerate().map(|(index, entry)| (entry.name.as_os_str(), index)).collect();
+    let mut found: Vec<(usize, Option<u64>, Option<SystemTime>)> = Vec::new();
+    for update in updates {
+        let Some(at) = index.get(update.path.as_os_str()).copied() else { continue };
+        found.push((at, update.size, update.modified));
+    }
+    for (at, size, modified) in found {
+        let Some(entry) = entries.get_mut(at) else { continue };
+        entry.size = size;
+        entry.modified = modified;
+    }
 }
 
 fn symlink_kind(target: Result<Stat, Errno>) -> SymlinkKind {
@@ -365,21 +547,62 @@ mod tests {
     fn an_entry_gone_before_the_stat_keeps_no_size_or_time() {
         let tree = TempTree::new();
         fs::write(tree.path("gone"), b"x").expect("the file should be written");
-        let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
-        let mut buffer = Vec::new();
-        let mut batch = Vec::new();
-        crate::sys::dir::read_names(&directory, &mut buffer, &mut batch).expect("the names should be read");
+        let mut entries = super::scan_names(&tree.root).expect("the directory should list");
         fs::remove_file(tree.path("gone")).expect("the entry should be removed before the stat");
+        let names: Vec<_> = entries.iter().map(|entry| entry.name.clone()).collect();
+        let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
 
-        let mut entries = Vec::new();
-        super::collect_entries(&directory, &tree.root, &batch, &mut entries);
-        let entry = entries
-            .iter()
-            .find(|entry| entry.name.to_str() == Some("gone"))
-            .expect("the removed entry should still be in the batch");
+        let updates = super::stat_entries(&directory, &names);
+        super::apply_updates(&mut entries, &updates);
+        let entry =
+            entries.iter().find(|entry| entry.name.to_str() == Some("gone")).expect("the removed entry is kept");
 
         assert_eq!(entry.size, None);
         assert_eq!(entry.modified, None);
+    }
+
+    #[test]
+    fn a_names_scan_leaves_metadata_unset_and_resolves_symlinks() {
+        let tree = TempTree::new();
+        fs::write(tree.path("file"), b"hello").expect("the file should be written");
+        fs::create_dir(tree.path("dir")).expect("the directory should be created");
+        std::os::unix::fs::symlink("file", tree.path("to-file")).expect("the symlink should be created");
+        std::os::unix::fs::symlink("dir", tree.path("to-dir")).expect("the symlink should be created");
+
+        let entries = super::scan_names(&tree.root).expect("the directory should list");
+        let by_name = |name: &str| entries.iter().find(|entry| entry.name.to_str() == Some(name));
+
+        for name in ["file", "dir"] {
+            let entry = by_name(name).expect("the entry should be listed");
+            assert_eq!(entry.size, None, "{name} has no size");
+            assert_eq!(entry.modified, None, "{name} has no time");
+        }
+        assert_eq!(by_name("to-file").map(|entry| entry.kind), Some(EntryKind::Symlink(SymlinkKind::File)));
+        assert_eq!(by_name("to-dir").map(|entry| entry.kind), Some(EntryKind::Symlink(SymlinkKind::Directory)));
+    }
+
+    #[test]
+    fn a_full_read_fills_size_and_time() {
+        let tree = TempTree::new();
+        fs::write(tree.path("file"), b"hello").expect("the file should be written");
+
+        let entries = read_directory(&tree.root).expect("the directory should list");
+        let entry = entries.iter().find(|entry| entry.name.to_str() == Some("file")).expect("the file is listed");
+
+        assert_eq!(entry.size, Some(5));
+        assert!(entry.modified.is_some());
+    }
+
+    #[test]
+    fn a_superseded_scan_skips_the_symlink_phase() {
+        let tree = TempTree::new();
+        std::os::unix::fs::symlink("target", tree.path("link")).expect("the symlink should be created");
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+
+        let entries = super::scan_names_with_cancel(&tree.root, &cancel).expect("the names still list");
+        let entry = entries.iter().find(|entry| entry.name.to_str() == Some("link")).expect("the link is listed");
+
+        assert_eq!(entry.kind, EntryKind::Symlink(SymlinkKind::Other), "the unresolved placeholder stays");
     }
 
     #[test]

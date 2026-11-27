@@ -417,6 +417,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             ),
             behavior: super::behavior::BehaviorSettings::new(
                 behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
+                behavior.loading_delay_ms.unwrap_or(crate::config::LOADING_DELAY_MS_DEFAULT),
                 behavior.wheel_step.unwrap_or(crate::config::WHEEL_STEP_DEFAULT),
                 behavior.smooth_scrolling.unwrap_or(crate::config::SMOOTH_SCROLLING_DEFAULT),
                 behavior.smooth_scroll_ms.unwrap_or(crate::config::SMOOTH_SCROLL_MS_DEFAULT),
@@ -463,6 +464,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
 #[derive(Default)]
 struct BehaviorLoading {
     double_click_ms: Option<u16>,
+    loading_delay_ms: Option<u16>,
     wheel_step: Option<u16>,
     smooth_scrolling: Option<bool>,
     smooth_scroll_ms: Option<u16>,
@@ -762,6 +764,9 @@ fn apply_behavior(
                     match config_key {
                         ConfigKey::Behavior(super::schema::BehaviorKey::DoubleClickMs) => {
                             behavior.double_click_ms = Some(size);
+                        }
+                        ConfigKey::Behavior(super::schema::BehaviorKey::LoadingDelayMs) => {
+                            behavior.loading_delay_ms = Some(size);
                         }
                         ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep) => behavior.wheel_step = Some(size),
                         ConfigKey::Behavior(super::schema::BehaviorKey::SmoothScrollMs) => {
@@ -1579,7 +1584,7 @@ mod tests {
         let path = TestPath::new("browser-config");
         let loaded = load_text(
             &path,
-            "[file-view]\nview = \"list\"\nshow-hidden = true\nsort = \"size\"\nsort-direction = \"descending\"\nzoom = 2\nwrap = \"word\"\ntile-width = 20\ntile-height = 6\nicon-size = 3\nlist-row-height = 2\ntruncate-position = \"left\"\n[behavior]\ndouble-click-ms = 100\n[sidebar]\nsidebar-width = 32\n",
+            "[file-view]\nview = \"list\"\nshow-hidden = true\nsort = \"size\"\nsort-direction = \"descending\"\nzoom = 2\nwrap = \"word\"\ntile-width = 20\ntile-height = 6\nicon-size = 3\nlist-row-height = 2\ntruncate-position = \"left\"\n[behavior]\ndouble-click-ms = 100\nloading-delay-ms = 50\n[sidebar]\nsidebar-width = 32\n",
         )
         .expect("the browser config should load");
         assert_eq!(loaded.warnings, Vec::new());
@@ -1589,6 +1594,7 @@ mod tests {
         assert_eq!(loaded.config.browser.direction(), crate::browser::SortDirection::Descending);
         assert_eq!(loaded.config.browser.zoom(), 2);
         assert_eq!(loaded.config.behavior.double_click_ms(), 100);
+        assert_eq!(loaded.config.behavior.loading_delay_ms(), 50);
         assert_eq!(loaded.config.sidebar.width(), 32);
         let layout = loaded.config.browser.layout();
         assert_eq!(layout.wrap(), crate::browser::geometry::WrapMode::Word);

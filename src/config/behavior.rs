@@ -4,6 +4,10 @@
 pub const DOUBLE_CLICK_MS_DEFAULT: u16 = 300;
 /// The inclusive double-click window range.
 pub const DOUBLE_CLICK_MS_RANGE: (u16, u16) = (100, 2000);
+/// The default delay before the loading placeholder paints.
+pub const LOADING_DELAY_MS_DEFAULT: u16 = 150;
+/// The inclusive loading delay range.
+pub const LOADING_DELAY_MS_RANGE: (u16, u16) = (0, 5000);
 /// The default wheel step per notch.
 pub const WHEEL_STEP_DEFAULT: u16 = 1;
 /// The inclusive wheel step range.
@@ -19,6 +23,7 @@ pub const SMOOTH_SCROLL_MS_RANGE: (u16, u16) = (0, 800);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BehaviorSettings {
     double_click_ms: u16,
+    loading_delay_ms: u16,
     wheel_step: u16,
     smooth_scrolling: bool,
     smooth_scroll_ms: u16,
@@ -28,6 +33,7 @@ impl Default for BehaviorSettings {
     fn default() -> Self {
         Self {
             double_click_ms: DOUBLE_CLICK_MS_DEFAULT,
+            loading_delay_ms: LOADING_DELAY_MS_DEFAULT,
             wheel_step: WHEEL_STEP_DEFAULT,
             smooth_scrolling: SMOOTH_SCROLLING_DEFAULT,
             smooth_scroll_ms: SMOOTH_SCROLL_MS_DEFAULT,
@@ -38,9 +44,16 @@ impl Default for BehaviorSettings {
 impl BehaviorSettings {
     /// Build one validated behavior snapshot, clamping into range.
     #[must_use]
-    pub fn new(double_click_ms: u16, wheel_step: u16, smooth_scrolling: bool, smooth_scroll_ms: u16) -> Self {
+    pub fn new(
+        double_click_ms: u16,
+        loading_delay_ms: u16,
+        wheel_step: u16,
+        smooth_scrolling: bool,
+        smooth_scroll_ms: u16,
+    ) -> Self {
         Self {
             double_click_ms: double_click_ms.clamp(DOUBLE_CLICK_MS_RANGE.0, DOUBLE_CLICK_MS_RANGE.1),
+            loading_delay_ms: loading_delay_ms.clamp(LOADING_DELAY_MS_RANGE.0, LOADING_DELAY_MS_RANGE.1),
             wheel_step: wheel_step.clamp(WHEEL_STEP_RANGE.0, WHEEL_STEP_RANGE.1),
             smooth_scrolling,
             smooth_scroll_ms: Self::clamp_smooth_ms(smooth_scroll_ms),
@@ -51,6 +64,12 @@ impl BehaviorSettings {
     #[must_use]
     pub const fn double_click_ms(self) -> u16 {
         self.double_click_ms
+    }
+
+    /// The delay before the loading placeholder paints.
+    #[must_use]
+    pub const fn loading_delay_ms(self) -> u16 {
+        self.loading_delay_ms
     }
 
     /// The wheel step per notch.
@@ -81,8 +100,8 @@ impl BehaviorSettings {
 #[cfg(test)]
 mod tests {
     use super::{
-        BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, SMOOTH_SCROLL_MS_DEFAULT, SMOOTH_SCROLL_MS_RANGE,
-        WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
+        BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, LOADING_DELAY_MS_DEFAULT, LOADING_DELAY_MS_RANGE,
+        SMOOTH_SCROLL_MS_DEFAULT, SMOOTH_SCROLL_MS_RANGE, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
     };
 
     #[test]
@@ -90,6 +109,8 @@ mod tests {
         let settings = BehaviorSettings::default();
         assert_eq!(settings.double_click_ms(), DOUBLE_CLICK_MS_DEFAULT);
         assert_eq!(settings.double_click_ms(), 300);
+        assert_eq!(settings.loading_delay_ms(), LOADING_DELAY_MS_DEFAULT);
+        assert_eq!(settings.loading_delay_ms(), 150);
         assert_eq!(settings.wheel_step(), WHEEL_STEP_DEFAULT);
         assert!(!settings.smooth_scrolling());
         assert_eq!(settings.smooth_scroll_ms(), SMOOTH_SCROLL_MS_DEFAULT);
@@ -98,8 +119,9 @@ mod tests {
 
     #[test]
     fn sizes_clamp_into_range() {
-        let settings = BehaviorSettings::new(50, 99, false, 1_000);
+        let settings = BehaviorSettings::new(50, 9_000, 99, false, 1_000);
         assert_eq!(settings.double_click_ms(), 100);
+        assert_eq!(settings.loading_delay_ms(), LOADING_DELAY_MS_RANGE.1);
         assert_eq!(settings.wheel_step(), WHEEL_STEP_RANGE.1);
         assert!(!settings.smooth_scrolling());
         assert_eq!(settings.smooth_scroll_ms(), SMOOTH_SCROLL_MS_RANGE.1);

@@ -64,7 +64,8 @@ impl TempTree {
 
     fn build(&self, app: &TestApp) -> Result<LoadedConfig, Box<dyn std::error::Error>> {
         let loaded = self.loaded("")?;
-        let _shell = tfm::shell::build_with_loaded_config_and_places(app, &self.target(), &loaded, Some(self.places()));
+        let shell = tfm::shell::build_with_loaded_config_and_places(app, &self.target(), &loaded, Some(self.places()));
+        settle_listing(app, &shell);
         Ok(loaded)
     }
 }
@@ -129,6 +130,17 @@ fn wait_for(app: &TestApp, needle: &str) -> String {
 
 fn color_at(frame: &Capture, x: u16, y: u16) -> io::Result<OpenColor> {
     Ok(frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell should exist"))?.fg)
+}
+
+/// Wait for the asynchronous first listing, then paint it.
+fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
+    // Let the window stat debounce and its worker settle too.
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(5));
+        let _ = app.render();
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -380,9 +392,13 @@ fn enter_opens_a_matching_directory_before_a_matching_file() -> TestResult {
     app.type_text("cat");
     app.advance(Duration::from_millis(200));
     app.press("enter");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("inside.txt")),
+        "the folder opens:\n{}",
+        app.render().text()
+    );
 
     let frame = app.render();
-    assert!(frame.text().contains("inside.txt"), "the folder opens:\n{}", frame.text());
     assert!(frame.row(0).contains("cat-folder"), "the crumb follows the open:\n{}", frame.text());
     Ok(())
 }
@@ -452,7 +468,8 @@ fn the_debounce_waits_and_recursive_search_finds_a_nested_path() -> TestResult {
     tree.file("one/two/needle.txt")?;
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(&app, &shell);
 
     app.type_text("needle");
     assert!(app.render().text().contains("Searching…"), "the debounce has not fired");
@@ -471,7 +488,8 @@ fn a_recursive_search_filters_hidden_entries_until_the_live_toggle() -> TestResu
     tree.file(".hidden-needle.txt")?;
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(&app, &shell);
 
     app.type_text("needle");
     wait_for(&app, "needle.txt");
@@ -495,7 +513,8 @@ fn recursive_search_keeps_the_best_200_when_more_match() -> TestResult {
     tree.file("needle-first.txt")?;
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n[status-bar]\ncount = \"selected-of-total\"\n")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(&app, &shell);
 
     app.type_text("needle");
     let text = wait_for(&app, "of 200");
@@ -511,7 +530,8 @@ fn recent_stays_non_recursive_and_shows_no_matches() -> TestResult {
     tree.file("needle.txt")?;
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(&app, &shell);
     let (x, y) = find(&app.render(), "Recent")?;
     app.click(x, y);
     // The file area must own focus for a bare key to start a search.
@@ -533,7 +553,8 @@ fn the_yazi_preset_leaves_bare_keys_bound_and_slash_still_searches() -> TestResu
     tree.file("cat.txt")?;
     let loaded = tree.loaded("[keys]\npreset = \"yazi\"\n")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(&app, &shell);
 
     // `s` is bound to Search by the preset and wins over type-to-search.
     app.press("s");
@@ -588,7 +609,8 @@ fn the_match_highlight_toggle_paints_the_names_plain() -> TestResult {
     tree.file("aa-cat.txt")?;
     let loaded = tree.loaded("[file-view]\nmatch-highlight = false\n")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(&app, &shell);
 
     app.type_text("cat");
     app.advance(Duration::from_millis(200));

@@ -10,6 +10,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tfm::launch::Target;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -85,12 +86,24 @@ fn pointer_over(app: &TestApp, needle: &str) -> io::Result<MousePointer> {
     Ok(app.app().mouse_pointer())
 }
 
+/// Wait for the asynchronous first listing, then paint it.
+fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
+    // Let the window stat debounce and its worker settle too.
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(5));
+        let _ = app.render();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn file_entries_are_targets_in_both_views() -> TestResult {
     let tree = TempTree::new("entries")?;
     tree.file("alpha.txt")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
 
     assert_eq!(pointer_over(&app, "alpha.txt")?, MousePointer::POINTER, "the grid tile is a target");
 
@@ -115,7 +128,8 @@ fn sidebar_places_and_crumbs_are_targets() -> TestResult {
     let tree = TempTree::new("places")?;
     tree.source("Documents")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
 
     assert_eq!(pointer_over(&app, "Documents")?, MousePointer::POINTER, "a place row is a target");
     let root_name = tree.root.file_name().ok_or("the temporary root should have a name")?.to_string_lossy();
@@ -127,7 +141,8 @@ fn sidebar_places_and_crumbs_are_targets() -> TestResult {
 fn menu_and_settings_rows_are_targets() -> TestResult {
     let tree = TempTree::new("menu")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
 
     app.press("escape");
     assert_eq!(pointer_over(&app, "Help")?, MousePointer::POINTER, "a root menu row is a target");
@@ -144,7 +159,8 @@ fn the_status_bar_only_becomes_a_target_when_it_clicks() -> TestResult {
     let tree = TempTree::new("status")?;
     tree.file("alpha.txt")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
     assert_eq!(pointer_over(&app, "0 selected")?, MousePointer::DEFAULT, "the plain bar keeps the arrow");
 
     let config = tree.home.join("pointer.toml");

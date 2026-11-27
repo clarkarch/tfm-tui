@@ -6,7 +6,8 @@
 //!
 //! ## States
 //!
-//! - `Loading` waits for a directory read with a focus request.
+//! - `Loading` waits for a directory read with a focus request. Its stage stays
+//!   `Quiet` until the configured delay elapses, then becomes `Placeholder`.
 //! - `Ready` holds the sorted entries, hidden ones included.
 //! - `Failed` holds a typed listing error.
 //! - `Search::Closed` shows the plain listing.
@@ -20,7 +21,8 @@
 //! focus, change selection, open the focused entry, toggle hidden files,
 //! switch views, sort, and zoom. Search
 //! events open, replace, close, schedule, load, and activate the query. Listing
-//! events complete a load with a matching generation.
+//! events complete a load with a matching generation, reveal the placeholder,
+//! and patch window stats by path.
 //!
 //! ## Invariants
 //!
@@ -104,6 +106,8 @@ pub enum Phase {
     Loading {
         /// The focus to restore when the listing arrives.
         focus: FocusRequest,
+        /// How the file area paints while the read is in flight.
+        stage: LoadingStage,
     },
     /// The listing is ready to display.
     Ready {
@@ -115,6 +119,15 @@ pub enum Phase {
         /// The listing error.
         error: ListingError,
     },
+}
+
+/// What the file area shows during a load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadingStage {
+    /// The previous tiles stay on screen until the delay expires.
+    Quiet,
+    /// The centered animated placeholder replaces the tiles.
+    Placeholder,
 }
 
 /// Which entry to focus after a load.
@@ -335,6 +348,20 @@ pub enum Event {
         /// The listing error.
         error: ListingError,
     },
+    /// The loading delay expired, so the placeholder may paint.
+    LoadingPlaceholderShown {
+        /// The generation the delay was stamped with.
+        generation: u64,
+    },
+    /// Metadata for one visible or selected window settled.
+    StatsLoaded {
+        /// The generation of the listing the stats belong to.
+        generation: u64,
+        /// One patch per stat'ed path.
+        updates: Vec<crate::fs::listing::StatUpdate>,
+        /// Whether the pass covered every entry and the listing must re-sort.
+        resort: bool,
+    },
     /// Move the focused entry and select it.
     MoveFocus(FocusMove),
     /// Focus the first visible entry without changing the selection.
@@ -516,7 +543,7 @@ impl Browser {
         let generation = 1;
         let browser = Self {
             location,
-            phase: Phase::Loading { focus },
+            phase: Phase::Loading { focus, stage: LoadingStage::Quiet },
             focus: Focus::None,
             selection: BTreeSet::new(),
             generation,
@@ -539,6 +566,8 @@ impl Browser {
             Event::NavigateUnfocused { location } => self.navigate(location, FocusRequest::Skip),
             Event::ListingLoaded { generation, entries } => self.listing_loaded(generation, entries),
             Event::ListingFailed { generation, error } => self.listing_failed(generation, error),
+            Event::LoadingPlaceholderShown { generation } => self.loading_placeholder_shown(generation),
+            Event::StatsLoaded { generation, updates, resort } => self.stats_loaded(generation, &updates, resort),
             Event::MoveFocus(move_) => self.move_focus(move_, false),
             Event::FocusFirst => {
                 self.restore_focus(FocusRequest::None);
@@ -586,6 +615,12 @@ impl Browser {
     #[must_use]
     pub const fn phase(&self) -> &Phase {
         &self.phase
+    }
+
+    /// The newest listing generation. Stale work is stamped against it.
+    #[must_use]
+    pub const fn listing_generation(&self) -> u64 {
+        self.generation
     }
 
     /// The focused entry.
@@ -713,7 +748,7 @@ impl Browser {
         self.selection.clear();
         self.focus = Focus::None;
         self.generation = self.generation.saturating_add(1);
-        self.phase = Phase::Loading { focus };
+        self.phase = Phase::Loading { focus, stage: LoadingStage::Quiet };
         Effect::Load { location: self.location.clone(), generation: self.generation }
     }
 
@@ -722,7 +757,7 @@ impl Browser {
             return Effect::None;
         }
         let request = match &self.phase {
-            Phase::Loading { focus } => focus.clone(),
+            Phase::Loading { focus, .. } => focus.clone(),
             Phase::Ready { .. } | Phase::Failed { .. } => FocusRequest::Preserve,
         };
         sort_entries(&mut entries, self.preferences);
@@ -749,6 +784,50 @@ impl Browser {
         self.phase = Phase::Failed { error };
         self.visible = VisibleSet::All;
         Effect::None
+    }
+
+    fn loading_placeholder_shown(&mut self, generation: u64) -> Effect {
+        if generation != self.generation {
+            return Effect::None;
+        }
+        if let Phase::Loading { stage, .. } = &mut self.phase {
+            *stage = LoadingStage::Placeholder;
+        }
+        Effect::None
+    }
+
+    /// Patch metadata by path. Focus, selection, and order stay put unless a
+    /// full pass makes the active sort order correct.
+    fn stats_loaded(&mut self, generation: u64, updates: &[crate::fs::listing::StatUpdate], resort: bool) -> Effect {
+        if generation != self.generation {
+            return Effect::None;
+        }
+        let Phase::Ready { entries } = &mut self.phase else {
+            return Effect::None;
+        };
+        let index: std::collections::HashMap<PathBuf, usize> =
+            entries.iter().enumerate().map(|(index, entry)| (entry.path.clone(), index)).collect();
+        for update in updates {
+            let Some(at) = index.get(&update.path).copied() else { continue };
+            let Some(entry) = entries.get_mut(at) else { continue };
+            entry.size = update.size;
+            entry.modified = update.modified;
+        }
+        if resort {
+            self.resort();
+            self.sort_search_hits();
+            self.rebuild_visible();
+        }
+        Effect::None
+    }
+
+    /// Every entry in the ready listing, hidden ones included.
+    #[must_use]
+    pub fn ready_entries(&self) -> &[Entry] {
+        match &self.phase {
+            Phase::Ready { entries } => entries,
+            Phase::Loading { .. } | Phase::Failed { .. } => &[],
+        }
     }
 
     fn refresh(&mut self) -> Effect {
@@ -1253,8 +1332,8 @@ fn compare_search_hits(left: &SearchHit, right: &SearchHit, preferences: Prefere
 #[cfg(test)]
 mod tests {
     use super::{
-        Browser, Effect, EntryKind, Event, Focus, FocusMove, FocusRequest, Location, Phase, Preferences, Search,
-        SearchPhase, SearchScope, SortDirection, SortMode, SymlinkKind, ViewMode,
+        Browser, Effect, EntryKind, Event, Focus, FocusMove, FocusRequest, LoadingStage, Location, Phase, Preferences,
+        Search, SearchPhase, SearchScope, SortDirection, SortMode, SymlinkKind, ViewMode,
     };
     use crate::fs::listing::{Entry, ListingError};
     use crate::fs::search::{Rank, RankClass, SearchError, SearchHit, SearchOutcome};
@@ -1320,7 +1399,7 @@ mod tests {
     #[test]
     fn a_launch_leaves_the_listing_unfocused() {
         let (mut browser, effect) = Browser::start(Location::Directory(PathBuf::from("/dir")), prefs());
-        assert!(matches!(browser.phase(), Phase::Loading { focus: FocusRequest::Skip }));
+        assert!(matches!(browser.phase(), Phase::Loading { focus: FocusRequest::Skip, .. }));
         let generation = generation_of(&effect);
 
         browser.transition(Event::ListingLoaded { generation, entries: vec![entry("a", EntryKind::File, None)] });
@@ -1336,6 +1415,72 @@ mod tests {
         assert!(matches!(browser.phase(), Phase::Ready { .. }));
         assert_eq!(browser.focus(), &Focus::Entry { path: PathBuf::from("a"), anchor: None });
         assert!(browser.selection().is_empty(), "a plain load focuses without selecting");
+    }
+
+    #[test]
+    fn the_placeholder_stage_needs_the_current_generation() {
+        let (mut browser, effect) = Browser::start(Location::Directory(PathBuf::from("/dir")), prefs());
+        let generation = generation_of(&effect);
+
+        browser.transition(Event::LoadingPlaceholderShown { generation: generation - 1 });
+        assert!(matches!(browser.phase(), Phase::Loading { stage: LoadingStage::Quiet, .. }));
+
+        browser.transition(Event::LoadingPlaceholderShown { generation });
+        assert!(matches!(browser.phase(), Phase::Loading { stage: LoadingStage::Placeholder, .. }));
+    }
+
+    #[test]
+    fn stats_patch_by_path_and_keep_focus_and_selection() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
+        browser.transition(Event::Click { path: PathBuf::from("a") });
+        let generation = browser.listing_generation();
+        let update = |name: &str, size: u64| crate::fs::listing::StatUpdate {
+            path: PathBuf::from(name),
+            size: Some(size),
+            modified: None,
+        };
+
+        browser.transition(Event::StatsLoaded {
+            generation,
+            updates: vec![update("b", 7), update("a", 3)],
+            resort: false,
+        });
+
+        assert_eq!(browser.visible_entries()[0].size, Some(3), "the patch follows the path, not the index");
+        assert_eq!(browser.visible_entries()[1].size, Some(7));
+        assert_eq!(focused(&browser), PathBuf::from("a"), "focus stays");
+        assert_eq!(browser.selection().len(), 1, "selection stays");
+    }
+
+    #[test]
+    fn a_full_stats_pass_resorts_in_the_active_order() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
+        browser.transition(Event::SetSort(SortMode::Size));
+        let generation = browser.listing_generation();
+        let update = |name: &str, size: u64| crate::fs::listing::StatUpdate {
+            path: PathBuf::from(name),
+            size: Some(size),
+            modified: None,
+        };
+
+        browser.transition(Event::StatsLoaded {
+            generation,
+            updates: vec![update("a", 100), update("b", 2)],
+            resort: true,
+        });
+
+        assert_eq!(paths(&browser), vec![PathBuf::from("a"), PathBuf::from("b")], "the larger file sorts first");
+    }
+
+    #[test]
+    fn a_stale_stats_generation_changes_nothing() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None)]);
+        let generation = browser.listing_generation();
+        let update = crate::fs::listing::StatUpdate { path: PathBuf::from("a"), size: Some(3), modified: None };
+
+        browser.transition(Event::StatsLoaded { generation: generation - 1, updates: vec![update], resort: false });
+
+        assert_eq!(browser.visible_entries()[0].size, None);
     }
 
     #[test]
@@ -1392,7 +1537,7 @@ mod tests {
 
         assert!(browser.selection().is_empty());
         assert!(
-            matches!(browser.phase(), Phase::Loading { focus: FocusRequest::Path(path) } if path.as_os_str() == "b")
+            matches!(browser.phase(), Phase::Loading { focus: FocusRequest::Path(path), .. } if path.as_os_str() == "b")
         );
         assert_eq!(generation_of(&effect), 2);
     }
@@ -1403,7 +1548,7 @@ mod tests {
         let effect =
             browser.transition(Event::NavigateUnfocused { location: Location::Directory(PathBuf::from("/other")) });
 
-        assert!(matches!(browser.phase(), Phase::Loading { focus: FocusRequest::Skip }));
+        assert!(matches!(browser.phase(), Phase::Loading { focus: FocusRequest::Skip, .. }));
         let generation = generation_of(&effect);
         browser.transition(Event::ListingLoaded { generation, entries: vec![entry("b", EntryKind::File, None)] });
 

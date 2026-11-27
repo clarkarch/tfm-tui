@@ -742,6 +742,21 @@ mod tests {
         assert_eq!(state.owner_count(), 0);
     }
 
+    fn cache_entries(path: &std::path::Path) -> usize {
+        std::fs::read_dir(path).map_or(0, |entries| entries.flatten().count())
+    }
+
+    fn wait_cache_entry(path: &std::path::Path) -> usize {
+        for _ in 0..200 {
+            let count = cache_entries(path);
+            if count == 1 {
+                return count;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cache_entries(path)
+    }
+
     #[test]
     fn a_restart_serves_the_disk_cache() {
         use crate::thumbs::cache::DiskTier;
@@ -802,7 +817,7 @@ mod tests {
             SystemTime::now(),
         );
         assert!(wait_ready(&app1, &first), "the first run generates and writes the disk entry");
-        let written = std::fs::read_dir(&cache_root).expect("the cache lists").flatten().count();
+        let written = wait_cache_entry(&cache_root);
         assert_eq!(written, 1, "one disk entry exists before the restart");
 
         // Keep the size and time, but replace the pixels with something no

@@ -91,7 +91,9 @@ fn build_config(
     config: &std::path::Path,
 ) -> Result<tfm::shell::ShellHandle, Box<dyn Error>> {
     let loaded = tfm::config::load_startup(Some(config))?;
-    Ok(tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places())))
+    let shell = tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(app, &shell);
+    Ok(shell)
 }
 
 fn status_y(frame: &Capture) -> io::Result<u16> {
@@ -100,6 +102,17 @@ fn status_y(frame: &Capture) -> io::Result<u16> {
 
 fn visible_rows(frame: &Capture) -> usize {
     frame.text().lines().filter(|line| line.contains(".txt")).count()
+}
+
+/// Wait for the asynchronous first listing, then paint it.
+fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
+    // Let the window stat debounce and its worker settle too.
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(5));
+        let _ = app.render();
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -323,17 +336,23 @@ fn an_older_transient_timer_cannot_clear_the_newer_message() -> TestResult {
     tree.dir("second")?;
     let config = tree.config("")?;
     let app = TestApp::new(120, 24);
-    let _shell = build_config(&app, &tree, &config)?;
+    let handle = build_config(&app, &tree, &config)?;
 
     let (x, y) = find(&app.render(), "first")?;
+    let settled = handle.settled_count();
     app.click(x, y);
     app.click(x, y);
+    assert!(app.wait_until(Duration::from_secs(5), || handle.settled_count() > settled), "the first folder opens");
     app.advance(Duration::from_millis(2000));
+    let settled = handle.settled_count();
     app.press("backspace");
+    assert!(app.wait_until(Duration::from_secs(5), || handle.settled_count() > settled), "the parent opens again");
     app.advance(Duration::from_millis(100));
     let (x, y) = find(&app.render(), "second")?;
+    let settled = handle.settled_count();
     app.click(x, y);
     app.click(x, y);
+    assert!(app.wait_until(Duration::from_secs(5), || handle.settled_count() > settled), "the second folder opens");
     app.advance(Duration::from_millis(600));
     let frame = app.render();
     assert!(frame.text().contains("→ second"), "the newer message survives the older timer:\n{}", frame.text());

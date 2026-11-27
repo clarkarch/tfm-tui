@@ -7,16 +7,15 @@
 use super::ShellRuntime;
 use crate::browser::history::{History, HistoryEffect, HistoryEvent};
 use crate::browser::{Effect as BrowserEffect, Event as BrowserEvent};
-use crate::fs::listing::{Entry, ListingError, read_directory};
 use crate::fs::location::Location;
 use crate::fs::path_display;
-use crate::fs::virtual_places::{read_recent, read_starred};
 use crate::launch::Target;
 use crate::shell::state::ShellEvent;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::App;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 /// Seed the navigation history with the launch location as its first entry.
@@ -64,43 +63,319 @@ impl ShellRuntime {
             self.hovered = None;
             self.thumbs.clear_slots();
         }
-        let generation = self.browser.search_generation();
+        let search_generation = self.browser.search_generation();
+        let generation = self.browser.listing_generation();
         let effect = self.browser.transition(event);
+        if self.browser.listing_generation() != generation {
+            self.cancel_listing_scan(app);
+            self.reset_stats(self.browser.listing_generation());
+        }
         // A new query and a close both bump the generation; anything stamped
         // with the old one must not land.
-        if self.browser.search_generation() != generation {
+        if self.browser.search_generation() != search_generation {
             self.cancel_search_work(app);
         }
         self.sync_file_area(app);
         self.apply_search_effect(app, &effect);
         self.apply_browser_effect(app, effect);
+        self.ensure_sort_stats(app);
     }
 
-    /// Read one location: a real directory, or a virtual place store.
+    /// Enqueue one background scan and arm its placeholder delay.
     ///
-    /// A missing store is an empty listing, not an error. Without a home
-    /// environment the virtual stores have nowhere to live and stay empty.
-    fn read_location(&self, location: &Location) -> Result<Vec<Entry>, ListingError> {
-        match location {
-            Location::Directory(path) => read_directory(path),
-            Location::Recent => {
-                Ok(self.places_environment.as_ref().map(|env| read_recent(env.data_home())).unwrap_or_default())
+    /// The old timer, ticker, and queued jobs are dropped first. The frame was
+    /// already synced by the caller, so the loading state paints before any
+    /// worker starts.
+    fn start_listing(&mut self, app: &App, location: Location, generation: u64) {
+        self.cancel_loading_work(app);
+        self.cancel_listing_scan(app);
+        self.cancel_stats_timer(app);
+        self.reset_stats(generation);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.listing_cancel = Some(Arc::clone(&cancel));
+        let delay = self.state.loading_delay_ms();
+        if delay == 0 {
+            self.apply_browser_event(app, BrowserEvent::LoadingPlaceholderShown { generation });
+        } else {
+            self.arm_loading_timer(app, generation, delay);
+        }
+        let context = Arc::new(super::listing::ListingContext {
+            proxy: self.proxy.clone(),
+            backend: Arc::clone(&self.listing_backend),
+        });
+        let full_stats = matches!(
+            self.browser.preferences().sort,
+            crate::browser::SortMode::Size | crate::browser::SortMode::Modified
+        );
+        let pool = self.ensure_listing_pool();
+        pool.enqueue(
+            super::listing::ListingJob::Scan {
+                context,
+                location,
+                generation,
+                cancel,
+                places: self.places_environment.clone(),
+                full_stats,
+            },
+            Priority::Visible(0),
+            super::listing::NO_DELAY,
+        );
+    }
+
+    /// Keep the one listing pool, spawned on the first scan.
+    fn ensure_listing_pool(&mut self) -> Arc<WorkPool<super::listing::ListingJob>> {
+        self.listing_pool.get_or_insert_with(|| Arc::new(super::listing::new_pool())).clone()
+    }
+
+    pub(super) fn arm_loading_timer(&mut self, app: &App, generation: u64, delay_ms: u16) {
+        let proxy = self.proxy.clone();
+        let timer = app.set_timeout(Duration::from_millis(u64::from(delay_ms)), move |_| {
+            let _ = proxy.send(super::RuntimeEvent::LoadingPlaceholderDue { generation });
+        });
+        self.loading_timer = Some((timer, generation));
+    }
+
+    /// Paint the placeholder once its delay has elapsed for the live generation.
+    pub(super) fn show_loading_placeholder(&mut self, app: &App, generation: u64) {
+        match self.loading_timer {
+            Some((timer, stamped)) if stamped == generation => {
+                app.cancel_timer(timer);
+                self.loading_timer = None;
             }
-            Location::Starred => {
-                Ok(self.places_environment.as_ref().map(|env| read_starred(env.state_home())).unwrap_or_default())
+            // A newer timer is still armed under the newer generation.
+            Some(_) | None => {}
+        }
+        if self.browser.listing_generation() == generation {
+            self.apply_browser_event(app, BrowserEvent::LoadingPlaceholderShown { generation });
+        }
+    }
+
+    /// Stop the armed placeholder timer and any running ticker.
+    pub(super) fn cancel_loading_work(&mut self, app: &App) {
+        if let Some((timer, _)) = self.loading_timer.take() {
+            app.cancel_timer(timer);
+        }
+        self.stop_spinner(app);
+    }
+
+    /// Mark any queued stale scan superseded and drop it from the queue.
+    pub(super) fn cancel_listing_scan(&mut self, _app: &App) {
+        if let Some(cancel) = self.listing_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(pool) = &self.listing_pool {
+            pool.clear();
+        }
+    }
+
+    /// Clear the fetched and failed sets for a new generation.
+    pub(super) fn reset_stats(&mut self, generation: u64) {
+        self.listing_generation = generation;
+        self.stats_fetched.clear();
+        self.stats_failed.clear();
+        self.stats_in_flight.clear();
+        self.stats_complete = false;
+        self.stats_full_requested = false;
+    }
+
+    /// Drop the armed stats debounce.
+    pub(super) fn cancel_stats_timer(&mut self, app: &App) {
+        if let Some(timer) = self.stats_timer.take() {
+            app.cancel_timer(timer);
+        }
+    }
+
+    /// Apply one scan settle, dropping anything but the live generation.
+    pub(super) fn apply_listing_settle(
+        &mut self,
+        app: &App,
+        generation: u64,
+        outcome: super::listing::ListingOutcome,
+        full: bool,
+    ) {
+        if generation != self.browser.listing_generation() {
+            return;
+        }
+        self.cancel_loading_work(app);
+        let event = match outcome {
+            super::listing::ListingOutcome::Loaded(entries) => {
+                if full {
+                    self.stats_complete = true;
+                }
+                BrowserEvent::ListingLoaded { generation, entries }
+            }
+            super::listing::ListingOutcome::Failed(error) => BrowserEvent::ListingFailed { generation, error },
+        };
+        self.apply_browser_event(app, event);
+        self.settled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.ensure_sort_stats(app);
+    }
+
+    /// Apply one stats settle, recording which paths must not be fetched again.
+    pub(super) fn apply_stats_settle(
+        &mut self,
+        app: &App,
+        generation: u64,
+        updates: &[crate::fs::listing::StatUpdate],
+        full: bool,
+    ) {
+        if generation != self.browser.listing_generation() {
+            return;
+        }
+        for update in updates {
+            self.stats_in_flight.remove(&update.path);
+            if update.size.is_none() && update.modified.is_none() {
+                self.stats_failed.insert(update.path.clone());
+            } else {
+                self.stats_fetched.insert(update.path.clone());
             }
         }
+        if full {
+            self.stats_complete = true;
+            self.stats_full_requested = false;
+        }
+        self.apply_browser_event(
+            app,
+            BrowserEvent::StatsLoaded { generation, updates: updates.to_vec(), resort: full },
+        );
+    }
+
+    /// Queue one full metadata pass when a size or modified sort needs it.
+    fn ensure_sort_stats(&mut self, _app: &App) {
+        if !matches!(self.browser.phase(), crate::browser::Phase::Ready { .. })
+            || self.stats_complete
+            || self.stats_full_requested
+            || !matches!(
+                self.browser.preferences().sort,
+                crate::browser::SortMode::Size | crate::browser::SortMode::Modified
+            )
+        {
+            return;
+        }
+        let Location::Directory(dir) = self.browser.location().clone() else {
+            return;
+        };
+        let entries = self.browser.ready_entries();
+        if entries.is_empty() {
+            self.stats_complete = true;
+            return;
+        }
+        let names: Vec<std::ffi::OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
+        self.stats_full_requested = true;
+        self.stats_in_flight.extend(entries.iter().map(|entry| entry.path.clone()));
+        let context = Arc::new(super::listing::ListingContext {
+            proxy: self.proxy.clone(),
+            backend: Arc::clone(&self.listing_backend),
+        });
+        let pool = self.ensure_listing_pool();
+        pool.enqueue(
+            super::listing::ListingJob::Stats {
+                context,
+                dir,
+                generation: self.browser.listing_generation(),
+                names,
+                full: true,
+            },
+            Priority::Visible(0),
+            super::listing::NO_DELAY,
+        );
+    }
+
+    /// Enqueue one stat pass for the live window and selection.
+    pub(super) fn apply_stats_due(&mut self, _app: &App, generation: u64) {
+        self.stats_timer = None;
+        if generation != self.browser.listing_generation() {
+            return;
+        }
+        if !matches!(self.browser.phase(), crate::browser::Phase::Ready { .. }) {
+            return;
+        }
+        let (window, selected) = self.stat_candidates();
+        if window.is_empty() && selected.is_empty() {
+            return;
+        }
+        let Location::Directory(dir) = self.browser.location().clone() else {
+            return;
+        };
+        let mut names = Vec::new();
+        let mut push = |path: &PathBuf| {
+            if let Some(name) = path.file_name() {
+                names.push(name.to_owned());
+            }
+        };
+        window.iter().for_each(&mut push);
+        selected.iter().for_each(&mut push);
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return;
+        }
+        let context = Arc::new(super::listing::ListingContext {
+            proxy: self.proxy.clone(),
+            backend: Arc::clone(&self.listing_backend),
+        });
+        let full = false;
+        self.stats_in_flight.extend(window.iter().chain(&selected).cloned());
+        let pool = self.ensure_listing_pool();
+        pool.enqueue(
+            super::listing::ListingJob::Stats { context, dir, generation, names, full },
+            super::listing::priority(!window.is_empty()),
+            super::listing::NO_DELAY,
+        );
+    }
+
+    /// Visible window paths plus selected paths that still need metadata.
+    pub(super) fn stat_candidates(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        if !matches!(self.browser.location(), Location::Directory(_)) {
+            // Virtual places already carry their stats from the store.
+            return (Vec::new(), Vec::new());
+        }
+        if self.stats_complete {
+            return (Vec::new(), Vec::new());
+        }
+        let visible = self.browser.visible_entries();
+        let window: Vec<PathBuf> = match self.browser.preferences().view {
+            crate::browser::ViewMode::List => self
+                .list
+                .visible_indices()
+                .into_iter()
+                .filter_map(|index| visible.get(index).map(|entry| entry.path.clone()))
+                .collect(),
+            // A grid tile only shows a thumbnail once the size is known, so the
+            // visible window is needed while thumbnails are active.
+            crate::browser::ViewMode::Grid if self.thumbs.active() => self
+                .grid
+                .visible_indices()
+                .into_iter()
+                .filter_map(|index| visible.get(index).map(|entry| entry.path.clone()))
+                .collect(),
+            crate::browser::ViewMode::Grid => Vec::new(),
+        };
+        let selected: Vec<PathBuf> = self
+            .browser
+            .selection()
+            .iter()
+            .filter(|path| {
+                !self.stats_fetched.contains(*path)
+                    && !self.stats_failed.contains(*path)
+                    && !self.stats_in_flight.contains(*path)
+            })
+            .cloned()
+            .collect();
+        let window: Vec<PathBuf> = window
+            .into_iter()
+            .filter(|path| {
+                !self.stats_fetched.contains(path)
+                    && !self.stats_failed.contains(path)
+                    && !self.stats_in_flight.contains(path)
+            })
+            .collect();
+        (window, selected)
     }
 
     pub(super) fn apply_browser_effect(&mut self, app: &App, effect: BrowserEffect) {
         match effect {
-            BrowserEffect::Load { location, generation } => {
-                let result = self.read_location(&location);
-                match result {
-                    Ok(entries) => self.apply_browser_event(app, BrowserEvent::ListingLoaded { generation, entries }),
-                    Err(error) => self.apply_browser_event(app, BrowserEvent::ListingFailed { generation, error }),
-                }
-            }
+            BrowserEffect::Load { location, generation } => self.start_listing(app, location, generation),
             BrowserEffect::GoHome => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
                 Some(home) => self.navigate_fresh(app, Location::Directory(home), None),
                 None => self.show_notice(app, "the home directory is not set".to_owned()),

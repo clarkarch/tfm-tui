@@ -466,6 +466,7 @@ impl StatusBarSettings {
             | ConfigChange::SidebarShowBookmarks(_)
             | ConfigChange::SidebarShowDevices(_)
             | ConfigChange::DoubleClickMs(_)
+            | ConfigChange::LoadingDelayMs(_)
             | ConfigChange::WheelStep(_)
             | ConfigChange::PreviewWidth(_)
             | ConfigChange::PreviewEnabled(_)

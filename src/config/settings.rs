@@ -82,6 +82,8 @@ pub(crate) enum SettingsRowId {
     ShowDevices,
     /// The double-click window row.
     DoubleClickMs,
+    /// The loading placeholder delay row.
+    LoadingDelayMs,
     /// The wheel step per notch: list rows or grid cells.
     WheelStep,
     /// The preview pane width.
@@ -180,6 +182,7 @@ pub(crate) struct SettingsContext {
     layout: BrowserLayout,
     sidebar: super::sidebar::SidebarSettings,
     double_click_ms: u16,
+    loading_delay_ms: u16,
     wheel_step: u16,
     view: crate::config::BrowserView,
     preview_width: u16,
@@ -216,6 +219,7 @@ impl SettingsContext {
         layout: BrowserLayout,
         sidebar: super::sidebar::SidebarSettings,
         double_click_ms: u16,
+        loading_delay_ms: u16,
         wheel_step: u16,
         view: crate::config::BrowserView,
         preview_width: u16,
@@ -243,6 +247,7 @@ impl SettingsContext {
             layout,
             sidebar,
             double_click_ms,
+            loading_delay_ms,
             wheel_step,
             view,
             preview_width,
@@ -309,6 +314,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) fn double_click_ms(&self) -> u16 {
         self.double_click_ms
+    }
+
+    /// The delay before the loading placeholder paints.
+    #[must_use]
+    pub(crate) const fn loading_delay_ms(&self) -> u16 {
+        self.loading_delay_ms
     }
 
     /// The wheel step per notch: list rows or grid cells.
@@ -595,6 +606,7 @@ impl SettingsModel {
             | SettingsRowId::ShowBookmarks
             | SettingsRowId::ShowDevices
             | SettingsRowId::DoubleClickMs
+            | SettingsRowId::LoadingDelayMs
             | SettingsRowId::WheelStep
             | SettingsRowId::PreviewWidth
             | SettingsRowId::PreviewEnabled
@@ -755,6 +767,14 @@ impl SettingsModel {
                 50,
                 direction,
                 ConfigChange::DoubleClickMs,
+            )),
+            SettingsRowId::LoadingDelayMs => Some(size_adjustment(
+                self,
+                context.loading_delay_ms(),
+                crate::config::LOADING_DELAY_MS_RANGE,
+                50,
+                direction,
+                ConfigChange::LoadingDelayMs,
             )),
             SettingsRowId::WheelStep => Some(size_adjustment(
                 self,
@@ -970,6 +990,7 @@ impl SettingsModel {
             },
             ConfigKey::Behavior(behavior_key) => match behavior_key {
                 BehaviorKey::DoubleClickMs => SettingsRowId::DoubleClickMs,
+                BehaviorKey::LoadingDelayMs => SettingsRowId::LoadingDelayMs,
                 BehaviorKey::WheelStep => SettingsRowId::WheelStep,
                 BehaviorKey::SmoothScrolling => SettingsRowId::SmoothScrolling,
                 BehaviorKey::SmoothScrollMs => SettingsRowId::SmoothScrollMs,
@@ -1045,6 +1066,7 @@ impl SettingsModel {
             SettingsRowId::ShowBookmarks => on_off(context.sidebar().visibility().bookmarks()),
             SettingsRowId::ShowDevices => on_off(context.sidebar().visibility().devices()),
             SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
+            SettingsRowId::LoadingDelayMs => format!("{} ms", context.loading_delay_ms()),
             SettingsRowId::WheelStep => match context.view() {
                 crate::config::BrowserView::Grid => format!("{} cells", context.wheel_step()),
                 crate::config::BrowserView::List => format!("{} rows", context.wheel_step()),
@@ -1273,6 +1295,7 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1298,7 +1321,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 122);
+        assert_eq!(rows.len(), 123);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1343,17 +1366,18 @@ mod tests {
         assert_eq!(rows[41].id, SettingsRowId::StatusTransientMs);
         assert_eq!(rows[42].id, SettingsRowId::StatusTransientNavigation);
         assert_eq!(rows[43].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[44].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[45].id, SettingsRowId::SmoothScrolling);
-        assert_eq!(rows[46].id, SettingsRowId::SmoothScrollMs);
-        assert_eq!(rows[47].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[48].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[49].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[50].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[51].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[52].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[53].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[121].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[44].id, SettingsRowId::LoadingDelayMs);
+        assert_eq!(rows[45].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[46].id, SettingsRowId::SmoothScrolling);
+        assert_eq!(rows[47].id, SettingsRowId::SmoothScrollMs);
+        assert_eq!(rows[48].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[49].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[50].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[51].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[52].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[53].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[54].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[122].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 69);
@@ -1498,6 +1522,7 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::List,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1532,6 +1557,7 @@ mod tests {
             BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1574,6 +1600,7 @@ mod tests {
             BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1624,6 +1651,15 @@ mod tests {
             .expect("the window should step down");
         assert_eq!(adjustment.change, ConfigChange::DoubleClickMs(250));
 
+        let adjustment = model
+            .adjust(SettingsRowId::LoadingDelayMs, SettingDirection::Next, &context(UiStyle::Solid))
+            .expect("the loading delay should adjust");
+        assert_eq!(adjustment.change, ConfigChange::LoadingDelayMs(200));
+        let adjustment = model
+            .adjust(SettingsRowId::LoadingDelayMs, SettingDirection::Previous, &context(UiStyle::Solid))
+            .expect("the delay should step down");
+        assert_eq!(adjustment.change, ConfigChange::LoadingDelayMs(100));
+
         assert!(model.adjust(SettingsRowId::ResetDefaults, SettingDirection::Next, &context(UiStyle::Solid)).is_none());
     }
 
@@ -1645,6 +1681,7 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1710,6 +1747,7 @@ mod tests {
                 crate::places::SectionVisibility::default(),
             ),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1973,6 +2011,7 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,

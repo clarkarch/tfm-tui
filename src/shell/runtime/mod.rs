@@ -23,6 +23,7 @@
 mod files;
 mod icons;
 mod input;
+mod listing;
 mod manage;
 mod memory;
 mod navigation;
@@ -67,6 +68,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use input::CaptureGate;
+pub use listing::{ListingBackend, SystemListingBackend};
 use places::DeviceJob;
 use search::SearchDirJob;
 pub(crate) use thumbs::{ThumbnailDecision, ThumbnailState};
@@ -198,6 +200,34 @@ pub(crate) enum RuntimeEvent {
         /// The walk outcome.
         outcome: crate::fs::search::SearchOutcome,
     },
+    /// A listing worker settled.
+    ListingSettled {
+        /// The stamped listing generation.
+        generation: u64,
+        /// The scan outcome.
+        outcome: listing::ListingOutcome,
+        /// Whether the scan collected metadata for every entry.
+        full: bool,
+    },
+    /// The loading delay expired for one generation.
+    LoadingPlaceholderDue {
+        /// The stamped listing generation.
+        generation: u64,
+    },
+    /// The stats debounce came due.
+    StatsDue {
+        /// The stamped listing generation.
+        generation: u64,
+    },
+    /// A stats worker settled.
+    StatsSettled {
+        /// The stamped listing generation.
+        generation: u64,
+        /// One patch per stat'ed path.
+        updates: Vec<crate::fs::listing::StatUpdate>,
+        /// Whether the pass covered every entry and the browser must re-sort.
+        full: bool,
+    },
 }
 
 /// A handle for changing the running shell from outside its event loop.
@@ -205,6 +235,7 @@ pub(crate) enum RuntimeEvent {
 pub struct ShellHandle {
     proxy: AppProxy,
     startup_warnings: Vec<String>,
+    settled: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ShellHandle {
@@ -212,6 +243,23 @@ impl ShellHandle {
     #[must_use]
     pub fn startup_warnings(&self) -> &[String] {
         &self.startup_warnings
+    }
+
+    /// How many listing settles this shell has applied.
+    ///
+    /// Tests poll this to know the first listing landed.
+    #[must_use]
+    pub fn settled_count(&self) -> u64 {
+        self.settled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Navigate to one location, as the UI does.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn navigate(&self, location: Location) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::State(ShellEvent::NavigatePath(location)))
     }
 
     /// Apply validated theme settings to the mounted shell.
@@ -301,9 +349,15 @@ pub(super) struct ShellStartup<'a> {
     /// Whether the device probe runs. Injected test environments stay
     /// deterministic and skip it.
     pub(super) devices_probe: bool,
+    /// The listing backend. Production uses the real filesystem.
+    pub(super) listing_backend: Arc<dyn ListingBackend>,
 }
 
 /// The state and mounted widgets owned by one shell runtime.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "devices_probe, stats_complete, and stats_full_requested are independent runtime facts"
+)]
 struct ShellRuntime {
     state: ShellState,
     view: ShellView,
@@ -331,6 +385,23 @@ struct ShellRuntime {
     search_timer: Option<TimerId>,
     search_cancel: Option<Arc<AtomicBool>>,
     search_pool: Option<Arc<WorkPool<SearchDirJob>>>,
+    listing_pool: Option<Arc<WorkPool<listing::ListingJob>>>,
+    listing_cancel: Option<Arc<AtomicBool>>,
+    listing_backend: Arc<dyn ListingBackend>,
+    /// The armed loading delay, stamped by its generation.
+    loading_timer: Option<(TimerId, u64)>,
+    /// The armed stats debounce.
+    stats_timer: Option<TimerId>,
+    /// The generation the fetched and failed sets belong to.
+    listing_generation: u64,
+    stats_fetched: std::collections::BTreeSet<PathBuf>,
+    stats_failed: std::collections::BTreeSet<PathBuf>,
+    stats_in_flight: std::collections::BTreeSet<PathBuf>,
+    /// A full metadata pass already landed for this generation.
+    stats_complete: bool,
+    /// A full metadata pass is queued or in flight for this generation.
+    stats_full_requested: bool,
+    settled: Arc<std::sync::atomic::AtomicU64>,
     device_pool: Option<Arc<WorkPool<DeviceJob>>>,
     /// One worker waiting out opened children so they never become zombies.
     reaper: Option<Arc<WorkPool<std::process::Child>>>,
@@ -364,6 +435,7 @@ impl ShellRuntime {
             places,
             root_label,
             devices_probe,
+            listing_backend,
         } = startup;
         let state = ShellState::new_with_settings(
             super::layout::ShellViewport { width: app.size().0, height: app.size().1 },
@@ -466,6 +538,18 @@ impl ShellRuntime {
             search_timer: None,
             search_cancel: None,
             search_pool: None,
+            listing_pool: None,
+            listing_cancel: None,
+            listing_backend,
+            loading_timer: None,
+            stats_timer: None,
+            listing_generation: 0,
+            stats_fetched: std::collections::BTreeSet::new(),
+            stats_failed: std::collections::BTreeSet::new(),
+            stats_in_flight: std::collections::BTreeSet::new(),
+            stats_complete: false,
+            stats_full_requested: false,
+            settled: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             device_pool: None,
             reaper: None,
             spinner_timer: None,
@@ -589,6 +673,18 @@ impl ShellRuntime {
                     BrowserEvent::SearchLoaded { generation: *generation, outcome: outcome.clone() },
                 );
             }
+            RuntimeEvent::ListingSettled { generation, outcome, full } => {
+                self.apply_listing_settle(cx.app(), *generation, outcome.clone(), *full);
+            }
+            RuntimeEvent::LoadingPlaceholderDue { generation } => {
+                self.show_loading_placeholder(cx.app(), *generation);
+            }
+            RuntimeEvent::StatsDue { generation } => {
+                self.apply_stats_due(cx.app(), *generation);
+            }
+            RuntimeEvent::StatsSettled { generation, updates, full } => {
+                self.apply_stats_settle(cx.app(), *generation, updates, *full);
+            }
         }
     }
 
@@ -645,6 +741,9 @@ impl ShellRuntime {
             match effect {
                 ShellEffect::Quit => {
                     self.cancel_search_work(cx.app());
+                    self.cancel_loading_work(cx.app());
+                    self.cancel_listing_scan(cx.app());
+                    self.cancel_stats_timer(cx.app());
                     self.thumbs.shutdown();
                     if let Some(mut reaper) = self.reaper.take()
                         && let Some(pool) = Arc::get_mut(&mut reaper)
@@ -819,6 +918,8 @@ pub(super) struct ShellInstall<'a> {
     pub(super) root_label: RootLabel,
     /// Whether the device probe runs; injected environments skip it.
     pub(super) devices_probe: bool,
+    /// The listing backend, when a test injects one.
+    pub(super) listing_backend: Option<Arc<dyn ListingBackend>>,
 }
 
 /// Install the app shell and return a handle for later runtime changes.
@@ -850,6 +951,7 @@ fn install_with_icon_setup(
         places,
         root_label,
         devices_probe,
+        listing_backend,
     } = options;
     let proxy = app.proxy();
     let startup_notice = startup_warnings.first().map(String::as_str);
@@ -874,6 +976,7 @@ fn install_with_icon_setup(
             places,
             root_label,
             devices_probe,
+            listing_backend: listing_backend.unwrap_or_else(|| Arc::new(SystemListingBackend)),
         },
     );
     configure_icons(&mut runtime.icon_runtime);
@@ -944,15 +1047,16 @@ fn install_with_icon_setup(
 
     app.on_color_scheme(|cx| cx.app().refresh_palette());
 
+    let settled = Arc::clone(&runtime.settled);
     app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
 
-    ShellHandle { proxy, startup_warnings }
+    ShellHandle { proxy, startup_warnings, settled }
 }
 
 #[cfg(test)]
 mod tests {
     use super::topbar::RootLabel;
-    use super::{ShellInstall, ShellRuntime, ShellStartup};
+    use super::{ShellInstall, ShellRuntime, ShellStartup, SystemListingBackend};
     use crate::browser::Event as BrowserEvent;
     use crate::config::browser::BrowserSettings;
     use crate::config::schema::SettingsCategory;
@@ -969,6 +1073,7 @@ mod tests {
     use opentui::testing::TestApp;
     use std::path::PathBuf;
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
@@ -1030,6 +1135,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         )));
         let handler = Rc::clone(&runtime);
@@ -1043,7 +1149,19 @@ mod tests {
             runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
             runtime.refresh_thumbnail_policy(app);
         }
+        wait_listing_ready(app, &runtime);
         runtime
+    }
+
+    fn wait_listing_ready(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) {
+        for _ in 0..1000 {
+            app.advance(Duration::from_millis(5));
+            if matches!(runtime.borrow().browser.phase(), crate::browser::Phase::Ready { .. }) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the listing never settled");
     }
 
     fn wait_thumbnail_ready(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> bool {
@@ -1075,16 +1193,10 @@ mod tests {
         std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
         let runtime = thumbnail_runtime(&app, &tree);
 
-        {
-            let runtime = runtime.borrow();
-            assert_eq!(
-                runtime.thumbs.pending_count(),
-                1,
-                "the first pass reserves the slot: presentation={:?}",
-                runtime.grid.icon_presentation(0)
-            );
-            assert!(runtime.grid.icon_presentation(0).is_some(), "the tile is mounted before the decode");
-        }
+        assert!(
+            runtime.borrow().grid.icon_presentation(0).is_some(),
+            "the tile is mounted, as an icon or once its size lands"
+        );
         assert!(wait_thumbnail_ready(&app, &runtime), "the decode settles");
 
         let (thumb, generation) = {
@@ -1256,6 +1368,54 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_loading_timer_does_not_paint() {
+        use crate::browser::{Event as BrowserEvent, ViewMode};
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("one.txt"), b"1").expect("the entry writes");
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("the sub directory writes");
+        std::fs::write(sub.join("new.txt"), b"2").expect("the entry writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert!(matches!(runtime.borrow().browser.phase(), crate::browser::Phase::Ready { .. }));
+        let stale = runtime.borrow().browser.listing_generation();
+
+        runtime
+            .borrow_mut()
+            .apply_browser_event(&app, BrowserEvent::Navigate { location: Location::Directory(sub), selected: None });
+        assert!(app.wait_until(Duration::from_secs(5), || runtime.borrow().browser.phase().clone().eq(
+            &crate::browser::Phase::Ready {
+                entries: runtime.borrow().browser.visible_entries().into_iter().cloned().collect()
+            }
+        )));
+        let current = runtime.borrow().browser.listing_generation();
+        runtime.borrow_mut().arm_loading_timer(&app, current, 150);
+        runtime.borrow_mut().show_loading_placeholder(&app, stale);
+        assert!(runtime.borrow().loading_timer.is_some(), "the stale event leaves the newer timer armed");
+
+        let text = app.render().text();
+        assert!(!text.contains("loading "), "the stale timer never paints:\n{text}");
+        assert!(text.contains("new.txt"), "the new folder stays:\n{text}");
+        assert_eq!(runtime.borrow().browser.preferences().view, ViewMode::Grid);
+    }
+
+    #[test]
+    fn a_fetched_path_queues_no_second_stat() {
+        use crate::browser::{Event as BrowserEvent, ViewMode};
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("one.txt"), b"1").expect("the entry writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let mut runtime = runtime.borrow_mut();
+        runtime.apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
+        let path = tree.root.join("one.txt");
+
+        assert!(runtime.stat_candidates().0.contains(&path), "an unfetched visible path is a candidate");
+        runtime.stats_fetched.insert(path.clone());
+        assert!(!runtime.stat_candidates().0.contains(&path), "a fetched path is not asked for again");
+    }
+
+    #[test]
     fn the_hostname_is_trimmed_and_empty_names_are_absent() {
         assert_eq!(super::topbar::hostname_from("cachyos\n"), Some("cachyos".to_owned()));
         assert_eq!(super::topbar::hostname_from("  box  \n"), Some("box".to_owned()));
@@ -1356,6 +1516,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Some(Arc::new(SystemListingBackend)),
             },
             |icons| icons.force_unavailable(RuntimeUnavailable::Font(FontError::Load("test failure"))),
         );
@@ -1397,6 +1558,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         );
         runtime.device_generation = 7;
@@ -1444,6 +1606,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         );
         runtime.device_generation = 1;
@@ -1493,6 +1656,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1534,6 +1698,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1575,6 +1740,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1617,6 +1783,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1657,6 +1824,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1739,6 +1907,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -1792,6 +1961,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         );
 
@@ -1841,6 +2011,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         )
     }
@@ -2038,6 +2209,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         );
 
@@ -2148,6 +2320,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
             },
         )
     }

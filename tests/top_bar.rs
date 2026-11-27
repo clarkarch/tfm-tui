@@ -84,7 +84,9 @@ fn find(frame: &Capture, needle: &str) -> io::Result<(u16, u16)> {
 }
 
 fn build(app: &TestApp, tree: &TempTree) -> tfm::shell::ShellHandle {
-    tfm::shell::build_with_places(app, &tree.target(), tree.places())
+    let shell = tfm::shell::build_with_places(app, &tree.target(), tree.places());
+    settle_listing(app, &shell);
+    shell
 }
 
 /// The back button cell: the first content cell of the directory bar.
@@ -134,6 +136,17 @@ fn sort_cell_in_row(frame: &Capture, row: u32, limit: u32) -> io::Result<(u16, u
     Ok((u16::try_from(x).map_err(io::Error::other)?, u16::try_from(row).map_err(io::Error::other)?))
 }
 
+/// Wait for the asynchronous first listing, then paint it.
+fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
+    // Let the window stat debounce and its worker settle too.
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(5));
+        let _ = app.render();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn the_wide_bar_shows_controls_and_crumbs_in_the_file_region() -> TestResult {
     let tree = TempTree::new("wide")?;
@@ -162,24 +175,30 @@ fn clicking_back_and_forward_changes_the_directory_and_crumb() -> TestResult {
     let child = TempTree::dir(&tree.root, "child")?;
     TempTree::file(&child, "inside.txt", b"x")?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
 
     // Open the focused child directory.
+    let settled = shell.settled_count();
     app.press("enter");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the child loads");
     let frame = app.render();
     assert!(frame.row(0).contains("child"), "the child crumb shows:\n{}", frame.text());
     assert!(frame.text().contains("inside.txt"), "the child listing loads:\n{}", frame.text());
 
     // Back returns to the root.
     let (bx, by) = back_cell();
+    let settled = shell.settled_count();
     app.click(bx, by);
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "back loads the root");
     let frame = app.render();
     let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
     assert!(frame.row(0).contains(&base), "back returns to the root crumb:\n{}", frame.text());
     assert!(!frame.text().contains("inside.txt"), "the child listing is gone:\n{}", frame.text());
 
     // Forward returns to the child.
+    let settled = shell.settled_count();
     app.click(28, 0);
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "forward loads the child");
     let frame = app.render();
     assert!(frame.row(0).contains("child"), "forward returns to the child crumb:\n{}", frame.text());
     assert!(frame.text().contains("inside.txt"), "the child listing restores:\n{}", frame.text());
@@ -211,11 +230,14 @@ fn clicking_a_breadcrumb_opens_that_exact_directory() -> TestResult {
     TempTree::file(&alpha, "a.txt", b"a")?;
     TempTree::file(&beta, "b.txt", b"b")?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
 
     // Navigate root -> alpha -> beta.
-    app.press("enter");
-    app.press("enter");
+    for _ in 0..2 {
+        let settled = shell.settled_count();
+        app.press("enter");
+        assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the folder loads");
+    }
     let frame = app.render();
     assert!(frame.row(0).contains("beta"), "the beta crumb shows:\n{}", frame.text());
     assert!(frame.text().contains("b.txt"), "the beta listing loads:\n{}", frame.text());
@@ -223,7 +245,9 @@ fn clicking_a_breadcrumb_opens_that_exact_directory() -> TestResult {
     // Click the alpha crumb to jump back to alpha.
     let (x, y) = find(&frame, "alpha")?;
     assert_eq!(y, 0, "alpha is a top-bar crumb");
+    let settled = shell.settled_count();
     app.click(x, y);
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the crumb navigates");
     let frame = app.render();
     assert!(frame.text().contains("a.txt"), "the alpha listing loads:\n{}", frame.text());
     assert!(!frame.text().contains("b.txt"), "the beta listing is gone:\n{}", frame.text());
@@ -276,11 +300,13 @@ fn a_valid_path_commits_and_navigates() -> TestResult {
     let child = TempTree::dir(&tree.root, "child")?;
     TempTree::file(&child, "inside.txt", b"x")?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
 
     app.press("ctrl+l");
     app.type_text(&child.to_string_lossy());
+    let settled = shell.settled_count();
     app.press("enter");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the path navigates");
 
     let frame = app.render();
     assert!(frame.row(0).contains("child"), "the commit navigates to the child:\n{}", frame.text());
@@ -492,10 +518,12 @@ fn a_narrow_resize_keeps_one_row_and_elides_old_crumbs() -> TestResult {
     let beta = TempTree::dir(&alpha, "beta")?;
     TempTree::dir(&beta, "gamma")?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
-    app.press("enter");
-    app.press("enter");
-    app.press("enter");
+    let shell = build(&app, &tree);
+    for _ in 0..3 {
+        let settled = shell.settled_count();
+        app.press("enter");
+        assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the folder loads");
+    }
     assert!(app.render().row(0).contains("gamma"));
     app.advance(Duration::from_millis(2600));
 
@@ -801,7 +829,8 @@ fn a_tile_click_cancels_the_path_editor_without_committing() -> TestResult {
 fn the_root_crumb_shows_the_injected_machine_name() -> TestResult {
     let tree = TempTree::new("rootlabel")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_places_and_root_label(&app, &tree.target(), tree.places(), "test-box");
+    let shell = tfm::shell::build_with_places_and_root_label(&app, &tree.target(), tree.places(), "test-box");
+    settle_listing(&app, &shell);
 
     let frame = app.render();
     let text = frame.text();
@@ -814,7 +843,8 @@ fn the_root_crumb_shows_the_injected_machine_name() -> TestResult {
 fn the_root_directory_crumb_shows_the_machine_name_and_its_icon() -> TestResult {
     let tree = TempTree::new("rootdir")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_places_and_root_label(&app, &tree.target(), tree.places(), "test-box");
+    let shell = tfm::shell::build_with_places_and_root_label(&app, &tree.target(), tree.places(), "test-box");
+    settle_listing(&app, &shell);
 
     app.press("ctrl+l");
     app.type_text("/");
@@ -832,7 +862,8 @@ fn the_root_directory_crumb_shows_the_machine_name_and_its_icon() -> TestResult 
 fn the_home_crumb_shows_its_icon() -> TestResult {
     let tree = TempTree::new("homeicon")?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_places(&app, &tree.home_target(), tree.places());
+    let shell = tfm::shell::build_with_places(&app, &tree.home_target(), tree.places());
+    settle_listing(&app, &shell);
 
     let frame = app.render();
     let text = frame.text();
@@ -896,12 +927,14 @@ fn the_virtual_places_show_one_named_crumb() -> TestResult {
         format!("<xbel><bookmark href=\"file://{}\" modified=\"2026-11-20T10:00:00Z\"/></xbel>", recent_file.display()),
     )?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
 
     // Open Recent through the path editor.
     app.press("ctrl+l");
     app.type_text("recent://");
+    let settled = shell.settled_count();
     app.press("enter");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "recent loads");
 
     let frame = app.render();
     assert!(frame.row(0).contains("Recent"), "Recent is one named crumb:\n{}", frame.text());

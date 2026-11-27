@@ -930,6 +930,14 @@ impl ListView {
         &self.scroll
     }
 
+    /// The absolute entry indices the viewport touches.
+    pub(crate) fn visible_indices(&self) -> Vec<usize> {
+        let Ok(slots) = self.slots.try_borrow() else {
+            return Vec::new();
+        };
+        slots.visible_rows.clone().filter_map(|index| usize::try_from(index).ok()).collect()
+    }
+
     /// Mount one settled thumbnail into the row that still reserves it.
     pub(crate) fn mount_thumbnail(
         &mut self,
@@ -1206,7 +1214,7 @@ fn format_size(entry: &Entry) -> String {
     }
     match entry.size {
         Some(bytes) => human_bytes(bytes),
-        None => "?".to_owned(),
+        None => String::new(),
     }
 }
 
@@ -1231,7 +1239,7 @@ pub(crate) fn human_bytes(bytes: u64) -> String {
 /// One entry's modified column text, relative to `now`.
 fn format_modified(modified: Option<SystemTime>, now: SystemTime) -> String {
     let Some(modified) = modified else {
-        return "?".to_owned();
+        return String::new();
     };
     let Ok(elapsed) = now.duration_since(modified) else {
         return "just now".to_owned();
@@ -1272,7 +1280,7 @@ mod tests {
         assert_eq!(format_modified(ago(120), now), "2m ago");
         assert_eq!(format_modified(ago(7200), now), "2h ago");
         assert_eq!(format_modified(ago(172_800), now), "2d ago");
-        assert_eq!(format_modified(None, now), "?");
+        assert_eq!(format_modified(None, now), "");
         assert_eq!(format_modified(Some(now + Duration::from_secs(60)), now), "just now");
     }
 }

@@ -68,6 +68,8 @@ pub(crate) enum ConfigChange {
     SidebarShowDevices(bool),
     /// Change the double-click window.
     DoubleClickMs(u16),
+    /// Change the delay before the loading placeholder paints.
+    LoadingDelayMs(u16),
     /// Change the wheel step per notch.
     WheelStep(u16),
     /// Change the preview width.
@@ -155,6 +157,7 @@ impl ConfigChange {
             Self::SidebarShowBookmarks(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowBookmarks),
             Self::SidebarShowDevices(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowDevices),
             Self::DoubleClickMs(_) => ConfigKey::Behavior(super::schema::BehaviorKey::DoubleClickMs),
+            Self::LoadingDelayMs(_) => ConfigKey::Behavior(super::schema::BehaviorKey::LoadingDelayMs),
             Self::WheelStep(_) => ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep),
             Self::PreviewWidth(_) => ConfigKey::Preview(super::schema::PreviewKey::Width),
             Self::PreviewEnabled(_) => ConfigKey::Preview(super::schema::PreviewKey::Enabled),
@@ -220,6 +223,7 @@ impl ConfigChange {
             | Self::SidebarShowBookmarks(_)
             | Self::SidebarShowDevices(_)
             | Self::DoubleClickMs(_)
+            | Self::LoadingDelayMs(_)
             | Self::WheelStep(_)
             | Self::PreviewWidth(_)
             | Self::PreviewEnabled(_)
@@ -290,7 +294,7 @@ impl ConfigChange {
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
             Self::BrowserLayout(change) => layout_value(*change),
             Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
-            Self::DoubleClickMs(ms) => Value::Integer(i64::from(*ms)),
+            Self::DoubleClickMs(ms) | Self::LoadingDelayMs(ms) => Value::Integer(i64::from(*ms)),
             Self::WheelStep(step) | Self::ThumbnailFileCap(step) | Self::SmoothScrollMs(step) => {
                 Value::Integer(i64::from(*step))
             }

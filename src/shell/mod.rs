@@ -77,7 +77,7 @@ mod view;
 mod view_window;
 
 pub use probe::{MountCounts, grid_ticker, list_ticker, mount_counts, scroll_reports};
-pub use runtime::ShellHandle;
+pub use runtime::{ListingBackend, ShellHandle, SystemListingBackend};
 
 use crate::config::browser::BrowserSettings;
 use crate::config::{ConfigLocation, LoadedConfig};
@@ -86,6 +86,7 @@ use crate::keys::config::KeyConfig;
 use crate::launch::Target;
 use crate::theme::ThemeSettings;
 use opentui::prelude::App;
+use std::sync::Arc;
 
 /// Build the persistent app shell for a launch target.
 ///
@@ -136,6 +137,7 @@ pub fn build_with_settings_and_warnings(
             places: None,
             root_label: runtime::RootLabel::Machine,
             devices_probe: true,
+            listing_backend: None,
         },
     )
 }
@@ -181,6 +183,7 @@ pub fn build_with_loaded_config_and_places(
             startup_warnings,
             config_location: Some(loaded.location.clone()),
             devices_probe: places.is_none(),
+            listing_backend: None,
             root_label: root_label_for(places.is_some()),
             places,
         },
@@ -228,6 +231,81 @@ pub fn build_with_places_and_root_label(
             places: Some(places),
             root_label: runtime::RootLabel::Fixed(root_label.to_owned()),
             devices_probe: false,
+            listing_backend: None,
+        },
+    )
+}
+
+/// Build the persistent app shell with an injected places environment and an
+/// injected listing backend.
+///
+/// Tests use this to hold or script a scan.
+#[must_use]
+pub fn build_with_places_and_backend(
+    app: &App,
+    target: &Target,
+    places: crate::places::PlacesEnvironment,
+    backend: Arc<dyn ListingBackend>,
+) -> ShellHandle {
+    runtime::install(
+        app,
+        target,
+        runtime::ShellInstall {
+            settings: &ThemeSettings::default(),
+            ui: crate::config::UiSettings::default(),
+            sidebar: crate::config::SidebarSettings::default(),
+            icons: IconSettings::default(),
+            browser: BrowserSettings::default(),
+            behavior: crate::config::BehaviorSettings::default(),
+            preview: crate::config::PreviewSettings::default(),
+            status_bar: crate::config::StatusBarSettings::default(),
+            advanced: crate::config::AdvancedSettings::default(),
+            performance: crate::config::PerformanceSettings::default(),
+            keys: KeyConfig::default(),
+            startup_warnings: Vec::new(),
+            config_location: None,
+            places: Some(places),
+            root_label: runtime::RootLabel::Fixed("Root".to_owned()),
+            devices_probe: false,
+            listing_backend: Some(backend),
+        },
+    )
+}
+
+/// Build the persistent app shell from a loaded config, an injected places
+/// environment, and an injected listing backend.
+///
+/// Tests use this to hold or script a scan.
+#[must_use]
+pub fn build_with_loaded_config_and_places_and_backend(
+    app: &App,
+    target: &Target,
+    loaded: &LoadedConfig,
+    places: crate::places::PlacesEnvironment,
+    backend: Arc<dyn ListingBackend>,
+) -> ShellHandle {
+    let startup_warnings = loaded.warnings.iter().map(ToString::to_string).collect();
+    runtime::install(
+        app,
+        target,
+        runtime::ShellInstall {
+            settings: &loaded.config.theme,
+            ui: loaded.config.ui,
+            sidebar: loaded.config.sidebar,
+            icons: loaded.config.icons,
+            browser: loaded.config.browser,
+            behavior: loaded.config.behavior,
+            preview: loaded.config.preview,
+            status_bar: loaded.config.status_bar,
+            advanced: loaded.config.advanced,
+            performance: loaded.config.performance,
+            keys: loaded.config.keys.clone(),
+            startup_warnings,
+            config_location: Some(loaded.location.clone()),
+            places: Some(places),
+            root_label: runtime::RootLabel::Fixed("Root".to_owned()),
+            devices_probe: false,
+            listing_backend: Some(backend),
         },
     )
 }
@@ -264,6 +342,7 @@ pub fn build_with_settings_and_warnings_and_location(
             startup_warnings,
             config_location: Some(config_location),
             devices_probe: places.is_none(),
+            listing_backend: None,
             root_label: root_label_for(places.is_some()),
             places,
         },

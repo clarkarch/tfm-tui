@@ -134,6 +134,8 @@ pub enum PreviewKey {
 pub enum BehaviorKey {
     /// The double-click window in milliseconds.
     DoubleClickMs,
+    /// The delay before the loading placeholder paints.
+    LoadingDelayMs,
     /// The wheel step per notch.
     WheelStep,
     /// Whether wheel and focus scrolls glide.
@@ -1088,6 +1090,20 @@ const DOUBLE_CLICK_MS_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const LOADING_DELAY_MS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Behavior(BehaviorKey::LoadingDelayMs),
+    section: "behavior",
+    toml_key: "loading-delay-ms",
+    kind: SettingKind::Integer,
+    label: "Loading delay",
+    category: SettingsCategory::Behavior,
+    default_text: "150",
+    help: "Delay before the loading placeholder paints, from 0 to 5000; 0 paints it at once and large values keep the previous listing.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 const WHEEL_STEP_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Behavior(BehaviorKey::WheelStep),
     section: "behavior",
@@ -1299,6 +1315,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         STATUS_BAR_TRANSIENT_MS_SPEC,
         STATUS_BAR_TRANSIENT_NAVIGATION_SPEC,
         DOUBLE_CLICK_MS_SPEC,
+        LOADING_DELAY_MS_SPEC,
         WHEEL_STEP_SPEC,
         SMOOTH_SCROLLING_SPEC,
         SMOOTH_SCROLL_MS_SPEC,
@@ -1524,6 +1541,9 @@ fn validate_sidebar(key: SidebarKey, value: &Value) -> Result<SettingValue, Vali
 fn validate_behavior(key: BehaviorKey, value: &Value) -> Result<SettingValue, ValidationError> {
     match key {
         BehaviorKey::DoubleClickMs => validate_size(value, DOUBLE_CLICK_MS_RANGE, ValidationError::double_click_ms),
+        BehaviorKey::LoadingDelayMs => {
+            validate_size(value, crate::config::LOADING_DELAY_MS_RANGE, ValidationError::loading_delay_ms)
+        }
         BehaviorKey::WheelStep => validate_size(value, WHEEL_STEP_RANGE, ValidationError::wheel_step),
         BehaviorKey::SmoothScrolling => match value.as_bool() {
             Some(enabled) => Ok(SettingValue::Boolean(enabled)),
@@ -1988,6 +2008,10 @@ impl ValidationError {
         Self { expected: "an integer from 100 to 2000", fallback: "300" }
     }
 
+    fn loading_delay_ms() -> Self {
+        Self { expected: "an integer from 0 to 5000", fallback: "150" }
+    }
+
     fn status_enabled() -> Self {
         Self { expected: "true or false", fallback: "true" }
     }
@@ -2127,7 +2151,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 165);
+        assert_eq!(rows.len(), 166);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2154,7 +2178,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 56);
+        assert_eq!(rows.len(), 57);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2201,25 +2225,26 @@ mod tests {
         assert_eq!(rows[43].label, "Transient duration");
         assert_eq!(rows[44].label, "Navigation messages");
         assert_eq!(rows[45].label, "Double-click window");
-        assert_eq!(rows[46].label, "Wheel step");
-        assert_eq!(rows[47].label, "Smooth scrolling");
-        assert_eq!(rows[48].label, "Smooth scroll duration");
-        assert_eq!(rows[49].label, "Keymap preset");
-        assert_eq!(rows[50].label, "Windowed rendering");
-        assert_eq!(rows[51].label, "Thumbnails");
-        assert_eq!(rows[52].label, "Thumbnail file cap");
-        assert_eq!(rows[53].label, "Thumbnail cache");
-        assert_eq!(rows[54].label, "Debug overlay");
-        assert_eq!(rows[55].label, "Corner");
+        assert_eq!(rows[46].label, "Loading delay");
+        assert_eq!(rows[47].label, "Wheel step");
+        assert_eq!(rows[48].label, "Smooth scrolling");
+        assert_eq!(rows[49].label, "Smooth scroll duration");
+        assert_eq!(rows[50].label, "Keymap preset");
+        assert_eq!(rows[51].label, "Windowed rendering");
+        assert_eq!(rows[52].label, "Thumbnails");
+        assert_eq!(rows[53].label, "Thumbnail file cap");
+        assert_eq!(rows[54].label, "Thumbnail cache");
+        assert_eq!(rows[55].label, "Debug overlay");
+        assert_eq!(rows[56].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..18].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[18..27].iter().all(|row| row.category == SettingsCategory::Sidebar));
         assert!(rows[27..29].iter().all(|row| row.category == SettingsCategory::Preview));
         assert!(rows[29..45].iter().all(|row| row.category == SettingsCategory::StatusBar));
-        assert!(rows[45..49].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[49].category, SettingsCategory::Keys);
-        assert!(rows[50..54].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[54..56].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[45..50].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[50].category, SettingsCategory::Keys);
+        assert!(rows[51..55].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[55..57].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             4,
@@ -2233,14 +2258,18 @@ mod tests {
         assert_eq!(rows[5].help, "Use terminal Nerd Font characters instead of raster images.");
         assert_eq!(rows[6].help, "Fit letterboxes, crop fills the slot, and stretch distorts.");
         assert_eq!(rows[17].help, "Tint dot-prefixed entries and their icons in the muted text color.");
-        assert_eq!(rows[50].help, "Mount only the visible rows plus a small overscan.");
-        assert_eq!(rows[47].help, "Glide wheel notches and focus reveals instead of jumping.");
-        assert_eq!(rows[48].help, "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[51].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[52].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[53].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[54].help, "Show native frame statistics. Costs one repaint per second while idle.");
-        assert_eq!(rows[55].help, "Choose where the panel sits.");
+        assert_eq!(rows[51].help, "Mount only the visible rows plus a small overscan.");
+        assert_eq!(
+            rows[46].help,
+            "Delay before the loading placeholder paints, from 0 to 5000; 0 paints it at once and large values keep the previous listing."
+        );
+        assert_eq!(rows[48].help, "Glide wheel notches and focus reveals instead of jumping.");
+        assert_eq!(rows[49].help, "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.");
+        assert_eq!(rows[52].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[53].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[54].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[55].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[56].help, "Choose where the panel sits.");
         assert!(rows[48].tradeoff.is_some());
         assert!(rows[49].tradeoff.is_some());
         assert!(rows[50].tradeoff.is_some());
@@ -2248,7 +2277,8 @@ mod tests {
         assert!(rows[52].tradeoff.is_some());
         assert!(rows[53].tradeoff.is_some());
         assert!(rows[54].tradeoff.is_some());
-        assert!(rows[55].tradeoff.is_none());
+        assert!(rows[55].tradeoff.is_some());
+        assert!(rows[56].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());
@@ -2270,21 +2300,25 @@ mod tests {
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Transient), equals: "true" })
         );
         assert_eq!(rows[47].gate, None);
+        assert_eq!(rows[48].gate, None);
         assert_eq!(
-            rows[48].gate,
+            rows[49].gate,
             Some(SettingGate { key: ConfigKey::Behavior(super::BehaviorKey::SmoothScrolling), equals: "true" })
         );
-        assert_eq!(rows[49].gate, None);
-        assert_eq!(
-            rows[52].gate,
-            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
-        );
+        assert_eq!(rows[50].gate, None);
+        assert_eq!(rows[51].gate, None);
+        assert_eq!(rows[52].gate, None);
         assert_eq!(
             rows[53].gate,
             Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
         );
         assert_eq!(
-            rows[55].gate,
+            rows[54].gate,
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+        );
+        assert_eq!(rows[55].gate, None);
+        assert_eq!(
+            rows[56].gate,
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
         );
     }
@@ -2477,6 +2511,28 @@ mod tests {
             super::legacy_key("ui", "recursive-search"),
             Some(ConfigKey::FileView(FileViewKey::RecursiveSearch))
         );
+    }
+
+    #[test]
+    fn the_loading_delay_setting_loads_and_validates() {
+        assert_eq!(
+            validate(ConfigKey::Behavior(super::BehaviorKey::LoadingDelayMs), &Value::Integer(0)),
+            Ok(super::SettingValue::Integer(0))
+        );
+        assert_eq!(
+            validate(ConfigKey::Behavior(super::BehaviorKey::LoadingDelayMs), &Value::Integer(5000)),
+            Ok(super::SettingValue::Integer(5000))
+        );
+        assert_eq!(
+            validate(ConfigKey::Behavior(super::BehaviorKey::LoadingDelayMs), &Value::Integer(5001)),
+            Err(super::ValidationError::loading_delay_ms())
+        );
+        assert_eq!(
+            validate(ConfigKey::Behavior(super::BehaviorKey::LoadingDelayMs), &Value::String("fast".to_owned())),
+            Err(super::ValidationError::loading_delay_ms())
+        );
+        let example = include_str!("../../config.example.toml");
+        assert!(example.contains("\nloading-delay-ms = 150"), "the example carries the delay default");
     }
 
     #[test]

@@ -22,8 +22,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// The braille frames of the running-search indicator.
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// The forced-glyph frames of the same indicator.
+const ASCII_SPINNER_FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
 /// The quiet interval between two spinner frames.
 const SPIN_INTERVAL: Duration = Duration::from_millis(110);
+/// The quiet period before one window stat starts.
+const STATS_DEBOUNCE: Duration = Duration::from_millis(75);
 
 /// Count folders and files in one entry run.
 fn count_kinds<'a>(entries: impl Iterator<Item = &'a Entry>) -> (usize, usize) {
@@ -52,6 +56,48 @@ pub(super) fn location_name(location: &Location) -> String {
 /// One spinner frame for the running-search caption.
 pub(super) fn spinner_frame(index: u8) -> &'static str {
     SPINNER_FRAMES.get(usize::from(index) % SPINNER_FRAMES.len()).copied().unwrap_or("⠋")
+}
+
+/// One loading frame, braille or forced glyphs.
+pub(super) fn loading_frame(forced: bool, index: u8) -> &'static str {
+    let frames: &[&str] = if forced { &ASCII_SPINNER_FRAMES } else { &SPINNER_FRAMES };
+    frames.get(usize::from(index) % frames.len()).copied().unwrap_or("⠋")
+}
+
+/// The loading caption for one location.
+///
+/// Recent, Starred, and the trash directory get their place name; a folder
+/// gets its basename, or its full path when it has no basename.
+#[must_use]
+pub(super) fn loading_caption(location: &Location, trash_dir: Option<&std::path::Path>) -> String {
+    match location {
+        Location::Recent => "loading recent files…".to_owned(),
+        Location::Starred => "loading starred…".to_owned(),
+        Location::Directory(path) if trash_dir.is_some_and(|trash| trash == path) => "loading trash…".to_owned(),
+        Location::Directory(path) => {
+            let name = path
+                .file_name()
+                .map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned());
+            format!("loading {name}…")
+        }
+    }
+}
+
+/// One painted loading line, clamped to the available width.
+///
+/// The caption is cut with one right ellipsis when it does not fit.
+#[must_use]
+pub(super) fn loading_line(frame: &str, caption: &str, width: u16) -> String {
+    let budget = usize::from(width.saturating_sub(2)).max(8);
+    let text = if caption.chars().count() > budget.saturating_sub(2) {
+        let keep = budget.saturating_sub(3).max(1);
+        let mut text: String = caption.chars().take(keep).collect();
+        text.push('…');
+        text
+    } else {
+        caption.to_owned()
+    };
+    format!("{frame} {text}")
 }
 
 /// One centered file-area state.
@@ -108,6 +154,25 @@ impl ShellRuntime {
             ViewMode::List => usize::from(height / layout.list_row_height().max(1)),
         };
         page.max(1)
+    }
+
+    /// The file content width in cells.
+    fn file_content_width(&self) -> u16 {
+        let viewport = self.state.viewport();
+        let shell_layout = ShellLayout::calculate(
+            viewport,
+            self.state.sidebar_width(),
+            self.state.preview_open(),
+            self.state.preview_width(),
+        );
+        shell_layout
+            .file_content_size(
+                viewport,
+                self.state.terminal_open(),
+                self.state.ui_style(),
+                self.state.status_bar().rows(),
+            )
+            .0
     }
 
     /// The grid column count from the real content geometry.
@@ -322,6 +387,23 @@ impl ShellRuntime {
             self.view.set_active_view(mode);
             self.sync_grid_view(app, mode);
         }
+        self.request_window_stats(app);
+    }
+
+    /// Arm the stats debounce when the ready view still needs metadata.
+    fn request_window_stats(&mut self, app: &App) {
+        if !matches!(self.browser.phase(), Phase::Ready { .. }) || self.stats_timer.is_some() {
+            return;
+        }
+        let (window, selected) = self.stat_candidates();
+        if window.is_empty() && selected.is_empty() {
+            return;
+        }
+        let generation = self.browser.listing_generation();
+        let proxy = self.proxy.clone();
+        self.stats_timer = Some(app.set_timeout(STATS_DEBOUNCE, move |_| {
+            let _ = proxy.send(super::RuntimeEvent::StatsDue { generation });
+        }));
     }
 
     /// Sync the active file view, the directory bar, and the status bar.
@@ -381,13 +463,20 @@ impl ShellRuntime {
     /// The centered state the file area shows for the current phase.
     fn file_state(&self) -> Option<FileState> {
         match self.browser.phase() {
-            Phase::Loading { .. } => Some(FileState {
-                role: FOLDER_ROLE,
-                caption: "Loading…".to_owned(),
-                detail: None,
-                danger: false,
-                spinning: false,
-            }),
+            Phase::Loading { stage: crate::browser::LoadingStage::Quiet, .. } => None,
+            Phase::Loading { stage: crate::browser::LoadingStage::Placeholder, .. } => {
+                let forced = self.state.icons().forced_glyphs();
+                let frame = loading_frame(forced, self.spinner_frame);
+                let trash = self.places_environment.as_ref().map(|env| trash_files_dir(env.data_home()));
+                let caption = loading_caption(self.browser.location(), trash.as_deref());
+                Some(FileState {
+                    role: FOLDER_ROLE,
+                    caption: loading_line(frame, &caption, self.file_content_width()),
+                    detail: None,
+                    danger: false,
+                    spinning: true,
+                })
+            }
             Phase::Failed { error } => Some(FileState {
                 role: INFORMATION_ROLE,
                 caption: error.to_string(),
@@ -439,5 +528,39 @@ impl ShellRuntime {
         if let Some(timer) = self.spinner_timer.take() {
             app.cancel_timer(timer);
         }
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::{loading_caption, loading_line};
+    use crate::fs::location::Location;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn loading_captions_name_the_place() {
+        assert_eq!(loading_caption(&Location::Directory(PathBuf::from("/home/me/docs")), None), "loading docs…");
+        assert_eq!(loading_caption(&Location::Recent, None), "loading recent files…");
+        assert_eq!(loading_caption(&Location::Starred, None), "loading starred…");
+        assert_eq!(
+            loading_caption(
+                &Location::Directory(PathBuf::from("/data/Trash/files")),
+                Some(Path::new("/data/Trash/files"))
+            ),
+            "loading trash…"
+        );
+    }
+
+    #[test]
+    fn a_root_folder_falls_back_to_its_path() {
+        assert_eq!(loading_caption(&Location::Directory(PathBuf::from("/")), None), "loading /…");
+    }
+
+    #[test]
+    fn the_loading_line_clamps_with_one_right_ellipsis() {
+        let line = loading_line("⠋", "loading a-very-long-folder-name…", 20);
+        assert!(line.chars().count() <= 18, "{line}");
+        assert!(line.ends_with('…'), "{line}");
+        assert!(line.starts_with("⠋ loading "), "{line}");
     }
 }

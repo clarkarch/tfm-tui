@@ -506,6 +506,8 @@ pub(crate) enum ShellEvent {
     ActivateSortMenu,
     /// Close whichever toolbar control is open and restore focus.
     CloseToolbar,
+    /// Open one validated location directly, bypassing the path editor.
+    NavigatePath(Location),
 }
 
 /// An effect that the `OpenTUI` runtime applies after a transition.
@@ -563,6 +565,7 @@ pub(crate) struct ShellState {
     browser_layout: crate::browser::geometry::BrowserLayout,
     sidebar: crate::config::SidebarSettings,
     double_click_ms: u16,
+    loading_delay_ms: u16,
     wheel_step: u16,
     preview_open: bool,
     preview_width: u16,
@@ -614,6 +617,7 @@ impl ShellState {
             browser_layout: browser.layout(),
             sidebar,
             double_click_ms: behavior.double_click_ms(),
+            loading_delay_ms: behavior.loading_delay_ms(),
             wheel_step: behavior.wheel_step(),
             preview_open: preview.enabled(),
             preview_width: preview.width(),
@@ -688,6 +692,7 @@ impl ShellState {
             ShellEvent::MoveSortMenu(direction) => self.move_sort_menu(direction),
             ShellEvent::ActivateSortMenu => self.activate_sort_menu(),
             ShellEvent::CloseToolbar => self.close_toolbar(),
+            ShellEvent::NavigatePath(location) => vec![ShellEffect::NavigatePath(location)],
         }
     }
 
@@ -770,6 +775,12 @@ impl ShellState {
     #[must_use]
     pub(crate) const fn double_click_ms(&self) -> u16 {
         self.double_click_ms
+    }
+
+    /// The delay before the loading placeholder paints.
+    #[must_use]
+    pub(crate) const fn loading_delay_ms(&self) -> u16 {
+        self.loading_delay_ms
     }
 
     /// The wheel step per notch.
@@ -923,6 +934,7 @@ impl ShellState {
             self.browser_layout,
             self.sidebar,
             self.double_click_ms,
+            self.loading_delay_ms,
             self.wheel_step,
             self.file_view,
             self.preview_width,
@@ -1759,6 +1771,7 @@ impl ShellState {
             self.browser_layout = crate::browser::geometry::BrowserLayout::default();
             self.sidebar = crate::config::SidebarSettings::default();
             self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
+            self.loading_delay_ms = crate::config::LOADING_DELAY_MS_DEFAULT;
             self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
             self.preview_open = false;
             self.preview_width = crate::config::PREVIEW_WIDTH_DEFAULT;
@@ -1809,6 +1822,7 @@ impl ShellState {
             | ConfigChange::SidebarShowBookmarks(_)
             | ConfigChange::SidebarShowDevices(_) => self.apply_sidebar_change(&change),
             ConfigChange::DoubleClickMs(ms) => self.double_click_ms = *ms,
+            ConfigChange::LoadingDelayMs(ms) => self.loading_delay_ms = *ms,
             ConfigChange::WheelStep(step) => self.wheel_step = *step,
             ConfigChange::PreviewWidth(width) => self.preview_width = *width,
             ConfigChange::PreviewEnabled(enabled) => self.preview_open = *enabled,

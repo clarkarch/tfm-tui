@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tfm::config::{ConfigEnvironment, UiStyle, load_with_environment};
 use tfm::launch::Target;
 use tfm::theme::{Color, TerminalThemeInput, ThemeSettings, resolve};
@@ -81,6 +82,17 @@ fn path_text(path: &Path) -> io::Result<&str> {
     path.to_str().ok_or_else(|| io::Error::other("the temporary config path should be UTF-8"))
 }
 
+/// Wait for the asynchronous first listing, then paint it.
+fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
+    // Let the window stat debounce and its worker settle too.
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(5));
+        let _ = app.render();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn a_loaded_config_recolors_the_running_shell() -> Result<(), Box<dyn std::error::Error>> {
     let file = TempFile::new("shell-theme");
@@ -89,7 +101,8 @@ fn a_loaded_config_recolors_the_running_shell() -> Result<(), Box<dyn std::error
 
     let app = TestApp::new(80, 20);
     let places = TempPlaces::new("shell-theme")?;
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
+    settle_listing(&app, &shell);
     let frame = app.render();
     let brand = frame.cell(1, 0).expect("the brand starts in the second column");
     assert_eq!(brand.fg, OpenColor::rgb(0x58, 0xa6, 0xff));
@@ -106,7 +119,8 @@ fn a_loaded_ui_style_selects_the_outlined_workspace() -> Result<(), Box<dyn std:
 
     let app = TestApp::new(120, 24);
     let places = TempPlaces::new("shell-ui-style")?;
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
+    settle_listing(&app, &shell);
     let frame = app.render();
     assert_eq!(frame.cell(0, 0).expect("the workspace starts at the origin").symbol, "╭");
     Ok(())
@@ -129,6 +143,7 @@ fn the_shell_keeps_all_warnings_and_shows_the_first() -> Result<(), Box<dyn std:
         loaded.location.clone(),
         Some(places.environment()),
     );
+    settle_listing(&app, &shell);
 
     assert_eq!(shell.startup_warnings(), warnings.as_slice());
     let text = app.render().text();
@@ -259,7 +274,9 @@ fn build_loaded(
     tree: &TempTree,
 ) -> Result<tfm::shell::ShellHandle, Box<dyn std::error::Error>> {
     let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
-    Ok(tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places())))
+    let shell = tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(app, &shell);
+    Ok(shell)
 }
 
 /// The background behind one text's first cell, mapping bytes to columns.

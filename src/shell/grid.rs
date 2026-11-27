@@ -935,6 +935,18 @@ impl GridView {
         &self.scroll
     }
 
+    /// The absolute entry indices the viewport touches.
+    pub(crate) fn visible_indices(&self) -> Vec<usize> {
+        let Ok(slots) = self.slots.try_borrow() else {
+            return Vec::new();
+        };
+        slots
+            .row_entries(slots.visible_rows.clone())
+            .into_iter()
+            .filter_map(|index| usize::try_from(index).ok())
+            .collect()
+    }
+
     /// Mount one settled thumbnail into the slot that still reserves it.
     ///
     /// The slot must still show the planned descriptor and generation, so a

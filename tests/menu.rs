@@ -8,6 +8,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tfm::config::{BrowserSettings, Config, ConfigLocation, ConfigOrigin, LoadedConfig, UiSettings, UiStyle};
 use tfm::icons::IconSettings;
 use tfm::keys::config::KeyConfig;
@@ -263,6 +264,17 @@ fn cell_at(frame: &Capture, column: u16, row: u16) -> Result<&opentui::testing::
     frame
         .cell(u32::from(column), u32::from(row))
         .ok_or_else(|| io::Error::other(format!("cell ({column}, {row}) should exist")))
+}
+
+/// Wait for the asynchronous first listing, then paint it.
+fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
+    // Let the window stat debounce and its worker settle too.
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(5));
+        let _ = app.render();
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -1234,7 +1246,7 @@ fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
     let directory = std::env::temp_dir().join(format!("tfm-menu-save-failure-{}-{sequence}", std::process::id()));
     fs::create_dir(&directory)?;
     let location = ConfigLocation { path: directory.clone(), origin: ConfigOrigin::Default };
-    let _shell = tfm::shell::build_with_settings_and_warnings_and_location(
+    let shell = tfm::shell::build_with_settings_and_warnings_and_location(
         &app,
         &tree.target(),
         &ThemeSettings::default(),
@@ -1242,6 +1254,7 @@ fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
         location,
         Some(tree.places()),
     );
+    settle_listing(&app, &shell);
 
     app.press("escape");
     app.press("down");
@@ -1276,6 +1289,7 @@ fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestRe
         location,
         Some(tree.places()),
     );
+    settle_listing(&app, &shell);
     let settings = ThemeSettings::new(ThemeName::parse("github")?, ThemeMode::Dark, ThemeOverrides::default());
     shell.set_theme(&settings)?;
 
@@ -1365,7 +1379,7 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new()?;
     let location = ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default };
-    let _shell = tfm::shell::build_with_settings_and_warnings_and_location(
+    let shell = tfm::shell::build_with_settings_and_warnings_and_location(
         &app,
         &tree.target(),
         &ThemeSettings::default(),
@@ -1373,6 +1387,7 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
         location,
         Some(tree.places()),
     );
+    settle_listing(&app, &shell);
 
     app.press("escape");
     app.press("down");
@@ -1464,7 +1479,8 @@ fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
     fs::write(&config.path, "[keys]\n\"app.quit\" = [\"ctrl+x\"]\n")?;
     let loaded = tfm::config::load_startup(Some(&config.path))?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(&app, &shell);
 
     app.press("escape");
     app.press("ctrl+q");
@@ -1577,7 +1593,7 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     let app = TestApp::new(120, 13);
     let tree = TempTree::new()?;
     let location = ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default };
-    let _shell = tfm::shell::build_with_settings_and_warnings_and_location(
+    let shell = tfm::shell::build_with_settings_and_warnings_and_location(
         &app,
         &tree.target(),
         &ThemeSettings::default(),
@@ -1585,6 +1601,7 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
         location,
         Some(tree.places()),
     );
+    settle_listing(&app, &shell);
 
     app.press("escape");
     app.press("down");

@@ -49,8 +49,8 @@ pub use crate::thumbs::CacheMode;
 pub use crate::thumbs::{THUMBNAIL_FILE_CAP_DEFAULT, THUMBNAIL_FILE_CAP_MAX, THUMBNAIL_FILE_CAP_MIN};
 pub use advanced::{AdvancedSettings, OverlayCorner};
 pub use behavior::{
-    BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, DOUBLE_CLICK_MS_RANGE, SMOOTH_SCROLL_MS_DEFAULT, SMOOTH_SCROLL_MS_RANGE,
-    SMOOTH_SCROLLING_DEFAULT, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
+    BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, DOUBLE_CLICK_MS_RANGE, LOADING_DELAY_MS_DEFAULT, LOADING_DELAY_MS_RANGE,
+    SMOOTH_SCROLL_MS_DEFAULT, SMOOTH_SCROLL_MS_RANGE, SMOOTH_SCROLLING_DEFAULT, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
 };
 pub use browser::{BrowserSettings, BrowserView};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};

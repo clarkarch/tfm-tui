@@ -148,7 +148,9 @@ fn sidebar_background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
 }
 
 fn build(app: &TestApp, tree: &TempTree) -> tfm::shell::ShellHandle {
-    tfm::shell::build_with_places(app, &tree.target(), tree.places())
+    let shell = tfm::shell::build_with_places(app, &tree.target(), tree.places());
+    settle_listing(app, &shell);
+    shell
 }
 
 fn build_config(
@@ -158,6 +160,17 @@ fn build_config(
 ) -> Result<tfm::shell::ShellHandle, Box<dyn Error>> {
     let loaded = tfm::config::load_startup(Some(config))?;
     Ok(tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places())))
+}
+
+/// Wait for the asynchronous first listing, then paint it.
+fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
+    // Let the window stat debounce and its worker settle too.
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(5));
+        let _ = app.render();
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -233,10 +246,12 @@ fn typing_after_a_place_click_searches_the_opened_folder() -> TestResult {
     fs::write(tree.home.join("Documents/one.txt"), b"1")?;
     fs::write(tree.home.join("Documents/two.txt"), b"2")?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
 
     let (x, y) = find(&app.render(), "Documents")?;
+    let settled = shell.settled_count();
     app.click(x, y);
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the folder settles");
     assert!(app.render().text().contains("one.txt"), "the click opens the folder");
 
     app.type_text("one");
@@ -264,7 +279,8 @@ fn the_current_directory_place_is_highlighted() -> TestResult {
     let tree = TempTree::new("highlight")?;
     tree.write_sources()?;
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_places(&app, &tree.home_target(), tree.places());
+    let shell = tfm::shell::build_with_places(&app, &tree.home_target(), tree.places());
+    settle_listing(&app, &shell);
 
     let frame = app.render();
     let home_background = sidebar_background(&frame, "Home")?;
@@ -558,14 +574,16 @@ fn recent_starred_and_trash_places_render_and_open() -> TestResult {
     fs::write(trash_files.join("trashed.txt"), b"trashed")?;
 
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
     let text = app.render().text();
     for label in ["Recent", "Starred", "Trash"] {
         assert!(text.contains(label), "the {label} place renders:\n{text}");
     }
 
     let (x, y) = find_sidebar(&app.render(), "Recent")?;
+    let settled = shell.settled_count();
     app.click(x, y);
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "recent loads");
     app.advance(Duration::from_millis(2600));
     let frame = app.render();
     let text = frame.text();
@@ -575,18 +593,24 @@ fn recent_starred_and_trash_places_render_and_open() -> TestResult {
 
     // A virtual place has no filesystem parent; backspace goes home.
     app.press("right");
+    let settled = shell.settled_count();
     app.press("backspace");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "home loads");
     let frame = app.render();
     assert!(frame.row(0).contains("Home"), "backspace from recent goes home:\n{}", frame.text());
 
     let (x, y) = find_sidebar(&app.render(), "Starred")?;
+    let settled = shell.settled_count();
     app.click(x, y);
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "starred loads");
     let frame = app.render();
     assert!(frame.row(0).contains("Starred"), "the Starred crumb shows:\n{}", frame.text());
     assert!(frame.text().contains("starred.txt"), "the starred listing loads:\n{}", frame.text());
 
     let (x, y) = find_sidebar(&app.render(), "Trash")?;
+    let settled = shell.settled_count();
     app.click(x, y);
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "trash loads");
     let frame = app.render();
     let text = frame.text();
     assert!(frame.row(0).contains("Trash"), "trash opens its files dir:\n{text}");
