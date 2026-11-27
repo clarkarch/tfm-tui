@@ -1065,30 +1065,32 @@ fn enter_opens_the_focused_directory() -> TestResult {
 }
 
 #[test]
-fn one_wheel_notch_scrolls_the_grid_one_cell() -> TestResult {
+fn one_wheel_notch_scrolls_one_default_tile_row() -> TestResult {
     let tree = TempTree::new("wheelgrid")?;
     for index in 0..60 {
         tree.file(&format!("f{index:03}.txt"), b"x")?;
     }
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
-    let before = find(&app.render(), "f000.txt")?.1;
+    let before = find(&app.render(), "f005.txt")?.1;
 
     app.scroll(40, 10, true);
     settle(&app);
 
     let frame = app.render();
-    let after = find(&frame, "f000.txt")?.1;
-    assert_eq!(after + 1, before, "one notch moved one cell:\n{}", frame.text());
-    assert!(frame.text().contains("f005.txt"), "the next tile row stays mounted:\n{}", frame.text());
+    let after = find(&frame, "f005.txt")?.1;
+    assert_eq!(after + 5, before, "the default five-cell notch moved one tile row:\n{}", frame.text());
+    assert!(!frame.text().contains("f000.txt"), "the first tile row left:\n{}", frame.text());
     Ok(())
 }
 
 #[test]
 fn the_wheel_scrolls_settings_rows() -> TestResult {
     let tree = three_entries("wheelsettings")?;
+    let (_cfg, config) = config_file("wheelsettings-cfg", "[behavior]\nwheel-step = 1\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 16);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     app.press("escape");
     app.press("down");
     app.press("enter");
@@ -1542,7 +1544,9 @@ fn a_live_wheel_step_adjustment_scrolls_two_cells() -> TestResult {
     }
     app.press("enter");
     app.press("down");
-    app.press("right");
+    for _ in 0..3 {
+        app.press("left");
+    }
     app.press("escape");
     let before = find(&app.render(), "f000.txt")?.1;
 
@@ -1646,8 +1650,10 @@ fn a_thousand_entries_mount_only_the_window_in_both_views() -> TestResult {
 fn one_tile_row_of_wheel_steps_slides_the_window_in_one_frame() -> TestResult {
     let tree = TempTree::new("slide")?;
     many_files(&tree, 60)?;
+    let (_cfg, config) = config_file("slide-cfg", "[behavior]\nwheel-step = 1\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 40);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     let _ = app.render();
     let before = mount_counts();
 
@@ -1728,8 +1734,10 @@ fn end_and_home_jump_rebuild_and_show_the_focus() -> TestResult {
 fn a_click_after_a_slide_reports_the_painted_entry() -> TestResult {
     let tree = TempTree::new("slideclick")?;
     many_files(&tree, 60)?;
+    let (_cfg, config) = config_file("slideclick-cfg", "[behavior]\nwheel-step = 1\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 40);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     let _ = app.render();
 
     for _ in 0..5 {
@@ -1884,8 +1892,10 @@ fn a_navigation_reset_returns_to_the_top_row() -> TestResult {
 fn the_list_slides_and_selects_by_entry_index() -> TestResult {
     let tree = TempTree::new("listwindow")?;
     many_files(&tree, 60)?;
+    let (_cfg, config) = config_file("listwindow-cfg", "[behavior]\nwheel-step = 1\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 40);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     app.press("ctrl+g");
     let frame = app.render();
     assert!(frame.text().contains("f000.txt"), "the list starts at the top:\n{}", frame.text());
@@ -2163,11 +2173,11 @@ fn smooth_off_and_a_zero_budget_both_snap() -> TestResult {
         let app = TestApp::new(120, 20);
         let _shell =
             tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
-        let before = find(&app.render(), "f000.txt")?.1;
+        let before = find(&app.render(), "f005.txt")?.1;
 
         app.scroll(40, 10, true);
         let frame = app.render();
-        assert_eq!(find(&frame, "f000.txt")?.1 + 1, before, "{label} moved in the event:\n{}", frame.text());
+        assert_eq!(find(&frame, "f005.txt")?.1 + 5, before, "{label} moved in the event:\n{}", frame.text());
         assert!(!tfm::shell::grid_ticker(), "{label} arms no ticker");
     }
     Ok(())

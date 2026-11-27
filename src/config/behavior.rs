@@ -5,7 +5,7 @@ pub const DOUBLE_CLICK_MS_DEFAULT: u16 = 300;
 /// The inclusive double-click window range.
 pub const DOUBLE_CLICK_MS_RANGE: (u16, u16) = (100, 2000);
 /// The default wheel step per notch.
-pub const WHEEL_STEP_DEFAULT: u16 = 1;
+pub const WHEEL_STEP_DEFAULT: u16 = 5;
 /// The inclusive wheel step range.
 pub const WHEEL_STEP_RANGE: (u16, u16) = (1, 5);
 /// The default for `smooth-scrolling`.
