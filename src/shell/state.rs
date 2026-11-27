@@ -584,6 +584,7 @@ pub(crate) struct ShellState {
     thumbnails: bool,
     thumbnail_file_cap: u16,
     thumbnail_cache: crate::thumbs::CacheMode,
+    listing_cache_ttl_ms: u16,
 }
 
 impl ShellState {
@@ -636,6 +637,7 @@ impl ShellState {
             thumbnails: performance.thumbnails(),
             thumbnail_file_cap: performance.thumbnail_file_cap(),
             thumbnail_cache: performance.thumbnail_cache(),
+            listing_cache_ttl_ms: performance.listing_cache_ttl_ms(),
         }
     }
 
@@ -879,6 +881,12 @@ impl ShellState {
         self.thumbnail_cache
     }
 
+    /// How long a settled listing stays eligible for a cache hit.
+    #[must_use]
+    pub(crate) const fn listing_cache_ttl_ms(&self) -> u16 {
+        self.listing_cache_ttl_ms
+    }
+
     /// Track the live file view so view-gated Settings rows follow it.
     pub(crate) const fn set_file_view(&mut self, view: crate::config::BrowserView) {
         self.file_view = view;
@@ -952,6 +960,7 @@ impl ShellState {
             self.thumbnails,
             self.thumbnail_file_cap,
             self.thumbnail_cache,
+            self.listing_cache_ttl_ms,
             self.key_config.clone(),
         )
     }
@@ -1787,6 +1796,7 @@ impl ShellState {
             self.thumbnails = crate::config::THUMBNAILS_DEFAULT;
             self.thumbnail_file_cap = crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB;
             self.thumbnail_cache = crate::config::THUMBNAIL_CACHE_DEFAULT;
+            self.listing_cache_ttl_ms = crate::config::LISTING_CACHE_TTL_MS_DEFAULT;
             self.key_config = crate::keys::config::KeyConfig::default();
             if let Some(capture) = self.capture_mut() {
                 *capture = crate::keys::capture::CaptureState::Idle;
@@ -1856,6 +1866,10 @@ impl ShellState {
                 self.thumbnail_file_cap = crate::config::PerformanceSettings::clamp_cap(*cap);
             }
             ConfigChange::ThumbnailCache(mode) => self.thumbnail_cache = *mode,
+            ConfigChange::ListingCacheTtl(ms) => {
+                self.listing_cache_ttl_ms = (*ms)
+                    .clamp(crate::config::LISTING_CACHE_TTL_MS_RANGE.0, crate::config::LISTING_CACHE_TTL_MS_RANGE.1);
+            }
             ConfigChange::KeymapPreset(preset) => {
                 self.type_to_search = !preset.disables_type_to_search();
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());

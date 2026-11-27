@@ -407,9 +407,204 @@ fn repeated_syncs_keep_one_window_stat_job_in_flight() -> TestResult {
 
     stats_release.send(())?;
     assert!(
-        app.wait_until(Duration::from_secs(5), || !row_with(&app.render().text(), "f0.txt")
+        app.wait_until(Duration::from_secs(5), || row_with(&app.render().text(), "f0.txt")
             .is_some_and(|row| row.contains("1 B"))),
         "the released stats land"
     );
+    Ok(())
+}
+
+/// Navigate into a fresh subdirectory and wait for it to paint.
+fn enter(app: &TestApp, shell: &ShellHandle, sub: &Path) -> TestResult {
+    shell.navigate(Location::Directory(sub.to_path_buf()))?;
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("sub.txt")),
+        "the subdirectory paints"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_back_navigation_hits_the_cache_without_a_scan() -> TestResult {
+    let tree = TempTree::new("cachehit")?;
+    tree.file("root.txt", b"root")?;
+    let sub = tree.dir("sub")?;
+    fs::write(sub.join("sub.txt"), b"sub")?;
+    let (_cfg, config) = config_file("cachehit-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let (backend, release) = HoldBackend::new(false);
+    let app = TestApp::new(120, 24);
+    let shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
+        &app,
+        &tree.target(),
+        &loaded,
+        tree.places(),
+        backend.clone(),
+    );
+    assert!(app.wait_until(Duration::from_secs(5), || backend.calls() == 1), "the startup scan starts");
+    release.send(())?;
+    settle(&app, &shell);
+    assert!(app.render().text().contains("root.txt"), "the root listing paints");
+
+    enter(&app, &shell, &sub)?;
+    let scans = backend.calls();
+    assert_eq!(scans, 2, "entering the subdirectory scans once");
+
+    shell.navigate(Location::Directory(tree.root.clone()))?;
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("root.txt")),
+        "the cached root listing paints"
+    );
+    assert_eq!(backend.calls(), scans, "the back step is a cache hit");
+    Ok(())
+}
+
+#[test]
+fn a_zero_ttl_always_scans_again() -> TestResult {
+    let tree = TempTree::new("cachezero")?;
+    tree.file("root.txt", b"root")?;
+    let sub = tree.dir("sub")?;
+    fs::write(sub.join("sub.txt"), b"sub")?;
+    let (_cfg, config) = config_file("cachezero-cfg", "[performance]\nlisting-cache-ttl-ms = 0\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let (backend, release) = HoldBackend::new(false);
+    let app = TestApp::new(120, 24);
+    let shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
+        &app,
+        &tree.target(),
+        &loaded,
+        tree.places(),
+        backend.clone(),
+    );
+    assert!(app.wait_until(Duration::from_secs(5), || backend.calls() == 1), "the startup scan starts");
+    release.send(())?;
+    settle(&app, &shell);
+
+    enter(&app, &shell, &sub)?;
+    let scans = backend.calls();
+    shell.navigate(Location::Directory(tree.root.clone()))?;
+    assert!(app.wait_until(Duration::from_secs(5), || backend.calls() > scans), "the back step scans under a zero TTL");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("root.txt")),
+        "the scanned root listing paints"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_refresh_bypasses_the_cache() -> TestResult {
+    let tree = TempTree::new("cacherefresh")?;
+    tree.file("root.txt", b"root")?;
+    let sub = tree.dir("sub")?;
+    fs::write(sub.join("sub.txt"), b"sub")?;
+    let (_cfg, config) = config_file("cacherefresh-cfg", "[keys]\n\"listing.refresh\" = [\"ctrl+shift+r\"]\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let (backend, release) = HoldBackend::new(false);
+    let app = TestApp::new(120, 24);
+    let shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
+        &app,
+        &tree.target(),
+        &loaded,
+        tree.places(),
+        backend.clone(),
+    );
+    assert!(app.wait_until(Duration::from_secs(5), || backend.calls() == 1), "the startup scan starts");
+    release.send(())?;
+    settle(&app, &shell);
+
+    enter(&app, &shell, &sub)?;
+    shell.navigate(Location::Directory(tree.root.clone()))?;
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("root.txt")),
+        "the cached root listing paints"
+    );
+    let scans = backend.calls();
+
+    app.press("ctrl+shift+r");
+    assert!(app.wait_until(Duration::from_secs(5), || backend.calls() > scans), "the refresh scans past the cache");
+    Ok(())
+}
+
+#[test]
+fn a_new_file_in_a_cached_directory_invalidates_it() -> TestResult {
+    let tree = TempTree::new("cachechanged")?;
+    tree.file("root.txt", b"root")?;
+    let sub = tree.dir("sub")?;
+    fs::write(sub.join("sub.txt"), b"sub")?;
+    let (_cfg, config) = config_file("cachechanged-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let (backend, release) = HoldBackend::new(false);
+    let app = TestApp::new(120, 24);
+    let shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
+        &app,
+        &tree.target(),
+        &loaded,
+        tree.places(),
+        backend.clone(),
+    );
+    assert!(app.wait_until(Duration::from_secs(5), || backend.calls() == 1), "the startup scan starts");
+    release.send(())?;
+    settle(&app, &shell);
+
+    std::thread::sleep(Duration::from_millis(20));
+    tree.file("late.txt", b"late")?;
+    enter(&app, &shell, &sub)?;
+    let scans = backend.calls();
+    shell.navigate(Location::Directory(tree.root.clone()))?;
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("late.txt")),
+        "the changed signature rescans and shows the new file"
+    );
+    assert!(backend.calls() > scans, "the changed directory is not served from the cache");
+    Ok(())
+}
+
+#[test]
+fn settled_window_stats_survive_a_cached_back_step() -> TestResult {
+    let tree = TempTree::new("cachestats")?;
+    tree.file("a.txt", b"abc")?;
+    let sub = tree.dir("sub")?;
+    fs::write(sub.join("sub.txt"), b"sub")?;
+    let (_cfg, config) = config_file("cachestats-cfg", "[file-view]\nview = \"list\"\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let (backend, scan_release, stats_release) = HoldBackend::new_holding_stats();
+    let app = TestApp::new(120, 24);
+    let shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
+        &app,
+        &tree.target(),
+        &loaded,
+        tree.places(),
+        backend.clone(),
+    );
+    assert!(app.wait_until(Duration::from_secs(5), || backend.calls() == 1), "the startup scan starts");
+    scan_release.send(())?;
+    settle(&app, &shell);
+    let _ = app.render();
+    app.advance(Duration::from_millis(100));
+    let _ = app.render();
+    app.advance(Duration::from_millis(100));
+    assert!(app.wait_until(Duration::from_secs(5), || backend.stat_calls() == 1), "the window stat starts");
+    stats_release.send(())?;
+    assert!(
+        app.wait_until(Duration::from_secs(5), || row_with(&app.render().text(), "a.txt")
+            .is_some_and(|row| row.contains("3 B"))),
+        "the window stats land"
+    );
+
+    enter(&app, &shell, &sub)?;
+    let scans = backend.calls();
+    shell.navigate(Location::Directory(tree.root.clone()))?;
+    assert!(
+        app.wait_until(Duration::from_secs(5), || row_with(&app.render().text(), "a.txt")
+            .is_some_and(|row| row.contains("3 B"))),
+        "the cached row keeps its patched size without waiting for a stat"
+    );
+    assert_eq!(backend.calls(), scans, "the back step does not rescan");
+    let stats = backend.stat_calls();
+    app.advance(Duration::from_millis(300));
+    let _ = app.render();
+    assert_eq!(backend.stat_calls(), stats, "the cached rows keep their stats without a new pass");
+    // Release the held subdirectory stats.
+    let _ = stats_release.send(());
     Ok(())
 }

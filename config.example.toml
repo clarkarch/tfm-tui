@@ -126,6 +126,7 @@ windowed-rendering = true              # Mount only the visible rows plus a smal
 thumbnails = true                      # Show image and video thumbnails instead of icons.
 thumbnail-cache = "disk"               # Keep decoded thumbnails off, in memory, or on disk across restarts.
 thumbnail-file-cap = 25                # Largest file in MiB that still gets a thumbnail, from 1 to 256.
+listing-cache-ttl-ms = 2000            # How long a settled listing serves hits, from 0 to 60000 ms; 0 disables the cache.
 
 [advanced]
 # Diagnostics and maintenance settings.

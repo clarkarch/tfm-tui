@@ -453,6 +453,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 performance.thumbnails.unwrap_or(crate::config::THUMBNAILS_DEFAULT),
                 performance.thumbnail_file_cap.unwrap_or(crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB),
                 performance.thumbnail_cache.unwrap_or(crate::config::THUMBNAIL_CACHE_DEFAULT),
+                performance.listing_cache_ttl_ms.unwrap_or(crate::config::LISTING_CACHE_TTL_MS_DEFAULT),
             ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
         },
@@ -512,6 +513,7 @@ struct PerformanceLoading {
     thumbnails: Option<bool>,
     thumbnail_file_cap: Option<u16>,
     thumbnail_cache: Option<crate::thumbs::CacheMode>,
+    listing_cache_ttl_ms: Option<u16>,
 }
 
 fn apply_theme(
@@ -914,7 +916,16 @@ fn apply_performance(
             }
             Ok(SettingValue::Integer(number)) => {
                 if let Ok(value) = u16::try_from(number) {
-                    performance.thumbnail_file_cap = Some(super::performance::PerformanceSettings::clamp_cap(value));
+                    match config_key {
+                        ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap) => {
+                            performance.thumbnail_file_cap =
+                                Some(super::performance::PerformanceSettings::clamp_cap(value));
+                        }
+                        ConfigKey::Performance(super::schema::PerformanceKey::ListingCacheTtl) => {
+                            performance.listing_cache_ttl_ms = Some(value);
+                        }
+                        _ => {}
+                    }
                 }
             }
             Ok(_) => {}
@@ -937,6 +948,9 @@ fn apply_performance(
                     }
                     ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailCache) => {
                         performance.thumbnail_cache = Some(crate::config::THUMBNAIL_CACHE_DEFAULT);
+                    }
+                    ConfigKey::Performance(super::schema::PerformanceKey::ListingCacheTtl) => {
+                        performance.listing_cache_ttl_ms = Some(crate::config::LISTING_CACHE_TTL_MS_DEFAULT);
                     }
                     _ => {}
                 }
@@ -1562,6 +1576,24 @@ mod tests {
         assert_eq!(
             loaded.warnings[0].to_string(),
             "config warning: invalid value for 'performance.thumbnail-cache': 'sometimes'; expected one of off, memory, disk; using 'disk'"
+        );
+    }
+
+    #[test]
+    fn the_listing_cache_ttl_loads_and_falls_back() {
+        let path = TestPath::new("listing-cache-ttl");
+        let loaded = load_text(&path, "[performance]\nlisting-cache-ttl-ms = 0\n").expect("the TTL should load");
+        assert_eq!(loaded.config.performance.listing_cache_ttl_ms(), 0);
+        assert_eq!(loaded.warnings, Vec::new());
+
+        let path = TestPath::new("invalid-listing-cache-ttl");
+        let loaded =
+            load_text(&path, "[performance]\nlisting-cache-ttl-ms = 60001\n").expect("the TTL should fall back");
+        assert_eq!(loaded.config.performance.listing_cache_ttl_ms(), crate::config::LISTING_CACHE_TTL_MS_DEFAULT);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "config warning: invalid value for 'performance.listing-cache-ttl-ms': 60001; expected an integer from 0 to 60000; using 2000"
         );
     }
 

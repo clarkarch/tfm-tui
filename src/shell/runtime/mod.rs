@@ -49,6 +49,7 @@ use super::view::ShellView;
 use crate::browser::{Browser, Event as BrowserEvent};
 use crate::config::writer::{ConfigChange, ConfigWriter};
 use crate::config::{ConfigLocation, SidebarSettings, UiSettings};
+use crate::fs::listing_cache::ListingCache;
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
 use crate::icons::runtime::{GraphicsSupport, IconRuntime, IconRuntimeDiagnostics};
@@ -387,6 +388,10 @@ struct ShellRuntime {
     search_pool: Option<Arc<WorkPool<SearchDirJob>>>,
     listing_pool: Option<Arc<WorkPool<listing::ListingJob>>>,
     listing_cancel: Option<Arc<AtomicBool>>,
+    /// Settled listings that a fresh navigation may reuse.
+    listing_cache: ListingCache,
+    /// The next load skips the cache, set by an explicit refresh.
+    bypass_cache: bool,
     listing_backend: Arc<dyn ListingBackend>,
     /// The armed loading delay, stamped by its generation.
     loading_timer: Option<(TimerId, u64)>,
@@ -540,6 +545,8 @@ impl ShellRuntime {
             search_pool: None,
             listing_pool: None,
             listing_cancel: None,
+            listing_cache: ListingCache::new(),
+            bypass_cache: false,
             listing_backend,
             loading_timer: None,
             stats_timer: None,
@@ -674,7 +681,7 @@ impl ShellRuntime {
                 );
             }
             RuntimeEvent::ListingSettled { generation, outcome, full } => {
-                self.apply_listing_settle(cx.app(), *generation, outcome.clone(), *full);
+                self.apply_listing_settle(cx.app(), *generation, outcome.clone(), *full, true);
             }
             RuntimeEvent::LoadingPlaceholderDue { generation } => {
                 self.show_loading_placeholder(cx.app(), *generation);
@@ -744,6 +751,7 @@ impl ShellRuntime {
                     self.cancel_loading_work(cx.app());
                     self.cancel_listing_scan(cx.app());
                     self.cancel_stats_timer(cx.app());
+                    self.listing_cache.clear();
                     self.thumbs.shutdown();
                     if let Some(mut reaper) = self.reaper.take()
                         && let Some(pool) = Arc::get_mut(&mut reaper)

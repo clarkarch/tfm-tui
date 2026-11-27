@@ -158,7 +158,10 @@ impl ShellRuntime {
                 self.apply_places_effects(cx.app(), effects);
                 self.sync_menu();
             }
-            ConfigChange::DoubleClickMs(_) | ConfigChange::LoadingDelayMs(_) | ConfigChange::TypeToSearch(_) => {
+            ConfigChange::DoubleClickMs(_)
+            | ConfigChange::LoadingDelayMs(_)
+            | ConfigChange::ListingCacheTtl(_)
+            | ConfigChange::TypeToSearch(_) => {
                 self.sync_menu();
             }
             ConfigChange::WheelStep(_)

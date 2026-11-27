@@ -453,6 +453,7 @@ impl StatusBarSettings {
             | ConfigChange::Thumbnails(_)
             | ConfigChange::ThumbnailFileCap(_)
             | ConfigChange::ThumbnailCache(_)
+            | ConfigChange::ListingCacheTtl(_)
             | ConfigChange::KeymapPreset(_)
             | ConfigChange::Binding { .. }
             | ConfigChange::BrowserLayout(_)

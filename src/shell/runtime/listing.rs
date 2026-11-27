@@ -31,6 +31,8 @@
 //! - The listing pool has two workers: a new visible scan must not wait behind
 //!   one that cannot be aborted.
 //! - The pool lives for the runtime and is built on the first scan.
+//! - A cache hit settles synchronously before the placeholder or a job exists,
+//!   and only a real scan settle stores one.
 
 use super::RuntimeEvent;
 use crate::fs::listing::{

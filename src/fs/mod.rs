@@ -3,6 +3,7 @@
 pub mod breadcrumbs;
 pub mod filetype;
 pub mod listing;
+pub mod listing_cache;
 pub mod location;
 pub mod path_display;
 pub mod search;

@@ -146,6 +146,8 @@ pub(crate) enum SettingsRowId {
     ThumbnailFileCap,
     /// The thumbnail cache mode.
     ThumbnailCache,
+    /// How long a settled listing serves cache hits.
+    ListingCacheTtl,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The keymap preset row.
@@ -200,6 +202,7 @@ pub(crate) struct SettingsContext {
     thumbnails: bool,
     thumbnail_file_cap: u16,
     thumbnail_cache: crate::thumbs::CacheMode,
+    listing_cache_ttl_ms: u16,
     keys: KeyConfig,
 }
 
@@ -237,6 +240,7 @@ impl SettingsContext {
         thumbnails: bool,
         thumbnail_file_cap: u16,
         thumbnail_cache: crate::thumbs::CacheMode,
+        listing_cache_ttl_ms: u16,
         keys: KeyConfig,
     ) -> Self {
         Self {
@@ -265,6 +269,7 @@ impl SettingsContext {
             thumbnails,
             thumbnail_file_cap,
             thumbnail_cache,
+            listing_cache_ttl_ms,
             keys,
         }
     }
@@ -296,6 +301,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn thumbnail_cache(&self) -> crate::thumbs::CacheMode {
         self.thumbnail_cache
+    }
+
+    /// How long a settled listing serves cache hits.
+    #[must_use]
+    pub(crate) const fn listing_cache_ttl_ms(&self) -> u16 {
+        self.listing_cache_ttl_ms
     }
 
     /// The running places sidebar settings.
@@ -684,6 +695,14 @@ impl SettingsModel {
                 let mode = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::ThumbnailCache(mode) })
             }
+            SettingsRowId::ListingCacheTtl => Some(size_adjustment(
+                self,
+                context.listing_cache_ttl_ms(),
+                crate::config::LISTING_CACHE_TTL_MS_RANGE,
+                500,
+                direction,
+                ConfigChange::ListingCacheTtl,
+            )),
             SettingsRowId::KeymapPreset => {
                 let choices = [KeymapPreset::Tfm, KeymapPreset::Yazi];
                 let current_index = choices.iter().position(|choice| *choice == context.keys().preset())?;
@@ -1026,6 +1045,7 @@ impl SettingsModel {
                 PerformanceKey::Thumbnails => SettingsRowId::Thumbnails,
                 PerformanceKey::ThumbnailFileCap => SettingsRowId::ThumbnailFileCap,
                 PerformanceKey::ThumbnailCache => SettingsRowId::ThumbnailCache,
+                PerformanceKey::ListingCacheTtl => SettingsRowId::ListingCacheTtl,
             },
         };
         let value = self.row_value(id, context);
@@ -1107,6 +1127,7 @@ impl SettingsModel {
             SettingsRowId::Thumbnails => on_off(context.thumbnails()),
             SettingsRowId::ThumbnailFileCap => format!("{} MiB", context.thumbnail_file_cap()),
             SettingsRowId::ThumbnailCache => context.thumbnail_cache().label().to_owned(),
+            SettingsRowId::ListingCacheTtl => format!("{} ms", context.listing_cache_ttl_ms()),
             // Reset and binding rows are built inline in rows(); this arm
             // only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
@@ -1313,6 +1334,7 @@ mod tests {
             thumbnails,
             25,
             crate::thumbs::CacheMode::Disk,
+            crate::config::LISTING_CACHE_TTL_MS_DEFAULT,
             KeyConfig::default(),
         )
     }
@@ -1321,7 +1343,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 123);
+        assert_eq!(rows.len(), 124);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1375,9 +1397,10 @@ mod tests {
         assert_eq!(rows[50].id, SettingsRowId::Thumbnails);
         assert_eq!(rows[51].id, SettingsRowId::ThumbnailFileCap);
         assert_eq!(rows[52].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[53].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[54].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[122].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[53].id, SettingsRowId::ListingCacheTtl);
+        assert_eq!(rows[54].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[55].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[123].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 69);
@@ -1434,7 +1457,7 @@ mod tests {
         let model = model();
         let on = context(UiStyle::Solid);
         let rows = model.rows("", &on, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows.len(), 4, "the category holds windowing, thumbnails, the cap, and the cache");
+        assert_eq!(rows.len(), 5, "the category holds windowing, thumbnails, the cap, the cache, and the TTL");
         assert_eq!(rows[0].id, SettingsRowId::WindowedRendering);
         assert_eq!(rows[0].value, "On");
         assert_eq!(rows[1].id, SettingsRowId::Thumbnails);
@@ -1443,6 +1466,8 @@ mod tests {
         assert_eq!(rows[2].value, "25 MiB");
         assert_eq!(rows[3].id, SettingsRowId::ThumbnailCache);
         assert_eq!(rows[3].value, "Disk");
+        assert_eq!(rows[4].id, SettingsRowId::ListingCacheTtl);
+        assert_eq!(rows[4].value, "2000 ms");
 
         let off =
             context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, false, true, true, 160);
@@ -1452,7 +1477,7 @@ mod tests {
         let without =
             context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, true, false, true, 160);
         let rows = model.rows("", &without, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows.len(), 2, "the thumbnails gate hides its cap and cache rows");
+        assert_eq!(rows.len(), 3, "the thumbnails gate hides its cap and cache rows");
         assert_eq!(rows[1].value, "Off");
 
         let adjustment =
@@ -1467,6 +1492,9 @@ mod tests {
         let adjustment =
             model.adjust(SettingsRowId::ThumbnailCache, SettingDirection::Next, &on).expect("the cache cycles");
         assert_eq!(adjustment.change, ConfigChange::ThumbnailCache(crate::thumbs::CacheMode::Off));
+        let adjustment =
+            model.adjust(SettingsRowId::ListingCacheTtl, SettingDirection::Next, &on).expect("the TTL steps");
+        assert_eq!(adjustment.change, ConfigChange::ListingCacheTtl(2500));
     }
 
     #[test]
@@ -1540,6 +1568,7 @@ mod tests {
             true,
             25,
             crate::thumbs::CacheMode::Disk,
+            crate::config::LISTING_CACHE_TTL_MS_DEFAULT,
             KeyConfig::default(),
         );
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
@@ -1575,6 +1604,7 @@ mod tests {
             true,
             25,
             crate::thumbs::CacheMode::Disk,
+            crate::config::LISTING_CACHE_TTL_MS_DEFAULT,
             KeyConfig::default(),
         );
         let rows = model().rows("", &wrapped, None);
@@ -1618,6 +1648,7 @@ mod tests {
             true,
             25,
             crate::thumbs::CacheMode::Disk,
+            crate::config::LISTING_CACHE_TTL_MS_DEFAULT,
             KeyConfig::default(),
         );
         let adjustment =
@@ -1702,6 +1733,7 @@ mod tests {
             true,
             25,
             crate::thumbs::CacheMode::Disk,
+            crate::config::LISTING_CACHE_TTL_MS_DEFAULT,
             KeyConfig::default(),
         );
         let rows = model.rows("", &off, Some(super::SettingsCategory::StatusBar));
@@ -1765,6 +1797,7 @@ mod tests {
             true,
             25,
             crate::thumbs::CacheMode::Disk,
+            crate::config::LISTING_CACHE_TTL_MS_DEFAULT,
             KeyConfig::default(),
         );
         let rows = model.rows("", &on, Some(super::SettingsCategory::Sidebar));
@@ -2029,6 +2062,7 @@ mod tests {
             true,
             25,
             crate::thumbs::CacheMode::Disk,
+            crate::config::LISTING_CACHE_TTL_MS_DEFAULT,
             KeyConfig::default(),
         );
         let adjustment = model

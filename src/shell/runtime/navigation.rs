@@ -16,7 +16,7 @@ use opentui::prelude::App;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Seed the navigation history with the launch location as its first entry.
 pub(super) fn seed_history(target: &Target) -> History {
@@ -40,6 +40,10 @@ enum FreshFocus {
 
 impl ShellRuntime {
     pub(super) fn apply_browser_event(&mut self, app: &App, event: BrowserEvent) {
+        // An explicit refresh must read the directory, not serve the cache.
+        if matches!(event, BrowserEvent::Refresh) {
+            self.bypass_cache = true;
+        }
         // A changed listing invalidates the hovered index: the same slot can
         // name a different entry under a stationary pointer.
         if matches!(
@@ -91,6 +95,31 @@ impl ShellRuntime {
         self.cancel_listing_scan(app);
         self.cancel_stats_timer(app);
         self.reset_stats(generation);
+        let bypass = std::mem::take(&mut self.bypass_cache);
+        if !bypass {
+            let places = self.places_environment.clone();
+            let ttl = Duration::from_millis(u64::from(self.state.listing_cache_ttl_ms()));
+            if let Some(entries) = self.listing_cache.lookup(&location, places.as_ref(), Instant::now(), ttl) {
+                // Rows that already carry both numbers are served as stale
+                // stats inside the TTL, as the old cache did; only missing ones
+                // get a fresh pass.
+                self.stats_fetched.extend(
+                    entries
+                        .iter()
+                        .filter(|entry| entry.size.is_some() && entry.modified.is_some())
+                        .map(|entry| entry.path.clone()),
+                );
+                // A hit settles without a scan and without refreshing its TTL.
+                self.apply_listing_settle(
+                    app,
+                    generation,
+                    super::listing::ListingOutcome::Loaded(entries),
+                    false,
+                    false,
+                );
+                return;
+            }
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.listing_cancel = Some(Arc::clone(&cancel));
         let delay = self.state.loading_delay_ms();
@@ -186,12 +215,14 @@ impl ShellRuntime {
     }
 
     /// Apply one scan settle, dropping anything but the live generation.
+    #[allow(clippy::fn_params_excessive_bools, reason = "full and cache are independent settle facts, not one phase")]
     pub(super) fn apply_listing_settle(
         &mut self,
         app: &App,
         generation: u64,
         outcome: super::listing::ListingOutcome,
         full: bool,
+        cache: bool,
     ) {
         if generation != self.browser.listing_generation() {
             return;
@@ -207,6 +238,14 @@ impl ShellRuntime {
             super::listing::ListingOutcome::Failed(error) => BrowserEvent::ListingFailed { generation, error },
         };
         self.apply_browser_event(app, event);
+        if cache && matches!(self.browser.phase(), crate::browser::Phase::Ready { .. }) {
+            // Only a real scan settle stores, so a hit keeps its original
+            // absolute TTL instead of extending it.
+            let location = self.browser.location().clone();
+            let entries = self.browser.ready_entries().to_vec();
+            let places = self.places_environment.clone();
+            self.listing_cache.insert(location, places.as_ref(), entries, Instant::now());
+        }
         self.settled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.ensure_sort_stats(app);
     }
@@ -222,6 +261,7 @@ impl ShellRuntime {
         if generation != self.browser.listing_generation() {
             return;
         }
+        self.listing_cache.patch(self.browser.location(), updates);
         for update in updates {
             self.stats_in_flight.remove(&update.path);
             if update.size.is_none() && update.modified.is_none() {

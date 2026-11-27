@@ -132,6 +132,8 @@ pub(crate) enum ConfigChange {
     ThumbnailFileCap(u16),
     /// Change the thumbnail cache mode.
     ThumbnailCache(crate::thumbs::CacheMode),
+    /// Change how long a settled listing stays eligible for a cache hit.
+    ListingCacheTtl(u16),
 }
 
 impl ConfigChange {
@@ -191,6 +193,7 @@ impl ConfigChange {
             Self::Thumbnails(_) => ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails),
             Self::ThumbnailFileCap(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap),
             Self::ThumbnailCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailCache),
+            Self::ListingCacheTtl(_) => ConfigKey::Performance(super::schema::PerformanceKey::ListingCacheTtl),
         }
     }
 
@@ -247,7 +250,8 @@ impl ConfigChange {
             | Self::SmoothScrollMs(_)
             | Self::Thumbnails(_)
             | Self::ThumbnailFileCap(_)
-            | Self::ThumbnailCache(_) => None,
+            | Self::ThumbnailCache(_)
+            | Self::ListingCacheTtl(_) => None,
         }
     }
 
@@ -295,9 +299,10 @@ impl ConfigChange {
             Self::BrowserLayout(change) => layout_value(*change),
             Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
             Self::DoubleClickMs(ms) | Self::LoadingDelayMs(ms) => Value::Integer(i64::from(*ms)),
-            Self::WheelStep(step) | Self::ThumbnailFileCap(step) | Self::SmoothScrollMs(step) => {
-                Value::Integer(i64::from(*step))
-            }
+            Self::WheelStep(step)
+            | Self::ThumbnailFileCap(step)
+            | Self::ListingCacheTtl(step)
+            | Self::SmoothScrollMs(step) => Value::Integer(i64::from(*step)),
             _ => Value::String(String::new()),
         }
     }
