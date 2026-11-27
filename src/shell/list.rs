@@ -65,11 +65,11 @@ use crate::thumbs::ThumbnailKey;
 use crate::thumbs::ThumbnailPixels;
 use crate::thumbs::pool::ThumbnailPriority;
 use opentui::native::ImageFit;
+use opentui::prelude::AnimationTick;
 use opentui::prelude::{
     Align, Alignment, App, AppProxy, Color as OpenColor, Container, Edge, FlexDirection, MousePointer, ScrollBox, Text,
     Theme, View, Widget, WrapMode as TextWrap,
 };
-use opentui::prelude::{AnimationTick, Tick};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -238,16 +238,20 @@ impl Slots {
     fn write_cell(&mut self, cell: u32) -> bool {
         self.scroll.scroll_to(0.0, f64::from(cell));
         let landed = self.current_cells();
-        self.glide.written(landed).gliding
+        self.glide.written(cell, landed).gliding
     }
 
-    /// Apply one glide transition and reconcile the ticker.
+    /// Apply one glide transition, reconcile the ticker, and follow a write
+    /// now rather than waiting for the frame's queued scroll report.
     fn apply_step(&mut self, step: GlideStep) {
         let gliding = match step.write {
             Some(cell) => self.write_cell(cell),
             None => step.gliding,
         };
         self.sync_ticker(gliding);
+        if step.write.is_some() {
+            self.follow(self.view);
+        }
     }
 
     /// Keep exactly one ticker while the glide is armed.
@@ -261,11 +265,11 @@ impl Slots {
             return;
         }
         let weak = self.weak.clone();
-        let ticker = self.app.on_animation_tick(60.0, move |_, tick| {
+        let ticker = self.app.on_animation_tick(60.0, move |_, _tick| {
             if let Some(slots) = weak.upgrade()
                 && let Ok(mut slots) = slots.try_borrow_mut()
             {
-                slots.tick(tick);
+                slots.tick();
             }
         });
         self.ticker = Some(ticker);
@@ -273,16 +277,10 @@ impl Slots {
     }
 
     /// One 60 Hz tick against the live position.
-    fn tick(&mut self, tick: Tick) {
+    fn tick(&mut self) {
         let current = self.current_cells();
-        let step = self.glide.advance(current, self.app.now(), tick.elapsed);
-        let wrote = step.write.is_some();
+        let step = self.glide.advance(current, self.app.now());
         self.apply_step(step);
-        // Follow now rather than waiting for the frame's queued scroll report,
-        // so a mount never depends on the report ordering.
-        if wrote {
-            self.follow(self.view);
-        }
     }
 
     /// Handle one wheel notch.

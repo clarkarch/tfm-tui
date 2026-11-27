@@ -2134,19 +2134,20 @@ fn a_throttled_burst_drains_inside_the_budget_without_blank_rows() -> TestResult
 fn windowing_off_still_glides() -> TestResult {
     let tree = TempTree::new("glideoffwindow")?;
     many_files(&tree, 100)?;
-    let (_cfg, config) = config_file("glideoffwindow-cfg", "[performance]\nwindowed-rendering = false\n")?;
+    let (_cfg, config) =
+        config_file("glideoffwindow-cfg", "[performance]\nwindowed-rendering = false\n[behavior]\nwheel-step = 4\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 20);
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
-    let before = find(&app.render(), "f000.txt")?.1;
+    let before = find(&app.render(), "f004.txt")?.1;
 
     app.scroll(40, 10, true);
     let frame = app.render();
-    assert_eq!(find(&frame, "f000.txt")?.1, before, "the notch waits for the tick:\n{}", frame.text());
+    assert_eq!(find(&frame, "f004.txt")?.1 + 1, before, "the notch writes one cell in the event:\n{}", frame.text());
     assert!(tfm::shell::grid_ticker(), "windowing off leaves the glide on");
 
     settle(&app);
-    assert!(find(&app.render(), "f000.txt")?.1 < before, "the glide moved with every row mounted");
+    assert_eq!(find(&app.render(), "f004.txt")?.1 + 4, before, "the rest glided with every row mounted");
     Ok(())
 }
 
