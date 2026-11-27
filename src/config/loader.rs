@@ -1525,7 +1525,7 @@ mod tests {
         let path = TestPath::new("invalid-smooth");
         let loaded = load_text(&path, "[behavior]\nsmooth-scrolling = \"yes\"\nsmooth-scroll-ms = 900\n")
             .expect("the smooth config should fall back");
-        assert!(loaded.config.behavior.smooth_scrolling());
+        assert!(!loaded.config.behavior.smooth_scrolling());
         assert_eq!(loaded.config.behavior.smooth_scroll_ms(), crate::config::SMOOTH_SCROLL_MS_DEFAULT);
         assert_eq!(loaded.warnings.len(), 2);
 

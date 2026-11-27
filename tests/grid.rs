@@ -134,6 +134,20 @@ fn three_entries(label: &str) -> io::Result<TempTree> {
     Ok(tree)
 }
 
+/// Install a shell whose settings turn smooth scrolling on, plus `extra`
+/// behavior lines.
+fn build_smooth(app: &TestApp, tree: &TempTree, extra: &str) -> TestResult {
+    let (_cfg, config) = config_file("smooth-cfg", &format!("[behavior]\nsmooth-scrolling = true\n{extra}"))?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    std::mem::forget(tfm::shell::build_with_loaded_config_and_places(
+        app,
+        &tree.target(),
+        &loaded,
+        Some(tree.places()),
+    ));
+    Ok(())
+}
+
 /// A config file outside the browsed tree, so it is not counted as an entry.
 fn config_file(label: &str, text: &str) -> io::Result<(TempTree, PathBuf)> {
     let tree = TempTree::new(label)?;
@@ -1677,7 +1691,7 @@ fn a_wheel_burst_rebuilds_in_one_frame() -> TestResult {
     let tree = TempTree::new("fling")?;
     many_files(&tree, 300)?;
     let app = TestApp::new(120, 40);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    build_smooth(&app, &tree, "wheel-step = 1\n")?;
     let _ = app.render();
 
     for _ in 0..60 {
@@ -2069,7 +2083,7 @@ fn a_focus_reveal_glides_while_page_down_snaps_same_frame() -> TestResult {
     let tree = TempTree::new("focusglide")?;
     many_files(&tree, 200)?;
     let app = TestApp::new(120, 40);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    build_smooth(&app, &tree, "")?;
     seed_focus(&app);
     for _ in 0..6 {
         app.press("down");
@@ -2097,7 +2111,7 @@ fn a_page_down_during_a_glide_lands_the_page_target() -> TestResult {
     let tree = TempTree::new("pageglide")?;
     many_files(&tree, 200)?;
     let app = TestApp::new(120, 40);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    build_smooth(&app, &tree, "")?;
     seed_focus(&app);
     for _ in 0..6 {
         app.press("down");
@@ -2118,7 +2132,7 @@ fn a_throttled_burst_drains_inside_the_budget_without_blank_rows() -> TestResult
     let tree = TempTree::new("throttle")?;
     many_files(&tree, 300)?;
     let app = TestApp::new(120, 20);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    build_smooth(&app, &tree, "wheel-step = 1\n")?;
     let _ = app.render();
 
     for _ in 0..24 {
@@ -2144,8 +2158,10 @@ fn a_throttled_burst_drains_inside_the_budget_without_blank_rows() -> TestResult
 fn windowing_off_still_glides() -> TestResult {
     let tree = TempTree::new("glideoffwindow")?;
     many_files(&tree, 100)?;
-    let (_cfg, config) =
-        config_file("glideoffwindow-cfg", "[performance]\nwindowed-rendering = false\n[behavior]\nwheel-step = 4\n")?;
+    let (_cfg, config) = config_file(
+        "glideoffwindow-cfg",
+        "[performance]\nwindowed-rendering = false\n[behavior]\nsmooth-scrolling = true\nwheel-step = 4\n",
+    )?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 20);
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
@@ -2188,7 +2204,7 @@ fn a_view_switch_stops_the_old_glide() -> TestResult {
     let tree = TempTree::new("switchglide")?;
     many_files(&tree, 100)?;
     let app = TestApp::new(120, 20);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    build_smooth(&app, &tree, "")?;
     let _ = app.render();
 
     app.scroll(40, 10, true);
@@ -2209,7 +2225,7 @@ fn a_listing_replacement_stops_the_old_glide() -> TestResult {
         fs::write(folder.join(format!("g{index:03}.txt")), b"x")?;
     }
     let app = TestApp::new(120, 20);
-    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    build_smooth(&app, &tree, "")?;
     let _ = app.render();
     seed_focus(&app);
 

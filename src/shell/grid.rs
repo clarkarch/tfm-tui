@@ -908,7 +908,7 @@ impl GridView {
                 view: ViewMode::Grid,
                 glide: Glide::new(),
                 ticker: None,
-                smooth_scrolling: true,
+                smooth_scrolling: crate::config::SMOOTH_SCROLLING_DEFAULT,
                 smooth_scroll_ms: crate::config::SMOOTH_SCROLL_MS_DEFAULT,
             })
         });
@@ -1292,6 +1292,7 @@ mod glide_tests {
         view.widget().content_view().height(1000).width(40);
         {
             let mut slots = view.slots.borrow_mut();
+            slots.smooth_scrolling = true;
             slots.total_rows = 100;
             slots.entry_count = 100;
             slots.viewport_rows = 20;

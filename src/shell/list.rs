@@ -903,7 +903,7 @@ impl ListView {
                 view: ViewMode::List,
                 glide: Glide::new(),
                 ticker: None,
-                smooth_scrolling: true,
+                smooth_scrolling: crate::config::SMOOTH_SCROLLING_DEFAULT,
                 smooth_scroll_ms: crate::config::SMOOTH_SCROLL_MS_DEFAULT,
             })
         });

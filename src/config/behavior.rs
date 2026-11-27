@@ -7,9 +7,9 @@ pub const DOUBLE_CLICK_MS_RANGE: (u16, u16) = (100, 2000);
 /// The default wheel step per notch.
 pub const WHEEL_STEP_DEFAULT: u16 = 5;
 /// The inclusive wheel step range.
-pub const WHEEL_STEP_RANGE: (u16, u16) = (1, 5);
+pub const WHEEL_STEP_RANGE: (u16, u16) = (1, 20);
 /// The default for `smooth-scrolling`.
-pub const SMOOTH_SCROLLING_DEFAULT: bool = true;
+pub const SMOOTH_SCROLLING_DEFAULT: bool = false;
 /// The default for `smooth-scroll-ms`.
 pub const SMOOTH_SCROLL_MS_DEFAULT: u16 = 160;
 /// The inclusive `smooth-scroll-ms` range.
@@ -91,14 +91,14 @@ mod tests {
         assert_eq!(settings.double_click_ms(), DOUBLE_CLICK_MS_DEFAULT);
         assert_eq!(settings.double_click_ms(), 300);
         assert_eq!(settings.wheel_step(), WHEEL_STEP_DEFAULT);
-        assert!(settings.smooth_scrolling());
+        assert!(!settings.smooth_scrolling());
         assert_eq!(settings.smooth_scroll_ms(), SMOOTH_SCROLL_MS_DEFAULT);
         assert_eq!(SMOOTH_SCROLL_MS_DEFAULT, 160);
     }
 
     #[test]
     fn sizes_clamp_into_range() {
-        let settings = BehaviorSettings::new(50, 9, false, 1_000);
+        let settings = BehaviorSettings::new(50, 99, false, 1_000);
         assert_eq!(settings.double_click_ms(), 100);
         assert_eq!(settings.wheel_step(), WHEEL_STEP_RANGE.1);
         assert!(!settings.smooth_scrolling());

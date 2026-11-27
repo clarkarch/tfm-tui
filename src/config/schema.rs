@@ -1096,7 +1096,7 @@ const WHEEL_STEP_SPEC: SettingSpec = SettingSpec {
     label: "Wheel step",
     category: SettingsCategory::Behavior,
     default_text: "5",
-    help: "Wheel notch step, from 1 to 5: rows in list view, cells in grid view.",
+    help: "Wheel notch step, from 1 to 20: rows in list view, cells in grid view.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1109,9 +1109,9 @@ const SMOOTH_SCROLLING_SPEC: SettingSpec = SettingSpec {
     kind: SettingKind::Boolean,
     label: "Smooth scrolling",
     category: SettingsCategory::Behavior,
-    default_text: "true",
+    default_text: "false",
     help: "Glide wheel notches and focus reveals instead of jumping.",
-    tradeoff: Some("Off writes every scroll instantly."),
+    tradeoff: Some("Needs a wheel step of two or more to read as motion; a one-cell notch still jumps."),
     presentation: SettingsPresentation::Choice,
     gate: None,
 };
@@ -1125,7 +1125,7 @@ const SMOOTH_SCROLL_MS_SPEC: SettingSpec = SettingSpec {
     category: SettingsCategory::Behavior,
     default_text: "160",
     help: "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.",
-    tradeoff: Some("Longer drains travel farther per frame and feel softer."),
+    tradeoff: Some("A longer drain spreads the same burst thinner and feels softer."),
     presentation: SettingsPresentation::Choice,
     gate: Some(SettingGate { key: ConfigKey::Behavior(BehaviorKey::SmoothScrolling), equals: "true" }),
 };
@@ -2429,7 +2429,7 @@ mod tests {
 
         let example = include_str!("../../config.example.toml");
         assert!(example.contains("\nwindowed-rendering = true"), "the example carries the default");
-        assert!(example.contains("\nsmooth-scrolling = true"), "the example carries the smooth default");
+        assert!(example.contains("\nsmooth-scrolling = false"), "the example carries the smooth default");
         assert!(example.contains("\nsmooth-scroll-ms = 160"), "the example carries the budget default");
         assert!(example.contains("\nthumbnails = true"), "the example carries the thumbnail default");
         assert!(example.contains("\nthumbnail-file-cap = 25"), "the example carries the cap default");

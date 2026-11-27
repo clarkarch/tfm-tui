@@ -2379,12 +2379,12 @@ mod tests {
     #[test]
     fn applying_smooth_scrolling_updates_both_accessors_and_reset_restores_them() {
         let mut state = state(120, 24);
-        assert!(state.smooth_scrolling(), "smooth scrolling is on by default");
+        assert!(!state.smooth_scrolling(), "smooth scrolling is off by default");
         assert_eq!(state.smooth_scroll_ms(), crate::config::SMOOTH_SCROLL_MS_DEFAULT);
 
-        let _ = state.apply_config_change(ConfigChange::SmoothScrolling(false));
+        let _ = state.apply_config_change(ConfigChange::SmoothScrolling(true));
         let _ = state.apply_config_change(ConfigChange::SmoothScrollMs(1_000));
-        assert!(!state.smooth_scrolling());
+        assert!(state.smooth_scrolling());
         assert_eq!(state.smooth_scroll_ms(), 800, "the budget clamps");
 
         open_settings(&mut state);
@@ -2392,7 +2392,7 @@ mod tests {
         let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
 
         assert!(effects.contains(&ShellEffect::ResetSettings));
-        assert!(state.smooth_scrolling(), "reset restores the on default");
+        assert!(!state.smooth_scrolling(), "reset restores the off default");
         assert_eq!(state.smooth_scroll_ms(), crate::config::SMOOTH_SCROLL_MS_DEFAULT);
     }
 
