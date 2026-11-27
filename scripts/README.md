@@ -48,15 +48,6 @@ time scripts/cold-cache.sh /bin
 python3 scripts/startup-kitty-probe.py target/release/tfm /bin 12 50 180
 ```
 
-## Listing cache probe
-
-`scripts/cache-back-strace.py` runs tfm in a pty over a temp folder, enters a subfolder, then goes back under `strace`. It exits nonzero if `getdents64` touches the parent again after the back key, so a cached back step must list no directory.
-
-```sh
-cargo build --release
-scripts/cache-back-strace.py target/release/tfm
-```
-
 ## Font subset
 
 `scripts/subset-font.py` regenerates the bundled icon font subset from the manifest and the pinned source font. It needs `pyftsubset` from fontTools on the maintainer machine only. Run `python3 scripts/subset-font.py --check` before committing a manifest or source font change.

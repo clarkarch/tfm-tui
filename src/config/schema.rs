@@ -201,8 +201,6 @@ pub enum PerformanceKey {
     ThumbnailFileCap,
     /// How much of a generated thumbnail is cached.
     ThumbnailCache,
-    /// How long a settled listing stays eligible for a cache hit.
-    ListingCacheTtl,
 }
 
 /// A category shown in the Settings panel.
@@ -1218,20 +1216,6 @@ const THUMBNAIL_FILE_CAP_SPEC: SettingSpec = SettingSpec {
     gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), equals: "true" }),
 };
 
-const LISTING_CACHE_TTL_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Performance(PerformanceKey::ListingCacheTtl),
-    section: "performance",
-    toml_key: "listing-cache-ttl-ms",
-    kind: SettingKind::Integer,
-    label: "Listing cache TTL",
-    category: SettingsCategory::Performance,
-    default_text: "2000",
-    help: "How long a settled listing serves hits, from 0 to 60000 ms; 0 disables the cache.",
-    tradeoff: Some("Longer values make back navigation instant but show stale entries until the TTL ends."),
-    presentation: SettingsPresentation::Choice,
-    gate: None,
-};
-
 const DEBUG_OVERLAY_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Advanced(AdvancedKey::DebugOverlay),
     section: "advanced",
@@ -1340,7 +1324,6 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         THUMBNAILS_SPEC,
         THUMBNAIL_FILE_CAP_SPEC,
         THUMBNAIL_CACHE_SPEC,
-        LISTING_CACHE_TTL_SPEC,
         DEBUG_OVERLAY_SPEC,
         DEBUG_OVERLAY_CORNER_SPEC,
     ]
@@ -1667,11 +1650,6 @@ fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingVal
                 .map(SettingValue::ThumbnailCache)
                 .map_err(|_| ValidationError::performance_thumbnail_cache())
         }
-        PerformanceKey::ListingCacheTtl => validate_size(
-            value,
-            crate::config::LISTING_CACHE_TTL_MS_RANGE,
-            ValidationError::performance_listing_cache_ttl,
-        ),
     }
 }
 
@@ -2130,10 +2108,6 @@ impl ValidationError {
         Self { expected: "one of off, memory, disk", fallback: "'disk'" }
     }
 
-    fn performance_listing_cache_ttl() -> Self {
-        Self { expected: "an integer from 0 to 60000", fallback: "2000" }
-    }
-
     fn thumbnail_fit() -> Self {
         Self { expected: "one of fit, crop, stretch", fallback: "'fit'" }
     }
@@ -2177,7 +2151,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 167);
+        assert_eq!(rows.len(), 166);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2204,7 +2178,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 58);
+        assert_eq!(rows.len(), 57);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2260,9 +2234,8 @@ mod tests {
         assert_eq!(rows[52].label, "Thumbnails");
         assert_eq!(rows[53].label, "Thumbnail file cap");
         assert_eq!(rows[54].label, "Thumbnail cache");
-        assert_eq!(rows[55].label, "Listing cache TTL");
-        assert_eq!(rows[56].label, "Debug overlay");
-        assert_eq!(rows[57].label, "Corner");
+        assert_eq!(rows[55].label, "Debug overlay");
+        assert_eq!(rows[56].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..18].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[18..27].iter().all(|row| row.category == SettingsCategory::Sidebar));
@@ -2270,12 +2243,12 @@ mod tests {
         assert!(rows[29..45].iter().all(|row| row.category == SettingsCategory::StatusBar));
         assert!(rows[45..50].iter().all(|row| row.category == SettingsCategory::Behavior));
         assert_eq!(rows[50].category, SettingsCategory::Keys);
-        assert!(rows[51..56].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[56..58].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[51..55].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[55..57].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
-            5,
-            "the performance category carries windowing, the thumbnail keys, and the listing cache TTL"
+            4,
+            "the performance category carries windowing and the three thumbnail keys"
         );
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
@@ -2295,9 +2268,8 @@ mod tests {
         assert_eq!(rows[52].help, "Show image and video thumbnails instead of icons.");
         assert_eq!(rows[53].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
         assert_eq!(rows[54].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[55].help, "How long a settled listing serves hits, from 0 to 60000 ms; 0 disables the cache.");
-        assert_eq!(rows[56].help, "Show native frame statistics. Costs one repaint per second while idle.");
-        assert_eq!(rows[57].help, "Choose where the panel sits.");
+        assert_eq!(rows[55].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[56].help, "Choose where the panel sits.");
         assert!(rows[48].tradeoff.is_some());
         assert!(rows[49].tradeoff.is_some());
         assert!(rows[50].tradeoff.is_some());
@@ -2306,8 +2278,7 @@ mod tests {
         assert!(rows[53].tradeoff.is_some());
         assert!(rows[54].tradeoff.is_some());
         assert!(rows[55].tradeoff.is_some());
-        assert!(rows[56].tradeoff.is_some());
-        assert!(rows[57].tradeoff.is_none());
+        assert!(rows[56].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());
@@ -2346,9 +2317,8 @@ mod tests {
             Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
         );
         assert_eq!(rows[55].gate, None);
-        assert_eq!(rows[56].gate, None);
         assert_eq!(
-            rows[57].gate,
+            rows[56].gate,
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
         );
     }
@@ -2563,37 +2533,6 @@ mod tests {
         );
         let example = include_str!("../../config.example.toml");
         assert!(example.contains("\nloading-delay-ms = 150"), "the example carries the delay default");
-    }
-
-    #[test]
-    fn the_listing_cache_ttl_setting_loads_and_validates() {
-        assert_eq!(
-            validate(ConfigKey::Performance(super::PerformanceKey::ListingCacheTtl), &Value::Integer(0)),
-            Ok(super::SettingValue::Integer(0))
-        );
-        assert_eq!(
-            validate(ConfigKey::Performance(super::PerformanceKey::ListingCacheTtl), &Value::Integer(60_000)),
-            Ok(super::SettingValue::Integer(60_000))
-        );
-        assert_eq!(
-            validate(ConfigKey::Performance(super::PerformanceKey::ListingCacheTtl), &Value::Integer(60_001)),
-            Err(super::ValidationError::performance_listing_cache_ttl())
-        );
-        assert_eq!(
-            validate(ConfigKey::Performance(super::PerformanceKey::ListingCacheTtl), &Value::String("fast".to_owned())),
-            Err(super::ValidationError::performance_listing_cache_ttl())
-        );
-        assert_eq!(super::ValidationError::performance_listing_cache_ttl().fallback, "2000");
-        let spec = specs()
-            .find(|spec| spec.key == ConfigKey::Performance(super::PerformanceKey::ListingCacheTtl))
-            .expect("the listing cache TTL spec exists");
-        assert_eq!(spec.section, "performance");
-        assert_eq!(spec.toml_key, "listing-cache-ttl-ms");
-        assert_eq!(spec.default_text, "2000");
-        assert_eq!(spec.category, SettingsCategory::Performance);
-        assert_eq!(spec.kind, SettingKind::Integer);
-        let example = include_str!("../../config.example.toml");
-        assert!(example.contains("\nlisting-cache-ttl-ms = 2000"), "the example carries the TTL default");
     }
 
     #[test]

@@ -27,8 +27,7 @@
 //! icons, three icon transparency modes, and explicit forced terminal glyphs.
 //! The advanced section carries the debug overlay toggle and its corner.
 //! The performance section carries the windowed-rendering and thumbnail
-//! toggles, the thumbnail file cap, the thumbnail cache mode, and the listing
-//! cache TTL.
+//! toggles, the thumbnail file cap, and the thumbnail cache mode.
 //! Other settings remain deferred and produce exact warnings.
 
 pub mod advanced;
@@ -57,8 +56,8 @@ pub use browser::{BrowserSettings, BrowserView};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
 pub use performance::{
-    LISTING_CACHE_TTL_MS_DEFAULT, LISTING_CACHE_TTL_MS_RANGE, PerformanceSettings, THUMBNAIL_CACHE_DEFAULT,
-    THUMBNAIL_FILE_CAP_DEFAULT_MIB, THUMBNAIL_FILE_CAP_RANGE, THUMBNAILS_DEFAULT, WINDOWED_RENDERING_DEFAULT,
+    PerformanceSettings, THUMBNAIL_CACHE_DEFAULT, THUMBNAIL_FILE_CAP_DEFAULT_MIB, THUMBNAIL_FILE_CAP_RANGE,
+    THUMBNAILS_DEFAULT, WINDOWED_RENDERING_DEFAULT,
 };
 pub use preview::{PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings};
 pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, TitlePosition};
