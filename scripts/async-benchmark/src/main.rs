@@ -22,15 +22,17 @@
 use rayon::prelude::*;
 use rustix::fd::OwnedFd;
 use rustix::fs::{AtFlags, Mode, OFlags, RawDir};
+use smol::stream::StreamExt;
 use std::error::Error;
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs;
 use std::hint::black_box;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Semaphore;
 
 type BenchResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -74,6 +76,26 @@ fn runtime() -> &'static tokio::runtime::Runtime {
             .build()
             .expect("start the benchmark runtime")
     })
+}
+
+/// A multi-threaded smol executor, so the comparison is not a single-thread
+/// handicap against the tokio runtime.
+fn executor() -> &'static smol::Executor<'static> {
+    static EXECUTOR: OnceLock<&'static smol::Executor<'static>> = OnceLock::new();
+    EXECUTOR.get_or_init(|| {
+        let executor: &'static smol::Executor<'static> = Box::leak(Box::new(smol::Executor::new()));
+        for index in 0..workers() {
+            std::thread::Builder::new()
+                .name(format!("bench-smol-{index}"))
+                .spawn(move || smol::block_on(executor.run(std::future::pending::<()>())))
+                .expect("start the smol executor thread");
+        }
+        executor
+    })
+}
+
+fn smol_run<T>(future: impl std::future::Future<Output = BenchResult<T>>) -> BenchResult<T> {
+    smol::block_on(executor().run(future))
 }
 
 fn pool() -> &'static rayon::ThreadPool {
@@ -285,6 +307,98 @@ fn run_tokio_coarse(root: &Path, metadata: bool) -> BenchResult<Report> {
     runtime().block_on(async { Ok(tokio::task::spawn_blocking(move || run_rustix(&root, metadata)).await??) })
 }
 
+fn run_smol_fs(root: &Path, metadata: bool) -> BenchResult<Report> {
+    smol_run(async {
+        let mut report = Report::default();
+        let iterator = smol::fs::read_dir(root).await?;
+        smol::pin!(iterator);
+        while let Some(entry) = iterator.next().await {
+            let entry = entry?;
+            report.entries += 1;
+            if metadata {
+                report.bytes += entry.metadata().await?.len();
+            }
+        }
+        Ok(report)
+    })
+}
+
+fn run_smol_unblock(root: &Path, _metadata: bool) -> BenchResult<Report> {
+    smol_run(async {
+        let fd = Arc::new(open_directory(root)?);
+        let names = read_names(root)?;
+        let gate = Arc::new(smol::lock::Semaphore::new(workers()));
+        let mut tasks = Vec::with_capacity(names.len());
+        for name in &names {
+            let permit = Arc::clone(&gate).acquire_arc().await;
+            let fd = Arc::clone(&fd);
+            let name = name.clone();
+            tasks.push(executor().spawn(async move {
+                let size = smol::unblock(move || stat_size(&fd, &name)).await;
+                drop(permit);
+                size
+            }));
+        }
+        let mut report = Report::default();
+        for task in tasks {
+            report.bytes += task.await?;
+        }
+        report.entries = u64::try_from(names.len())?;
+        Ok(report)
+    })
+}
+
+fn run_smol_coarse(root: &Path, metadata: bool) -> BenchResult<Report> {
+    let root = root.to_owned();
+    smol_run(async move { Ok(smol::unblock(move || run_rustix(&root, metadata)).await?) })
+}
+
+/// The composed shape: one executor dispatch, then the raw walk hands its
+/// names to rayon for the stat pass.
+fn run_smol_rayon(root: &Path, metadata: bool) -> BenchResult<Report> {
+    let root = root.to_owned();
+    smol_run(async move { Ok(smol::unblock(move || run_rustix_rayon(&root, metadata)).await?) })
+}
+
+fn run_tokio_rayon(root: &Path, metadata: bool) -> BenchResult<Report> {
+    let root = root.to_owned();
+    runtime()
+        .block_on(async move { Ok(tokio::task::spawn_blocking(move || run_rustix_rayon(&root, metadata)).await??) })
+}
+
+/// Plain scoped threads over chunks, the same parallelism without a rayon pool.
+fn run_rustix_threads(root: &Path, _metadata: bool) -> BenchResult<Report> {
+    let fd = open_directory(root)?;
+    let names = read_names(root)?;
+    let chunk = names.len().div_ceil(workers()).max(1);
+    let next = AtomicUsize::new(0);
+    let bytes = std::thread::scope(|scope| -> BenchResult<u64> {
+        let mut handles = Vec::with_capacity(workers());
+        for _ in 0..workers() {
+            handles.push(scope.spawn(|| -> BenchResult<u64> {
+                let mut sum = 0_u64;
+                loop {
+                    let start = next.fetch_add(1, Ordering::Relaxed).saturating_mul(chunk);
+                    if start >= names.len() {
+                        break;
+                    }
+                    let end = (start + chunk).min(names.len());
+                    for name in &names[start..end] {
+                        sum = sum.wrapping_add(stat_size(&fd, name)?);
+                    }
+                }
+                Ok(sum)
+            }));
+        }
+        let mut total = 0_u64;
+        for handle in handles {
+            total = total.wrapping_add(handle.join().map_err(|_| io::Error::other("a stat worker panicked"))??);
+        }
+        Ok(total)
+    })?;
+    Ok(Report { entries: u64::try_from(names.len())?, bytes })
+}
+
 fn listing_methods(metadata: bool) -> Vec<Method> {
     let mut methods: Vec<Method> = vec![
         ("std::fs::read_dir", run_std),
@@ -292,10 +406,16 @@ fn listing_methods(metadata: bool) -> Vec<Method> {
         ("rustix RawDir + statat", run_rustix),
         ("tokio::fs::read_dir", run_tokio_fs),
         ("tokio one coarse task", run_tokio_coarse),
+        ("smol::fs::read_dir", run_smol_fs),
+        ("smol one coarse task", run_smol_coarse),
     ];
     if metadata {
         methods.push(("rustix statat + rayon", run_rustix_rayon));
         methods.push(("tokio spawn_blocking", run_tokio_blocking));
+        methods.push(("smol unblock", run_smol_unblock));
+        methods.push(("tokio coarse + rayon", run_tokio_rayon));
+        methods.push(("smol coarse + rayon", run_smol_rayon));
+        methods.push(("rustix chunked threads", run_rustix_threads));
     }
     methods
 }
@@ -561,6 +681,27 @@ fn decode_tokio(paths: &[PathBuf]) -> BenchResult<u64> {
     })
 }
 
+fn decode_smol(paths: &[PathBuf]) -> BenchResult<u64> {
+    smol_run(async {
+        let gate = Arc::new(smol::lock::Semaphore::new(workers()));
+        let mut tasks = Vec::with_capacity(paths.len());
+        for path in paths {
+            let permit = Arc::clone(&gate).acquire_arc().await;
+            let path = path.clone();
+            tasks.push(executor().spawn(async move {
+                let sum = smol::unblock(move || decode_one(&path)).await;
+                drop(permit);
+                sum
+            }));
+        }
+        let mut total = 0;
+        for task in tasks {
+            total += task.await?;
+        }
+        Ok(total)
+    })
+}
+
 fn dispatch_bench(
     count: usize,
     methods: &[(&'static str, fn(usize) -> BenchResult<u64>)],
@@ -638,6 +779,393 @@ fn tokio_noop_wide(count: usize) -> BenchResult<u64> {
     })
 }
 
+fn smol_noop_serial(count: usize) -> BenchResult<u64> {
+    smol_run(async {
+        let mut sum = 0_u64;
+        for index in 0..count {
+            sum = sum.wrapping_add(smol::unblock(move || black_box(index as u64)).await);
+        }
+        Ok(sum)
+    })
+}
+
+fn smol_noop_wide(count: usize) -> BenchResult<u64> {
+    smol_run(async {
+        let gate = Arc::new(smol::lock::Semaphore::new(workers()));
+        let mut tasks = Vec::with_capacity(count);
+        for index in 0..count {
+            let permit = Arc::clone(&gate).acquire_arc().await;
+            tasks.push(executor().spawn(async move {
+                let value = smol::unblock(move || black_box(index as u64)).await;
+                drop(permit);
+                value
+            }));
+        }
+        let mut sum = 0_u64;
+        for task in tasks {
+            sum = sum.wrapping_add(task.await);
+        }
+        Ok(sum)
+    })
+}
+
+/// One cheap listing-load pass.
+#[derive(Clone)]
+struct Row {
+    path: PathBuf,
+    name: OsString,
+    kind: u8,
+    size: Option<u64>,
+    modified: Option<SystemTime>,
+}
+
+fn extension_key(row: &Row) -> Option<OsString> {
+    row.path.extension().map(OsStr::to_ascii_lowercase)
+}
+
+fn build_rows(root: &Path) -> BenchResult<Vec<Row>> {
+    let names = read_names(root)?;
+    let now = SystemTime::now();
+    Ok(names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let name = OsStr::from_bytes(name.to_bytes());
+            Row {
+                path: root.join(name),
+                name: name.to_owned(),
+                kind: u8::from(index % 10 != 0),
+                size: Some(index as u64 * 7),
+                modified: Some(now - Duration::from_secs(index as u64)),
+            }
+        })
+        .collect())
+}
+
+fn row_report(rows: &[Row], bytes: u64) -> BenchResult<u64> {
+    black_box(rows.len());
+    Ok(bytes)
+}
+
+fn rows_clone(rows: &[Row], _: bool) -> BenchResult<u64> {
+    let copy = rows.to_vec();
+    row_report(&copy, copy.iter().map(|row| row.path.as_os_str().len() as u64).sum())
+}
+
+fn paths_join(rows: &[Row], _: bool) -> BenchResult<u64> {
+    let total = rows.iter().map(|row| row.path.as_os_str().len() as u64).sum();
+    row_report(rows, total)
+}
+
+fn refs_collect(rows: &[Row], _: bool) -> BenchResult<u64> {
+    let refs: Vec<&Row> = rows.iter().collect();
+    black_box(&refs);
+    Ok(refs.len() as u64)
+}
+
+fn paths_clone(rows: &[Row], _: bool) -> BenchResult<u64> {
+    let paths: Vec<PathBuf> = rows.iter().map(|row| row.path.clone()).collect();
+    Ok(paths.len() as u64 + paths.iter().map(|path| path.as_os_str().len() as u64).sum::<u64>())
+}
+
+fn sort_by_name(rows: &[Row], _: bool) -> BenchResult<u64> {
+    let mut copy = rows.to_vec();
+    copy.sort_by(|left, right| {
+        left.kind.cmp(&right.kind).then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
+    });
+    row_report(&copy, copy.iter().map(|row| row.name.len() as u64).sum())
+}
+
+fn sort_by_size(rows: &[Row], _: bool) -> BenchResult<u64> {
+    let mut copy = rows.to_vec();
+    copy.sort_by(|left, right| {
+        left.kind
+            .cmp(&right.kind)
+            .then_with(|| right.size.cmp(&left.size))
+            .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
+    });
+    row_report(&copy, copy.iter().filter_map(|row| row.size).count() as u64)
+}
+
+fn sort_by_modified(rows: &[Row], _: bool) -> BenchResult<u64> {
+    let mut copy = rows.to_vec();
+    copy.sort_by(|left, right| {
+        left.kind
+            .cmp(&right.kind)
+            .then_with(|| right.modified.cmp(&left.modified))
+            .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
+    });
+    row_report(&copy, copy.iter().filter(|row| row.modified.is_some()).count() as u64)
+}
+
+fn sort_by_name_unstable(rows: &[Row], _: bool) -> BenchResult<u64> {
+    let mut copy = rows.to_vec();
+    copy.sort_unstable_by(|left, right| {
+        left.kind.cmp(&right.kind).then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
+    });
+    row_report(&copy, copy.iter().map(|row| row.name.len() as u64).sum())
+}
+
+fn sort_by_type_key(rows: &[Row], _: bool) -> BenchResult<u64> {
+    let copy = rows.to_vec();
+    let mut keyed: Vec<(u8, Option<OsString>, &Row)> =
+        copy.iter().map(|row| (row.kind, extension_key(row), row)).collect();
+    keyed.sort_unstable_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.name.as_bytes().cmp(right.2.name.as_bytes()))
+    });
+    Ok(keyed.len() as u64 + keyed.iter().filter(|entry| entry.1.is_some()).count() as u64)
+}
+
+fn sort_by_type(rows: &[Row], _: bool) -> BenchResult<u64> {
+    let mut copy = rows.to_vec();
+    copy.sort_by(|left, right| {
+        left.kind
+            .cmp(&right.kind)
+            .then_with(|| extension_key(left).cmp(&extension_key(right)))
+            .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
+    });
+    row_report(&copy, copy.iter().filter(|row| extension_key(row).is_some()).count() as u64)
+}
+
+fn overhead(root: &Path, entries: usize, samples: usize, warmups: usize) -> BenchResult<()> {
+    generate_tree(root, entries)?;
+    let rows = build_rows(root)?;
+    let methods: Vec<(&'static str, fn(&[Row], bool) -> BenchResult<u64>)> = vec![
+        ("collect refs", refs_collect),
+        ("join path bytes", paths_join),
+        ("clone paths", paths_clone),
+        ("clone rows", rows_clone),
+        ("sort by name", sort_by_name),
+        ("sort<|place_holder_mm_span_0442|> name unstable", sort_by_name_unstable),
+        ("sort by size", sort_by_size),
+        ("sort by modified", sort_by_modified),
+        ("sort by type", sort_by_type),
+        ("sort by type, precomputed key", sort_by_type_key),
+    ];
+    let mut table = Vec::new();
+    for (name, method) in &methods {
+        let mut durations = Vec::with_capacity(samples);
+        for _ in 0..warmups {
+            method(&rows, true)?;
+        }
+        for _ in 0..samples {
+            let started = Instant::now();
+            black_box(method(&rows, false)?);
+            durations.push(Sample { took: started.elapsed(), voluntary: 0, involuntary: 0, threads: 0 });
+        }
+        table.push((*name, Report { entries: u64::try_from(rows.len())?, bytes: 0 }, durations));
+    }
+    table.sort_by_key(|(_, _, samples)| median(samples));
+    let header = format!("listing-load passes, {} entries, samples: {samples}", rows.len());
+    report_table(&header, &table);
+    Ok(())
+}
+
+/// One streaming case: a chunk size and the strategy that settles each chunk.
+struct StreamCase {
+    name: &'static str,
+    chunk: usize,
+    /// Whether the case produces a byte total worth checking across cases.
+    stat: bool,
+    run: fn(&Path, &Arc<Vec<CString>>, &OwnedFd, usize) -> BenchResult<Report>,
+}
+
+fn stream_names_only(_root: &Path, names: &Arc<Vec<CString>>, _fd: &OwnedFd, chunk: usize) -> BenchResult<Report> {
+    let mut report = Report::default();
+    for slice in names.chunks(chunk.max(1)) {
+        black_box(slice);
+        report.entries += u64::try_from(slice.len())?;
+    }
+    Ok(report)
+}
+
+fn stream_serial(_root: &Path, names: &Arc<Vec<CString>>, fd: &OwnedFd, chunk: usize) -> BenchResult<Report> {
+    let mut report = Report::default();
+    for slice in names.chunks(chunk.max(1)) {
+        for name in slice {
+            report.bytes = report.bytes.wrapping_add(stat_size(fd, name)?);
+        }
+        report.entries += u64::try_from(slice.len())?;
+        black_box(&report);
+    }
+    Ok(report)
+}
+
+fn stream_rayon(_root: &Path, names: &Arc<Vec<CString>>, fd: &OwnedFd, chunk: usize) -> BenchResult<Report> {
+    let mut report = Report::default();
+    for slice in names.chunks(chunk.max(1)) {
+        report.bytes += pool().install(|| {
+            slice
+                .par_iter()
+                .map(|name| stat_size(fd, name))
+                .try_reduce(|| 0, |left, right| Ok(left.wrapping_add(right)))
+        })?;
+        report.entries += u64::try_from(slice.len())?;
+        black_box(&report);
+    }
+    Ok(report)
+}
+
+fn stream_tokio_blocking(_root: &Path, names: &Arc<Vec<CString>>, fd: &OwnedFd, chunk: usize) -> BenchResult<Report> {
+    let fd = Arc::new(fd.try_clone()?);
+    runtime().block_on(async {
+        let mut report = Report::default();
+        for start in (0..names.len()).step_by(chunk.max(1)) {
+            let end = (start + chunk.max(1)).min(names.len());
+            let names = Arc::clone(names);
+            let fd = Arc::clone(&fd);
+            report.bytes += tokio::task::spawn_blocking(move || -> BenchResult<u64> {
+                let mut sum = 0_u64;
+                for name in &names[start..end] {
+                    sum = sum.wrapping_add(stat_size(&fd, name)?);
+                }
+                Ok(sum)
+            })
+            .await??;
+            report.entries += u64::try_from(end - start)?;
+            black_box(&report);
+        }
+        Ok(report)
+    })
+}
+
+fn stream_smol_blocking(_root: &Path, names: &Arc<Vec<CString>>, fd: &OwnedFd, chunk: usize) -> BenchResult<Report> {
+    let fd = Arc::new(fd.try_clone()?);
+    smol_run(async {
+        let mut report = Report::default();
+        for start in (0..names.len()).step_by(chunk.max(1)) {
+            let end = (start + chunk.max(1)).min(names.len());
+            let names = Arc::clone(names);
+            let fd = Arc::clone(&fd);
+            let sum = smol::unblock(move || -> BenchResult<u64> {
+                let mut sum = 0_u64;
+                for name in &names[start..end] {
+                    sum = sum.wrapping_add(stat_size(&fd, name)?);
+                }
+                Ok(sum)
+            })
+            .await;
+            report.bytes += sum?;
+            report.entries += u64::try_from(end - start)?;
+            black_box(&report);
+        }
+        Ok(report)
+    })
+}
+
+/// The native async stream: the read is included and metadata is awaited per entry.
+fn stream_tokio_native(root: &Path, _names: &Arc<Vec<CString>>, _fd: &OwnedFd, chunk: usize) -> BenchResult<Report> {
+    runtime().block_on(async {
+        let mut report = Report::default();
+        let mut chunk = chunk.max(1);
+        let mut iterator = tokio::fs::read_dir(root).await?;
+        while let Some(entry) = iterator.next_entry().await? {
+            report.bytes += entry.metadata().await?.len();
+            report.entries += 1;
+            chunk -= 1;
+            if chunk == 0 {
+                black_box(&report);
+                chunk = 256;
+            }
+        }
+        Ok(report)
+    })
+}
+
+fn stream_smol_native(root: &Path, _names: &Arc<Vec<CString>>, _fd: &OwnedFd, chunk: usize) -> BenchResult<Report> {
+    smol_run(async {
+        let mut report = Report::default();
+        let mut chunk = chunk.max(1);
+        let iterator = smol::fs::read_dir(root).await?;
+        smol::pin!(iterator);
+        while let Some(entry) = iterator.next().await {
+            let entry = entry?;
+            report.bytes += entry.metadata().await?.len();
+            report.entries += 1;
+            chunk -= 1;
+            if chunk == 0 {
+                black_box(&report);
+                chunk = 256;
+            }
+        }
+        Ok(report)
+    })
+}
+
+fn stream(root: &Path, entries: usize, samples: usize, warmups: usize) -> BenchResult<()> {
+    generate_tree(root, entries)?;
+    let fd = open_directory(root)?;
+    let names = Arc::new(read_names(root)?);
+    let cases = [
+        StreamCase { name: "names only, 256 entries", chunk: 256, stat: false, run: stream_names_only },
+        StreamCase { name: "serial stat, 256 entries", chunk: 256, stat: true, run: stream_serial },
+        StreamCase { name: "serial stat, 4096 entries", chunk: 4096, stat: true, run: stream_serial },
+        StreamCase { name: "rayon stat, 64 entries", chunk: 64, stat: true, run: stream_rayon },
+        StreamCase { name: "rayon stat, 256 entries", chunk: 256, stat: true, run: stream_rayon },
+        StreamCase { name: "rayon stat, 1024 entries", chunk: 1024, stat: true, run: stream_rayon },
+        StreamCase { name: "rayon stat, whole listing", chunk: usize::MAX, stat: true, run: stream_rayon },
+        StreamCase { name: "tokio spawn_blocking, 256", chunk: 256, stat: true, run: stream_tokio_blocking },
+        StreamCase { name: "tokio spawn_blocking, 1024", chunk: 1024, stat: true, run: stream_tokio_blocking },
+        StreamCase { name: "smol unblock, 256", chunk: 256, stat: true, run: stream_smol_blocking },
+        StreamCase { name: "smol unblock, 1024", chunk: 1024, stat: true, run: stream_smol_blocking },
+        StreamCase { name: "tokio::fs stream, read+stat", chunk: 256, stat: true, run: stream_tokio_native },
+        StreamCase { name: "smol::fs stream, read+stat", chunk: 256, stat: true, run: stream_smol_native },
+    ];
+    for case in &cases {
+        for _ in 0..warmups {
+            (case.run)(root, &names, &fd, case.chunk)?;
+        }
+    }
+    let mut table = Vec::new();
+    let mut expected_entries: Option<u64> = None;
+    let mut expected_bytes: Option<u64> = None;
+    for case in &cases {
+        let mut durations = Vec::with_capacity(samples);
+        for _ in 0..samples {
+            let before = proc_counters();
+            let started = Instant::now();
+            let report = (case.run)(root, &names, &fd, case.chunk)?;
+            let took = started.elapsed();
+            let after = proc_counters();
+            match expected_entries {
+                None => expected_entries = Some(report.entries),
+                Some(expected) if expected != report.entries => {
+                    return Err(io::Error::other(format!("{} disagrees on entry count", case.name)).into());
+                }
+                Some(_) => {}
+            }
+            if case.stat {
+                match expected_bytes {
+                    None => expected_bytes = Some(report.bytes),
+                    Some(expected) if expected != report.bytes => {
+                        return Err(io::Error::other(format!("{} disagrees on bytes", case.name)).into());
+                    }
+                    Some(_) => {}
+                }
+            }
+            durations.push(Sample {
+                took,
+                voluntary: after.voluntary.saturating_sub(before.voluntary),
+                involuntary: after.involuntary.saturating_sub(before.involuntary),
+                threads: after.threads,
+            });
+        }
+        table.push((case.name, Report { entries: u64::try_from(names.len())?, bytes: 0 }, durations));
+    }
+    table.sort_by_key(|(_, _, samples)| median(samples));
+    let header = format!(
+        "streaming chunks, root: {}, entries: {}, workers: {}, samples: {samples}",
+        root.display(),
+        names.len(),
+        workers()
+    );
+    report_table(&header, &table);
+    Ok(())
+}
+
 /// Keep the unused import surface honest.
 fn main() -> BenchResult<()> {
     let mut arguments = std::env::args().skip(1);
@@ -659,8 +1187,12 @@ fn main() -> BenchResult<()> {
             let samples = arguments.next().map(|value| value.parse::<usize>()).transpose()?.unwrap_or(7);
             let warmups = arguments.next().map(|value| value.parse::<usize>()).transpose()?.unwrap_or(2);
             let paths = generate_images(&dir, count, width, height)?;
-            let methods: Vec<(&'static str, fn(&[PathBuf]) -> BenchResult<u64>)> =
-                vec![("serial", decode), ("rayon", decode_rayon), ("tokio spawn_blocking", decode_tokio)];
+            let methods: Vec<(&'static str, fn(&[PathBuf]) -> BenchResult<u64>)> = vec![
+                ("serial", decode),
+                ("rayon", decode_rayon),
+                ("tokio spawn_blocking", decode_tokio),
+                ("smol unblock", decode_smol),
+            ];
             run_decode(&methods, &paths, samples, warmups)
         }
         "dispatch" => {
@@ -671,8 +1203,24 @@ fn main() -> BenchResult<()> {
                 ("direct call", direct_noop),
                 ("spawn_blocking serial", tokio_noop_serial),
                 ("spawn_blocking saturating", tokio_noop_wide),
+                ("unblock serial", smol_noop_serial),
+                ("unblock saturating", smol_noop_wide),
             ];
             dispatch_bench(count, &methods, samples, warmups)
+        }
+        "overhead" => {
+            let root = PathBuf::from(arguments.next().ok_or_else(|| io::Error::other("missing root"))?);
+            let entries = arguments.next().map(|value| value.parse::<usize>()).transpose()?.unwrap_or(20_000);
+            let samples = arguments.next().map(|value| value.parse::<usize>()).transpose()?.unwrap_or(9);
+            let warmups = arguments.next().map(|value| value.parse::<usize>()).transpose()?.unwrap_or(3);
+            overhead(&root, entries, samples, warmups)
+        }
+        "stream" => {
+            let root = PathBuf::from(arguments.next().ok_or_else(|| io::Error::other("missing root"))?);
+            let entries = arguments.next().map(|value| value.parse::<usize>()).transpose()?.unwrap_or(20_000);
+            let samples = arguments.next().map(|value| value.parse::<usize>()).transpose()?.unwrap_or(9);
+            let warmups = arguments.next().map(|value| value.parse::<usize>()).transpose()?.unwrap_or(3);
+            stream(&root, entries, samples, warmups)
         }
         other => Err(io::Error::other(format!("unknown mode {other}")).into()),
     }

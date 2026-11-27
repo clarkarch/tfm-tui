@@ -8,6 +8,7 @@ publish = false
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 rayon = "1.12.0"
 rustix = { version = "1.1.6", features = ["fs"] }
+smol = "2"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "fs", "sync", "time"] }
 
 [profile.release]
