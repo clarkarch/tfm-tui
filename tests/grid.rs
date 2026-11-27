@@ -1079,22 +1079,22 @@ fn enter_opens_the_focused_directory() -> TestResult {
 }
 
 #[test]
-fn one_wheel_notch_scrolls_one_default_tile_row() -> TestResult {
+fn one_wheel_notch_scrolls_one_cell() -> TestResult {
     let tree = TempTree::new("wheelgrid")?;
     for index in 0..60 {
         tree.file(&format!("f{index:03}.txt"), b"x")?;
     }
     let app = TestApp::new(120, 24);
     let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
-    let before = find(&app.render(), "f005.txt")?.1;
+    let before = find(&app.render(), "f000.txt")?.1;
 
     app.scroll(40, 10, true);
     settle(&app);
 
     let frame = app.render();
-    let after = find(&frame, "f005.txt")?.1;
-    assert_eq!(after + 5, before, "the default five-cell notch moved one tile row:\n{}", frame.text());
-    assert!(!frame.text().contains("f000.txt"), "the first tile row left:\n{}", frame.text());
+    let after = find(&frame, "f000.txt")?.1;
+    assert_eq!(after + 1, before, "the default notch moved one cell:\n{}", frame.text());
+    assert!(frame.text().contains("f005.txt"), "the next tile row stays mounted:\n{}", frame.text());
     Ok(())
 }
 
@@ -1558,9 +1558,7 @@ fn a_live_wheel_step_adjustment_scrolls_two_cells() -> TestResult {
     }
     app.press("enter");
     app.press("down");
-    for _ in 0..3 {
-        app.press("left");
-    }
+    app.press("right");
     app.press("escape");
     let before = find(&app.render(), "f000.txt")?.1;
 
@@ -2189,11 +2187,11 @@ fn smooth_off_and_a_zero_budget_both_snap() -> TestResult {
         let app = TestApp::new(120, 20);
         let _shell =
             tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
-        let before = find(&app.render(), "f005.txt")?.1;
+        let before = find(&app.render(), "f000.txt")?.1;
 
         app.scroll(40, 10, true);
         let frame = app.render();
-        assert_eq!(find(&frame, "f005.txt")?.1 + 5, before, "{label} moved in the event:\n{}", frame.text());
+        assert_eq!(find(&frame, "f000.txt")?.1 + 1, before, "{label} moved in the event:\n{}", frame.text());
         assert!(!tfm::shell::grid_ticker(), "{label} arms no ticker");
     }
     Ok(())

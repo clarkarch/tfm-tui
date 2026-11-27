@@ -1095,7 +1095,7 @@ const WHEEL_STEP_SPEC: SettingSpec = SettingSpec {
     kind: SettingKind::Integer,
     label: "Wheel step",
     category: SettingsCategory::Behavior,
-    default_text: "5",
+    default_text: "1",
     help: "Wheel notch step, from 1 to 20: rows in list view, cells in grid view.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
