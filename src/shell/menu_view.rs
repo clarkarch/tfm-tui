@@ -1060,7 +1060,7 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
         .collect::<Vec<_>>();
     let category_scroll = ScrollBox::new(app).direction(FlexDirection::Column).width(CATEGORY_WIDTH).focusable(false);
     let category_wheel_stride = Rc::new(Cell::new(1));
-    super::grid::attach_wheel(&category_scroll, category_wheel_stride.clone());
+    super::grid::attach_wheel_instant(&category_scroll, category_wheel_stride.clone());
     for row in &category_rows {
         category_scroll.add(&row.root);
     }
@@ -1068,7 +1068,7 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
     let settings_rows = Vec::new();
     let settings_scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false).grow(1.0);
     let settings_wheel_stride = Rc::new(Cell::new(1));
-    super::grid::attach_wheel(&settings_scroll, settings_wheel_stride.clone());
+    super::grid::attach_wheel_instant(&settings_scroll, settings_wheel_stride.clone());
     let columns = View::new(app).row().gap(2).child(&category_scroll).child(&settings_scroll);
     let scroll_hint = Text::new(app, "↑/↓ or wheel to scroll").fg(theme.muted).selectable(false);
     let scroll_hint_row = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&scroll_hint);

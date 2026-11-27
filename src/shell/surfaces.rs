@@ -135,6 +135,19 @@ pub(crate) fn scroll_row_into_view(scroll: &ScrollBox, index: usize, stride: u16
     scroll_range_into_view(scroll, top, stride, viewport);
 }
 
+/// The target cell that reveals one row, or `None` when it is already visible.
+///
+/// The viewport and row are whole cells: `top` and `height` describe the row,
+/// `current` is the cell at the viewport top, and `viewport` is its height.
+pub(crate) fn scroll_target(current: u32, top: u32, height: u32, viewport: u32) -> Option<u32> {
+    let bottom = top.saturating_add(height);
+    let visible_bottom = current.saturating_add(viewport.max(1));
+    if top >= current && bottom <= visible_bottom {
+        return None;
+    }
+    if top < current { Some(top) } else { Some(bottom.saturating_sub(viewport.max(1))) }
+}
+
 /// Scroll the least distance that keeps one arbitrary range fully in view.
 ///
 /// The sidebar mixes one-cell place rows with two-cell titles, so it scrolls
@@ -155,7 +168,7 @@ pub(crate) fn scroll_range_into_view(scroll: &ScrollBox, top: f64, height: f64, 
 
 #[cfg(test)]
 mod tests {
-    use super::{selected_colors, status_colors};
+    use super::{scroll_target, selected_colors, status_colors};
     use crate::config::status_bar::StatusSurface;
     use crate::theme::{Color, TerminalThemeInput, ThemeSettings, resolve};
     use opentui::prelude::Color as OpenColor;
@@ -173,6 +186,24 @@ mod tests {
         let theme = resolved();
         let (background, _, _) = status_colors(StatusSurface::File, &theme, transparent);
         assert_eq!(background, OpenColor::TRANSPARENT, "the transparent file surface still wins");
+    }
+
+    #[test]
+    fn a_visible_row_needs_no_target() {
+        assert_eq!(scroll_target(10, 12, 1, 10), None);
+        assert_eq!(scroll_target(10, 10, 1, 10), None);
+    }
+
+    #[test]
+    fn a_row_above_targets_its_top_and_a_row_below_targets_the_bottom() {
+        assert_eq!(scroll_target(10, 7, 1, 10), Some(7));
+        assert_eq!(scroll_target(10, 20, 1, 10), Some(11));
+        assert_eq!(scroll_target(10, 20, 2, 10), Some(12));
+    }
+
+    #[test]
+    fn a_tall_row_scrolls_its_bottom_into_view() {
+        assert_eq!(scroll_target(0, 5, 20, 10), Some(15));
     }
 
     #[test]

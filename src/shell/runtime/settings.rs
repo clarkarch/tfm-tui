@@ -230,6 +230,14 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
+            ConfigChange::SmoothScrolling(_) | ConfigChange::SmoothScrollMs(_) => {
+                // The state already holds the new pair. Stop both views so a
+                // glide armed under the old budget cannot keep ticking.
+                self.grid.stop_scroll_glide();
+                self.list.stop_scroll_glide();
+                self.sync_file_area(cx.app());
+                self.sync_menu();
+            }
         }
 
         self.save_config(cx, change);

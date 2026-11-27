@@ -2,6 +2,8 @@
 /scripts/listing-benchmark/target
 *.cast
 *.mp4
+__pycache__/
+*.pyc
 /AGENTS.local.md
 .*
 !.github/

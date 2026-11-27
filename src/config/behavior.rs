@@ -8,27 +8,42 @@ pub const DOUBLE_CLICK_MS_RANGE: (u16, u16) = (100, 2000);
 pub const WHEEL_STEP_DEFAULT: u16 = 1;
 /// The inclusive wheel step range.
 pub const WHEEL_STEP_RANGE: (u16, u16) = (1, 5);
+/// The default for `smooth-scrolling`.
+pub const SMOOTH_SCROLLING_DEFAULT: bool = true;
+/// The default for `smooth-scroll-ms`.
+pub const SMOOTH_SCROLL_MS_DEFAULT: u16 = 160;
+/// The inclusive `smooth-scroll-ms` range.
+pub const SMOOTH_SCROLL_MS_RANGE: (u16, u16) = (0, 800);
 
 /// The validated cross-surface interaction thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BehaviorSettings {
     double_click_ms: u16,
     wheel_step: u16,
+    smooth_scrolling: bool,
+    smooth_scroll_ms: u16,
 }
 
 impl Default for BehaviorSettings {
     fn default() -> Self {
-        Self { double_click_ms: DOUBLE_CLICK_MS_DEFAULT, wheel_step: WHEEL_STEP_DEFAULT }
+        Self {
+            double_click_ms: DOUBLE_CLICK_MS_DEFAULT,
+            wheel_step: WHEEL_STEP_DEFAULT,
+            smooth_scrolling: SMOOTH_SCROLLING_DEFAULT,
+            smooth_scroll_ms: SMOOTH_SCROLL_MS_DEFAULT,
+        }
     }
 }
 
 impl BehaviorSettings {
     /// Build one validated behavior snapshot, clamping into range.
     #[must_use]
-    pub fn new(double_click_ms: u16, wheel_step: u16) -> Self {
+    pub fn new(double_click_ms: u16, wheel_step: u16, smooth_scrolling: bool, smooth_scroll_ms: u16) -> Self {
         Self {
             double_click_ms: double_click_ms.clamp(DOUBLE_CLICK_MS_RANGE.0, DOUBLE_CLICK_MS_RANGE.1),
             wheel_step: wheel_step.clamp(WHEEL_STEP_RANGE.0, WHEEL_STEP_RANGE.1),
+            smooth_scrolling,
+            smooth_scroll_ms: Self::clamp_smooth_ms(smooth_scroll_ms),
         }
     }
 
@@ -43,11 +58,32 @@ impl BehaviorSettings {
     pub const fn wheel_step(self) -> u16 {
         self.wheel_step
     }
+
+    /// Whether wheel and focus scrolls glide.
+    #[must_use]
+    pub const fn smooth_scrolling(self) -> bool {
+        self.smooth_scrolling
+    }
+
+    /// The drain budget for one scroll burst in milliseconds.
+    #[must_use]
+    pub const fn smooth_scroll_ms(self) -> u16 {
+        self.smooth_scroll_ms
+    }
+
+    /// Clamp one smooth-scroll budget into the accepted range.
+    #[must_use]
+    pub const fn clamp_smooth_ms(value: u16) -> u16 {
+        if value > SMOOTH_SCROLL_MS_RANGE.1 { SMOOTH_SCROLL_MS_RANGE.1 } else { value }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE};
+    use super::{
+        BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, SMOOTH_SCROLL_MS_DEFAULT, SMOOTH_SCROLL_MS_RANGE,
+        WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
+    };
 
     #[test]
     fn defaults_match_the_feature_spec() {
@@ -55,12 +91,17 @@ mod tests {
         assert_eq!(settings.double_click_ms(), DOUBLE_CLICK_MS_DEFAULT);
         assert_eq!(settings.double_click_ms(), 300);
         assert_eq!(settings.wheel_step(), WHEEL_STEP_DEFAULT);
+        assert!(settings.smooth_scrolling());
+        assert_eq!(settings.smooth_scroll_ms(), SMOOTH_SCROLL_MS_DEFAULT);
+        assert_eq!(SMOOTH_SCROLL_MS_DEFAULT, 160);
     }
 
     #[test]
     fn sizes_clamp_into_range() {
-        let settings = BehaviorSettings::new(50, 9);
+        let settings = BehaviorSettings::new(50, 9, false, 1_000);
         assert_eq!(settings.double_click_ms(), 100);
         assert_eq!(settings.wheel_step(), WHEEL_STEP_RANGE.1);
+        assert!(!settings.smooth_scrolling());
+        assert_eq!(settings.smooth_scroll_ms(), SMOOTH_SCROLL_MS_RANGE.1);
     }
 }

@@ -50,6 +50,7 @@ use super::entry_cache::EntryCache;
 use super::label;
 use super::probe;
 use super::runtime::RuntimeEvent;
+use super::scroll_glide::{Glide, GlideStep, MAX_GLIDE_CELLS, MIN_GLIDE_CELLS};
 use super::surfaces::{self, Emphasis, Surfaces};
 use super::view_window::{OVERSCAN_ROWS, RowWindow, WindowEffect};
 use crate::browser::ViewMode;
@@ -71,11 +72,13 @@ use opentui::prelude::{
     Align, Alignment, App, AppProxy, Color as OpenColor, Container, Edge, FlexDirection, Justify, MousePointer,
     ScrollBox, Text, Theme, View, Widget, WrapMode as TextWrap,
 };
+use opentui::prelude::{AnimationTick, Tick};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 /// Extra pool rows beyond the viewport on each side.
 ///
@@ -88,17 +91,27 @@ const POOL_OVERSCAN_ROWS: u32 = OVERSCAN_ROWS * 2;
 /// The adapter owns wheel handling so every scroll surface behaves the same,
 /// independent of how the framework routes wheel hits through wrapped rows.
 /// The step is in cells, so a caller with multi-cell rows decides whether a
-/// notch moves a whole row or a single cell.
-pub(crate) fn attach_wheel(scroll: &ScrollBox, cells: Rc<Cell<u16>>) {
-    let owned = scroll.clone();
+/// notch moves a whole row or a single cell. The push closure receives the
+/// signed cell delta, and the wheel stops propagating either way.
+pub(crate) fn attach_wheel(scroll: &ScrollBox, cells: Rc<Cell<u16>>, push: impl Fn(i32) + 'static) {
     scroll.on_mouse(move |cx, event| {
         let direction = match event.kind {
-            opentui::prelude::MouseEventKind::ScrollUp => -1.0,
-            opentui::prelude::MouseEventKind::ScrollDown => 1.0,
+            opentui::prelude::MouseEventKind::ScrollUp => -1,
+            opentui::prelude::MouseEventKind::ScrollDown => 1,
             _ => return,
         };
         cx.stop_propagation();
-        owned.scroll_by(0.0, direction * f64::from(cells.get().max(1)));
+        push(direction * i32::from(cells.get().max(1)));
+    });
+}
+
+/// Attach a wheel handler that writes each notch instantly.
+///
+/// The sidebar and Settings scrollers keep the pre-glide behavior.
+pub(crate) fn attach_wheel_instant(scroll: &ScrollBox, cells: Rc<Cell<u16>>) {
+    let owned = scroll.clone();
+    attach_wheel(scroll, cells, move |delta| {
+        owned.scroll_by(0.0, f64::from(delta));
     });
 }
 
@@ -124,6 +137,10 @@ pub(crate) struct GridPaint<'a> {
     pub(crate) hidden_muted: bool,
     /// Whether only the visible rows plus overscan are mounted.
     pub(crate) windowed_rendering: bool,
+    /// Whether wheel and focus scrolls glide.
+    pub(crate) smooth_scrolling: bool,
+    /// The drain budget for one scroll burst in milliseconds.
+    pub(crate) smooth_scroll_ms: u16,
     /// One owner per visible thumbnail slot.
     pub(crate) thumbs: &'a mut ThumbnailState,
 }
@@ -197,6 +214,7 @@ struct Slot {
 #[allow(clippy::struct_excessive_bools, reason = "three independent paint flags")]
 struct Slots {
     app: App,
+    weak: Weak<RefCell<Slots>>,
     scroll: ScrollBox,
     canvas: View,
     proxy: AppProxy,
@@ -226,9 +244,108 @@ struct Slots {
     windowed: bool,
     pending_replaced: bool,
     visible_rows: Range<u32>,
+    view: ViewMode,
+    glide: Glide,
+    ticker: Option<AnimationTick>,
+    smooth_scrolling: bool,
+    smooth_scroll_ms: u16,
 }
 
 impl Slots {
+    /// The live whole-cell scroll position.
+    fn current_cells(&self) -> u32 {
+        cell_at(self.scroll.scroll_position().1)
+    }
+
+    /// Write one cell, read the clamped landing back, and keep or settle.
+    fn write_cell(&mut self, cell: u32) -> bool {
+        self.scroll.scroll_to(0.0, f64::from(cell));
+        let landed = self.current_cells();
+        self.glide.written(landed).gliding
+    }
+
+    /// Apply one glide transition and reconcile the ticker.
+    fn apply_step(&mut self, step: GlideStep) {
+        let gliding = match step.write {
+            Some(cell) => self.write_cell(cell),
+            None => step.gliding,
+        };
+        self.sync_ticker(gliding);
+    }
+
+    /// Keep exactly one ticker while the glide is armed.
+    fn sync_ticker(&mut self, gliding: bool) {
+        if !gliding {
+            self.ticker = None;
+            probe::set_grid_ticker(false);
+            return;
+        }
+        if self.ticker.is_some() {
+            return;
+        }
+        let weak = self.weak.clone();
+        let ticker = self.app.on_animation_tick(60.0, move |_, tick| {
+            if let Some(slots) = weak.upgrade()
+                && let Ok(mut slots) = slots.try_borrow_mut()
+            {
+                slots.tick(tick);
+            }
+        });
+        self.ticker = Some(ticker);
+        probe::set_grid_ticker(true);
+    }
+
+    /// One 60 Hz tick against the live position.
+    fn tick(&mut self, tick: Tick) {
+        let current = self.current_cells();
+        let step = self.glide.advance(current, self.app.now(), tick.elapsed);
+        let wrote = step.write.is_some();
+        self.apply_step(step);
+        // Follow now rather than waiting for the frame's queued scroll report,
+        // so a mount never depends on the report ordering.
+        if wrote {
+            self.follow(self.view);
+        }
+    }
+
+    /// Handle one wheel notch.
+    fn push_wheel(&mut self, delta: i32) {
+        let current = self.current_cells();
+        if !self.smooth_scrolling || self.smooth_scroll_ms == 0 {
+            let _ = self.glide.stop();
+            self.sync_ticker(false);
+            let target = (f64::from(current) + f64::from(delta)).max(0.0);
+            self.scroll.scroll_to(0.0, target);
+            return;
+        }
+        let budget = Duration::from_millis(u64::from(self.smooth_scroll_ms));
+        let step = self.glide.push(current, delta, self.app.now(), budget);
+        self.apply_step(step);
+    }
+
+    /// Aim at a keyboard reveal target.
+    fn aim_scroll(&mut self, target: u32) {
+        let current = self.current_cells();
+        let budget = Duration::from_millis(u64::from(self.smooth_scroll_ms));
+        let step = self.glide.aim(current, target, self.app.now(), budget);
+        self.apply_step(step);
+    }
+
+    /// Snap one keyboard reveal without a glide.
+    ///
+    /// The caller's target wins over a running glide's older target.
+    fn snap_scroll(&mut self, target: u32) {
+        let _ = self.glide.snap();
+        self.sync_ticker(false);
+        self.scroll.scroll_to(0.0, f64::from(target));
+    }
+
+    /// Stop any glide and drop its ticker.
+    fn stop_glide(&mut self) {
+        let _ = self.glide.stop();
+        self.sync_ticker(false);
+    }
+
     /// The pool bound for the current geometry and toggle.
     fn bound(&self) -> usize {
         let rows = if self.windowed { self.viewport_rows.saturating_add(POOL_OVERSCAN_ROWS) } else { self.total_rows };
@@ -427,6 +544,9 @@ impl Slots {
     /// Follow one scroll move synchronously.
     fn follow(&mut self, view: ViewMode) {
         let top = current_top(&self.scroll, self.stride);
+        let observed = self.current_cells();
+        let _ = self.glide.observe(observed);
+        self.sync_ticker(self.glide.is_gliding());
         let previous = self.hovered;
         let effect = self.window.follow(top, self.viewport_rows, self.total_rows);
         match &effect {
@@ -448,6 +568,7 @@ impl Slots {
                 let _ = self.proxy.send(RuntimeEvent::FileHover(None));
             }
         }
+        probe::note_scroll_report();
         let _ = self.proxy.send(RuntimeEvent::FileViewScrolled(view));
         self.write_probe();
     }
@@ -744,7 +865,6 @@ impl GridView {
     pub(crate) fn new(app: &App, proxy: &AppProxy, resolved: ResolvedTheme) -> Self {
         let scroll = ScrollBox::new(app).direction(FlexDirection::Column).gap(0).focusable(false);
         let wheel_cells = Rc::new(Cell::new(1));
-        attach_wheel(&scroll, wheel_cells.clone());
         let empty_proxy = proxy.clone();
         scroll.on_click(move |_, _| {
             let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
@@ -754,38 +874,54 @@ impl GridView {
         let (selected_surface, selected_text) = surfaces::selected_colors(&resolved, resolved.surface_base);
         let resting_base = resolved.surface_base.bumped();
         let fallback = surfaces::surfaces(Emphasis::Resting, &resolved, resting_base, selected_surface, selected_text);
-        let slots = Rc::new(RefCell::new(Slots {
-            app: app.clone(),
-            scroll: scroll.clone(),
-            canvas,
-            proxy: proxy.clone(),
-            pool: Vec::new(),
-            window: RowWindow::new(true),
-            labels: BTreeMap::new(),
-            cache: EntryCache::default(),
-            catalog: Catalog::embedded().ok(),
-            focused: None,
-            hovered: None,
-            stride: 1,
-            tile_width: 1,
-            gap: 0,
-            entry_count: 0,
-            label_width: 1,
-            columns: 1,
-            viewport_rows: 1,
-            total_rows: 0,
-            metrics: tile_metrics(BrowserLayout::default(), 0),
-            wrap: WrapMode::None,
-            resolved,
-            resting_base,
-            selected_surface,
-            selected_text,
-            fallback,
-            generation: 0,
-            windowed: true,
-            pending_replaced: false,
-            visible_rows: 0..0,
-        }));
+        let slots = Rc::new_cyclic(|weak| {
+            RefCell::new(Slots {
+                app: app.clone(),
+                weak: weak.clone(),
+                scroll: scroll.clone(),
+                canvas,
+                proxy: proxy.clone(),
+                pool: Vec::new(),
+                window: RowWindow::new(true),
+                labels: BTreeMap::new(),
+                cache: EntryCache::default(),
+                catalog: Catalog::embedded().ok(),
+                focused: None,
+                hovered: None,
+                stride: 1,
+                tile_width: 1,
+                gap: 0,
+                entry_count: 0,
+                label_width: 1,
+                columns: 1,
+                viewport_rows: 1,
+                total_rows: 0,
+                metrics: tile_metrics(BrowserLayout::default(), 0),
+                wrap: WrapMode::None,
+                resolved,
+                resting_base,
+                selected_surface,
+                selected_text,
+                fallback,
+                generation: 0,
+                windowed: true,
+                pending_replaced: false,
+                visible_rows: 0..0,
+                view: ViewMode::Grid,
+                glide: Glide::new(),
+                ticker: None,
+                smooth_scrolling: true,
+                smooth_scroll_ms: crate::config::SMOOTH_SCROLL_MS_DEFAULT,
+            })
+        });
+        let wheel_slots = Rc::downgrade(&slots);
+        attach_wheel(&scroll, wheel_cells.clone(), move |delta| {
+            if let Some(slots) = wheel_slots.upgrade()
+                && let Ok(mut slots) = slots.try_borrow_mut()
+            {
+                slots.push_wheel(delta);
+            }
+        });
         let hook_slots = slots.clone();
         scroll.on_scroll(move |_, _| {
             if let Ok(mut slots) = hook_slots.try_borrow_mut() {
@@ -883,6 +1019,10 @@ impl GridView {
 
     /// Return the scroll position to the top after a navigation.
     pub(crate) fn reset_scroll(&mut self) {
+        {
+            let mut slots = self.slots.borrow_mut();
+            slots.stop_glide();
+        }
         self.scroll.scroll_to(0.0, 0.0);
         let mut slots = self.slots.borrow_mut();
         slots.window = RowWindow::new(slots.windowed);
@@ -891,6 +1031,11 @@ impl GridView {
         slots.cache.clear();
         slots.labels.clear();
         slots.pending_replaced = true;
+    }
+
+    /// Stop any running glide from outside the view.
+    pub(crate) fn stop_scroll_glide(&mut self) {
+        self.slots.borrow_mut().stop_glide();
     }
 
     /// Sync tiles with the browser state and the running layout.
@@ -962,6 +1107,8 @@ impl GridView {
         slots.hovered = hovered;
         slots.metrics = metrics;
         slots.wrap = layout.wrap();
+        slots.smooth_scrolling = paint.smooth_scrolling;
+        slots.smooth_scroll_ms = paint.smooth_scroll_ms;
 
         let viewport_rows = slots.viewport_rows;
         let visible = visible_rows(&slots.scroll, slots.stride, content_height, total_rows);
@@ -981,11 +1128,26 @@ impl GridView {
         if replaced && matches!(&effect, WindowEffect::Unchanged) {
             effect = slots.window.replaced(top, viewport_rows, total_rows);
         }
+        if replaced || shape_changed {
+            slots.stop_glide();
+        }
 
         if focused_index != slots.focused {
             if let Some(index) = focused_index {
-                let row = usize::try_from(index / slots.columns.max(1)).unwrap_or(usize::MAX);
-                surfaces::scroll_row_into_view(&slots.scroll, row, stride, content_height);
+                let row = index / slots.columns.max(1);
+                let current = slots.current_cells();
+                let row_top = row.saturating_mul(stride.into());
+                if let Some(target) =
+                    surfaces::scroll_target(current, row_top, u32::from(stride), u32::from(content_height))
+                {
+                    let distance = target.abs_diff(current);
+                    let instant = !slots.smooth_scrolling || slots.smooth_scroll_ms == 0;
+                    if instant || !(MIN_GLIDE_CELLS..=MAX_GLIDE_CELLS).contains(&distance) {
+                        slots.snap_scroll(target);
+                    } else {
+                        slots.aim_scroll(target);
+                    }
+                }
             }
             slots.focused = focused_index;
         }
@@ -1089,6 +1251,17 @@ fn row_at(position: f64, stride: u32) -> u32 {
     u32::try_from(row as u64).unwrap_or(u32::MAX)
 }
 
+/// The whole cell a raw scroll offset names.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "the scroll position is clamped non-negative and the cell count is far below f64's exact range"
+)]
+fn cell_at(position: f64) -> u32 {
+    u32::try_from(position.max(0.0).floor() as u64).unwrap_or(u32::MAX)
+}
+
 /// Keep the strongest of two effects.
 fn merge_effect(current: WindowEffect, next: WindowEffect) -> WindowEffect {
     match (&current, &next) {
@@ -1096,5 +1269,114 @@ fn merge_effect(current: WindowEffect, next: WindowEffect) -> WindowEffect {
         (WindowEffect::Slide { .. }, _) => current,
         (_, WindowEffect::Slide { .. }) => next,
         _ => WindowEffect::Unchanged,
+    }
+}
+
+#[cfg(test)]
+mod glide_tests {
+    use super::GridView;
+    use crate::shell::probe::scroll_reports;
+    use crate::theme::{ResolvedTheme, TerminalThemeInput, ThemeSettings, resolve};
+    use opentui::testing::TestApp;
+    use opentui::widget::{Container, Widget};
+    use std::time::Duration;
+
+    fn resolved() -> ResolvedTheme {
+        let resolution =
+            resolve(&ThemeSettings::default(), &TerminalThemeInput::new()).expect("the default theme should resolve");
+        *resolution.theme()
+    }
+
+    fn harness() -> (TestApp, GridView) {
+        let app = TestApp::new(40, 20);
+        let view = GridView::new(&app, &app.proxy(), resolved());
+        view.set_viewport_height(20);
+        view.widget().content_view().height(1000).width(40);
+        {
+            let mut slots = view.slots.borrow_mut();
+            slots.total_rows = 100;
+            slots.entry_count = 100;
+            slots.viewport_rows = 20;
+            slots.window = super::RowWindow::new(true);
+            let _ = slots.window.follow(0, 20, 100);
+            slots.resize_pool();
+            slots.mount_rows();
+        }
+        app.root().add(view.widget());
+        let _ = app.render();
+        (app, view)
+    }
+
+    fn cells(view: &GridView) -> u32 {
+        view.slots.borrow().current_cells()
+    }
+
+    fn ticker(view: &GridView) -> bool {
+        view.slots.borrow().ticker.is_some()
+    }
+
+    #[test]
+    fn a_wheel_notch_waits_for_the_tick_then_moves_one_cell() {
+        let (app, view) = harness();
+        let before = cells(&view);
+        let reports = scroll_reports();
+        view.slots.borrow_mut().push_wheel(1);
+        assert_eq!(cells(&view), before, "the notch leaves the position for the tick");
+        assert!(ticker(&view), "the notch arms one ticker");
+
+        let _ = app.idle(Duration::from_millis(17));
+        assert_eq!(cells(&view), before + 1, "one tick moves one cell");
+        assert!(scroll_reports() > reports, "the move reports the scroll");
+        let _ = app.idle(Duration::from_millis(200));
+        assert!(!ticker(&view), "the lone notch settles");
+    }
+
+    #[test]
+    fn an_external_scroll_to_stops_the_glide() {
+        let (app, view) = harness();
+        view.slots.borrow_mut().push_wheel(20);
+        let _ = app.idle(Duration::from_millis(17));
+        assert!(ticker(&view), "the burst is still draining");
+
+        view.widget().scroll_to(0.0, 200.0);
+        let _ = app.idle(Duration::from_millis(17));
+        assert!(!ticker(&view), "the external write stopped the glide");
+        assert_eq!(cells(&view), 200, "the external position wins");
+    }
+
+    #[test]
+    fn off_and_zero_budget_write_instantly_without_a_ticker() {
+        for (enabled, budget) in [(false, 160), (true, 0)] {
+            let (app, view) = harness();
+            {
+                let mut slots = view.slots.borrow_mut();
+                slots.smooth_scrolling = enabled;
+                slots.smooth_scroll_ms = budget;
+                slots.push_wheel(3);
+            }
+            assert_eq!(cells(&view), 3, "the instant path writes in the event");
+            assert!(!ticker(&view), "the instant path arms no ticker");
+            let _ = app.render();
+        }
+    }
+
+    #[test]
+    fn the_queue_cap_bounds_one_burst() {
+        let (app, view) = harness();
+        for _ in 0..60 {
+            view.slots.borrow_mut().push_wheel(1);
+        }
+        let _ = app.idle(Duration::from_millis(400));
+        assert_eq!(cells(&view), 24, "the burst drains to the 24-cell cap");
+        assert!(!ticker(&view), "the drain ends at the deadline");
+    }
+
+    #[test]
+    fn idle_after_settling_wants_no_frame() {
+        let (app, view) = harness();
+        view.slots.borrow_mut().push_wheel(4);
+        let _ = app.idle(Duration::from_millis(400));
+        assert!(!app.needs_frame(), "a settled glide requests no frame");
+        assert!(!ticker(&view));
     }
 }

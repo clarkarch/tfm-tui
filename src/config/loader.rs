@@ -418,6 +418,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             behavior: super::behavior::BehaviorSettings::new(
                 behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
                 behavior.wheel_step.unwrap_or(crate::config::WHEEL_STEP_DEFAULT),
+                behavior.smooth_scrolling.unwrap_or(crate::config::SMOOTH_SCROLLING_DEFAULT),
+                behavior.smooth_scroll_ms.unwrap_or(crate::config::SMOOTH_SCROLL_MS_DEFAULT),
             ),
             preview: super::preview::PreviewSettings::new(
                 preview.width.unwrap_or(crate::config::PREVIEW_WIDTH_DEFAULT),
@@ -462,6 +464,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
 struct BehaviorLoading {
     double_click_ms: Option<u16>,
     wheel_step: Option<u16>,
+    smooth_scrolling: Option<bool>,
+    smooth_scroll_ms: Option<u16>,
 }
 
 /// The preview settings still being loaded from `[preview]`.
@@ -748,6 +752,11 @@ fn apply_behavior(
     for (config_key, setting, value) in entries {
         let setting = setting.clone();
         match validate(*config_key, value) {
+            Ok(SettingValue::Boolean(enabled)) => {
+                if matches!(config_key, ConfigKey::Behavior(super::schema::BehaviorKey::SmoothScrolling)) {
+                    behavior.smooth_scrolling = Some(enabled);
+                }
+            }
             Ok(SettingValue::Integer(number)) => {
                 if let Ok(size) = u16::try_from(number) {
                     match config_key {
@@ -755,6 +764,9 @@ fn apply_behavior(
                             behavior.double_click_ms = Some(size);
                         }
                         ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep) => behavior.wheel_step = Some(size),
+                        ConfigKey::Behavior(super::schema::BehaviorKey::SmoothScrollMs) => {
+                            behavior.smooth_scroll_ms = Some(super::behavior::BehaviorSettings::clamp_smooth_ms(size));
+                        }
                         _ => {}
                     }
                 }
@@ -896,8 +908,8 @@ fn apply_performance(
                 performance.thumbnail_cache = Some(mode);
             }
             Ok(SettingValue::Integer(number)) => {
-                if let Ok(cap) = u16::try_from(number) {
-                    performance.thumbnail_file_cap = Some(super::performance::PerformanceSettings::clamp_cap(cap));
+                if let Ok(value) = u16::try_from(number) {
+                    performance.thumbnail_file_cap = Some(super::performance::PerformanceSettings::clamp_cap(value));
                 }
             }
             Ok(_) => {}
@@ -1500,10 +1512,22 @@ mod tests {
     #[test]
     fn performance_settings_fall_back_to_on_for_an_invalid_value() {
         let path = TestPath::new("performance");
-        let loaded = load_text(&path, "[performance]\nwindowed-rendering = false\n")
-            .expect("the performance config should load");
+        let loaded = load_text(
+            &path,
+            "[performance]\nwindowed-rendering = false\n[behavior]\nsmooth-scrolling = false\nsmooth-scroll-ms = 240\n",
+        )
+        .expect("the performance config should load");
         assert!(!loaded.config.performance.windowed_rendering());
+        assert!(!loaded.config.behavior.smooth_scrolling());
+        assert_eq!(loaded.config.behavior.smooth_scroll_ms(), 240);
         assert_eq!(loaded.warnings, Vec::new());
+
+        let path = TestPath::new("invalid-smooth");
+        let loaded = load_text(&path, "[behavior]\nsmooth-scrolling = \"yes\"\nsmooth-scroll-ms = 900\n")
+            .expect("the smooth config should fall back");
+        assert!(loaded.config.behavior.smooth_scrolling());
+        assert_eq!(loaded.config.behavior.smooth_scroll_ms(), crate::config::SMOOTH_SCROLL_MS_DEFAULT);
+        assert_eq!(loaded.warnings.len(), 2);
 
         let path = TestPath::new("invalid-performance");
         let loaded = load_text(&path, "[performance]\nwindowed-rendering = \"yes\"\n")

@@ -169,7 +169,7 @@ impl SidebarView {
     pub(crate) fn new(app: &App, proxy: &AppProxy) -> Self {
         let scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false);
         let wheel_stride = std::rc::Rc::new(std::cell::Cell::new(1));
-        super::grid::attach_wheel(&scroll, wheel_stride.clone());
+        super::grid::attach_wheel_instant(&scroll, wheel_stride.clone());
         Self {
             scroll,
             proxy: proxy.clone(),

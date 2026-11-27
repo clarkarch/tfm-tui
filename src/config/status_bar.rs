@@ -475,7 +475,9 @@ impl StatusBarSettings {
             | ConfigChange::HiddenMuted(_)
             | ConfigChange::DebugOverlay(_)
             | ConfigChange::DebugOverlayCorner(_)
-            | ConfigChange::WindowedRendering(_) => {}
+            | ConfigChange::WindowedRendering(_)
+            | ConfigChange::SmoothScrolling(_)
+            | ConfigChange::SmoothScrollMs(_) => {}
         }
         next
     }

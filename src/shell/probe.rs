@@ -30,16 +30,22 @@ pub struct MountCounts {
 thread_local! {
     static GRID: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
     static LIST: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
+    static SCROLL_REPORTS: Cell<u32> = const { Cell::new(0) };
+    static GRID_TICKER: Cell<bool> = const { Cell::new(false) };
+    static LIST_TICKER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Reset the grid counters for a freshly built adapter.
 pub(crate) fn reset_grid() {
     GRID.set((0, 0, 0));
+    SCROLL_REPORTS.set(0);
+    GRID_TICKER.set(false);
 }
 
 /// Reset the list counters for a freshly built adapter.
 pub(crate) fn reset_list() {
     LIST.set((0, 0, 0));
+    LIST_TICKER.set(false);
 }
 
 /// Record the mounted count, pool length, and bound of the grid.
@@ -50,6 +56,39 @@ pub(crate) fn write_grid(mounted: usize, pool: usize, bound: usize) {
 /// Record the mounted count, pool length, and bound of the list.
 pub(crate) fn write_list(mounted: usize, pool: usize, bound: usize) {
     LIST.set((mounted, pool, bound));
+}
+
+/// Record one `FileViewScrolled` report.
+pub(crate) fn note_scroll_report() {
+    SCROLL_REPORTS.set(SCROLL_REPORTS.get().saturating_add(1));
+}
+
+/// How many scroll reports this test thread queued.
+#[must_use]
+pub fn scroll_reports() -> u32 {
+    SCROLL_REPORTS.get()
+}
+
+/// Record whether the grid ticker runs.
+pub(crate) fn set_grid_ticker(running: bool) {
+    GRID_TICKER.set(running);
+}
+
+/// Record whether the list ticker runs.
+pub(crate) fn set_list_ticker(running: bool) {
+    LIST_TICKER.set(running);
+}
+
+/// Whether the grid ticker runs this test thread.
+#[must_use]
+pub fn grid_ticker() -> bool {
+    GRID_TICKER.get()
+}
+
+/// Whether the list ticker runs this test thread.
+#[must_use]
+pub fn list_ticker() -> bool {
+    LIST_TICKER.get()
 }
 
 /// The latest mount counts of this test thread.

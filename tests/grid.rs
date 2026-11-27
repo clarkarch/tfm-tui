@@ -98,6 +98,14 @@ fn seed_focus(app: &TestApp) {
     app.press("right");
 }
 
+/// Let any running glide finish before the next frame assertion.
+///
+/// The default 160 ms budget is the longest drain; 250 ms also covers a late
+/// manual tick and the deadline write.
+fn settle(app: &TestApp) {
+    app.advance(Duration::from_millis(250));
+}
+
 /// The background behind one text's first cell: the tile or row surface.
 fn background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
     let (x, y) = find(frame, needle)?;
@@ -472,6 +480,7 @@ fn page_down_moves_one_geometry_page() -> TestResult {
     seed_focus(&app);
 
     app.press("pagedown");
+    settle(&app);
 
     let frame = app.render();
     let text = frame.text();
@@ -482,6 +491,7 @@ fn page_down_moves_one_geometry_page() -> TestResult {
     assert_ne!(focused, background(&frame, "f015.txt")?, "the focus landed exactly on entry 16");
 
     app.press("pagedown");
+    settle(&app);
     let text = app.render().text();
     assert!(text.contains("f032.txt"), "the second page advanced:\n{text}");
     assert!(!text.contains("f000.txt"), "the first row scrolled out:\n{text}");
@@ -1065,6 +1075,7 @@ fn one_wheel_notch_scrolls_the_grid_one_cell() -> TestResult {
     let before = find(&app.render(), "f000.txt")?.1;
 
     app.scroll(40, 10, true);
+    settle(&app);
 
     let frame = app.render();
     let after = find(&frame, "f000.txt")?.1;
@@ -1091,6 +1102,7 @@ fn the_wheel_scrolls_settings_rows() -> TestResult {
     for _ in 0..8 {
         app.scroll(45, 7, true);
     }
+    settle(&app);
 
     let text = app.render().text();
     assert!(!text.contains("Keymap preset"), "the wheel scrolled past the preset row:\n{text}");
@@ -1483,6 +1495,7 @@ fn the_wheel_step_config_scrolls_multiple_cells() -> TestResult {
     let before = find(&app.render(), "f000.txt")?.1;
 
     app.scroll(40, 10, true);
+    settle(&app);
 
     let frame = app.render();
     let after = find(&frame, "f000.txt")?.1;
@@ -1534,6 +1547,7 @@ fn a_live_wheel_step_adjustment_scrolls_two_cells() -> TestResult {
     let before = find(&app.render(), "f000.txt")?.1;
 
     app.scroll(40, 10, true);
+    settle(&app);
 
     let frame = app.render();
     let after = find(&frame, "f000.txt")?.1;
@@ -1612,6 +1626,7 @@ fn a_thousand_entries_mount_only_the_window_in_both_views() -> TestResult {
     // At the top the clamp drops the overscan above row zero; off the edge the
     // window fills the pool.
     app.scroll(40, 10, true);
+    settle(&app);
     let _ = app.render();
     let counts = mount_counts();
     assert!(counts.grid_mounted <= counts.grid_pool, "the moved window fits the pool");
@@ -1639,6 +1654,7 @@ fn one_tile_row_of_wheel_steps_slides_the_window_in_one_frame() -> TestResult {
     for _ in 0..5 {
         app.scroll(40, 10, true);
     }
+    settle(&app);
 
     let text = app.render().text();
     assert!(!text.contains("f000.txt"), "the first tile row left the window:\n{text}");
@@ -1661,10 +1677,11 @@ fn a_wheel_burst_rebuilds_in_one_frame() -> TestResult {
     for _ in 0..60 {
         app.scroll(40, 10, true);
     }
+    settle(&app);
 
     let text = app.render().text();
-    assert!(!text.contains("f047.txt"), "twelve tile rows left the window:\n{text}");
-    assert!(text.contains("f048.txt"), "the burst landed twelve tile rows down:\n{text}");
+    assert!(!text.contains("f019.txt"), "the 24-cell queue cap left the first rows:\n{text}");
+    assert!(text.contains("f024.txt"), "the burst landed at the 24-cell cap:\n{text}");
     Ok(())
 }
 
@@ -1679,6 +1696,7 @@ fn down_past_the_window_keeps_the_focus_painted() -> TestResult {
     for _ in 0..10 {
         app.press("down");
     }
+    settle(&app);
 
     let frame = app.render();
     assert!(frame.text().contains("f040.txt"), "the focused row scrolled into view:\n{}", frame.text());
@@ -1717,6 +1735,7 @@ fn a_click_after_a_slide_reports_the_painted_entry() -> TestResult {
     for _ in 0..5 {
         app.scroll(40, 10, true);
     }
+    settle(&app);
     let frame = app.render();
     let resting = background(&frame, "f009.txt")?;
     let (x, y) = find(&frame, "f010.txt")?;
@@ -1748,6 +1767,7 @@ fn sliding_a_hovered_tile_out_clears_the_hover() -> TestResult {
     for _ in 0..5 {
         app.scroll(40, 10, false);
     }
+    settle(&app);
     assert_ne!(background(&app.render(), "f020.txt")?, resting, "the hover survives while the entry stays mounted");
 
     app.press("end");
@@ -1772,6 +1792,7 @@ fn a_selection_survives_a_slide_over_unmounted_entries() -> TestResult {
     for _ in 0..5 {
         app.scroll(40, 10, true);
     }
+    settle(&app);
 
     let text = app.render().text();
     assert!(text.contains("60 selected"), "every unmounted entry stays selected:\n{text}");
@@ -1872,6 +1893,7 @@ fn the_list_slides_and_selects_by_entry_index() -> TestResult {
     for _ in 0..3 {
         app.scroll(40, 10, true);
     }
+    settle(&app);
     let frame = app.render();
     assert!(!frame.text().contains("f000.txt"), "the list slid three rows:\n{}", frame.text());
     assert!(frame.text().contains("f003.txt"), "the fourth row is at the top:\n{}", frame.text());
@@ -2008,5 +2030,184 @@ fn startup_with_windowing_off_mounts_everything_and_reset_restores_on() -> TestR
     assert!(saved.contains("windowed-rendering = true"), "the reset restored on:\n{saved}");
     let counts = mount_counts();
     assert!(counts.grid_mounted < 60, "the reset returned to the window: {}", counts.grid_mounted);
+    Ok(())
+}
+
+#[test]
+fn a_one_cell_focus_reveal_snaps_and_starts_no_ticker() -> TestResult {
+    let tree = TempTree::new("onecell")?;
+    many_files(&tree, 60)?;
+    let app = TestApp::new(120, 20);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    app.press("ctrl+g");
+    let _ = app.render();
+    seed_focus(&app);
+    for _ in 0..17 {
+        app.press("down");
+    }
+    assert!(!tfm::shell::list_ticker(), "visible moves arm nothing");
+
+    app.press("down");
+    let frame = app.render();
+    assert!(frame.text().contains("f018.txt"), "the one-cell reveal snapped:\n{}", frame.text());
+    assert!(!tfm::shell::list_ticker(), "a one-cell reveal starts no ticker");
+    Ok(())
+}
+
+#[test]
+fn a_focus_reveal_glides_while_page_down_snaps_same_frame() -> TestResult {
+    let tree = TempTree::new("focusglide")?;
+    many_files(&tree, 200)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    seed_focus(&app);
+    for _ in 0..6 {
+        app.press("down");
+    }
+    settle(&app);
+
+    let before = app.render();
+    assert!(!before.text().contains("f028.txt"), "the target row is below the viewport:\n{}", before.text());
+
+    app.press("down");
+    assert!(tfm::shell::grid_ticker(), "the multi-cell reveal arms a ticker");
+    settle(&app);
+    let after = app.render();
+    assert!(after.text().contains("f028.txt"), "the reveal glided into view:\n{}", after.text());
+
+    app.press("pagedown");
+    let frame = app.render();
+    assert!(frame.text().contains("f056.txt"), "page down snapped on the same frame:\n{}", frame.text());
+    assert!(!tfm::shell::grid_ticker(), "the page jump cancelled the glide");
+    Ok(())
+}
+
+#[test]
+fn a_page_down_during_a_glide_lands_the_page_target() -> TestResult {
+    let tree = TempTree::new("pageglide")?;
+    many_files(&tree, 200)?;
+    let app = TestApp::new(120, 40);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    seed_focus(&app);
+    for _ in 0..6 {
+        app.press("down");
+    }
+    settle(&app);
+
+    app.press("down");
+    assert!(tfm::shell::grid_ticker(), "the reveal armed a glide");
+    app.press("pagedown");
+    let frame = app.render();
+    assert!(frame.text().contains("f056.txt"), "the page target beat the older glide target:\n{}", frame.text());
+    assert!(!tfm::shell::grid_ticker(), "the page jump dropped the glide");
+    Ok(())
+}
+
+#[test]
+fn a_throttled_burst_drains_inside_the_budget_without_blank_rows() -> TestResult {
+    let tree = TempTree::new("throttle")?;
+    many_files(&tree, 300)?;
+    let app = TestApp::new(120, 20);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _ = app.render();
+
+    for _ in 0..24 {
+        app.scroll(40, 10, true);
+        let counts = mount_counts();
+        assert!(counts.grid_mounted <= counts.grid_bound, "the window stays inside the bound");
+        assert!(
+            counts.grid_bound - counts.grid_mounted <= 8,
+            "the window covers the viewport plus its available two-row overscan"
+        );
+    }
+    let _ = app.idle(Duration::from_millis(160));
+
+    let frame = app.render();
+    assert!(frame.text().contains("f024.txt"), "the burst landed at the cap:\n{}", frame.text());
+    assert!(!tfm::shell::grid_ticker(), "the burst finished by its deadline");
+    let counts = mount_counts();
+    assert!(counts.grid_mounted <= counts.grid_bound, "the final window stays inside the bound");
+    Ok(())
+}
+
+#[test]
+fn windowing_off_still_glides() -> TestResult {
+    let tree = TempTree::new("glideoffwindow")?;
+    many_files(&tree, 100)?;
+    let (_cfg, config) = config_file("glideoffwindow-cfg", "[performance]\nwindowed-rendering = false\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 20);
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let before = find(&app.render(), "f000.txt")?.1;
+
+    app.scroll(40, 10, true);
+    let frame = app.render();
+    assert_eq!(find(&frame, "f000.txt")?.1, before, "the notch waits for the tick:\n{}", frame.text());
+    assert!(tfm::shell::grid_ticker(), "windowing off leaves the glide on");
+
+    settle(&app);
+    assert!(find(&app.render(), "f000.txt")?.1 < before, "the glide moved with every row mounted");
+    Ok(())
+}
+
+#[test]
+fn smooth_off_and_a_zero_budget_both_snap() -> TestResult {
+    for (label, settings) in
+        [("glideoff", "[behavior]\nsmooth-scrolling = false\n"), ("glidezero", "[behavior]\nsmooth-scroll-ms = 0\n")]
+    {
+        let tree = TempTree::new(label)?;
+        many_files(&tree, 60)?;
+        let (_cfg, config) = config_file(&format!("{label}-cfg"), settings)?;
+        let loaded = tfm::config::load_startup(Some(&config))?;
+        let app = TestApp::new(120, 20);
+        let _shell =
+            tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+        let before = find(&app.render(), "f000.txt")?.1;
+
+        app.scroll(40, 10, true);
+        let frame = app.render();
+        assert_eq!(find(&frame, "f000.txt")?.1 + 1, before, "{label} moved in the event:\n{}", frame.text());
+        assert!(!tfm::shell::grid_ticker(), "{label} arms no ticker");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_view_switch_stops_the_old_glide() -> TestResult {
+    let tree = TempTree::new("switchglide")?;
+    many_files(&tree, 100)?;
+    let app = TestApp::new(120, 20);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _ = app.render();
+
+    app.scroll(40, 10, true);
+    assert!(tfm::shell::grid_ticker(), "the grid glide is armed");
+    app.press("ctrl+g");
+    assert!(!tfm::shell::grid_ticker(), "the switch dropped the grid glide");
+    settle(&app);
+    assert!(app.render().text().contains("f000.txt"), "the list starts at the top");
+    Ok(())
+}
+
+#[test]
+fn a_listing_replacement_stops_the_old_glide() -> TestResult {
+    let tree = TempTree::new("replaceglide")?;
+    let folder = tree.root.join("folder");
+    fs::create_dir(&folder)?;
+    for index in 0..40 {
+        fs::write(folder.join(format!("g{index:03}.txt")), b"x")?;
+    }
+    let app = TestApp::new(120, 20);
+    let _shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let _ = app.render();
+    seed_focus(&app);
+
+    app.scroll(40, 10, true);
+    assert!(tfm::shell::grid_ticker(), "the glide is armed");
+    app.press("enter");
+    assert!(!tfm::shell::grid_ticker(), "the replacement dropped the glide");
+    settle(&app);
+    let text = app.render().text();
+    assert!(text.contains("g000.txt"), "the new listing starts at the top:\n{text}");
     Ok(())
 }

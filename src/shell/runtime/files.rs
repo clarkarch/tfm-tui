@@ -248,6 +248,8 @@ impl ShellRuntime {
                     match_highlight: self.state.match_highlight(),
                     hidden_muted: self.state.hidden_muted(),
                     windowed_rendering: self.state.windowed_rendering(),
+                    smooth_scrolling: self.state.smooth_scrolling(),
+                    smooth_scroll_ms: self.state.smooth_scroll_ms(),
                     thumbs: &mut self.thumbs,
                 };
                 self.grid.sync(&self.browser, layout, self.hovered, (content_width, content_height), &mut paint);
@@ -263,6 +265,8 @@ impl ShellRuntime {
                     match_highlight: self.state.match_highlight(),
                     hidden_muted: self.state.hidden_muted(),
                     windowed_rendering: self.state.windowed_rendering(),
+                    smooth_scrolling: self.state.smooth_scrolling(),
+                    smooth_scroll_ms: self.state.smooth_scroll_ms(),
                     thumbs: &mut self.thumbs,
                 };
                 self.list.sync(
@@ -277,17 +281,18 @@ impl ShellRuntime {
         }
     }
 
-    /// Sync the active file view, the directory bar, and the status bar.
-    pub(super) fn sync_file_area(&mut self, app: &App) {
+    /// Sync the active file view and its centered state.
+    ///
+    /// Scroll-only callers use this so a wheel or glide frame does not rebuild
+    /// the breadcrumb, status summary, or sidebar.
+    pub(super) fn sync_file_view(&mut self, app: &App) {
         let mode = self.browser.preferences().view;
-        let viewport = self.state.viewport();
-        let shell_layout = ShellLayout::calculate(
-            viewport,
-            self.state.sidebar_width(),
-            self.state.preview_open(),
-            self.state.preview_width(),
-        );
         self.state.set_file_view(mode);
+        // The inactive view must not keep a ticker from before the switch.
+        match mode {
+            ViewMode::Grid => self.list.stop_scroll_glide(),
+            ViewMode::List => self.grid.stop_scroll_glide(),
+        }
         let state = self.file_state();
         let resolved = self.published_theme;
         let resting_base = self.resting_icon_base(resolved.surface_base.bumped());
@@ -317,6 +322,19 @@ impl ShellRuntime {
             self.view.set_active_view(mode);
             self.sync_grid_view(app, mode);
         }
+    }
+
+    /// Sync the active file view, the directory bar, and the status bar.
+    pub(super) fn sync_file_area(&mut self, app: &App) {
+        let mode = self.browser.preferences().view;
+        let viewport = self.state.viewport();
+        let shell_layout = ShellLayout::calculate(
+            viewport,
+            self.state.sidebar_width(),
+            self.state.preview_open(),
+            self.state.preview_width(),
+        );
+        self.sync_file_view(app);
 
         self.sync_top_bar(app);
 

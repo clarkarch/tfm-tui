@@ -120,6 +120,10 @@ pub(crate) enum ConfigChange {
     DebugOverlayCorner(super::advanced::OverlayCorner),
     /// Change whether only the visible rows are mounted.
     WindowedRendering(bool),
+    /// Change whether wheel and focus scrolls glide.
+    SmoothScrolling(bool),
+    /// Change the drain budget for one scroll burst.
+    SmoothScrollMs(u16),
     /// Change whether thumbnails are generated.
     Thumbnails(bool),
     /// Change the largest thumbnail source in MiB.
@@ -179,6 +183,8 @@ impl ConfigChange {
             Self::DebugOverlay(_) => ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlay),
             Self::DebugOverlayCorner(_) => ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlayCorner),
             Self::WindowedRendering(_) => ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering),
+            Self::SmoothScrolling(_) => ConfigKey::Behavior(super::schema::BehaviorKey::SmoothScrolling),
+            Self::SmoothScrollMs(_) => ConfigKey::Behavior(super::schema::BehaviorKey::SmoothScrollMs),
             Self::Thumbnails(_) => ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails),
             Self::ThumbnailFileCap(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap),
             Self::ThumbnailCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailCache),
@@ -233,6 +239,8 @@ impl ConfigChange {
             | Self::StatusBarTransientNavigation(_)
             | Self::DebugOverlay(_)
             | Self::WindowedRendering(_)
+            | Self::SmoothScrolling(_)
+            | Self::SmoothScrollMs(_)
             | Self::Thumbnails(_)
             | Self::ThumbnailFileCap(_)
             | Self::ThumbnailCache(_) => None,
@@ -274,6 +282,7 @@ impl ConfigChange {
             | Self::StatusBarTransientNavigation(enabled)
             | Self::DebugOverlay(enabled)
             | Self::WindowedRendering(enabled)
+            | Self::SmoothScrolling(enabled)
             | Self::Thumbnails(enabled) => Value::Boolean(*enabled),
             Self::StatusBarPadding(value) | Self::StatusBarTransientMs(value) => Value::Integer(i64::from(*value)),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
@@ -282,7 +291,9 @@ impl ConfigChange {
             Self::BrowserLayout(change) => layout_value(*change),
             Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
             Self::DoubleClickMs(ms) => Value::Integer(i64::from(*ms)),
-            Self::WheelStep(step) | Self::ThumbnailFileCap(step) => Value::Integer(i64::from(*step)),
+            Self::WheelStep(step) | Self::ThumbnailFileCap(step) | Self::SmoothScrollMs(step) => {
+                Value::Integer(i64::from(*step))
+            }
             _ => Value::String(String::new()),
         }
     }
@@ -987,15 +998,21 @@ mod tests {
         let writer = writer(path.clone());
 
         writer.save(&ConfigChange::WindowedRendering(false)).expect("the toggle saves");
+        writer.save(&ConfigChange::SmoothScrolling(false)).expect("the smooth toggle saves");
+        writer.save(&ConfigChange::SmoothScrollMs(240)).expect("the budget saves");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["performance"]["windowed-rendering"].as_bool(), Some(false));
+        assert_eq!(table["behavior"]["smooth-scrolling"].as_bool(), Some(false));
+        assert_eq!(table["behavior"]["smooth-scroll-ms"].as_integer(), Some(240));
         assert_eq!(table["performance"]["notAKey"].as_bool(), Some(true));
         assert_eq!(table["status-bar"]["enabled"].as_bool(), Some(false), "other sections survive");
         assert!(contents.contains("# Rendering and memory settings."));
         assert!(contents.contains("# Mount only the visible rows plus a small overscan."));
         assert!(contents.contains("# Off mounts every file, which costs memory in very large folders."));
+        assert!(contents.contains("# Glide wheel notches and focus reveals instead of jumping."));
+        assert!(contents.contains("# Burst drain budget in milliseconds, from 0 to 800; 0 is instant."));
     }
 
     #[test]

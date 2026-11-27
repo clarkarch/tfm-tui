@@ -576,6 +576,8 @@ pub(crate) struct ShellState {
     status_bar: StatusBarSettings,
     overlay: OverlayState,
     windowed_rendering: bool,
+    smooth_scrolling: bool,
+    smooth_scroll_ms: u16,
     thumbnails: bool,
     thumbnail_file_cap: u16,
     thumbnail_cache: crate::thumbs::CacheMode,
@@ -625,6 +627,8 @@ impl ShellState {
             status_bar,
             overlay: OverlayState::new(advanced.enabled(), advanced.corner()),
             windowed_rendering: performance.windowed_rendering(),
+            smooth_scrolling: behavior.smooth_scrolling(),
+            smooth_scroll_ms: behavior.smooth_scroll_ms(),
             thumbnails: performance.thumbnails(),
             thumbnail_file_cap: performance.thumbnail_file_cap(),
             thumbnail_cache: performance.thumbnail_cache(),
@@ -828,6 +832,18 @@ impl ShellState {
         self.windowed_rendering
     }
 
+    /// Whether wheel and focus scrolls glide.
+    #[must_use]
+    pub(crate) const fn smooth_scrolling(&self) -> bool {
+        self.smooth_scrolling
+    }
+
+    /// The drain budget for one scroll burst.
+    #[must_use]
+    pub(crate) const fn smooth_scroll_ms(&self) -> u16 {
+        self.smooth_scroll_ms
+    }
+
     /// The running thumbnail fit.
     #[must_use]
     pub(crate) const fn thumbnail_fit(&self) -> crate::config::ThumbnailFit {
@@ -919,6 +935,8 @@ impl ShellState {
             self.overlay.visible(),
             self.overlay.corner(),
             self.windowed_rendering,
+            self.smooth_scrolling,
+            self.smooth_scroll_ms,
             self.thumbnails,
             self.thumbnail_file_cap,
             self.thumbnail_cache,
@@ -1751,6 +1769,8 @@ impl ShellState {
             self.status_bar = StatusBarSettings::default();
             self.overlay = OverlayState::default();
             self.windowed_rendering = crate::config::WINDOWED_RENDERING_DEFAULT;
+            self.smooth_scrolling = crate::config::SMOOTH_SCROLLING_DEFAULT;
+            self.smooth_scroll_ms = crate::config::SMOOTH_SCROLL_MS_DEFAULT;
             self.thumbnails = crate::config::THUMBNAILS_DEFAULT;
             self.thumbnail_file_cap = crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB;
             self.thumbnail_cache = crate::config::THUMBNAIL_CACHE_DEFAULT;
@@ -1813,6 +1833,10 @@ impl ShellState {
             | ConfigChange::StatusBarTransientMs(_)
             | ConfigChange::StatusBarTransientNavigation(_) => self.status_bar = self.status_bar.apply(&change),
             ConfigChange::WindowedRendering(enabled) => self.windowed_rendering = *enabled,
+            ConfigChange::SmoothScrolling(enabled) => self.smooth_scrolling = *enabled,
+            ConfigChange::SmoothScrollMs(ms) => {
+                self.smooth_scroll_ms = crate::config::BehaviorSettings::clamp_smooth_ms(*ms);
+            }
             ConfigChange::Thumbnails(enabled) => self.thumbnails = *enabled,
             ConfigChange::ThumbnailFileCap(cap) => {
                 self.thumbnail_file_cap = crate::config::PerformanceSettings::clamp_cap(*cap);
@@ -2350,6 +2374,26 @@ mod tests {
 
         assert!(effects.contains(&ShellEffect::ResetSettings));
         assert!(state.windowed_rendering(), "reset restores the on default");
+    }
+
+    #[test]
+    fn applying_smooth_scrolling_updates_both_accessors_and_reset_restores_them() {
+        let mut state = state(120, 24);
+        assert!(state.smooth_scrolling(), "smooth scrolling is on by default");
+        assert_eq!(state.smooth_scroll_ms(), crate::config::SMOOTH_SCROLL_MS_DEFAULT);
+
+        let _ = state.apply_config_change(ConfigChange::SmoothScrolling(false));
+        let _ = state.apply_config_change(ConfigChange::SmoothScrollMs(1_000));
+        assert!(!state.smooth_scrolling());
+        assert_eq!(state.smooth_scroll_ms(), 800, "the budget clamps");
+
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert!(state.smooth_scrolling(), "reset restores the on default");
+        assert_eq!(state.smooth_scroll_ms(), crate::config::SMOOTH_SCROLL_MS_DEFAULT);
     }
 
     #[test]

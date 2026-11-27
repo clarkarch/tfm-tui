@@ -51,7 +51,9 @@ fn main() -> ExitCode {
         }
     };
 
-    let app_options = AppOptions { palette_size: 16, ..AppOptions::default() };
+    // Painting stays event-driven. The extra headroom keeps the 60 Hz glide
+    // target off the frame cap while idle still draws nothing.
+    let app_options = AppOptions { palette_size: 16, max_fps: 120, ..AppOptions::default() };
     let app = match App::new(app_options) {
         Ok(app) => app,
         Err(error) => {

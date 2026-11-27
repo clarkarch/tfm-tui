@@ -527,7 +527,7 @@ impl ShellRuntime {
             }
             RuntimeEvent::FileViewScrolled(view) => {
                 if self.browser.preferences().view == *view {
-                    self.sync_file_area(cx.app());
+                    self.sync_file_view(cx.app());
                 }
             }
             RuntimeEvent::FileEmptyClick => {

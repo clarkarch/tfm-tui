@@ -134,6 +134,10 @@ pub(crate) enum SettingsRowId {
     DebugOverlayCorner,
     /// Whether only the visible rows are mounted.
     WindowedRendering,
+    /// Whether wheel and focus scrolls glide.
+    SmoothScrolling,
+    /// The drain budget for one scroll burst.
+    SmoothScrollMs,
     /// Whether thumbnails are generated.
     Thumbnails,
     /// The largest thumbnail source in MiB.
@@ -188,6 +192,8 @@ pub(crate) struct SettingsContext {
     overlay_visible: bool,
     overlay_corner: OverlayCorner,
     windowed_rendering: bool,
+    smooth_scrolling: bool,
+    smooth_scroll_ms: u16,
     thumbnails: bool,
     thumbnail_file_cap: u16,
     thumbnail_cache: crate::thumbs::CacheMode,
@@ -222,6 +228,8 @@ impl SettingsContext {
         overlay_visible: bool,
         overlay_corner: OverlayCorner,
         windowed_rendering: bool,
+        smooth_scrolling: bool,
+        smooth_scroll_ms: u16,
         thumbnails: bool,
         thumbnail_file_cap: u16,
         thumbnail_cache: crate::thumbs::CacheMode,
@@ -247,6 +255,8 @@ impl SettingsContext {
             overlay_visible,
             overlay_corner,
             windowed_rendering,
+            smooth_scrolling,
+            smooth_scroll_ms,
             thumbnails,
             thumbnail_file_cap,
             thumbnail_cache,
@@ -371,6 +381,18 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn windowed_rendering(&self) -> bool {
         self.windowed_rendering
+    }
+
+    /// Whether wheel and focus scrolls glide.
+    #[must_use]
+    pub(crate) const fn smooth_scrolling(&self) -> bool {
+        self.smooth_scrolling
+    }
+
+    /// The drain budget for one scroll burst.
+    #[must_use]
+    pub(crate) const fn smooth_scroll_ms(&self) -> u16 {
+        self.smooth_scroll_ms
     }
 
     /// The current icon presentation settings.
@@ -618,6 +640,18 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::WindowedRendering(!context.windowed_rendering()),
             }),
+            SettingsRowId::SmoothScrolling => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::SmoothScrolling(!context.smooth_scrolling()),
+            }),
+            SettingsRowId::SmoothScrollMs => Some(size_adjustment(
+                self,
+                context.smooth_scroll_ms(),
+                super::behavior::SMOOTH_SCROLL_MS_RANGE,
+                20,
+                direction,
+                ConfigChange::SmoothScrollMs,
+            )),
             SettingsRowId::Thumbnails => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::Thumbnails(!context.thumbnails()),
@@ -937,6 +971,8 @@ impl SettingsModel {
             ConfigKey::Behavior(behavior_key) => match behavior_key {
                 BehaviorKey::DoubleClickMs => SettingsRowId::DoubleClickMs,
                 BehaviorKey::WheelStep => SettingsRowId::WheelStep,
+                BehaviorKey::SmoothScrolling => SettingsRowId::SmoothScrolling,
+                BehaviorKey::SmoothScrollMs => SettingsRowId::SmoothScrollMs,
             },
             ConfigKey::Preview(preview_key) => match preview_key {
                 PreviewKey::Width => SettingsRowId::PreviewWidth,
@@ -1038,6 +1074,14 @@ impl SettingsModel {
             SettingsRowId::DebugOverlay => on_off(context.overlay_visible()),
             SettingsRowId::DebugOverlayCorner => context.overlay_corner().label().to_owned(),
             SettingsRowId::WindowedRendering => on_off(context.windowed_rendering()),
+            SettingsRowId::SmoothScrolling => on_off(context.smooth_scrolling()),
+            SettingsRowId::SmoothScrollMs => {
+                if context.smooth_scroll_ms() == 0 {
+                    "Instant".to_owned()
+                } else {
+                    format!("{} ms", context.smooth_scroll_ms())
+                }
+            }
             SettingsRowId::Thumbnails => on_off(context.thumbnails()),
             SettingsRowId::ThumbnailFileCap => format!("{} MiB", context.thumbnail_file_cap()),
             SettingsRowId::ThumbnailCache => context.thumbnail_cache().label().to_owned(),
@@ -1066,6 +1110,7 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
         ConfigKey::StatusBar(StatusBarKey::Transient) => context.status_bar().transient() == (gate.equals == "true"),
         ConfigKey::Advanced(AdvancedKey::DebugOverlay) => context.overlay_visible() == (gate.equals == "true"),
         ConfigKey::Performance(PerformanceKey::Thumbnails) => context.thumbnails() == (gate.equals == "true"),
+        ConfigKey::Behavior(BehaviorKey::SmoothScrolling) => context.smooth_scrolling() == (gate.equals == "true"),
         // An unknown gate key stays closed so a new gate cannot be forgotten.
         _ => false,
     }
@@ -1205,10 +1250,11 @@ mod tests {
     }
 
     fn context_with_bg(ui_style: UiStyle, transparent_bg: TransparentBg) -> SettingsContext {
-        context_full(ui_style, transparent_bg, false, OverlayCorner::TopRight, true, true)
+        context_full(ui_style, transparent_bg, false, OverlayCorner::TopRight, true, true, true, 160)
     }
 
     #[allow(clippy::fn_params_excessive_bools, reason = "test-only snapshot builder carries independent live bools")]
+    #[allow(clippy::too_many_arguments, reason = "test-only snapshot builder carries one argument per live field")]
     fn context_full(
         ui_style: UiStyle,
         transparent_bg: TransparentBg,
@@ -1216,6 +1262,8 @@ mod tests {
         overlay_corner: OverlayCorner,
         windowed_rendering: bool,
         thumbnails: bool,
+        smooth_scrolling: bool,
+        smooth_scroll_ms: u16,
     ) -> SettingsContext {
         SettingsContext::new(
             ui_style,
@@ -1237,6 +1285,8 @@ mod tests {
             overlay_visible,
             overlay_corner,
             windowed_rendering,
+            smooth_scrolling,
+            smooth_scroll_ms,
             thumbnails,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -1248,7 +1298,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 120);
+        assert_eq!(rows.len(), 122);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1294,14 +1344,16 @@ mod tests {
         assert_eq!(rows[42].id, SettingsRowId::StatusTransientNavigation);
         assert_eq!(rows[43].id, SettingsRowId::DoubleClickMs);
         assert_eq!(rows[44].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[45].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[46].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[47].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[48].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[49].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[50].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[51].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[119].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[45].id, SettingsRowId::SmoothScrolling);
+        assert_eq!(rows[46].id, SettingsRowId::SmoothScrollMs);
+        assert_eq!(rows[47].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[48].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[49].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[50].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[51].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[52].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[53].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[121].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 69);
@@ -1324,7 +1376,8 @@ mod tests {
             "the guarded trailing push never duplicates the category"
         );
 
-        let on = context_full(UiStyle::Solid, TransparentBg::Off, true, OverlayCorner::BottomLeft, true, true);
+        let on =
+            context_full(UiStyle::Solid, TransparentBg::Off, true, OverlayCorner::BottomLeft, true, true, true, 160);
         let rows = model().rows("", &on, Some(super::SettingsCategory::Advanced));
         let toggle = rows.iter().find(|row| row.id == SettingsRowId::DebugOverlay).expect("the toggle shows");
         assert_eq!(toggle.value, "On");
@@ -1341,7 +1394,7 @@ mod tests {
             .expect("the overlay should flip on");
         assert_eq!(adjustment.change, ConfigChange::DebugOverlay(true));
 
-        let on = context_full(UiStyle::Solid, TransparentBg::Off, true, OverlayCorner::TopRight, true, true);
+        let on = context_full(UiStyle::Solid, TransparentBg::Off, true, OverlayCorner::TopRight, true, true, true, 160);
         let adjustment = model
             .adjust(SettingsRowId::DebugOverlayCorner, SettingDirection::Next, &on)
             .expect("the corner should cycle");
@@ -1353,13 +1406,12 @@ mod tests {
     }
 
     #[test]
-    fn the_optimization_row_shows_on_and_is_the_only_one_in_its_category() {
+    fn the_performance_category_holds_windowing_and_the_thumbnails() {
         let model = model();
         let on = context(UiStyle::Solid);
         let rows = model.rows("", &on, Some(super::SettingsCategory::Performance));
         assert_eq!(rows.len(), 4, "the category holds windowing, thumbnails, the cap, and the cache");
         assert_eq!(rows[0].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[0].label, "Windowed rendering");
         assert_eq!(rows[0].value, "On");
         assert_eq!(rows[1].id, SettingsRowId::Thumbnails);
         assert_eq!(rows[1].value, "On");
@@ -1368,13 +1420,15 @@ mod tests {
         assert_eq!(rows[3].id, SettingsRowId::ThumbnailCache);
         assert_eq!(rows[3].value, "Disk");
 
-        let off = context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, false, true);
+        let off =
+            context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, false, true, true, 160);
         let rows = model.rows("", &off, Some(super::SettingsCategory::Performance));
         assert_eq!(rows[0].value, "Off");
 
-        let without = context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, true, false);
+        let without =
+            context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, true, false, true, 160);
         let rows = model.rows("", &without, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows.len(), 2, "the cap and cache rows hide while thumbnails are off");
+        assert_eq!(rows.len(), 2, "the thumbnails gate hides its cap and cache rows");
         assert_eq!(rows[1].value, "Off");
 
         let adjustment =
@@ -1389,6 +1443,35 @@ mod tests {
         let adjustment =
             model.adjust(SettingsRowId::ThumbnailCache, SettingDirection::Next, &on).expect("the cache cycles");
         assert_eq!(adjustment.change, ConfigChange::ThumbnailCache(crate::thumbs::CacheMode::Off));
+    }
+
+    #[test]
+    fn smooth_scrolling_sits_in_behavior_and_gates_its_duration() {
+        let model = model();
+        let on = context(UiStyle::Solid);
+        let rows = model.rows("", &on, Some(super::SettingsCategory::Behavior));
+        let toggle = rows.iter().find(|row| row.id == SettingsRowId::SmoothScrolling).expect("the toggle shows");
+        assert_eq!(toggle.value, "On");
+        let duration = rows.iter().find(|row| row.id == SettingsRowId::SmoothScrollMs).expect("the duration shows");
+        assert_eq!(duration.value, "160 ms");
+
+        let instant =
+            context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, true, true, true, 0);
+        let rows = model.rows("", &instant, Some(super::SettingsCategory::Behavior));
+        let duration = rows.iter().find(|row| row.id == SettingsRowId::SmoothScrollMs).expect("zero stays visible");
+        assert_eq!(duration.value, "Instant");
+
+        let off =
+            context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, true, true, false, 160);
+        let rows = model.rows("", &off, Some(super::SettingsCategory::Behavior));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::SmoothScrollMs), "the toggle hides the duration");
+
+        let adjustment =
+            model.adjust(SettingsRowId::SmoothScrolling, SettingDirection::Next, &on).expect("the smooth toggle flips");
+        assert_eq!(adjustment.change, ConfigChange::SmoothScrolling(false));
+        let adjustment =
+            model.adjust(SettingsRowId::SmoothScrollMs, SettingDirection::Next, &on).expect("the budget steps");
+        assert_eq!(adjustment.change, ConfigChange::SmoothScrollMs(180));
     }
 
     #[test]
@@ -1428,6 +1511,8 @@ mod tests {
             OverlayCorner::TopRight,
             true,
             true,
+            160,
+            true,
             25,
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
@@ -1459,6 +1544,8 @@ mod tests {
             false,
             OverlayCorner::TopRight,
             true,
+            true,
+            160,
             true,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -1499,6 +1586,8 @@ mod tests {
             false,
             OverlayCorner::TopRight,
             true,
+            true,
+            160,
             true,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -1572,6 +1661,8 @@ mod tests {
             OverlayCorner::TopRight,
             true,
             true,
+            160,
+            true,
             25,
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
@@ -1631,6 +1722,8 @@ mod tests {
             false,
             OverlayCorner::TopRight,
             true,
+            true,
+            160,
             true,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -1892,6 +1985,8 @@ mod tests {
             false,
             OverlayCorner::TopRight,
             true,
+            true,
+            160,
             true,
             25,
             crate::thumbs::CacheMode::Disk,

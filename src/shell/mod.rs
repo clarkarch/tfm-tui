@@ -66,6 +66,7 @@ mod menu_view;
 mod overlay;
 mod probe;
 pub(crate) mod runtime;
+mod scroll_glide;
 mod sidebar;
 mod state;
 mod status;
@@ -75,7 +76,7 @@ mod top_bar;
 mod view;
 mod view_window;
 
-pub use probe::{MountCounts, mount_counts};
+pub use probe::{MountCounts, grid_ticker, list_ticker, mount_counts, scroll_reports};
 pub use runtime::ShellHandle;
 
 use crate::config::browser::BrowserSettings;
