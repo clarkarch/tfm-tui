@@ -365,6 +365,11 @@ impl ThumbnailState {
         self.enqueued
     }
 
+    /// The shared CPU pool used by decodes and raster jobs.
+    pub(crate) fn cpu(&self) -> Arc<CpuPool> {
+        Arc::clone(&self.cpu)
+    }
+
     /// The one cell size used to turn cell slots into pixel boxes.
     pub(crate) fn set_cell(&mut self, width: u32, height: u32) {
         self.cell = (width.max(1), height.max(1));

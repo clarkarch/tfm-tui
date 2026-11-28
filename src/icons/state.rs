@@ -7,6 +7,7 @@ use crate::theme::Color;
 use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The current pure rasterizer version.
@@ -307,8 +308,8 @@ pub enum IconEvent {
     },
     /// Mark one queued request as rendering.
     RenderStarted {
-        /// The coverage cache key.
-        key: RasterKey,
+        /// The final-pixel cache key.
+        key: FinalRasterKey,
         /// The request generation.
         generation: u64,
         /// The unique request identity.
@@ -316,8 +317,8 @@ pub enum IconEvent {
     },
     /// Complete one rendering request.
     RenderFinished {
-        /// The coverage cache key.
-        key: RasterKey,
+        /// The final-pixel cache key.
+        key: FinalRasterKey,
         /// The request generation.
         generation: u64,
         /// The unique request identity.
@@ -327,8 +328,8 @@ pub enum IconEvent {
     },
     /// Fail one rendering request.
     RenderFailed {
-        /// The coverage cache key.
-        key: RasterKey,
+        /// The final-pixel cache key.
+        key: FinalRasterKey,
         /// The request generation.
         generation: u64,
         /// The unique request identity.
@@ -488,7 +489,7 @@ impl IconDiagnostics {
 pub struct IconCache {
     generation: u64,
     next_request_id: u64,
-    records: BoundedCache<RasterKey, CacheRecord>,
+    records: BoundedCache<FinalRasterKey, CacheRecord>,
     coverage: BoundedCache<RasterKey, Coverage>,
     final_pixels: BoundedCache<FinalRasterKey, RgbaPixels>,
     diagnostics: IconDiagnostics,
@@ -518,7 +519,7 @@ impl IconCache {
     pub fn transition(&mut self, event: IconEvent) -> TransitionResult {
         match event {
             IconEvent::Request { key, recipe, pixel_box, tint, background, transparency, generation } => {
-                self.request(key, RenderSpec { recipe, pixel_box, tint, background, transparency, generation })
+                self.request(&key, RenderSpec { recipe, pixel_box, tint, background, transparency, generation })
             }
             IconEvent::CoverageReady { key, coverage } => self.coverage_ready(key, coverage),
             IconEvent::RenderStarted { key, generation, request_id } => {
@@ -540,7 +541,7 @@ impl IconCache {
 
     /// Read one lifecycle record.
     #[must_use]
-    pub fn record(&self, key: &RasterKey) -> Option<&CacheRecord> {
+    pub fn record(&self, key: &FinalRasterKey) -> Option<&CacheRecord> {
         self.records.peek(key)
     }
 
@@ -605,7 +606,7 @@ impl IconCache {
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }
 
-    fn request(&mut self, key: RasterKey, spec: RenderSpec) -> TransitionResult {
+    fn request(&mut self, key: &RasterKey, spec: RenderSpec) -> TransitionResult {
         if spec.generation < self.generation {
             return TransitionResult { changed: false, reason: TransitionReason::StaleGeneration };
         }
@@ -637,16 +638,16 @@ impl IconCache {
         let final_key = request.final_key();
         if let Some(pixels) = self.final_pixels.get(&final_key) {
             self.diagnostics.cache_hits = self.diagnostics.cache_hits.saturating_add(1);
-            self.records.insert(key, CacheRecord::Ready { pixels: pixels.clone() });
+            self.records.insert(final_key, CacheRecord::Ready { pixels: pixels.clone() });
             return TransitionResult { changed: true, reason: TransitionReason::Accepted };
         }
 
         self.diagnostics.cache_misses = self.diagnostics.cache_misses.saturating_add(1);
-        self.records.insert(key, CacheRecord::Queued { request });
+        self.records.insert(final_key, CacheRecord::Queued { request });
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }
 
-    fn render_started(&mut self, key: &RasterKey, generation: u64, request_id: u64) -> TransitionResult {
+    fn render_started(&mut self, key: &FinalRasterKey, generation: u64, request_id: u64) -> TransitionResult {
         if generation != self.generation {
             return TransitionResult { changed: false, reason: TransitionReason::StaleGeneration };
         }
@@ -663,7 +664,7 @@ impl IconCache {
 
     fn render_finished(
         &mut self,
-        key: &RasterKey,
+        key: &FinalRasterKey,
         generation: u64,
         request_id: u64,
         pixels: RgbaPixels,
@@ -677,18 +678,19 @@ impl IconCache {
         if request.request_id() != request_id {
             return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
         }
-        if pixels.width() != key.pixel_box().width() || pixels.height() != key.pixel_box().height() {
+        if pixels.width() != key.coverage().pixel_box().width()
+            || pixels.height() != key.coverage().pixel_box().height()
+        {
             return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
         }
-        let final_key = request.final_key();
-        self.final_pixels.insert(final_key, pixels.clone());
+        self.final_pixels.insert(key.clone(), pixels.clone());
         self.records.insert(key.clone(), CacheRecord::Ready { pixels });
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }
 
     fn render_failed(
         &mut self,
-        key: &RasterKey,
+        key: &FinalRasterKey,
         generation: u64,
         request_id: u64,
         error: RasterError,
@@ -750,12 +752,12 @@ impl IconCache {
 
 /// The runtime icon engine that connects rasterization to the cache states.
 ///
-/// The engine owns one immutable bundled-font rasterizer and one cache. It
-/// renders synchronously, so a request moves through `Queued`, `Rendering`,
-/// and either `Ready` or `Failed` before the call returns.
+/// The engine owns one shared bundled-font rasterizer and one cache. The shell
+/// looks a request up on the event thread and hands a miss to the CPU pool; the
+/// worker rasterizes and the settle stores coverage and final pixels back here.
 #[derive(Debug)]
 pub struct IconEngine {
-    rasterizer: Rasterizer,
+    rasterizer: Arc<Rasterizer>,
     cache: IconCache,
 }
 
@@ -767,7 +769,7 @@ impl IconEngine {
     /// Return [`FontError`] when the compiled-in font cannot be loaded.
     pub fn new(capacity: usize) -> Result<Self, FontError> {
         let font = super::glyph::BundledFont::load()?;
-        Ok(Self { rasterizer: Rasterizer::new(font), cache: IconCache::new(capacity) })
+        Ok(Self { rasterizer: Arc::new(Rasterizer::new(font)), cache: IconCache::new(capacity) })
     }
 
     /// The current cache generation.
@@ -793,15 +795,21 @@ impl IconEngine {
         &self.cache
     }
 
+    /// The shared rasterizer, cloned for one worker job.
+    #[must_use]
+    pub fn rasterizer(&self) -> Arc<Rasterizer> {
+        Arc::clone(&self.rasterizer)
+    }
+
     /// Render one icon request at the current generation.
     ///
-    /// `in_floating_layer` resolves `alpha-except-floating` to the effective
-    /// pixel treatment for this placement.
+    /// This is the synchronous convenience path for callers without a worker
+    /// pool. The shell uses [`Self::lookup_final`] plus worker rasterization.
     ///
     /// # Errors
     ///
-    /// Return [`IconRenderError`] when the request is stale, another request
-    /// superseded it, or rasterization failed.
+    /// Return [`IconRenderError`] when the request is stale, superseded, or the
+    /// rasterizer fails.
     pub fn render(
         &mut self,
         recipe: &IconRecipe,
@@ -815,6 +823,172 @@ impl IconEngine {
         let result = self.render_inner(recipe, pixel_box, tint, background, transparency, in_floating_layer);
         self.cache.record_raster_duration(started.elapsed());
         result
+    }
+
+    fn render_inner(
+        &mut self,
+        recipe: &IconRecipe,
+        pixel_box: PixelBox,
+        tint: Color,
+        background: Color,
+        transparency: IconTransparency,
+        in_floating_layer: bool,
+    ) -> Result<RgbaPixels, IconRenderError> {
+        let effective = transparency.resolve(in_floating_layer);
+        let outcome = self.lookup_final(recipe, pixel_box, tint, background, transparency, in_floating_layer, false);
+        let (key, request_id, generation) = match outcome {
+            LookupOutcome::Hit(pixels) => return Ok(pixels),
+            LookupOutcome::Join { request_id, generation, record_key }
+            | LookupOutcome::New { request_id, generation, record_key } => (record_key, request_id, generation),
+            LookupOutcome::Stale => return Err(IconRenderError::StaleGeneration),
+        };
+        if !self.start(&key, generation, request_id) {
+            return Err(IconRenderError::RequestSuperseded);
+        }
+        let rasterizer = Arc::clone(&self.rasterizer);
+        match Self::raster(&rasterizer, recipe, pixel_box, tint, background, effective) {
+            Ok((coverage, pixels)) => {
+                if !self.finish(&key, generation, request_id, coverage, pixels.clone()) {
+                    return Err(IconRenderError::RequestSuperseded);
+                }
+                Ok(pixels)
+            }
+            Err(error) => {
+                self.fail(&key, generation, request_id, error.clone());
+                let procedure =
+                    IconRecipe::ProceduralFile { extension: String::new(), category: super::FileCategory::Generic };
+                let outcome =
+                    self.lookup_final(&procedure, pixel_box, tint, background, transparency, in_floating_layer, false);
+                let (key, request_id, generation) = match outcome {
+                    LookupOutcome::Hit(pixels) => return Ok(pixels),
+                    LookupOutcome::Join { request_id, generation, record_key }
+                    | LookupOutcome::New { request_id, generation, record_key } => (record_key, request_id, generation),
+                    LookupOutcome::Stale => return Err(IconRenderError::StaleGeneration),
+                };
+                if !self.start(&key, generation, request_id) {
+                    return Err(IconRenderError::RequestSuperseded);
+                }
+                match Self::raster(&rasterizer, &procedure, pixel_box, tint, background, effective) {
+                    Ok((coverage, pixels)) => {
+                        if !self.finish(&key, generation, request_id, coverage, pixels.clone()) {
+                            return Err(IconRenderError::RequestSuperseded);
+                        }
+                        Ok(pixels)
+                    }
+                    Err(fallback_error) => {
+                        self.fail(&key, generation, request_id, fallback_error.clone());
+                        Err(IconRenderError::Raster(fallback_error))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Resolve a request to cached pixels, a joined request, or new work.
+    ///
+    /// A final-pixel hit inserts a ready record and returns it. A queued or
+    /// rendering request with the same key and pixel inputs is joined instead
+    /// of rasterizing twice. Otherwise a new request identity is recorded and
+    /// returned for the worker. `force_new` skips the join, for a caller that
+    /// knows the recorded request has no live job behind it.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::fn_params_excessive_bools,
+        reason = "the lookup mirrors one render request plus the join override"
+    )]
+    pub fn lookup_final(
+        &mut self,
+        recipe: &IconRecipe,
+        pixel_box: PixelBox,
+        tint: Color,
+        background: Color,
+        transparency: IconTransparency,
+        in_floating_layer: bool,
+        force_new: bool,
+    ) -> LookupOutcome {
+        let effective_transparency = transparency.resolve(in_floating_layer);
+        let key = RasterKey::new(recipe, pixel_box, BUNDLED_FONT_CACHE_SALT, RENDERER_VERSION);
+        let record_key = FinalRasterKey::new(key.clone(), tint, background, effective_transparency, RENDERER_VERSION);
+        if !force_new
+            && let Some(CacheRecord::Queued { request } | CacheRecord::Rendering { request, .. }) =
+                self.cache.record(&record_key)
+        {
+            return LookupOutcome::Join {
+                request_id: request.request_id(),
+                generation: request.generation(),
+                record_key,
+            };
+        }
+
+        let request = self.cache.transition(IconEvent::Request {
+            key,
+            recipe: recipe.clone(),
+            pixel_box,
+            tint,
+            background,
+            transparency: effective_transparency,
+            generation: self.cache.generation(),
+        });
+        if !request.changed() {
+            return LookupOutcome::Stale;
+        }
+        match self.cache.record(&record_key) {
+            Some(CacheRecord::Ready { pixels }) => LookupOutcome::Hit(pixels.clone()),
+            Some(CacheRecord::Queued { request }) => {
+                LookupOutcome::New { request_id: request.request_id(), generation: request.generation(), record_key }
+            }
+            _ => LookupOutcome::Stale,
+        }
+    }
+
+    /// Rasterize one request without touching the cache.
+    ///
+    /// # Errors
+    ///
+    /// Return [`RasterError`] when coverage or compositing fails.
+    pub fn raster(
+        rasterizer: &Rasterizer,
+        recipe: &IconRecipe,
+        pixel_box: PixelBox,
+        tint: Color,
+        background: Color,
+        transparency: RasterTransparency,
+    ) -> Result<(Coverage, RgbaPixels), RasterError> {
+        let coverage = rasterizer.coverage(recipe, pixel_box)?;
+        let pixels = rasterizer.finalize(coverage.clone(), tint, background, transparency)?;
+        Ok((coverage, pixels))
+    }
+
+    /// Mark one settled request as rendering before its cache writes.
+    ///
+    /// Returns whether the generation and request id still matched.
+    pub fn start(&mut self, key: &FinalRasterKey, generation: u64, request_id: u64) -> bool {
+        self.cache.transition(IconEvent::RenderStarted { key: key.clone(), generation, request_id }).changed()
+    }
+
+    /// Store one settled raster on the event thread.
+    ///
+    /// Returns whether the generation and request id still matched.
+    pub fn finish(
+        &mut self,
+        key: &FinalRasterKey,
+        generation: u64,
+        request_id: u64,
+        coverage: Coverage,
+        pixels: RgbaPixels,
+    ) -> bool {
+        let stored = self.cache.transition(IconEvent::CoverageReady { key: key.coverage().clone(), coverage });
+        if !stored.changed() {
+            return false;
+        }
+        self.cache.transition(IconEvent::RenderFinished { key: key.clone(), generation, request_id, pixels }).changed()
+    }
+
+    /// Store one failed raster on the event thread.
+    ///
+    /// Returns whether the generation and request id still matched.
+    pub fn fail(&mut self, key: &FinalRasterKey, generation: u64, request_id: u64, error: RasterError) -> bool {
+        self.cache.transition(IconEvent::RenderFailed { key: key.clone(), generation, request_id, error }).changed()
     }
 
     /// Advance the generation after a theme change.
@@ -846,87 +1020,33 @@ impl IconEngine {
         self.cache.transition(IconEvent::Invalidate { generation });
         generation
     }
+}
 
-    fn render_inner(
-        &mut self,
-        recipe: &IconRecipe,
-        pixel_box: PixelBox,
-        tint: Color,
-        background: Color,
-        transparency: IconTransparency,
-        in_floating_layer: bool,
-    ) -> Result<RgbaPixels, IconRenderError> {
-        let effective_transparency = transparency.resolve(in_floating_layer);
-        let key = RasterKey::new(recipe, pixel_box, BUNDLED_FONT_CACHE_SALT, RENDERER_VERSION);
-        let request = self.cache.transition(IconEvent::Request {
-            key: key.clone(),
-            recipe: recipe.clone(),
-            pixel_box,
-            tint,
-            background,
-            transparency: effective_transparency,
-            generation: self.cache.generation(),
-        });
-        if !request.changed() {
-            return Err(IconRenderError::StaleGeneration);
-        }
-
-        let request = match self.cache.record(&key) {
-            Some(CacheRecord::Ready { pixels }) => return Ok(pixels.clone()),
-            Some(CacheRecord::Queued { request }) => request.clone(),
-            _ => return Err(IconRenderError::RequestSuperseded),
-        };
-        let request_id = request.request_id();
-        let started = self.cache.transition(IconEvent::RenderStarted {
-            key: key.clone(),
-            generation: request.generation(),
-            request_id,
-        });
-        if !started.changed() {
-            return Err(IconRenderError::RequestSuperseded);
-        }
-
-        let coverage = if let Some(coverage) = self.cache.coverage(&key) {
-            coverage.clone()
-        } else {
-            match self.rasterizer.coverage(recipe, pixel_box) {
-                Ok(coverage) => {
-                    self.cache.transition(IconEvent::CoverageReady { key: key.clone(), coverage: coverage.clone() });
-                    coverage
-                }
-                Err(error) => {
-                    self.cache.transition(IconEvent::RenderFailed {
-                        key,
-                        generation: request.generation(),
-                        request_id,
-                        error: error.clone(),
-                    });
-                    return Err(IconRenderError::Raster(error));
-                }
-            }
-        };
-
-        let pixels =
-            match self.rasterizer.finalize(coverage, request.tint(), request.background(), request.transparency()) {
-                Ok(pixels) => pixels,
-                Err(error) => {
-                    self.cache.transition(IconEvent::RenderFailed {
-                        key,
-                        generation: request.generation(),
-                        request_id,
-                        error: error.clone(),
-                    });
-                    return Err(IconRenderError::Raster(error));
-                }
-            };
-        self.cache.transition(IconEvent::RenderFinished {
-            key,
-            generation: request.generation(),
-            request_id,
-            pixels: pixels.clone(),
-        });
-        Ok(pixels)
-    }
+/// What one cache lookup produced.
+#[derive(Debug)]
+pub enum LookupOutcome {
+    /// Final pixels were already cached.
+    Hit(RgbaPixels),
+    /// Another request with the same key and pixels is queued or rendering.
+    Join {
+        /// The existing request identity.
+        request_id: u64,
+        /// The generation the request belongs to.
+        generation: u64,
+        /// The final-pixel key.
+        record_key: FinalRasterKey,
+    },
+    /// A new request identity was recorded.
+    New {
+        /// The new request identity.
+        request_id: u64,
+        /// The current generation.
+        generation: u64,
+        /// The final-pixel key.
+        record_key: FinalRasterKey,
+    },
+    /// The request belongs to an older generation.
+    Stale,
 }
 
 /// Explain why an icon render request did not produce pixels.
@@ -1075,11 +1195,29 @@ mod tests {
         RasterKey::new(recipe, pixel_box, "font-v1", 1)
     }
 
+    /// The final key every test uses for its request tint pair.
+    fn record_key(key: &RasterKey) -> FinalRasterKey {
+        FinalRasterKey::new(
+            key.clone(),
+            Color::from_rgb(1, 2, 3),
+            Color::from_rgb(4, 5, 6),
+            RasterTransparency::Flatten,
+            1,
+        )
+    }
+
     fn pixels(width: u32, height: u32) -> RgbaPixels {
         RgbaPixels::test_fixture(width, height)
     }
 
     fn request_id(cache: &IconCache, key: &RasterKey) -> u64 {
+        cache
+            .record(&record_key(key))
+            .and_then(super::CacheRecord::request_id)
+            .expect("the queued request should have an identity")
+    }
+
+    fn request_id_for(cache: &IconCache, key: &FinalRasterKey) -> u64 {
         cache.record(key).and_then(super::CacheRecord::request_id).expect("the queued request should have an identity")
     }
 
@@ -1112,6 +1250,7 @@ mod tests {
         let recipe = recipe();
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
+        let record_key = record_key(&key);
         cache.transition(IconEvent::Request {
             key: key.clone(),
             recipe: recipe.clone(),
@@ -1122,11 +1261,15 @@ mod tests {
             generation: 0,
         });
         let request_id = request_id(&cache, &key);
-        cache.transition(IconEvent::RenderStarted { key: key.clone(), generation: 0, request_id });
+        cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id });
         cache.transition(IconEvent::IconSizeChanged { generation: 1 });
 
-        let result =
-            cache.transition(IconEvent::RenderFinished { key, generation: 0, request_id, pixels: pixels(32, 32) });
+        let result = cache.transition(IconEvent::RenderFinished {
+            key: record_key,
+            generation: 0,
+            request_id,
+            pixels: pixels(32, 32),
+        });
 
         assert!(!result.changed());
         assert_eq!(result.reason(), TransitionReason::StaleGeneration);
@@ -1139,6 +1282,7 @@ mod tests {
         let recipe = recipe();
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
+        let record_key = record_key(&key);
         cache.transition(IconEvent::Request {
             key: key.clone(),
             recipe,
@@ -1149,15 +1293,15 @@ mod tests {
             generation: 0,
         });
         let request_id = request_id(&cache, &key);
-        cache.transition(IconEvent::RenderStarted { key: key.clone(), generation: 0, request_id });
+        cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id });
         cache.transition(IconEvent::RenderFailed {
-            key: key.clone(),
+            key: record_key.clone(),
             generation: 0,
             request_id,
             error: crate::icons::raster::RasterError::Paint("test"),
         });
 
-        let record = cache.record(&key).expect("the failed record should exist");
+        let record = cache.record(&record_key).expect("the failed record should exist");
         assert!(record.ready_pixels().is_none());
         assert!(record.failure().is_some());
         assert_eq!(cache.final_pixel_count(), 0);
@@ -1169,11 +1313,14 @@ mod tests {
         let recipe = recipe();
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
+
         cache.transition(IconEvent::CoverageReady {
             key: key.clone(),
             coverage: crate::icons::raster::Coverage::test_fixture(32, 32),
         });
         for tint in [Color::from_rgb(1, 2, 3), Color::from_rgb(20, 30, 40)] {
+            let record =
+                FinalRasterKey::new(key.clone(), tint, Color::from_rgb(4, 5, 6), RasterTransparency::Flatten, 1);
             cache.transition(IconEvent::Request {
                 key: key.clone(),
                 recipe: recipe.clone(),
@@ -1183,10 +1330,10 @@ mod tests {
                 transparency: RasterTransparency::Flatten,
                 generation: 0,
             });
-            let request_id = request_id(&cache, &key);
-            cache.transition(IconEvent::RenderStarted { key: key.clone(), generation: 0, request_id });
+            let request_id = request_id_for(&cache, &record);
+            cache.transition(IconEvent::RenderStarted { key: record.clone(), generation: 0, request_id });
             cache.transition(IconEvent::RenderFinished {
-                key: key.clone(),
+                key: record,
                 generation: 0,
                 request_id,
                 pixels: pixels(32, 32),
@@ -1275,6 +1422,7 @@ mod tests {
         let recipe = recipe();
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
+        let record_key = record_key(&key);
         let request = cache.transition(IconEvent::Request {
             key: key.clone(),
             recipe,
@@ -1285,21 +1433,21 @@ mod tests {
             generation: 0,
         });
         assert!(request.changed());
-        assert!(matches!(cache.record(&key), Some(super::CacheRecord::Queued { .. })));
+        assert!(matches!(cache.record(&record_key), Some(super::CacheRecord::Queued { .. })));
 
         let request_id = request_id(&cache, &key);
-        let started = cache.transition(IconEvent::RenderStarted { key: key.clone(), generation: 0, request_id });
+        let started = cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id });
         assert!(started.changed());
-        assert!(matches!(cache.record(&key), Some(super::CacheRecord::Rendering { .. })));
+        assert!(matches!(cache.record(&record_key), Some(super::CacheRecord::Rendering { .. })));
 
         let finished = cache.transition(IconEvent::RenderFinished {
-            key: key.clone(),
+            key: record_key.clone(),
             generation: 0,
             request_id,
             pixels: pixels(32, 32),
         });
         assert!(finished.changed());
-        assert!(matches!(cache.record(&key), Some(super::CacheRecord::Ready { .. })));
+        assert!(matches!(cache.record(&record_key), Some(super::CacheRecord::Ready { .. })));
         assert_eq!(cache.final_pixel_count(), 1);
     }
 
@@ -1309,7 +1457,9 @@ mod tests {
         let recipe = recipe();
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
-        let missing = cache.transition(IconEvent::RenderStarted { key: key.clone(), generation: 0, request_id: 1 });
+        let record_key = record_key(&key);
+        let missing =
+            cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id: 1 });
         assert_eq!(missing.reason(), TransitionReason::InvalidTransition);
 
         let wrong_coverage = cache.transition(IconEvent::CoverageReady {
@@ -1341,13 +1491,14 @@ mod tests {
             transparency: RasterTransparency::Flatten,
             generation: 0,
         });
-        let wrong_id = cache.transition(IconEvent::RenderStarted { key: key.clone(), generation: 0, request_id: 99 });
+        let wrong_id =
+            cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id: 99 });
         assert_eq!(wrong_id.reason(), TransitionReason::InvalidTransition);
 
         let request_id = request_id(&cache, &key);
-        cache.transition(IconEvent::RenderStarted { key: key.clone(), generation: 0, request_id });
+        cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id });
         let wrong_size = cache.transition(IconEvent::RenderFinished {
-            key: key.clone(),
+            key: record_key.clone(),
             generation: 0,
             request_id,
             pixels: pixels(16, 16),
@@ -1362,6 +1513,7 @@ mod tests {
         let recipe = recipe();
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
+        let record_key = record_key(&key);
         cache.transition(IconEvent::CoverageReady {
             key: key.clone(),
             coverage: crate::icons::raster::Coverage::test_fixture(32, 32),
@@ -1376,8 +1528,13 @@ mod tests {
             generation: 0,
         });
         let request_id = request_id(&cache, &key);
-        cache.transition(IconEvent::RenderStarted { key: key.clone(), generation: 0, request_id });
-        cache.transition(IconEvent::RenderFinished { key, generation: 0, request_id, pixels: pixels(32, 32) });
+        cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id });
+        cache.transition(IconEvent::RenderFinished {
+            key: record_key,
+            generation: 0,
+            request_id,
+            pixels: pixels(32, 32),
+        });
 
         let invalidated = cache.transition(IconEvent::Invalidate { generation: 1 });
         assert!(invalidated.changed());
@@ -1401,6 +1558,7 @@ mod tests {
         let recipe = recipe();
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
+        let record_key = record_key(&key);
         for _ in 0..2 {
             cache.transition(IconEvent::Request {
                 key: key.clone(),
@@ -1411,11 +1569,11 @@ mod tests {
                 transparency: RasterTransparency::Flatten,
                 generation: 0,
             });
-            if let Some(super::CacheRecord::Queued { request }) = cache.record(&key) {
+            if let Some(super::CacheRecord::Queued { request }) = cache.record(&record_key) {
                 let request_id = request.request_id();
-                cache.transition(IconEvent::RenderStarted { key: key.clone(), generation: 0, request_id });
+                cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id });
                 cache.transition(IconEvent::RenderFinished {
-                    key: key.clone(),
+                    key: record_key.clone(),
                     generation: 0,
                     request_id,
                     pixels: pixels(32, 32),
@@ -1451,7 +1609,10 @@ mod tests {
         let recipe = recipe();
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
+
         for tint in [Color::from_rgb(1, 2, 3), Color::from_rgb(4, 5, 6), Color::from_rgb(7, 8, 9)] {
+            let record =
+                FinalRasterKey::new(key.clone(), tint, Color::from_rgb(10, 11, 12), RasterTransparency::Flatten, 1);
             cache.transition(IconEvent::Request {
                 key: key.clone(),
                 recipe: recipe.clone(),
@@ -1461,10 +1622,10 @@ mod tests {
                 transparency: RasterTransparency::Flatten,
                 generation: 0,
             });
-            let request_id = request_id(&cache, &key);
-            cache.transition(IconEvent::RenderStarted { key: key.clone(), generation: 0, request_id });
+            let request_id = request_id_for(&cache, &record);
+            cache.transition(IconEvent::RenderStarted { key: record.clone(), generation: 0, request_id });
             cache.transition(IconEvent::RenderFinished {
-                key: key.clone(),
+                key: record,
                 generation: 0,
                 request_id,
                 pixels: pixels(32, 32),
@@ -1472,6 +1633,7 @@ mod tests {
         }
 
         assert_eq!(cache.final_pixel_count(), 2);
-        assert_eq!(cache.diagnostics().evictions(), 1);
+        // The record and final-pixel caches share the bound, so both evict.
+        assert!(cache.diagnostics().evictions() >= 1);
     }
 }

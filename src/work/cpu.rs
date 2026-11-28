@@ -49,6 +49,15 @@ impl CpuPool {
     pub fn spawn(&self, task: impl FnOnce() + Send + 'static) {
         self.pool.spawn(task);
     }
+
+    /// The fixed worker count.
+    ///
+    /// A permit gate acquired on these workers must never be smaller than this,
+    /// or a queued task can wait on a worker that is waiting on a permit.
+    #[must_use]
+    pub fn threads(&self) -> usize {
+        self.pool.current_num_threads()
+    }
 }
 
 #[cfg(test)]

@@ -62,6 +62,13 @@ impl TempTree {
         Ok(tfm::config::load_startup(Some(&self.config))?)
     }
 
+    fn build_shell(&self, app: &TestApp) -> Result<tfm::shell::ShellHandle, Box<dyn std::error::Error>> {
+        let loaded = self.loaded("")?;
+        let shell = tfm::shell::build_with_loaded_config_and_places(app, &self.target(), &loaded, Some(self.places()));
+        settle_listing(app, &shell);
+        Ok(shell)
+    }
+
     fn build(&self, app: &TestApp) -> Result<LoadedConfig, Box<dyn std::error::Error>> {
         let loaded = self.loaded("")?;
         let shell = tfm::shell::build_with_loaded_config_and_places(app, &self.target(), &loaded, Some(self.places()));
@@ -133,6 +140,43 @@ fn color_at(frame: &Capture, x: u16, y: u16) -> io::Result<OpenColor> {
 }
 
 /// Wait for the asynchronous first listing, then paint it.
+fn settle_icons(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    // A render can rebuild the bar and queue a fresh icon, so wait for a short
+    // quiet window rather than one zero reading.
+    let mut quiet = 0_u8;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let _ = app.render();
+        app.advance(Duration::from_millis(4));
+        if shell.icons_pending() == 0 {
+            quiet += 1;
+            if quiet == 3 {
+                return;
+            }
+        } else {
+            quiet = 0;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(shell.icons_pending(), 0, "the icons settle");
+}
+
+/// Wait for a worker-ranked filter to show one name.
+fn wait_contains(app: &TestApp, needle: &str) {
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains(needle)),
+        "{needle} shows after the rank"
+    );
+}
+
+/// Wait for a worker-ranked filter to hide one name.
+fn wait_missing(app: &TestApp, needle: &str) {
+    assert!(
+        app.wait_until(Duration::from_secs(5), || !app.render().text().contains(needle)),
+        "{needle} hides after the rank"
+    );
+}
+
 fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
     // Let the window stat debounce and its worker settle too.
@@ -153,6 +197,7 @@ fn typing_filters_the_listing_and_the_status_counts_matches() -> TestResult {
 
     app.type_text("cat");
     app.advance(Duration::from_millis(200));
+    wait_contains(&app, "cat.txt");
     let frame = app.render();
     let text = frame.text();
     assert!(text.contains("cat.txt"), "the match shows:\n{text}");
@@ -220,6 +265,7 @@ fn typing_search_still_works_after_clicking_a_file_with_the_sidebar_focused() ->
 
     app.type_text("cat");
     app.advance(Duration::from_millis(200));
+    wait_contains(&app, "cat.txt");
     let text = app.render().text();
     assert!(text.contains("cat.txt"), "typing starts the search again:\n{text}");
     assert!(!text.contains("dog.txt"), "the miss hides:\n{text}");
@@ -234,6 +280,7 @@ fn clicking_a_result_keeps_the_box_open_and_typing_continues() -> TestResult {
     tree.build(&app)?;
     app.type_text("cat");
     app.advance(Duration::from_millis(200));
+    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("cat.txt")), "the rank settles");
 
     let (x, y) = find(&app.render(), "cat.txt")?;
     app.click(x, y);
@@ -241,6 +288,10 @@ fn clicking_a_result_keeps_the_box_open_and_typing_continues() -> TestResult {
 
     app.type_text("z");
     app.advance(Duration::from_millis(200));
+    assert!(
+        app.wait_until(Duration::from_secs(5), || !app.render().text().contains("cat.txt")),
+        "the new rank settles"
+    );
     let frame = app.render();
     let text = frame.text();
     assert!(frame.row(0).contains("catz"), "typing keeps extending the query:\n{text}");
@@ -297,10 +348,11 @@ fn the_search_control_opens_and_toggles_the_box() -> TestResult {
     let tree = TempTree::new("control")?;
     tree.file("cat.txt")?;
     let app = TestApp::new(120, 24);
-    tree.build(&app)?;
+    let shell = tree.build_shell(&app)?;
 
     let (x, y) = search_cell(&app.render(), false)?;
     app.click(x, y);
+    settle_icons(&app, &shell);
     let opened = app.render();
     assert!(opened.text().contains("Search"), "the box opens with its placeholder:\n{}", opened.text());
     let icon = opened.cell(u32::from(search_cell(&opened, true)?.0), 0).ok_or_else(|| io::Error::other("icon cell"))?;
@@ -333,6 +385,7 @@ fn prefix_matches_rank_above_substring_matches_and_folders_stay_first() -> TestR
 
     app.type_text("cat");
     app.advance(Duration::from_millis(200));
+    wait_missing(&app, "dog.txt");
     let frame = app.render();
     let text = frame.text();
     let folder = find(&frame, "cat-folder")?;
@@ -372,6 +425,7 @@ fn escape_restores_the_full_listing() -> TestResult {
     tree.build(&app)?;
     app.type_text("cat");
     app.advance(Duration::from_millis(200));
+    wait_missing(&app, "dog.txt");
     assert!(!app.render().text().contains("dog.txt"));
 
     app.press("escape");
@@ -411,6 +465,7 @@ fn enter_with_no_match_closes_the_box_and_keeps_the_listing() -> TestResult {
     tree.build(&app)?;
     app.type_text("zzz");
     app.advance(Duration::from_millis(200));
+    wait_contains(&app, "No matches");
     let empty = app.render().text();
     assert!(empty.contains("No matches"), "the empty state shows:\n{empty}");
     assert!(empty.contains("«zzz»"), "the query stays visible:\n{empty}");
@@ -431,7 +486,7 @@ fn a_pending_query_never_flashes_the_empty_folder_state() -> TestResult {
     tree.build(&app)?;
     app.type_text("zzz");
     app.advance(Duration::from_millis(200));
-    assert!(app.render().text().contains("No matches"));
+    wait_contains(&app, "No matches");
 
     // The next key is still inside the debounce: the old no-match state
     // stays put instead of falling back to the empty-folder pane.

@@ -22,7 +22,7 @@ static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// One validated config change that the writer can persist.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ConfigChange {
+pub enum ConfigChange {
     /// Change the selected theme name.
     ThemeName(ThemeName),
     /// Change the requested theme mode.
@@ -333,14 +333,14 @@ fn layout_value(change: crate::browser::geometry::LayoutChange) -> Value {
 
 /// The owner of atomic config writes for one selected location.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConfigWriter {
+pub struct ConfigWriter {
     location: ConfigLocation,
 }
 
 impl ConfigWriter {
     /// Create a writer for the startup-selected config location.
     #[must_use]
-    pub(crate) const fn new(location: ConfigLocation) -> Self {
+    pub const fn new(location: ConfigLocation) -> Self {
         Self { location }
     }
 
@@ -353,7 +353,7 @@ impl ConfigWriter {
     ///
     /// Return [`ConfigSaveError`] when the file cannot be read, parsed,
     /// rendered, written, or atomically replaced.
-    pub(crate) fn save(&self, change: &ConfigChange) -> Result<(), ConfigSaveError> {
+    pub fn save(&self, change: &ConfigChange) -> Result<(), ConfigSaveError> {
         let path = &self.location.path;
         let mut table = Self::read_table(path)?;
         normalize_legacy_sections(&mut table);
@@ -463,7 +463,7 @@ fn write_temporary(
 
 /// Explain why tfm could not save a setting.
 #[derive(Debug)]
-pub(crate) enum ConfigSaveError {
+pub enum ConfigSaveError {
     /// The existing config file could not be read.
     ReadExisting {
         /// The config path.

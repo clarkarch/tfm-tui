@@ -28,6 +28,8 @@ mod manage;
 mod memory;
 mod navigation;
 mod places;
+mod resolve;
+mod save;
 mod search;
 mod settings;
 pub(crate) mod thumbs;
@@ -70,7 +72,9 @@ use std::time::{Duration, Instant};
 use input::CaptureGate;
 pub use listing::{ListingBackend, SystemListingBackend};
 use places::DeviceJob;
-use search::SearchDirJob;
+use resolve::ResolveState;
+use save::SaveState;
+use search::SearchJob;
 pub(crate) use thumbs::{ThumbnailDecision, ThumbnailState};
 pub(crate) use topbar::RootLabel;
 
@@ -108,6 +112,20 @@ pub(crate) enum RuntimeEvent {
     CapturePress(String),
     /// Resolve or cancel an active binding capture.
     Capture(CaptureEvent),
+    /// A worker resolved path-editor text.
+    PathResolved {
+        /// The stamped resolve generation.
+        generation: u64,
+        /// The resolved location or failure.
+        result: Result<Location, String>,
+    },
+    /// A worker settled one config save.
+    ConfigSaved {
+        /// The stamped save generation.
+        generation: u64,
+        /// The failure text, when the write failed.
+        result: Result<(), String>,
+    },
     /// A file tile or row was clicked.
     FileClick {
         /// The index of the entry in the visible listing.
@@ -193,6 +211,17 @@ pub(crate) enum RuntimeEvent {
     },
     /// One thumbnail worker settled.
     ThumbnailSettled(crate::thumbs::pool::ThumbnailResult),
+    /// One icon raster worker settled.
+    RasterSettled(crate::icons::runtime::RasterResult),
+    /// A filter rank worker settled.
+    FilterRanked {
+        /// The stamped search generation.
+        generation: u64,
+        /// The listing generation the job ranked.
+        listing_generation: u64,
+        /// The matching indices into the ready listing.
+        indices: Vec<usize>,
+    },
     /// A search worker settled.
     SearchSettled {
         /// The stamped generation.
@@ -236,6 +265,7 @@ pub struct ShellHandle {
     proxy: AppProxy,
     startup_warnings: Vec<String>,
     settled: Arc<std::sync::atomic::AtomicU64>,
+    icons_pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ShellHandle {
@@ -251,6 +281,15 @@ impl ShellHandle {
     #[must_use]
     pub fn settled_count(&self) -> u64 {
         self.settled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many icon rasters are still queued or rendering.
+    ///
+    /// Tests poll this to know a repaint finished rather than assert on a
+    /// pending placeholder.
+    #[must_use]
+    pub fn icons_pending(&self) -> usize {
+        self.icons_pending.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Navigate to one location, as the UI does.
@@ -366,7 +405,9 @@ struct ShellRuntime {
     published_theme: ResolvedTheme,
     icon_runtime: IconRuntime,
     thumbs: ThumbnailState,
-    writer: Option<ConfigWriter>,
+    writer: Option<Arc<ConfigWriter>>,
+    save: SaveState,
+    resolve: ResolveState,
     browser: Browser,
     places: PlacesState,
     places_environment: Option<PlacesEnvironment>,
@@ -385,7 +426,7 @@ struct ShellRuntime {
     proxy: AppProxy,
     search_timer: Option<TimerId>,
     search_cancel: Option<Arc<AtomicBool>>,
-    search_pool: Option<Arc<WorkPool<SearchDirJob>>>,
+    search_pool: Option<Arc<WorkPool<SearchJob>>>,
     listing_pool: Option<Arc<WorkPool<listing::ListingJob>>>,
     listing_cancel: Option<Arc<AtomicBool>>,
     listing_backend: Arc<dyn ListingBackend>,
@@ -414,6 +455,7 @@ struct ShellRuntime {
     status: StatusModel,
     status_timer: Option<TimerId>,
     memory_timer: Option<TimerId>,
+    icons_pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ShellRuntime {
@@ -475,7 +517,8 @@ impl ShellRuntime {
         menu.apply_theme(open_theme);
         menu.set_visible(false);
 
-        let icon_runtime = icons::build_icon_runtime(app, ui);
+        let mut icon_runtime = icons::build_icon_runtime(app, ui);
+        let icons_pending = icon_runtime.pending_counter();
         let graphics = icons::graphics_support_from_app(app);
         let cell = icon_runtime.metrics().cell();
         let mut thumbs = ThumbnailState::new(
@@ -488,6 +531,7 @@ impl ShellRuntime {
             matches!(graphics, GraphicsSupport::TextOnly),
         );
         thumbs.set_cell(cell.width(), cell.height());
+        icon_runtime.set_raster_workers(thumbs.cpu(), proxy.clone());
 
         let grid = GridView::new(app, proxy, resolved);
         let list = ListView::new(app, proxy, resolved);
@@ -509,7 +553,9 @@ impl ShellRuntime {
         // label keeps the bar deterministic.
         let root_label = topbar::resolve_root_label(root_label);
 
-        let writer = config_location.map(ConfigWriter::new);
+        let writer = config_location.map(|location| Arc::new(ConfigWriter::new(location)));
+        let save = SaveState::new(proxy.clone());
+        let resolve = ResolveState::new();
         // The boot path calls `reload_bindings` below, which records the
         // registration diagnostics, so the initial list is discarded here.
         let (keybindings, _) = KeyBindings::new(proxy, &keys.binding_table());
@@ -522,6 +568,8 @@ impl ShellRuntime {
             icon_runtime,
             thumbs,
             writer,
+            save,
+            resolve,
             browser: browser_state,
             places: places_state,
             places_environment,
@@ -562,6 +610,7 @@ impl ShellRuntime {
             status: StatusModel::new(),
             status_timer: None,
             memory_timer: None,
+            icons_pending,
         };
         runtime.state.set_binding_errors(Vec::new());
         let (visible, corner) = (runtime.state.overlay().visible(), runtime.state.overlay().corner());
@@ -580,6 +629,7 @@ impl ShellRuntime {
         runtime
     }
 
+    #[allow(clippy::too_many_lines, reason = "one exhaustive dispatch keeps every event and its owner together")]
     fn handle(&mut self, cx: &mut Cx<'_>, event: &RuntimeEvent) {
         match event {
             RuntimeEvent::Theme(event) => self.handle_theme(cx, event),
@@ -666,8 +716,42 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
             }
             RuntimeEvent::ThumbnailSettled(result) => self.apply_thumbnail_settle(cx.app(), result),
+            RuntimeEvent::RasterSettled(result) => {
+                // Repaint even when the settle is dropped: a stale or cancelled
+                // request leaves its slot pending, and nothing else re-presents
+                // it, so the slot would sit empty until an unrelated sync.
+                let _ = self.icon_runtime.settle_raster(result.clone());
+                self.repaint_icon_surfaces(cx.app());
+            }
+            RuntimeEvent::PathResolved { generation, result } => {
+                if let Some(result) = self.resolve.settle(*generation, result.clone()) {
+                    match result {
+                        Ok(location) => self.apply_state_event(cx, ShellEvent::CommitPathEditor { location }),
+                        Err(error) => self.show_notice(cx.app(), error.clone()),
+                    }
+                }
+            }
+            RuntimeEvent::ConfigSaved { generation, result } => {
+                if let Some(result) = self.save.settle(*generation, result.clone()) {
+                    let event = match result {
+                        Ok(()) => ShellEvent::SaveSucceeded,
+                        Err(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
+                    };
+                    self.apply_state_event(cx, event);
+                }
+            }
             RuntimeEvent::SearchDue { generation } => {
                 self.apply_browser_event(cx.app(), BrowserEvent::SearchDue { generation: *generation });
+            }
+            RuntimeEvent::FilterRanked { generation, listing_generation, indices } => {
+                self.apply_browser_event(
+                    cx.app(),
+                    BrowserEvent::FilterRanked {
+                        generation: *generation,
+                        listing_generation: *listing_generation,
+                        indices: indices.clone(),
+                    },
+                );
             }
             RuntimeEvent::SearchSettled { generation, outcome } => {
                 self.apply_browser_event(
@@ -687,6 +771,23 @@ impl ShellRuntime {
             RuntimeEvent::StatsSettled { generation, updates, full } => {
                 self.apply_stats_settle(cx.app(), *generation, updates, *full);
             }
+        }
+    }
+
+    /// Stop every worker and wait for the pending save before the app ends.
+    fn shutdown_work(&mut self, app: &App) {
+        self.cancel_search_work(app);
+        self.cancel_loading_work(app);
+        self.cancel_listing_scan(app);
+        self.cancel_stats_timer(app);
+        self.thumbs.shutdown();
+        self.icon_runtime.shutdown();
+        self.resolve.shutdown();
+        self.save.flush();
+        if let Some(mut reaper) = self.reaper.take()
+            && let Some(pool) = Arc::get_mut(&mut reaper)
+        {
+            pool.shutdown();
         }
     }
 
@@ -734,6 +835,10 @@ impl ShellRuntime {
     }
 
     fn apply_state_event(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {
+        if matches!(event, ShellEvent::OpenPathEditor { .. } | ShellEvent::CancelPathEditor | ShellEvent::CloseToolbar)
+        {
+            self.resolve.invalidate();
+        }
         let effects = self.state.transition(event);
         self.apply_shell_effects(cx, effects);
     }
@@ -742,16 +847,7 @@ impl ShellRuntime {
         for effect in effects {
             match effect {
                 ShellEffect::Quit => {
-                    self.cancel_search_work(cx.app());
-                    self.cancel_loading_work(cx.app());
-                    self.cancel_listing_scan(cx.app());
-                    self.cancel_stats_timer(cx.app());
-                    self.thumbs.shutdown();
-                    if let Some(mut reaper) = self.reaper.take()
-                        && let Some(pool) = Arc::get_mut(&mut reaper)
-                    {
-                        pool.shutdown();
-                    }
+                    self.shutdown_work(cx.app());
                     cx.quit();
                 }
                 ShellEffect::SettingChanged { settings, change } => {
@@ -762,7 +858,7 @@ impl ShellRuntime {
                     if matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_)) {
                         self.reload_bindings(cx.app());
                     }
-                    self.save_config(cx, &change);
+                    self.save_config(&change);
                 }
                 other => self.apply_effect(cx.app(), other),
             }
@@ -1052,19 +1148,25 @@ fn install_with_icon_setup(
     app.on_color_scheme(|cx| cx.app().refresh_palette());
 
     let settled = Arc::clone(&runtime.settled);
+    let icons_pending = Arc::clone(&runtime.icons_pending);
     app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
 
-    ShellHandle { proxy, startup_warnings, settled }
+    ShellHandle { proxy, startup_warnings, settled, icons_pending }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::resolve::ResolveProcessor;
+    use super::save::{SaveJob, SaveProcessor};
     use super::topbar::RootLabel;
     use super::{ShellInstall, ShellRuntime, ShellStartup, SystemListingBackend};
     use crate::browser::Event as BrowserEvent;
     use crate::config::browser::BrowserSettings;
     use crate::config::schema::SettingsCategory;
     use crate::config::writer::ConfigChange;
+    use crate::config::writer::ConfigWriter;
+    use crate::config::{ConfigLocation, ConfigOrigin};
+    use crate::fs::location::Location;
     use crate::icons::glyph::FontError;
     use crate::icons::runtime::{GraphicsSupport, RuntimeUnavailable};
     use crate::icons::view::IconSlotPresentation;
@@ -1072,13 +1174,14 @@ mod tests {
     use crate::keys::config::KeyConfig;
     use crate::launch::Target;
     use crate::places;
-    use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent};
+    use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent, ShellNotice, ShellNoticeKind};
     use crate::theme::ThemeSettings;
     use opentui::testing::TestApp;
     use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::{Duration, Instant};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1227,6 +1330,52 @@ mod tests {
         false
     }
 
+    fn wait_icons_rc(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) {
+        assert!(
+            app.wait_until(Duration::from_secs(5), || runtime.borrow().icon_runtime.pending_count() == 0),
+            "the icon rasters settle"
+        );
+        let _ = app.render();
+    }
+
+    /// A save processor that holds every job until the test releases it.
+    fn held_save_processor() -> (SaveProcessor, Receiver<SaveJob>, Sender<()>) {
+        let (jobs, receiver) = channel();
+        let (release, releases) = channel::<()>();
+        let releases = Arc::new(std::sync::Mutex::new(releases));
+        let jobs = Arc::new(std::sync::Mutex::new(jobs));
+        let processor: SaveProcessor = Arc::new(move |job| {
+            if let Ok(jobs) = jobs.lock() {
+                let _ = jobs.send(job);
+            }
+            if let Ok(releases) = releases.lock() {
+                let _ = releases.recv();
+            }
+        });
+        (processor, receiver, release)
+    }
+
+    /// A resolve processor that holds every job and settles with the test's outcome.
+    fn held_resolve_processor() -> (ResolveProcessor, Receiver<u64>, Sender<Result<Location, String>>) {
+        let (jobs, receiver) = channel();
+        let (outcome, outcomes) = channel::<Result<Location, String>>();
+        let outcomes = Arc::new(std::sync::Mutex::new(outcomes));
+        let jobs = Arc::new(std::sync::Mutex::new(jobs));
+        let processor: ResolveProcessor = Arc::new(move |job| {
+            if let Ok(jobs) = jobs.lock() {
+                let _ = jobs.send(job.generation());
+            }
+            let result = outcomes.lock().ok().and_then(|outcomes| outcomes.recv().ok());
+            let result = result.unwrap_or(Ok(Location::Recent));
+            let _ = job.proxy().send(super::RuntimeEvent::PathResolved { generation: job.generation(), result });
+            let _ = job.proxy().send(super::RuntimeEvent::State(ShellEvent::NoticeChanged(Some(ShellNotice {
+                message: "marker".to_owned(),
+                kind: ShellNoticeKind::Startup,
+            }))));
+        });
+        (processor, receiver, outcome)
+    }
+
     /// A valid 20x10 PNG fixture.
     pub(super) fn thumbnail_png() -> Vec<u8> {
         use image::ImageEncoder;
@@ -1235,6 +1384,154 @@ mod tests {
         let pixels = vec![180u8; 20 * 10 * 4];
         encoder.write_image(&pixels, 20, 10, image::ExtendedColorType::Rgba8).expect("the fixture encodes");
         bytes
+    }
+
+    #[test]
+    fn a_failed_save_raises_the_notice() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().writer = Some(Arc::new(ConfigWriter::new(ConfigLocation {
+            path: tree.root.join("config.toml"),
+            origin: ConfigOrigin::Default,
+        })));
+        let proxy = app.proxy();
+        let processor: SaveProcessor = Arc::new(move |job: SaveJob| {
+            let _ = proxy.send(super::RuntimeEvent::ConfigSaved {
+                generation: job.generation(),
+                result: Err("denied".to_owned()),
+            });
+        });
+        runtime.borrow_mut().save.replace_processor(processor);
+
+        runtime.borrow_mut().save_config(&ConfigChange::ThemeMode(crate::theme::ThemeMode::Light));
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || { runtime.borrow().state.save_error().is_some() }),
+            "the failure settles on the event thread"
+        );
+        assert_eq!(runtime.borrow().state.save_error(), Some("config not saved: denied"));
+    }
+
+    #[test]
+    fn quit_joins_a_held_save_and_writes_it() {
+        use crate::theme::ThemeMode;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let path = tree.root.join("config.toml");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().writer =
+            Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+        let (processor, jobs, release) = held_save_processor();
+        runtime.borrow_mut().save.replace_processor(processor);
+
+        runtime.borrow_mut().save_config(&ConfigChange::ThemeMode(ThemeMode::Light));
+        let job = jobs.recv_timeout(Duration::from_secs(5)).expect("the save reaches the worker");
+        let run = std::thread::spawn(move || job.run());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = release.send(());
+        });
+
+        runtime.borrow_mut().shutdown_work(&app);
+        run.join().expect("the save runs").expect("the save succeeds");
+        let contents = std::fs::read_to_string(&path).expect("the config was written");
+        assert!(contents.contains("mode = \"light\""), "the queued toggle lands before quit");
+    }
+
+    #[test]
+    fn a_failed_resolve_raises_the_notice() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::OpenPathEditor { draft: String::new() });
+        app.proxy().send(super::RuntimeEvent::ToolbarSubmit(String::new())).expect("the submit sends");
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                runtime.borrow().state.notice().map(|notice| notice.message.as_str()) == Some("enter a path")
+            }),
+            "the resolve failure settles on the event thread"
+        );
+    }
+
+    #[test]
+    fn a_resolve_after_escape_is_dropped() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let root = runtime.borrow().browser.location().clone();
+        let (processor, jobs, outcome) = held_resolve_processor();
+        runtime.borrow_mut().resolve.replace_processor(processor);
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::OpenPathEditor { draft: String::new() });
+        app.proxy().send(super::RuntimeEvent::ToolbarSubmit("/tmp".to_owned())).expect("the submit sends");
+        assert!(app.wait_until(Duration::from_secs(5), || jobs.try_recv().is_ok()), "the resolve reaches the worker");
+
+        app.proxy().send(super::RuntimeEvent::State(ShellEvent::CancelPathEditor)).expect("the cancel sends");
+        outcome.send(Ok(Location::Recent)).expect("the result sends");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                runtime.borrow().state.notice().map(|notice| notice.message.as_str()) == Some("marker")
+            }),
+            "the marker event after the stale settle ran"
+        );
+        assert_eq!(runtime.borrow().browser.location(), &root, "the late resolve cannot navigate");
+        assert_eq!(
+            runtime.borrow().state.notice().map(|notice| notice.kind),
+            Some(ShellNoticeKind::Startup),
+            "the late resolve raises no failure notice"
+        );
+    }
+
+    #[test]
+    fn a_resolve_after_a_reopen_is_dropped() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let root = runtime.borrow().browser.location().clone();
+        let (processor, jobs, outcome) = held_resolve_processor();
+        runtime.borrow_mut().resolve.replace_processor(processor);
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::OpenPathEditor { draft: String::new() });
+        app.proxy().send(super::RuntimeEvent::ToolbarSubmit("/tmp".to_owned())).expect("the submit sends");
+        assert!(app.wait_until(Duration::from_secs(5), || jobs.try_recv().is_ok()), "the resolve reaches the worker");
+
+        app.proxy().send(super::RuntimeEvent::State(ShellEvent::CancelPathEditor)).expect("the cancel sends");
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::OpenPathEditor { draft: String::new() });
+        outcome.send(Ok(Location::Recent)).expect("the result sends");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                runtime.borrow().state.notice().map(|notice| notice.message.as_str()) == Some("marker")
+            }),
+            "the marker event after the stale settle ran"
+        );
+        assert_eq!(runtime.borrow().browser.location(), &root, "the first editor's resolve cannot navigate");
+    }
+
+    #[test]
+    fn a_held_resolve_does_not_delay_an_unrelated_key() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let (processor, jobs, outcome) = held_resolve_processor();
+        runtime.borrow_mut().resolve.replace_processor(processor);
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::OpenPathEditor { draft: String::new() });
+        app.proxy().send(super::RuntimeEvent::ToolbarSubmit("/tmp".to_owned())).expect("the submit sends");
+        assert!(app.wait_until(Duration::from_secs(5), || jobs.try_recv().is_ok()), "the resolve reaches the worker");
+
+        app.proxy()
+            .send(super::RuntimeEvent::State(ShellEvent::NoticeChanged(Some(ShellNotice {
+                message: "key".to_owned(),
+                kind: ShellNoticeKind::Operation,
+            }))))
+            .expect("the key sends");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                runtime.borrow().state.notice().map(|notice| notice.message.as_str()) == Some("key")
+            }),
+            "the unrelated key lands while the resolve is held"
+        );
+        assert!(runtime.borrow().resolve.is_resolving(), "the resolve is still in flight");
+        outcome.send(Ok(Location::Recent)).expect("the result sends");
     }
 
     #[test]
@@ -1437,7 +1734,7 @@ mod tests {
             .apply_browser_event(&app, BrowserEvent::Navigate { location: Location::Directory(sub), selected: None });
         assert!(app.wait_until(Duration::from_secs(5), || runtime.borrow().browser.phase().clone().eq(
             &crate::browser::Phase::Ready {
-                entries: runtime.borrow().browser.visible_entries().into_iter().cloned().collect()
+                entries: Arc::from(runtime.borrow().browser.visible_entries().into_iter().cloned().collect::<Vec<_>>())
             }
         )));
         let current = runtime.borrow().browser.listing_generation();
@@ -1683,125 +1980,51 @@ mod tests {
     #[test]
     fn the_sidebar_places_use_runtime_rasters() {
         let app = TestApp::new(120, 24);
-        let proxy = app.proxy();
         let tree = TempTree::new();
-        let target = tree.target();
-        let settings = ThemeSettings::default();
-        let mut runtime = ShellRuntime::new(
-            &app,
-            &target,
-            &proxy,
-            ShellStartup {
-                settings: &settings,
-                ui: crate::config::UiSettings::default(),
-                sidebar: crate::config::SidebarSettings::default(),
-                icons: IconSettings::default(),
-                browser: BrowserSettings::default(),
-                behavior: crate::config::BehaviorSettings::default(),
-                preview: crate::config::PreviewSettings::default(),
-                status_bar: crate::config::StatusBarSettings::default(),
-                advanced: crate::config::AdvancedSettings::default(),
-                performance: crate::config::PerformanceSettings::default(),
-                keys: KeyConfig::default(),
-                startup_notice: None,
-                config_location: None,
-                places: Some(tree.places()),
-                root_label: RootLabel::Fixed("Root".to_owned()),
-                devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
-            },
-        );
-        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
-        runtime.sync_sidebar(&app);
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().sync_sidebar(&app);
 
+        wait_icons_rc(&app, &runtime);
         let text = app.render().text();
         assert!(text.contains("Home"), "the home place is on the frame:\n{text}");
         assert!(text.contains("This Device"), "the root device place is on the frame:\n{text}");
         assert!(!text.contains("Places are not loaded"), "the placeholder is gone:\n{text}");
-        assert_eq!(runtime.sidebar.place_icon_presentation(0), Some(IconSlotPresentation::Raster));
-        assert_eq!(runtime.sidebar.place_icon_presentation(1), Some(IconSlotPresentation::Raster));
+        assert_eq!(runtime.borrow().sidebar.place_icon_presentation(0), Some(IconSlotPresentation::Raster));
+        assert_eq!(runtime.borrow().sidebar.place_icon_presentation(1), Some(IconSlotPresentation::Raster));
     }
 
     #[test]
     fn the_settings_description_marker_is_a_runtime_raster() {
         let app = TestApp::new(120, 24);
-        let proxy = app.proxy();
         let tree = TempTree::new();
-        let target = tree.target();
+        let runtime = thumbnail_runtime(&app, &tree);
         let settings = ThemeSettings::default();
-        let mut runtime = ShellRuntime::new(
-            &app,
-            &target,
-            &proxy,
-            ShellStartup {
-                settings: &settings,
-                ui: crate::config::UiSettings::default(),
-                sidebar: crate::config::SidebarSettings::default(),
-                icons: IconSettings::default(),
-                browser: BrowserSettings::default(),
-                behavior: crate::config::BehaviorSettings::default(),
-                preview: crate::config::PreviewSettings::default(),
-                status_bar: crate::config::StatusBarSettings::default(),
-                advanced: crate::config::AdvancedSettings::default(),
-                performance: crate::config::PerformanceSettings::default(),
-                keys: KeyConfig::default(),
-                startup_notice: None,
-                config_location: None,
-                places: Some(tree.places()),
-                root_label: RootLabel::Fixed("Root".to_owned()),
-                devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
-            },
-        );
-        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
-        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
-        runtime.state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
-        runtime.sync_menu();
+        let mut held = runtime.borrow_mut();
+        held.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings });
+        held.state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+        held.sync_menu();
+        drop(held);
 
-        assert!(runtime.menu.footer_icon_has_image());
-        assert_eq!(runtime.menu.footer_icon_presentation(), IconSlotPresentation::Raster);
-        assert_eq!(runtime.menu.footer_icon_raster_size(), Some((16, 16)));
+        wait_icons_rc(&app, &runtime);
+        assert!(runtime.borrow().menu.footer_icon_has_image());
+        assert_eq!(runtime.borrow().menu.footer_icon_presentation(), IconSlotPresentation::Raster);
+        assert_eq!(runtime.borrow().menu.footer_icon_raster_size(), Some((16, 16)));
         assert!(!app.render().text().contains('ⓘ'));
     }
 
     #[test]
     fn the_escape_menu_uses_runtime_rasters_for_the_close_button_and_root_items() {
         let app = TestApp::new(120, 24);
-        let proxy = app.proxy();
         let tree = TempTree::new();
-        let target = tree.target();
+        let runtime = thumbnail_runtime(&app, &tree);
         let settings = ThemeSettings::default();
-        let mut runtime = ShellRuntime::new(
-            &app,
-            &target,
-            &proxy,
-            ShellStartup {
-                settings: &settings,
-                ui: crate::config::UiSettings::default(),
-                sidebar: crate::config::SidebarSettings::default(),
-                icons: IconSettings::default(),
-                browser: BrowserSettings::default(),
-                behavior: crate::config::BehaviorSettings::default(),
-                preview: crate::config::PreviewSettings::default(),
-                status_bar: crate::config::StatusBarSettings::default(),
-                advanced: crate::config::AdvancedSettings::default(),
-                performance: crate::config::PerformanceSettings::default(),
-                keys: KeyConfig::default(),
-                startup_notice: None,
-                config_location: None,
-                places: Some(tree.places()),
-                root_label: RootLabel::Fixed("Root".to_owned()),
-                devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
-            },
-        );
-        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
-        runtime.state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: settings.clone() });
-        runtime.sync_menu();
+        runtime.borrow_mut().state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings });
+        runtime.borrow_mut().sync_menu();
 
-        assert_eq!(runtime.menu.close_icon_presentation(), IconSlotPresentation::Raster);
+        wait_icons_rc(&app, &runtime);
+        assert_eq!(runtime.borrow().menu.close_icon_presentation(), IconSlotPresentation::Raster);
         for item in RootMenuItem::ALL {
-            assert_eq!(runtime.menu.root_icon_presentation(item), Some(IconSlotPresentation::Raster));
+            assert_eq!(runtime.borrow().menu.root_icon_presentation(item), Some(IconSlotPresentation::Raster));
         }
         assert!(!app.render().text().contains('X'));
     }
@@ -2036,7 +2259,6 @@ mod tests {
         assert!(runtime.icon_runtime.generation() > stable, "reconciling re-presents again");
     }
 
-    use crate::fs::location::Location;
     use crate::shell::layout::SORT_ICON_WIDTH;
     use crate::shell::top_bar::{CrumbEmphasis, NavButton};
 
@@ -2072,22 +2294,22 @@ mod tests {
     fn the_top_bar_renders_navigation_crumbs_and_sort() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
-        let mut runtime = top_bar_runtime(&app, &tree);
-        runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
-        runtime.sync_top_bar(&app);
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().sync_top_bar(&app);
+        wait_icons_rc(&app, &runtime);
 
-        assert_eq!(runtime.top_bar.nav_presentation(NavButton::Back), IconSlotPresentation::Raster);
-        assert_eq!(runtime.top_bar.nav_presentation(NavButton::Forward), IconSlotPresentation::Raster);
-        let labels = runtime.top_bar.visible_crumb_labels();
+        assert_eq!(runtime.borrow().top_bar.nav_presentation(NavButton::Back), IconSlotPresentation::Raster);
+        assert_eq!(runtime.borrow().top_bar.nav_presentation(NavButton::Forward), IconSlotPresentation::Raster);
+        let labels = runtime.borrow().top_bar.visible_crumb_labels();
         let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
         assert!(labels.iter().any(|label| label == &base), "the current crumb shows: {labels:?}");
-        assert_eq!(runtime.top_bar.sort_control_width(), SORT_ICON_WIDTH, "the sort control is icon-only");
+        assert_eq!(runtime.borrow().top_bar.sort_control_width(), SORT_ICON_WIDTH, "the sort control is icon-only");
         assert_eq!(
-            runtime.top_bar.search_presentation(),
+            runtime.borrow().top_bar.search_presentation(),
             IconSlotPresentation::Raster,
             "the search control is a raster"
         );
-        assert!(!runtime.top_bar.popup_visible());
+        assert!(!runtime.borrow().top_bar.popup_visible());
     }
 
     #[test]
@@ -2312,13 +2534,18 @@ mod tests {
     fn the_sort_control_stays_icon_only_at_every_width() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
-        let mut runtime = top_bar_runtime(&app, &tree);
-        assert_eq!(runtime.top_bar.sort_control_width(), SORT_ICON_WIDTH);
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert_eq!(runtime.borrow().top_bar.sort_control_width(), SORT_ICON_WIDTH);
 
-        runtime.state.transition(ShellEvent::ViewportResized { width: 20, height: 24 });
-        runtime.sync_top_bar(&app);
-        assert_eq!(runtime.top_bar.sort_control_width(), SORT_ICON_WIDTH, "the narrow bar keeps the icon-only sort");
-        assert_eq!(runtime.top_bar.nav_presentation(NavButton::Back), IconSlotPresentation::Raster);
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::ViewportResized { width: 20, height: 24 });
+        runtime.borrow_mut().sync_top_bar(&app);
+        wait_icons_rc(&app, &runtime);
+        assert_eq!(
+            runtime.borrow().top_bar.sort_control_width(),
+            SORT_ICON_WIDTH,
+            "the narrow bar keeps the icon-only sort"
+        );
+        assert_eq!(runtime.borrow().top_bar.nav_presentation(NavButton::Back), IconSlotPresentation::Raster);
     }
 
     #[test]
@@ -2560,6 +2787,7 @@ mod tests {
         }
         let _ = app.render();
         assert!(runtime.borrow().state.menu_view().is_some(), "the menu opened");
+        wait_icons_rc(&app, &runtime);
         assert_eq!(runtime.borrow().grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
         assert_eq!(runtime.borrow().thumbs.ready_count(), 1, "no re-plan replaced the ready owner");
         assert_eq!(runtime.borrow().thumbs.enqueued(), enqueued, "the scrim did not re-enqueue the decode");

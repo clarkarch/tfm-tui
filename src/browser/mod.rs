@@ -111,8 +111,9 @@ pub enum Phase {
     },
     /// The listing is ready to display.
     Ready {
-        /// The sorted entries, hidden ones included.
-        entries: Vec<Entry>,
+        /// The sorted entries, hidden ones included. Shared so a filter rank
+        /// can take the snapshot without copying it.
+        entries: std::sync::Arc<[Entry]>,
     },
     /// The directory read failed.
     Failed {
@@ -293,6 +294,11 @@ pub enum SearchScope {
 pub enum FilterPhase {
     /// The debounce has not fired yet; the previous results stay visible.
     Pending,
+    /// A worker is ranking the listing; the previous results stay visible.
+    Ranking {
+        /// The listing generation the job ranked.
+        listing_generation: u64,
+    },
     /// The filtered cache matches the query.
     Ready,
 }
@@ -434,6 +440,15 @@ pub enum Event {
         /// The stamped generation.
         generation: u64,
     },
+    /// A filtered rank settled.
+    FilterRanked {
+        /// The stamped search generation.
+        generation: u64,
+        /// The listing generation the job ranked.
+        listing_generation: u64,
+        /// The matching indices into the ready listing.
+        indices: Vec<usize>,
+    },
     /// A recursive walk settled.
     SearchLoaded {
         /// The stamped generation.
@@ -482,6 +497,15 @@ pub enum Effect {
     ScheduleSearch {
         /// The stamped generation.
         generation: u64,
+    },
+    /// Rank the ready listing for one filtered search generation.
+    RankFilter {
+        /// The stamped search generation.
+        generation: u64,
+        /// The listing generation the job ranks.
+        listing_generation: u64,
+        /// The shared ready listing, so the event thread does not copy it.
+        entries: std::sync::Arc<[Entry]>,
     },
     /// Start the walk for one search generation.
     Walk {
@@ -599,6 +623,9 @@ impl Browser {
             Event::OpenSearch { query, recursive } => self.open_search(query, recursive),
             Event::ReplaceSearch { query, recursive } => self.replace_search(query, recursive),
             Event::SearchDue { generation } => self.search_due(generation),
+            Event::FilterRanked { generation, listing_generation, indices } => {
+                self.filter_ranked(generation, listing_generation, indices)
+            }
             Event::SearchLoaded { generation, outcome } => self.search_loaded(generation, outcome),
             Event::CloseSearch => self.close_search(),
             Event::ActivateSearch => self.activate_search(),
@@ -675,6 +702,15 @@ impl Browser {
         match_name(&display_name(&entry.name), query).map(|rank| rank.ranges)
     }
 
+    /// The shared ready listing, when one is loaded.
+    #[must_use]
+    pub fn ready_snapshot(&self) -> Option<std::sync::Arc<[Entry]>> {
+        match &self.phase {
+            Phase::Ready { entries } => Some(std::sync::Arc::clone(entries)),
+            Phase::Loading { .. } | Phase::Failed { .. } => None,
+        }
+    }
+
     /// The entries that are currently visible, in display order.
     #[must_use]
     pub fn visible_entries(&self) -> Vec<&Entry> {
@@ -721,23 +757,12 @@ impl Browser {
             Search::Closed => VisibleSet::All,
             Search::Open { query, .. } if query.is_empty() => VisibleSet::All,
             Search::Open { scope: SearchScope::Recursive(SearchPhase::Ready { .. }), .. } => VisibleSet::Hits,
-            Search::Open { query, scope: SearchScope::Filter(_) | SearchScope::Recursive(_) } => {
-                let mut ranked: Vec<(usize, &Entry, crate::fs::search::Rank)> = phase_entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| self.preferences.show_hidden || !is_hidden(entry))
-                    .filter_map(|(index, entry)| {
-                        match_name(&display_name(&entry.name), query).map(|rank| (index, entry, rank))
-                    })
-                    .collect();
-                ranked.sort_by(|(_, left, left_rank), (_, right, right_rank)| {
-                    kind_rank(left.kind)
-                        .cmp(&kind_rank(right.kind))
-                        .then_with(|| crate::fs::search::compare_ranks(left_rank, right_rank))
-                        .then_with(|| compare_sort_tail(left, right, self.preferences))
-                });
-                VisibleSet::Filtered(ranked.into_iter().map(|(index, _, _)| index).collect())
+            Search::Open { scope: SearchScope::Filter(FilterPhase::Pending | FilterPhase::Ranking { .. }), .. } => {
+                // The worker ranks in the background; the old pane stays until
+                // the settle.
+                self.visible.clone()
             }
+            Search::Open { query, .. } => VisibleSet::Filtered(rank_filtered(phase_entries, query, self.preferences)),
         };
         self.visible = visible;
     }
@@ -761,7 +786,7 @@ impl Browser {
             Phase::Ready { .. } | Phase::Failed { .. } => FocusRequest::Preserve,
         };
         sort_entries(&mut entries, self.preferences);
-        self.phase = Phase::Ready { entries };
+        self.phase = Phase::Ready { entries: std::sync::Arc::from(entries) };
         self.rebuild_visible();
         if let Search::Open { query, scope: SearchScope::Recursive(_) } = &self.search
             && !query.is_empty()
@@ -805,6 +830,7 @@ impl Browser {
         let Phase::Ready { entries } = &mut self.phase else {
             return Effect::None;
         };
+        let entries = std::sync::Arc::make_mut(entries);
         let index: std::collections::HashMap<PathBuf, usize> =
             entries.iter().enumerate().map(|(index, entry)| (entry.path.clone(), index)).collect();
         for update in updates {
@@ -1022,7 +1048,7 @@ impl Browser {
 
     fn resort(&mut self) {
         if let Phase::Ready { entries } = &mut self.phase {
-            sort_entries(entries, self.preferences);
+            sort_entries(std::sync::Arc::make_mut(entries), self.preferences);
         }
     }
 
@@ -1042,13 +1068,23 @@ impl Browser {
 
     fn open_search(&mut self, query: String, recursive: bool) -> Effect {
         let non_empty = !query.is_empty();
-        let scope = self.search_scope(recursive);
+        // A seeded first keystroke ranks on the worker like any other, so the
+        // old pane stays until the settle instead of ranking inline.
+        let scope = match self.search_scope(recursive) {
+            SearchScope::Filter(_) if non_empty => SearchScope::Filter(FilterPhase::Pending),
+            other => other,
+        };
         let recursive_scope = matches!(scope, SearchScope::Recursive(_));
+        let filter_scope = matches!(scope, SearchScope::Filter(_));
         self.search = Search::Open { query, scope };
         let generation = self.bump_search_generation();
         self.rebuild_visible();
         self.repair_search_focus(true);
-        if non_empty && recursive_scope { Effect::ScheduleSearch { generation } } else { Effect::None }
+        if non_empty && (recursive_scope || filter_scope) {
+            Effect::ScheduleSearch { generation }
+        } else {
+            Effect::None
+        }
     }
 
     fn replace_search(&mut self, query: String, recursive: bool) -> Effect {
@@ -1076,6 +1112,7 @@ impl Browser {
         if generation != self.search_generation {
             return Effect::None;
         }
+        let snapshot = self.ready_snapshot();
         let Search::Open { query, scope } = &mut self.search else {
             return Effect::None;
         };
@@ -1083,10 +1120,13 @@ impl Browser {
             return Effect::None;
         }
         if matches!(scope, SearchScope::Filter(FilterPhase::Pending)) {
-            *scope = SearchScope::Filter(FilterPhase::Ready);
-            self.rebuild_visible();
-            self.repair_search_focus(true);
-            return Effect::None;
+            let Some(entries) = snapshot else {
+                return Effect::None;
+            };
+            let listing_generation = self.generation;
+            *scope = SearchScope::Filter(FilterPhase::Ranking { listing_generation });
+            let generation = self.search_generation;
+            return Effect::RankFilter { generation, listing_generation, entries };
         }
         let SearchScope::Recursive(phase @ SearchPhase::Pending) = scope else {
             return Effect::None;
@@ -1103,6 +1143,23 @@ impl Browser {
         };
         self.rebuild_visible();
         effect
+    }
+
+    fn filter_ranked(&mut self, generation: u64, listing_generation: u64, indices: Vec<usize>) -> Effect {
+        if generation != self.search_generation || listing_generation != self.generation {
+            return Effect::None;
+        }
+        let Search::Open { scope, .. } = &mut self.search else {
+            return Effect::None;
+        };
+        if !matches!(scope, SearchScope::Filter(FilterPhase::Ranking { .. })) {
+            return Effect::None;
+        }
+        *scope = SearchScope::Filter(FilterPhase::Ready);
+        self.visible = VisibleSet::Filtered(indices);
+        self.repair_search_focus(true);
+        self.prune_selection();
+        Effect::None
     }
 
     fn search_loaded(&mut self, generation: u64, outcome: SearchOutcome) -> Effect {
@@ -1282,6 +1339,27 @@ fn toggle_set(set: &mut BTreeSet<PathBuf>, path: PathBuf) {
     }
 }
 
+/// Rank one ready listing for a filter query without mutating the browser.
+///
+/// The indices point into `entries` and are ordered by directories, match
+/// rank, and the active sort. Hidden entries follow the current preference.
+#[must_use]
+pub fn rank_filtered(entries: &[Entry], query: &str, preferences: Preferences) -> Vec<usize> {
+    let mut ranked: Vec<(usize, &Entry, crate::fs::search::Rank)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| preferences.show_hidden || !is_hidden(entry))
+        .filter_map(|(index, entry)| match_name(&display_name(&entry.name), query).map(|rank| (index, entry, rank)))
+        .collect();
+    ranked.sort_by(|(_, left, left_rank), (_, right, right_rank)| {
+        kind_rank(left.kind)
+            .cmp(&kind_rank(right.kind))
+            .then_with(|| crate::fs::search::compare_ranks(left_rank, right_rank))
+            .then_with(|| compare_sort_tail(left, right, preferences))
+    });
+    ranked.into_iter().map(|(index, _, _)| index).collect()
+}
+
 fn is_hidden(entry: &Entry) -> bool {
     entry.is_hidden()
 }
@@ -1332,8 +1410,8 @@ fn compare_search_hits(left: &SearchHit, right: &SearchHit, preferences: Prefere
 #[cfg(test)]
 mod tests {
     use super::{
-        Browser, Effect, EntryKind, Event, Focus, FocusMove, FocusRequest, LoadingStage, Location, Phase, Preferences,
-        Search, SearchPhase, SearchScope, SortDirection, SortMode, SymlinkKind, ViewMode,
+        Browser, Effect, EntryKind, Event, FilterPhase, Focus, FocusMove, FocusRequest, LoadingStage, Location, Phase,
+        Preferences, Search, SearchPhase, SearchScope, SortDirection, SortMode, SymlinkKind, ViewMode,
     };
     use crate::fs::listing::{Entry, ListingError};
     use crate::fs::search::{Rank, RankClass, SearchError, SearchHit, SearchOutcome};
@@ -1942,11 +2020,95 @@ mod tests {
 
         let effect = browser.transition(Event::OpenSearch { query: "cat".to_owned(), recursive: false });
 
-        assert_eq!(effect, Effect::None, "the filter lane needs no walk");
+        assert!(matches!(effect, Effect::ScheduleSearch { .. }), "the first rank is scheduled");
         assert_eq!(search_open(&browser).0, "cat");
-        assert!(matches!(search_open(&browser).1, SearchScope::Filter(_)));
+        assert!(matches!(search_open(&browser).1, SearchScope::Filter(FilterPhase::Pending)));
+
+        let generation = browser.search_generation();
+        let effect = browser.transition(Event::SearchDue { generation });
+        assert!(matches!(effect, Effect::RankFilter { .. }), "the rank goes to a worker");
+        let listing = browser.generation;
+        browser.transition(Event::FilterRanked { generation, listing_generation: listing, indices: vec![0, 2] });
+
         assert_eq!(paths(&browser), vec![PathBuf::from("cat.txt"), PathBuf::from("tail-cat")]);
         assert_eq!(focused(&browser), PathBuf::from("cat.txt"));
+    }
+
+    #[test]
+    fn a_held_rank_leaves_the_previous_results_visible() {
+        let mut browser =
+            started(vec![entry("cat.txt", EntryKind::File, None), entry("dog.txt", EntryKind::File, None)]);
+        browser.transition(Event::OpenSearch { query: "cat".to_owned(), recursive: false });
+        let opening = browser.search_generation();
+        browser.transition(Event::SearchDue { generation: opening });
+        let listing = browser.generation;
+        browser.transition(Event::FilterRanked { generation: opening, listing_generation: listing, indices: vec![0] });
+        assert_eq!(paths(&browser), vec![PathBuf::from("cat.txt")]);
+
+        browser.transition(Event::ReplaceSearch { query: "dog".to_owned(), recursive: false });
+        let generation = browser.search_generation();
+        let effect = browser.transition(Event::SearchDue { generation });
+        assert!(matches!(effect, Effect::RankFilter { .. }), "the filter rank goes to a worker");
+        assert_eq!(paths(&browser), vec![PathBuf::from("cat.txt")], "the old results stay while ranking");
+        assert!(matches!(search_open(&browser).1, SearchScope::Filter(FilterPhase::Ranking { .. })));
+    }
+
+    #[test]
+    fn a_stale_rank_is_dropped() {
+        let mut browser = started(vec![
+            entry("cat.txt", EntryKind::File, None),
+            entry("dog.txt", EntryKind::File, None),
+            entry("bird.txt", EntryKind::File, None),
+        ]);
+        browser.transition(Event::OpenSearch { query: "cat".to_owned(), recursive: false });
+        let old_generation = browser.search_generation();
+        let old_listing = browser.generation;
+        browser.transition(Event::SearchDue { generation: old_generation });
+        browser.transition(Event::FilterRanked {
+            generation: old_generation,
+            listing_generation: old_listing,
+            indices: vec![1],
+        });
+        assert_eq!(paths(&browser), vec![PathBuf::from("cat.txt")]);
+
+        browser.transition(Event::ReplaceSearch { query: "bird".to_owned(), recursive: false });
+        let generation = browser.search_generation();
+        browser.transition(Event::SearchDue { generation });
+        browser.transition(Event::ReplaceSearch { query: "dog".to_owned(), recursive: false });
+        let newest = browser.search_generation();
+        browser.transition(Event::SearchDue { generation: newest });
+
+        browser.transition(Event::FilterRanked {
+            generation: old_generation,
+            listing_generation: old_listing,
+            indices: vec![0],
+        });
+
+        assert_eq!(paths(&browser), vec![PathBuf::from("cat.txt")], "the stale rank changes nothing");
+        assert!(matches!(search_open(&browser).1, SearchScope::Filter(FilterPhase::Ranking { .. })));
+    }
+
+    #[test]
+    fn the_settle_replaces_visible_only_on_a_current_generation() {
+        let mut browser =
+            started(vec![entry("cat.txt", EntryKind::File, None), entry("dog.txt", EntryKind::File, None)]);
+        browser.transition(Event::OpenSearch { query: "cat".to_owned(), recursive: false });
+        let opening = browser.search_generation();
+        browser.transition(Event::SearchDue { generation: opening });
+        let listing = browser.generation;
+        browser.transition(Event::FilterRanked { generation: opening, listing_generation: listing, indices: vec![0] });
+        assert_eq!(paths(&browser), vec![PathBuf::from("cat.txt")]);
+
+        browser.transition(Event::ReplaceSearch { query: "dog".to_owned(), recursive: false });
+        let generation = browser.search_generation();
+        browser.transition(Event::SearchDue { generation });
+
+        browser.transition(Event::FilterRanked { generation, listing_generation: listing + 1, indices: vec![1] });
+        assert_eq!(paths(&browser), vec![PathBuf::from("cat.txt")], "a wrong listing generation is dropped");
+
+        browser.transition(Event::FilterRanked { generation, listing_generation: listing, indices: vec![1] });
+        assert_eq!(paths(&browser), vec![PathBuf::from("dog.txt")], "the current rank replaces the results");
+        assert!(matches!(search_open(&browser).1, SearchScope::Filter(FilterPhase::Ready)));
     }
 
     #[test]
@@ -1971,8 +2133,8 @@ mod tests {
 
         let effect = browser.transition(Event::OpenSearch { query: "a".to_owned(), recursive: true });
 
-        assert_eq!(effect, Effect::None);
-        assert!(matches!(search_open(&browser).1, SearchScope::Filter(_)));
+        assert!(matches!(effect, Effect::ScheduleSearch { .. }), "the virtual filter ranks on a worker");
+        assert!(matches!(search_open(&browser).1, SearchScope::Filter(FilterPhase::Pending)));
     }
 
     #[test]
@@ -1980,6 +2142,10 @@ mod tests {
         let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
         browser.transition(Event::Click { path: PathBuf::from("b") });
         browser.transition(Event::OpenSearch { query: "a".to_owned(), recursive: false });
+        let opening = browser.search_generation();
+        browser.transition(Event::SearchDue { generation: opening });
+        let listing = browser.generation;
+        browser.transition(Event::FilterRanked { generation: opening, listing_generation: listing, indices: vec![0] });
         assert_eq!(focused(&browser), PathBuf::from("a"));
 
         browser.transition(Event::CloseSearch);
@@ -2091,10 +2257,17 @@ mod tests {
     fn activation_falls_back_to_a_file_and_closes_when_nothing_matches() {
         let mut browser = started(vec![entry("cat.txt", EntryKind::File, None)]);
         browser.transition(Event::OpenSearch { query: "cat".to_owned(), recursive: false });
+        let opening = browser.search_generation();
+        browser.transition(Event::SearchDue { generation: opening });
+        let listing = browser.generation;
+        browser.transition(Event::FilterRanked { generation: opening, listing_generation: listing, indices: vec![0] });
         assert_eq!(browser.transition(Event::ActivateSearch), Effect::OpenFile { path: PathBuf::from("cat.txt") });
         assert!(matches!(browser.search(), Search::Closed));
 
         browser.transition(Event::OpenSearch { query: "zzz".to_owned(), recursive: false });
+        let empty = browser.search_generation();
+        browser.transition(Event::SearchDue { generation: empty });
+        browser.transition(Event::FilterRanked { generation: empty, listing_generation: listing, indices: Vec::new() });
         assert_eq!(browser.transition(Event::ActivateSearch), Effect::None);
         assert!(matches!(browser.search(), Search::Closed));
         assert_eq!(paths(&browser), vec![PathBuf::from("cat.txt")]);

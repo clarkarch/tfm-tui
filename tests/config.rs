@@ -93,6 +93,27 @@ fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
     }
 }
 
+fn settle_icons(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    // A render can rebuild the bar and queue a fresh icon, so wait for a short
+    // quiet window rather than one zero reading.
+    let mut quiet = 0_u8;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let _ = app.render();
+        app.advance(Duration::from_millis(4));
+        if shell.icons_pending() == 0 {
+            quiet += 1;
+            if quiet == 3 {
+                return;
+            }
+        } else {
+            quiet = 0;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(shell.icons_pending(), 0, "the icons settle");
+}
+
 #[test]
 fn a_loaded_config_recolors_the_running_shell() -> Result<(), Box<dyn std::error::Error>> {
     let file = TempFile::new("shell-theme");
@@ -411,6 +432,7 @@ fn force_resting_icons_flatten_onto_the_detected_terminal_background() -> Result
     // first entry with a focus so this can compare the two icon treatments.
     app.press("tab");
     app.press("right");
+    settle_icons(&app, &shell);
     let frame = app.render();
     // The second tile rests at (45, 1); its centered 6x3 icon slot starts at
     // (52, 1). The test renderer samples the raster into half blocks, so the
@@ -432,6 +454,7 @@ fn a_late_palette_observation_repaints_force_resting_icons() -> Result<(), Box<d
     let shell = build_loaded(&app, &file, &tree)?;
 
     // Without a terminal report, Force falls back to the theme estimate.
+    settle_icons(&app, &shell);
     let frame = app.render();
     let corner = frame.cell(52, 1).ok_or_else(|| io::Error::other("the resting icon corner"))?;
     assert_eq!(corner.fg, OpenColor::rgb(0x1a, 0x1b, 0x26), "the fallback is the raw theme background");
@@ -439,6 +462,7 @@ fn a_late_palette_observation_repaints_force_resting_icons() -> Result<(), Box<d
     // A preset theme does not re-publish on palette changes; the observation
     // alone must repaint the resting icons.
     shell.observe_terminal_palette(TerminalThemeInput::new().with_background(Color::from_rgb(0x40, 0x41, 0x42)))?;
+    settle_icons(&app, &shell);
     let frame = app.render();
     let corner = frame.cell(52, 1).ok_or_else(|| io::Error::other("the resting icon corner"))?;
     assert_eq!(corner.fg, OpenColor::rgb(0x40, 0x41, 0x42), "the reported background replaces the estimate");
@@ -451,8 +475,9 @@ fn cycling_the_settings_row_flips_the_canvas_live_and_saves_it() -> Result<(), B
     file.write("")?;
     let app = TestApp::new(120, 24);
     let tree = two_files("force-live-flip")?;
-    let _shell = build_loaded(&app, &file, &tree)?;
+    let shell = build_loaded(&app, &file, &tree)?;
 
+    settle_icons(&app, &shell);
     let before = app.render();
     assert_eq!(before.cell(24, 0).ok_or_else(|| io::Error::other("canvas cell"))?.bg, OpenColor::rgb(0x1a, 0x1b, 0x27));
     assert_eq!(
@@ -479,6 +504,7 @@ fn cycling_the_settings_row_flips_the_canvas_live_and_saves_it() -> Result<(), B
     // Close the menu so the scrim stops covering the canvas, then read the
     // same cell: the flip is live without a restart.
     app.press("escape");
+    settle_icons(&app, &shell);
     let after = app.render();
     assert_eq!(
         after.cell(24, 0).ok_or_else(|| io::Error::other("canvas cell"))?.bg,
@@ -501,6 +527,7 @@ fn cycling_the_settings_row_flips_the_canvas_live_and_saves_it() -> Result<(), B
     app.press("down");
     app.press("left");
     app.press("escape");
+    settle_icons(&app, &shell);
     let restored = app.render();
     assert_eq!(
         restored.cell(24, 0).ok_or_else(|| io::Error::other("canvas cell"))?.bg,
@@ -518,13 +545,14 @@ fn flipping_ui_style_live_repaints_the_resting_file_icon_backdrop() -> Result<()
     file.write("")?;
     let app = TestApp::new(120, 24);
     let tree = two_files("style-live-flip")?;
-    let _shell = build_loaded(&app, &file, &tree)?;
+    let shell = build_loaded(&app, &file, &tree)?;
 
     let bumped = OpenColor::rgb(0x1a, 0x1b, 0x27);
     let raw = OpenColor::rgb(0x1a, 0x1b, 0x26);
 
     // Default Off + Solid: the resting tile flattens onto the nudged canvas,
     // never the raw theme estimate.
+    settle_icons(&app, &shell);
     let before = app.render();
     assert!(find_file_fg(&before, bumped).is_some(), "the resting icon flattens onto the Solid canvas");
     assert!(find_file_fg(&before, raw).is_none(), "no resting icon uses the raw estimate yet");
@@ -546,6 +574,7 @@ fn flipping_ui_style_live_repaints_the_resting_file_icon_backdrop() -> Result<()
     // Close the menu so the scrim stops covering the canvas, then read the
     // same file area: the live style change repainted the resting icons.
     app.press("escape");
+    settle_icons(&app, &shell);
     let after = app.render();
     assert!(find_file_fg(&after, raw).is_some(), "the resting icon now flattens onto the raw Outline estimate");
     assert!(find_file_fg(&after, bumped).is_none(), "no resting icon keeps the bumped Solid canvas");

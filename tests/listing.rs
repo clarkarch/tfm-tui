@@ -157,6 +157,8 @@ fn config_file(label: &str, text: &str) -> io::Result<(TempTree, PathBuf)> {
 
 fn settle(app: &TestApp, shell: &ShellHandle) {
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settles");
+    let _ = app.render();
+    assert!(app.wait_until(Duration::from_secs(5), || shell.icons_pending() == 0), "the icons settle");
 }
 
 fn row_with<'a>(text: &'a str, needle: &str) -> Option<&'a str> {

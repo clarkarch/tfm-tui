@@ -26,7 +26,8 @@
 //!   by the runtime.
 
 use super::{RuntimeEvent, ShellRuntime};
-use crate::browser::Event as BrowserEvent;
+use crate::browser::{Event as BrowserEvent, Preferences};
+use crate::fs::listing::Entry;
 use crate::fs::search::{SearchDir, SearchOptions, SearchOutcome, SearchSession, open_root};
 use crate::shell::state::ShellEvent;
 use crate::work::{Priority, WorkPool};
@@ -49,6 +50,24 @@ pub(super) struct SearchDirJob {
     dir: SearchDir,
 }
 
+/// One filtered rank handed to a search worker.
+pub(super) struct RankJob {
+    entries: Arc<[Entry]>,
+    query: String,
+    preferences: Preferences,
+    generation: u64,
+    listing_generation: u64,
+    proxy: AppProxy,
+}
+
+/// One search-pool job.
+pub(super) enum SearchJob {
+    /// Walk one directory.
+    Dir(SearchDirJob),
+    /// Rank one ready listing for a filter query.
+    Rank(RankJob),
+}
+
 enum CompletionState {
     Running { remaining: usize },
     Finished,
@@ -59,7 +78,7 @@ struct SearchCompletion {
     state: Mutex<CompletionState>,
     proxy: AppProxy,
     generation: u64,
-    pool: Arc<WorkPool<SearchDirJob>>,
+    pool: Arc<WorkPool<SearchJob>>,
 }
 
 impl SearchCompletion {
@@ -80,7 +99,7 @@ impl SearchCompletion {
 
     fn enqueue(self: &Arc<Self>, dir: SearchDir, session: &Arc<SearchSession>) {
         self.pool.enqueue(
-            SearchDirJob { session: Arc::clone(session), completion: Arc::clone(self), dir },
+            SearchJob::Dir(SearchDirJob { session: Arc::clone(session), completion: Arc::clone(self), dir }),
             Priority::Backlog,
             Duration::ZERO,
         );
@@ -126,6 +145,25 @@ impl SearchCompletion {
                 self.proxy.send(RuntimeEvent::SearchSettled { generation: self.generation, outcome: session.finish() });
         }
     }
+}
+
+/// Dispatch one search-pool job.
+fn process_search_pool_job(job: SearchJob) {
+    match job {
+        SearchJob::Dir(job) => process_search_job(job),
+        SearchJob::Rank(job) => process_rank_job(job),
+    }
+}
+
+/// Rank one filter snapshot on a pool worker.
+#[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
+fn process_rank_job(job: RankJob) {
+    let indices = crate::browser::rank_filtered(&job.entries, &job.query, job.preferences);
+    let _ = job.proxy.send(RuntimeEvent::FilterRanked {
+        generation: job.generation,
+        listing_generation: job.listing_generation,
+        indices,
+    });
 }
 
 /// Process one directory job on a pool worker.
@@ -213,6 +251,9 @@ impl ShellRuntime {
             crate::browser::Effect::Walk { root, query, generation, show_hidden } => {
                 self.spawn_search(app, root, query, *generation, *show_hidden);
             }
+            crate::browser::Effect::RankFilter { generation, listing_generation, entries } => {
+                self.spawn_rank(*generation, *listing_generation, Arc::clone(entries));
+            }
             _ => {}
         }
     }
@@ -261,10 +302,31 @@ impl ShellRuntime {
         completion.enqueue(dir, &session);
     }
 
-    /// The one long-lived search pool, spawned on the first walk.
-    fn ensure_search_pool(&mut self) -> Arc<WorkPool<SearchDirJob>> {
+    /// Enqueue one filtered rank on the search pool.
+    fn spawn_rank(&mut self, generation: u64, listing_generation: u64, entries: Arc<[Entry]>) {
+        let Some(query) = self.browser.query().map(str::to_owned) else {
+            return;
+        };
+        let preferences = *self.browser.preferences();
+        let pool = self.ensure_search_pool();
+        pool.enqueue(
+            SearchJob::Rank(RankJob {
+                entries,
+                query,
+                preferences,
+                generation,
+                listing_generation,
+                proxy: self.proxy.clone(),
+            }),
+            Priority::Visible(0),
+            Duration::ZERO,
+        );
+    }
+
+    /// The one long-lived search pool, spawned on the first walk or rank.
+    fn ensure_search_pool(&mut self) -> Arc<WorkPool<SearchJob>> {
         self.search_pool
-            .get_or_insert_with(|| Arc::new(WorkPool::new(SEARCH_WORKERS, Arc::new(process_search_job))))
+            .get_or_insert_with(|| Arc::new(WorkPool::new(SEARCH_WORKERS, Arc::new(process_search_pool_job))))
             .clone()
     }
 
@@ -282,7 +344,7 @@ impl ShellRuntime {
             // A filtered rebuild keeps the previous tiles visible. With no
             // previous tiles to keep, the no-match state stays put instead of
             // flashing the empty-folder pane.
-            SearchScope::Filter(FilterPhase::Pending) => {
+            SearchScope::Filter(FilterPhase::Pending | FilterPhase::Ranking { .. }) => {
                 (self.browser.visible_entries().is_empty()).then(|| super::files::FileState {
                     role: crate::icons::catalog::SEARCH_ROLE,
                     caption: "No matches".to_owned(),

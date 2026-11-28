@@ -14,6 +14,7 @@ use crate::shell::state::{ShellEffect, ShellEvent};
 use crate::shell::status::StatusEvent;
 use crate::theme::{ResolvedTheme, ThemeEffect, ThemeEvent, ThemeSettings};
 use opentui::prelude::{App, Cx};
+use std::sync::Arc;
 
 impl ShellRuntime {
     /// Restore every setting to its default, live and on disk.
@@ -44,15 +45,9 @@ impl ShellRuntime {
         self.reload_bindings(cx.app());
         let effects = self.places.transition(places::Event::VisibilityChanged(self.state.sidebar().visibility()));
         self.apply_places_effects(cx.app(), effects);
-        let saved = match &self.writer {
-            Some(writer) => writer.reset().map_err(|error| error.to_string()),
-            None => Err("no config path was selected".to_owned()),
-        };
-        if let Err(error) = saved {
-            self.show_notice(cx.app(), format!("config not saved: {error}"));
-        } else {
-            self.show_notice(cx.app(), "settings reset to defaults".to_owned());
-        }
+        let writer = self.writer.as_ref().map(Arc::clone);
+        self.save.submit_reset(writer);
+        self.show_notice(cx.app(), "settings reset to defaults".to_owned());
         self.sync_file_area(cx.app());
         self.sync_menu();
     }
@@ -242,26 +237,13 @@ impl ShellRuntime {
             }
         }
 
-        self.save_config(cx, change);
+        self.save_config(change);
     }
 
-    /// Persist one change atomically and report a failed save visibly.
-    pub(super) fn save_config(&mut self, cx: &mut Cx<'_>, change: &ConfigChange) {
-        let result = match &self.writer {
-            Some(writer) => writer.save(change).map_err(|error| error.to_string()),
-            None => Err("no config path was selected".to_owned()),
-        };
-        let event = match result {
-            Ok(()) => ShellEvent::SaveSucceeded,
-            Err(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
-        };
-        for effect in self.state.transition(event) {
-            match effect {
-                ShellEffect::Quit => cx.quit(),
-                ShellEffect::SettingChanged { .. } | ShellEffect::ConfigChanged(_) => {}
-                other => self.apply_effect(cx.app(), other),
-            }
-        }
+    /// Queue one change for the save worker and return at once.
+    pub(super) fn save_config(&mut self, change: &ConfigChange) {
+        let writer = self.writer.as_ref().map(Arc::clone);
+        self.save.submit(writer, change.clone());
     }
 
     pub(super) fn publish_theme(&mut self, cx: &mut Cx<'_>, resolved: &ResolvedTheme) {

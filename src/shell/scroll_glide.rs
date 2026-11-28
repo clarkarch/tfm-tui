@@ -156,7 +156,18 @@ impl Glide {
     }
 
     /// Aim at one caller-chosen focus target.
+    /// Aim at one focus target.
+    ///
+    /// A repaint can re-run the reveal for the same target while icon work is
+    /// settling. Re-aiming the identical target would restart the budget on
+    /// every frame and never let the ticker settle, so an identical target
+    /// keeps the running burst.
     pub(crate) fn aim(&mut self, current: u32, target: u32, now: Instant, budget: Duration) -> GlideStep {
+        if let GlidePhase::Gliding { target: held, .. } = self.phase
+            && held == target
+        {
+            return GlideStep { write: None, gliding: true };
+        }
         self.start(current, target, now, budget)
     }
 
@@ -530,6 +541,22 @@ mod tests {
         assert_eq!(settled.write, Some(0), "at the top a backward notch settles");
         assert!(!glide.is_gliding());
         assert_eq!(glide, Glide::new());
+    }
+
+    #[test]
+    fn a_repeated_aim_at_the_same_target_keeps_the_running_burst() {
+        let start = base();
+        let mut glide = Glide::new();
+        let first = glide.aim(0, 6, start, BUDGET);
+        assert!(first.gliding);
+
+        let second = glide.aim(1, 6, start + BUDGET / 2, BUDGET);
+
+        assert_eq!(second.write, None, "an identical target writes nothing");
+        assert!(second.gliding, "the burst keeps its original deadline");
+        let settled = glide.advance(1, start + BUDGET * 2);
+        assert_eq!(settled.write, Some(6), "the original deadline still settles it");
+        assert!(!settled.gliding);
     }
 
     #[test]

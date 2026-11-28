@@ -415,7 +415,10 @@ impl ShellRuntime {
                     format!("cannot open {}: not a file or directory", path_display::encode_path(&path)),
                 );
             }
-            BrowserEffect::None | BrowserEffect::ScheduleSearch { .. } | BrowserEffect::Walk { .. } => {}
+            BrowserEffect::None
+            | BrowserEffect::ScheduleSearch { .. }
+            | BrowserEffect::Walk { .. }
+            | BrowserEffect::RankFilter { .. } => {}
         }
     }
 

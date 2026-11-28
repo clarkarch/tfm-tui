@@ -19,15 +19,20 @@
 
 use super::catalog::{Catalog, CatalogError};
 use super::glyph::{BundledFont, FontError};
-use super::raster::PixelBox;
-use super::state::{ColorChange, IconDiagnostics, IconEngine};
+use super::raster::{Coverage, PixelBox, RasterError, Rasterizer, RgbaPixels};
+use super::state::{ColorChange, IconDiagnostics, IconEngine, LookupOutcome};
 use super::view::{IconView, MountOutcome};
 use super::{IconRecipe, IconSettings, IconStyle, IconTransparency};
 use crate::config::TransparentBg;
 use crate::theme::Color;
+use crate::work::cpu::CpuPool;
+use crate::work::gate::{Gate, Permit};
 use opentui::native::{Capabilities, CapabilityFlags};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The nominal physical cell size used before the terminal reports its size.
 pub const NOMINAL_CELL_WIDTH: u32 = 8;
@@ -339,6 +344,11 @@ pub enum IconPresentation {
         /// Whether a failed glyph recipe used the procedural fallback.
         procedural_fallback: bool,
     },
+    /// A raster replacement is queued; the slot keeps its previous pixels.
+    Pending {
+        /// The request generation.
+        generation: u64,
+    },
     /// A terminal glyph was mounted.
     Glyph {
         /// The accepted cache generation.
@@ -383,6 +393,81 @@ enum RuntimeBackend {
     Unavailable(RuntimeUnavailable),
 }
 
+/// One request cancellation token. The worker reads it; the event thread cancels.
+#[derive(Clone, Debug)]
+struct RasterToken(Arc<AtomicBool>);
+
+impl RasterToken {
+    fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+
+    fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// One raster job for the shared CPU pool.
+pub(crate) struct RasterJob {
+    request_id: u64,
+    key: super::state::FinalRasterKey,
+    recipe: IconRecipe,
+    fallback: IconRecipe,
+    pixel_box: PixelBox,
+    tint: Color,
+    background: Color,
+    transparency: super::RasterTransparency,
+    generation: u64,
+    live: RasterToken,
+    rasterizer: Arc<Rasterizer>,
+    gate: Arc<Gate>,
+    sink: RasterSink,
+}
+
+/// One settled raster handed to the event thread.
+#[derive(Clone, Debug)]
+pub(crate) struct RasterResult {
+    /// The request identity.
+    pub(crate) request_id: u64,
+    /// The coverage key.
+    pub(crate) key: super::state::FinalRasterKey,
+    /// The request generation.
+    pub(crate) generation: u64,
+    /// The coverage and final pixels, or the failure.
+    pub(crate) outcome: Result<(Coverage, RgbaPixels), RasterError>,
+    /// The failure text, kept for diagnostics.
+    pub(crate) _fallback_used: bool,
+}
+
+/// A result sink. It runs on a CPU worker.
+pub(crate) type RasterSink = Arc<dyn Fn(RasterResult) + Send + Sync>;
+
+struct RasterWorkers {
+    cpu: Arc<CpuPool>,
+    gate: Arc<Gate>,
+    sink: RasterSink,
+}
+
+struct PendingRaster {
+    key: super::state::FinalRasterKey,
+    generation: u64,
+    live: RasterToken,
+}
+
+/// What one present pass should do after its cache lookup.
+enum PresentStep {
+    /// Mount these cached or synchronously rasterized pixels.
+    Mount { pixels: RgbaPixels, procedural_fallback: bool },
+    /// Join an existing worker request.
+    Join,
+    /// Enqueue a new worker request.
+    Submit { request_id: u64, key: super::state::FinalRasterKey },
+}
+
 /// The runtime icon engine that coordinates geometry, caching, and mounting.
 ///
 /// The engine owns one bounded cache and one bundled-font rasterizer. It does
@@ -394,6 +479,9 @@ pub struct IconRuntime {
     graphics: GraphicsSupport,
     transparent_bg: TransparentBg,
     scrim_dim: Option<u8>,
+    workers: Option<RasterWorkers>,
+    pending: BTreeMap<u64, PendingRaster>,
+    pending_counter: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl fmt::Debug for IconRuntime {
@@ -405,6 +493,9 @@ impl fmt::Debug for IconRuntime {
             .field("graphics", &self.graphics)
             .field("transparent_bg", &self.transparent_bg)
             .field("scrim_dim", &self.scrim_dim)
+            .field("pending", &self.pending.len())
+            .field("workers", &self.workers.is_some())
+            .field("pending_counter", &self.pending_counter)
             .finish()
     }
 }
@@ -429,6 +520,9 @@ impl IconRuntime {
             graphics: GraphicsSupport::default(),
             transparent_bg: TransparentBg::Off,
             scrim_dim: None,
+            workers: None,
+            pending: BTreeMap::new(),
+            pending_counter: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -436,6 +530,108 @@ impl IconRuntime {
     #[must_use]
     pub const fn metrics(&self) -> TerminalMetrics {
         self.metrics
+    }
+
+    /// The shared count of queued or rendering rasters.
+    pub(crate) fn pending_counter(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        Arc::clone(&self.pending_counter)
+    }
+
+    /// Give the runtime the shared CPU pool, its own permit gate, and a sink.
+    ///
+    /// The gate is dedicated to rasters. Sharing the thumbnail gate deadlocks:
+    /// a thumbnail holds its permit on the work-pool thread while waiting for a
+    /// CPU thread, and an icon raster holds a CPU thread while waiting for a
+    /// permit, so the two classes can wait on each other forever.
+    pub(crate) fn set_raster_workers(&mut self, cpu: Arc<CpuPool>, proxy: opentui::prelude::AppProxy) {
+        let sink: RasterSink = Arc::new(move |result| {
+            let _ = proxy.send(crate::shell::runtime::RuntimeEvent::RasterSettled(result));
+        });
+        let gate = Arc::new(Gate::new(cpu.threads()));
+        self.workers = Some(RasterWorkers { cpu, gate, sink });
+    }
+
+    /// The number of queued or rendering rasters, for tests.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Cancel every pending request and forget it.
+    fn cancel_pending(&mut self) {
+        for pending in self.pending.values() {
+            pending.live.cancel();
+        }
+        let released = self.pending.len();
+        self.pending.clear();
+        self.pending_counter.fetch_sub(released, Ordering::Relaxed);
+    }
+
+    /// Cancel every pending request before quit.
+    pub(crate) fn shutdown(&mut self) {
+        self.cancel_pending();
+    }
+
+    /// Store one settled raster and report whether it still matches a slot.
+    pub(crate) fn settle_raster(&mut self, result: RasterResult) -> bool {
+        let Some(pending) = self.pending.remove(&result.request_id) else {
+            return false;
+        };
+        self.pending_counter.fetch_sub(1, Ordering::Relaxed);
+        if pending.live.is_cancelled() || pending.generation != result.generation || pending.key != result.key {
+            return false;
+        }
+        let RuntimeBackend::Ready { engine, .. } = &mut self.backend else {
+            return false;
+        };
+        if !engine.start(&pending.key, result.generation, result.request_id) {
+            return false;
+        }
+        match result.outcome {
+            Ok((coverage, pixels)) => {
+                engine.finish(&pending.key, result.generation, result.request_id, coverage, pixels)
+            }
+            Err(error) => engine.fail(&pending.key, result.generation, result.request_id, error),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one explicit request snapshot is easier to audit than a struct")]
+    fn submit_raster(
+        &mut self,
+        request_id: u64,
+        key: super::state::FinalRasterKey,
+        recipe: IconRecipe,
+        pixel_box: PixelBox,
+        tint: Color,
+        background: Color,
+        transparency: super::RasterTransparency,
+        generation: u64,
+        rasterizer: Arc<Rasterizer>,
+    ) {
+        let Some(workers) = &self.workers else {
+            return;
+        };
+        let live = RasterToken::new();
+        self.pending.insert(request_id, PendingRaster { key: key.clone(), generation, live: live.clone() });
+        self.pending_counter.fetch_add(1, Ordering::Relaxed);
+        let fallback = procedural_fallback_recipe(&recipe);
+        let job = RasterJob {
+            request_id,
+            key,
+            recipe,
+            fallback,
+            pixel_box,
+            tint,
+            background,
+            transparency,
+            generation,
+            live,
+            rasterizer,
+            gate: Arc::clone(&workers.gate),
+            sink: Arc::clone(&workers.sink),
+        };
+        workers.cpu.spawn(move || run_raster(job));
     }
 
     /// The current graphics capability.
@@ -554,14 +750,18 @@ impl IconRuntime {
     fn apply_metrics(&mut self, metrics: TerminalMetrics) -> bool {
         let changed = metrics.cell() != self.metrics.cell();
         self.metrics = metrics;
-        if changed && let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
-            engine.pixel_size_changed();
+        if changed {
+            self.cancel_pending();
+            if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
+                engine.pixel_size_changed();
+            }
         }
         changed
     }
 
     /// Advance the generation after an icon-slot size change.
     pub fn icon_size_changed(&mut self) {
+        self.cancel_pending();
         if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
             engine.icon_size_changed();
         }
@@ -569,6 +769,7 @@ impl IconRuntime {
 
     /// Advance the generation and discard final pixels after a presentation setting changes.
     pub fn invalidate(&mut self) {
+        self.cancel_pending();
         if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
             engine.invalidate();
         }
@@ -576,6 +777,7 @@ impl IconRuntime {
 
     /// Keep coverage and invalidate only final pixels changed by a theme.
     pub fn theme_changed(&mut self, changed_colors: &[ColorChange]) {
+        self.cancel_pending();
         if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
             engine.theme_changed(changed_colors);
         }
@@ -607,6 +809,7 @@ impl IconRuntime {
     ///
     /// Return [`IconRuntimeError`] when the requested physical canvas is
     /// invalid or a mounted slot belongs to a newer generation.
+    #[allow(clippy::too_many_lines, reason = "the cache, sync, and worker paths stay beside their guards")]
     pub fn present(
         &mut self,
         view: &mut IconView,
@@ -645,7 +848,7 @@ impl IconRuntime {
         view.set_scrim_exempt(shade.is_some());
         let tint = shade.map_or_else(|| request.tint(), |remaining| request.tint().shaded(remaining));
         let background = shade.map_or_else(|| request.background(), |remaining| request.background().shaded(remaining));
-        let (generation, pixels, procedural_fallback) = {
+        let (generation, step) = {
             let RuntimeBackend::Ready { engine, .. } = &mut self.backend else {
                 return Err(IconRuntimeError::RasterUnavailable);
             };
@@ -653,29 +856,134 @@ impl IconRuntime {
             if view.prepare_raster(generation) == MountOutcome::Stale {
                 return Err(IconRuntimeError::StaleGeneration);
             }
-            let (pixels, procedural_fallback) = if let Ok(pixels) =
-                engine.render(request.recipe(), pixel_box, tint, background, transparency, request.in_floating_layer())
+            let mut outcome = engine.lookup_final(
+                request.recipe(),
+                pixel_box,
+                tint,
+                background,
+                request.settings().transparency(),
+                request.in_floating_layer(),
+                false,
+            );
+            let async_workers = self.workers.is_some();
+            // A cancelled request can leave its cache record queued with no job
+            // behind it, so a join against a dead request id is retried as new.
+            if async_workers
+                && let LookupOutcome::Join { request_id, .. } = &outcome
+                && !self.pending.contains_key(request_id)
             {
-                (pixels, false)
-            } else {
-                let fallback = procedural_fallback_recipe(request.recipe());
-                let pixels = engine
-                    .render(&fallback, pixel_box, tint, background, transparency, request.in_floating_layer())
-                    .map_err(|_| IconRuntimeError::RasterUnavailable)?;
-                (pixels, true)
-            };
-            (generation, pixels, procedural_fallback)
+                outcome = engine.lookup_final(
+                    request.recipe(),
+                    pixel_box,
+                    tint,
+                    background,
+                    request.settings().transparency(),
+                    request.in_floating_layer(),
+                    true,
+                );
+            }
+            match outcome {
+                LookupOutcome::Hit(pixels) => (generation, PresentStep::Mount { pixels, procedural_fallback: false }),
+                LookupOutcome::Stale => return Err(IconRuntimeError::StaleGeneration),
+                LookupOutcome::Join { .. } if async_workers => (generation, PresentStep::Join),
+                LookupOutcome::New { request_id, record_key, .. } if async_workers => {
+                    (generation, PresentStep::Submit { request_id, key: record_key })
+                }
+                LookupOutcome::Join { request_id, generation: stamped, record_key }
+                | LookupOutcome::New { request_id, generation: stamped, record_key } => {
+                    if !engine.start(&record_key, stamped, request_id) {
+                        return Err(IconRuntimeError::StaleGeneration);
+                    }
+                    let raster_transparency = transparency.resolve(request.in_floating_layer());
+                    match IconEngine::raster(
+                        &engine.rasterizer(),
+                        request.recipe(),
+                        pixel_box,
+                        tint,
+                        background,
+                        raster_transparency,
+                    ) {
+                        Ok((coverage, pixels)) => {
+                            if !engine.finish(&record_key, stamped, request_id, coverage, pixels.clone()) {
+                                return Err(IconRuntimeError::StaleGeneration);
+                            }
+                            (generation, PresentStep::Mount { pixels, procedural_fallback: false })
+                        }
+                        Err(error) => {
+                            engine.fail(&record_key, stamped, request_id, error);
+                            let fallback = procedural_fallback_recipe(request.recipe());
+                            match engine.lookup_final(
+                                &fallback,
+                                pixel_box,
+                                tint,
+                                background,
+                                request.settings().transparency(),
+                                request.in_floating_layer(),
+                                false,
+                            ) {
+                                LookupOutcome::Hit(pixels) => {
+                                    (generation, PresentStep::Mount { pixels, procedural_fallback: true })
+                                }
+                                LookupOutcome::New { request_id, record_key, .. }
+                                | LookupOutcome::Join { request_id, record_key, .. } => {
+                                    if !engine.start(&record_key, stamped, request_id) {
+                                        return Err(IconRuntimeError::StaleGeneration);
+                                    }
+                                    let Ok((coverage, pixels)) = IconEngine::raster(
+                                        &engine.rasterizer(),
+                                        &fallback,
+                                        pixel_box,
+                                        tint,
+                                        background,
+                                        raster_transparency,
+                                    ) else {
+                                        return Err(IconRuntimeError::RasterUnavailable);
+                                    };
+                                    if !engine.finish(&record_key, stamped, request_id, coverage, pixels.clone()) {
+                                        return Err(IconRuntimeError::StaleGeneration);
+                                    }
+                                    (generation, PresentStep::Mount { pixels, procedural_fallback: true })
+                                }
+                                LookupOutcome::Stale => return Err(IconRuntimeError::StaleGeneration),
+                            }
+                        }
+                    }
+                }
+            }
         };
 
-        match view.mount_raster(&pixels, generation) {
-            Ok(MountOutcome::Accepted) => Ok(IconPresentation::Raster { generation, pixel_box, procedural_fallback }),
-            Ok(MountOutcome::Stale) => Err(IconRuntimeError::StaleGeneration),
-            Err(_) => self.mount_glyph_presentation(
-                view,
-                graphics_fallback,
-                GlyphFallbackReason::GraphicsFailure,
-                request.tint(),
-            ),
+        match step {
+            PresentStep::Join => Ok(IconPresentation::Pending { generation }),
+            PresentStep::Submit { request_id, key } => {
+                let rasterizer = match &self.backend {
+                    RuntimeBackend::Ready { engine, .. } => engine.rasterizer(),
+                    RuntimeBackend::Unavailable(_) => return Err(IconRuntimeError::RasterUnavailable),
+                };
+                self.submit_raster(
+                    request_id,
+                    key,
+                    request.recipe().clone(),
+                    pixel_box,
+                    tint,
+                    background,
+                    transparency.resolve(request.in_floating_layer()),
+                    generation,
+                    rasterizer,
+                );
+                Ok(IconPresentation::Pending { generation })
+            }
+            PresentStep::Mount { pixels, procedural_fallback } => match view.mount_raster(&pixels, generation) {
+                Ok(MountOutcome::Accepted) => {
+                    Ok(IconPresentation::Raster { generation, pixel_box, procedural_fallback })
+                }
+                Ok(MountOutcome::Stale) => Err(IconRuntimeError::StaleGeneration),
+                Err(_) => self.mount_glyph_presentation(
+                    view,
+                    graphics_fallback,
+                    GlyphFallbackReason::GraphicsFailure,
+                    request.tint(),
+                ),
+            },
         }
     }
 
@@ -783,6 +1091,40 @@ fn procedural_fallback_recipe(_recipe: &IconRecipe) -> IconRecipe {
     IconRecipe::ProceduralFile { extension: String::new(), category: super::FileCategory::Generic }
 }
 
+/// Run one raster job on a CPU worker, behind the shared permit gate.
+fn run_raster(job: RasterJob) {
+    let _permit: Permit = job.gate.acquire();
+    if job.live.is_cancelled() {
+        return;
+    }
+    let primary =
+        IconEngine::raster(&job.rasterizer, &job.recipe, job.pixel_box, job.tint, job.background, job.transparency);
+    let (outcome, fallback_used) = match primary {
+        Ok(value) => (Ok(value), false),
+        Err(_) => (
+            IconEngine::raster(
+                &job.rasterizer,
+                &job.fallback,
+                job.pixel_box,
+                job.tint,
+                job.background,
+                job.transparency,
+            ),
+            true,
+        ),
+    };
+    if job.live.is_cancelled() {
+        return;
+    }
+    (job.sink)(RasterResult {
+        request_id: job.request_id,
+        key: job.key,
+        generation: job.generation,
+        outcome,
+        _fallback_used: fallback_used,
+    });
+}
+
 impl Default for IconRuntime {
     fn default() -> Self {
         Self::new()
@@ -868,8 +1210,33 @@ mod tests {
     use crate::icons::view::{IconSlotPresentation, IconView};
     use crate::icons::{IconMode, IconRecipe, IconSettings, IconStyle, IconTransparency};
     use crate::theme::Color;
+    use crate::work::cpu::CpuPool;
+    use crate::work::gate::Gate;
     use opentui::native::CapabilityFlags;
     use opentui::testing::TestApp;
+    use std::sync::Arc;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
+    fn wire(runtime: &mut IconRuntime, gate: Arc<Gate>) -> Receiver<super::RasterResult> {
+        let (sender, receiver) = channel();
+        let sink: super::RasterSink = Arc::new(move |result| {
+            let _ = sender.send(result);
+        });
+        runtime.workers = Some(super::RasterWorkers { cpu: Arc::new(CpuPool::new(1)), gate, sink });
+        receiver
+    }
+
+    fn worker_request(recipe: &IconRecipe) -> IconRenderRequest<'_> {
+        IconRenderRequest::new(
+            recipe,
+            IconSlotSize::new(2, 2),
+            IconSettings::default(),
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(0, 0, 0),
+            false,
+        )
+    }
 
     fn recipe() -> IconRecipe {
         let catalog = Catalog::embedded().expect("the embedded manifest should parse");
@@ -1505,5 +1872,168 @@ mod tests {
         assert!(matches!(presentation, IconPresentation::Raster { .. }));
         assert!(view.has_image());
         assert_eq!(view.raster_size(), Some((20, 32)));
+    }
+
+    #[test]
+    fn the_rasterizer_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<crate::icons::raster::Rasterizer>();
+    }
+
+    #[test]
+    fn a_cache_miss_reserves_the_slot_and_paints_a_placeholder() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let _results = wire(&mut runtime, Arc::clone(&gate));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+
+        let presentation = runtime.present(&mut view, worker_request(&file_recipe)).expect("the miss is accepted");
+
+        assert!(matches!(presentation, IconPresentation::Pending { .. }));
+        assert_eq!(view.presentation(), IconSlotPresentation::Pending);
+        assert_eq!(runtime.pending_count(), 1, "the slot is reserved and the job is tracked");
+        drop(held);
+    }
+
+    #[test]
+    fn a_stale_generation_and_a_wrong_request_id_reject_the_settle() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        let _results = wire(&mut runtime, Arc::new(Gate::new(1)));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the miss is accepted");
+        let pending = runtime.pending.get(&1).expect("the request is pending");
+        let key = pending.key.clone();
+        let generation = pending.generation;
+        let result = super::RasterResult {
+            request_id: 1,
+            key: key.clone(),
+            generation: generation + 1,
+            outcome: Ok((
+                crate::icons::raster::Coverage::test_fixture(20, 32),
+                crate::icons::raster::RgbaPixels::test_fixture(20, 32),
+            )),
+            _fallback_used: false,
+        };
+        assert!(!runtime.settle_raster(result), "a stale generation is rejected");
+        assert!(!view.has_image());
+
+        let result = super::RasterResult {
+            request_id: 99,
+            key,
+            generation,
+            outcome: Ok((
+                crate::icons::raster::Coverage::test_fixture(20, 32),
+                crate::icons::raster::RgbaPixels::test_fixture(20, 32),
+            )),
+            _fallback_used: false,
+        };
+        assert!(!runtime.settle_raster(result), "a wrong request id is rejected");
+        assert!(!view.has_image());
+    }
+
+    #[test]
+    fn a_theme_change_keeps_the_old_pixels_until_the_new_settle() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let results = wire(&mut runtime, Arc::new(Gate::new(1)));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the first raster queues");
+        let first = results.recv_timeout(Duration::from_secs(5)).expect("the first raster settles");
+        assert!(runtime.settle_raster(first));
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the hit mounts");
+        assert!(view.has_image());
+
+        runtime.theme_changed(&[crate::icons::state::ColorChange::new(
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(201, 201, 201),
+        )]);
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the theme miss queues");
+        assert!(view.has_image(), "the old pixels stay mounted");
+        assert_eq!(view.presentation(), IconSlotPresentation::Pending);
+
+        let second = results.recv_timeout(Duration::from_secs(5)).expect("the replacement settles");
+        assert!(runtime.settle_raster(second));
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the replacement mount");
+        assert!(view.has_image());
+        assert_eq!(view.presentation(), IconSlotPresentation::Raster);
+    }
+
+    #[test]
+    fn a_cache_hit_never_reaches_the_pool() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let results = wire(&mut runtime, Arc::new(Gate::new(1)));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the first raster queues");
+        let first = results.recv_timeout(Duration::from_secs(5)).expect("the first raster settles");
+        assert!(runtime.settle_raster(first));
+
+        let presentation = runtime.present(&mut view, worker_request(&file_recipe)).expect("the hit mounts");
+
+        assert!(matches!(presentation, IconPresentation::Raster { .. }));
+        assert_eq!(runtime.pending_count(), 0, "no job is queued for a hit");
+    }
+
+    #[test]
+    fn a_cancelled_request_is_resubmitted_instead_of_joined_forever() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let results = wire(&mut runtime, Arc::clone(&gate));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the first miss queues");
+        runtime.theme_changed(&[crate::icons::state::ColorChange::new(
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(201, 201, 201),
+        )]);
+        assert_eq!(runtime.pending_count(), 0, "the theme cancels the queued request");
+
+        // The cache still records the cancelled request as queued, so a plain
+        // join would wait on a job that is gone.
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the cancelled key requeues");
+        assert_eq!(runtime.pending_count(), 1, "the requeue owns a fresh request");
+
+        drop(held);
+        let settled = results.recv_timeout(Duration::from_secs(5)).expect("the fresh request settles");
+        assert!(runtime.settle_raster(settled));
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the settled hit mounts");
+        assert!(view.has_image());
+    }
+
+    #[test]
+    fn a_second_request_for_the_same_key_joins_the_first() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let results = wire(&mut runtime, Arc::clone(&gate));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the first miss queues");
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the second miss joins");
+        assert_eq!(runtime.pending_count(), 1, "the second request joins instead of rasterizing");
+        drop(held);
+
+        let settled = results.recv_timeout(Duration::from_secs(5)).expect("the joined job settles once");
+        assert!(runtime.settle_raster(settled));
+        assert!(results.try_recv().is_err(), "no second job was queued");
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the settled hit mounts");
+        assert!(view.has_image());
     }
 }

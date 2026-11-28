@@ -10,6 +10,7 @@
 //!
 //! - `enqueue` pushes one job and wakes one worker.
 //! - `clear` drops queued jobs but keeps the workers alive.
+//! - `wait_idle` blocks until no job is queued or in flight.
 //! - `shutdown` stops the queue, wakes all workers, and joins them.
 //!
 //! ## Invariants
@@ -192,6 +193,23 @@ impl<J: Send + 'static> WorkPool<J> {
         if queue.working == 0 && queue.phase == Phase::Running {
             queue.phase = Phase::Idle;
         }
+        drop(queue);
+        self.shared.wake.notify_all();
+    }
+
+    /// Wait until no job is queued and none is in flight.
+    ///
+    /// A stopped pool also returns at once.
+    pub fn wait_idle(&self) {
+        let Ok(mut queue) = self.shared.queue.lock() else {
+            return;
+        };
+        while queue.phase != Phase::Stopped && (queue.working != 0 || !queue.jobs.is_empty()) {
+            match self.shared.wake.wait(queue) {
+                Ok(next) => queue = next,
+                Err(poisoned) => queue = poisoned.into_inner(),
+            }
+        }
     }
 
     /// Stop the queue, wake every worker, and join them.
@@ -240,11 +258,18 @@ fn work<J: Send + 'static>(shared: &Arc<Shared<J>>, processor: &Arc<dyn Fn(J) + 
             let _ = sys::time::sleep(delay);
         }
         (processor)(job);
+        let finished;
         if let Ok(mut queue) = shared.queue.lock() {
             queue.working = queue.working.saturating_sub(1);
             if queue.working == 0 && queue.jobs.is_empty() && queue.phase != Phase::Stopped {
                 queue.phase = Phase::Idle;
             }
+            finished = queue.working == 0 && queue.jobs.is_empty();
+        } else {
+            finished = false;
+        }
+        if finished {
+            shared.wake.notify_all();
         }
     }
 }
@@ -305,6 +330,20 @@ mod tests {
         }
         assert_eq!(pool.queued(), 0, "the worker popped the job");
         assert_eq!(pool.phase(), PhaseView::Running, "a popped job is still in flight");
+        pool.shutdown();
+    }
+
+    #[test]
+    fn wait_idle_returns_after_a_queued_job_settles() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |job: u64| {
+            let _ = sender.send(job);
+        });
+        let mut pool = WorkPool::new(1, processor);
+        pool.enqueue(7, Priority::Visible(0), Duration::ZERO);
+        pool.wait_idle();
+        assert_eq!(receiver.try_recv(), Ok(7), "the queued job ran before idle");
+        assert_eq!(pool.phase(), PhaseView::Idle);
         pool.shutdown();
     }
 

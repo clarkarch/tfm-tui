@@ -35,8 +35,16 @@ name = "dump-grid"
 path = "scripts/dump-grid.rs"
 
 [[example]]
+name = "filter-benchmark"
+path = "scripts/filter-benchmark.rs"
+
+[[example]]
 name = "thumb-benchmark"
 path = "scripts/thumb-benchmark.rs"
+
+[[example]]
+name = "ui-budget"
+path = "scripts/ui-budget.rs"
 
 [lints.rust]
 warnings = "deny"

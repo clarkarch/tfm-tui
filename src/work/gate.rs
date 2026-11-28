@@ -13,7 +13,10 @@
 //! ## Invariants
 //!
 //! - A released permit is never counted above the construction bound.
-//! - `acquire` blocks only on a work-pool thread, never on a rayon worker.
+//! - The bound is never below the CPU pool's thread count. A thumbnail holds
+//!   its permit on the work-pool thread before the CPU task; an icon raster
+//!   holds it on the CPU worker that already runs it. With at least one permit
+//!   per worker, a waiter can never starve a thread that is holding nothing.
 //! - A permit releases on drop, so a failed or panicking decode cannot leak one.
 
 use std::sync::{Arc, Condvar, Mutex};

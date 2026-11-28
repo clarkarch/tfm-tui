@@ -43,7 +43,7 @@ pub mod sidebar;
 pub mod status_bar;
 mod ui;
 mod warning;
-pub(crate) mod writer;
+pub mod writer;
 
 pub use crate::thumbs::CacheMode;
 pub use crate::thumbs::{THUMBNAIL_FILE_CAP_DEFAULT, THUMBNAIL_FILE_CAP_MAX, THUMBNAIL_FILE_CAP_MIN};

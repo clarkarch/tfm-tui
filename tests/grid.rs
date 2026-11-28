@@ -150,6 +150,7 @@ fn build_smooth(app: &TestApp, tree: &TempTree, extra: &str) -> TestResult {
     let loaded = tfm::config::load_startup(Some(&config))?;
     let shell = tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(app, &shell);
+    settle_icons(app, &shell);
     std::mem::forget(shell);
     Ok(())
 }
@@ -162,6 +163,27 @@ fn config_file(label: &str, text: &str) -> io::Result<(TempTree, PathBuf)> {
 }
 
 /// Wait for the asynchronous first listing, then paint it.
+fn settle_icons(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    // A render can rebuild the bar and queue a fresh icon, so wait for a short
+    // quiet window rather than one zero reading.
+    let mut quiet = 0_u8;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let _ = app.render();
+        app.advance(Duration::from_millis(4));
+        if shell.icons_pending() == 0 {
+            quiet += 1;
+            if quiet == 3 {
+                return;
+            }
+        } else {
+            quiet = 0;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(shell.icons_pending(), 0, "the icons settle");
+}
+
 fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
     // Let the window stat debounce and its worker settle too.
@@ -327,11 +349,13 @@ fn the_icon_flatten_background_matches_the_tile_surface() -> TestResult {
     // The test renderer samples the raster into half blocks: the corner's
     // foreground carries the flatten background behind the artwork.
     seed_focus(&app);
+    settle_icons(&app, &shell);
     let frame = app.render();
     let corner = frame.cell(32, 1).ok_or_else(|| io::Error::other("icon corner cell"))?;
     assert_eq!(corner.fg, background(&frame, "folder")?, "the focused icon flattens onto the focus surface");
 
     app.press("space");
+    settle_icons(&app, &shell);
     let frame = app.render();
     let corner = frame.cell(32, 1).ok_or_else(|| io::Error::other("icon corner cell"))?;
     assert_eq!(corner.fg, background(&frame, "folder")?, "the selected icon flattens onto the selected surface");
@@ -1090,6 +1114,11 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("settings reset to defaults"), "the reset is announced:\n{text}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config)
+            .is_ok_and(|text| text.contains("name = \"tokyonight\""))),
+        "the reset save settles"
+    );
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("name = \"tokyonight\""), "the default theme is saved:\n{saved}");
     assert!(saved.contains("tile-width = 20"), "the default layout is saved:\n{saved}");
@@ -2264,6 +2293,13 @@ fn a_throttled_burst_drains_inside_the_budget_without_blank_rows() -> TestResult
 
     let frame = app.render();
     assert!(frame.text().contains("f024.txt"), "the burst landed at the cap:\n{}", frame.text());
+    // Keep frames flowing until the glide's own deadline settles it.
+    for _ in 0..40 {
+        if !tfm::shell::grid_ticker() {
+            break;
+        }
+        let _ = app.idle(Duration::from_millis(16));
+    }
     assert!(!tfm::shell::grid_ticker(), "the burst finished by its deadline");
     let counts = mount_counts();
     assert!(counts.grid_mounted <= counts.grid_bound, "the final window stays inside the bound");
@@ -2347,10 +2383,13 @@ fn a_listing_replacement_stops_the_old_glide() -> TestResult {
     seed_focus(&app);
 
     app.scroll(40, 10, true);
-    assert!(tfm::shell::grid_ticker(), "the glide is armed");
+    assert!(app.wait_until(Duration::from_secs(2), tfm::shell::grid_ticker), "the glide is armed");
     app.press("enter");
-    assert!(!tfm::shell::grid_ticker(), "the replacement dropped the glide");
-    settle(&app);
+    assert!(app.wait_until(Duration::from_secs(2), || !tfm::shell::grid_ticker()), "the replacement dropped the glide");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("g000.txt")),
+        "the new listing paints"
+    );
     let text = app.render().text();
     assert!(text.contains("g000.txt"), "the new listing starts at the top:\n{text}");
     Ok(())

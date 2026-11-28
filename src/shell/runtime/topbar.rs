@@ -7,7 +7,7 @@
 
 use super::ShellRuntime;
 use crate::browser::{Event as BrowserEvent, SortMode};
-use crate::fs::location::{Location, resolve_target};
+use crate::fs::location::Location;
 use crate::shell::layout::ShellLayout;
 use crate::shell::state::{ShellEvent, ToolbarMode, WorkspaceRegion};
 use crate::shell::top_bar::{NavButton, TopBarClick, TopBarHover, TopBarModel, TopBarPaint};
@@ -171,13 +171,10 @@ impl ShellRuntime {
         self.apply_state_event(cx, ShellEvent::CloseToolbar);
     }
 
-    pub(super) fn handle_path_submit(&mut self, cx: &mut Cx<'_>, text: &str) {
+    pub(super) fn handle_path_submit(&mut self, _cx: &mut Cx<'_>, text: &str) {
         let home = self.places_environment.as_ref().map(|env| env.home().to_path_buf());
         let current = self.browser.location().clone();
-        match resolve_target(text, &current, home.as_deref()) {
-            Ok(location) => self.apply_state_event(cx, ShellEvent::CommitPathEditor { location }),
-            Err(error) => self.show_notice(cx.app(), error.to_string()),
-        }
+        self.resolve.submit(text.to_owned(), current, home, self.proxy.clone());
     }
 
     /// Route one toolbar Input change to the active toolbar owner.

@@ -824,6 +824,7 @@ impl Slots {
                     slot.icon.restore_icon_slot();
                 }
                 let icon_stale = thumb_changed
+                    || slot.icon.is_pending()
                     || mounted.is_none_or(|m| {
                         m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
                     });

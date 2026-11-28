@@ -86,7 +86,29 @@ fn find(frame: &Capture, needle: &str) -> io::Result<(u16, u16)> {
 fn build(app: &TestApp, tree: &TempTree) -> tfm::shell::ShellHandle {
     let shell = tfm::shell::build_with_places(app, &tree.target(), tree.places());
     settle_listing(app, &shell);
+    settle_icons(app, &shell);
     shell
+}
+
+fn settle_icons(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    // A render can rebuild the bar and queue a fresh icon, so wait for a short
+    // quiet window rather than one zero reading.
+    let mut quiet = 0_u8;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let _ = app.render();
+        app.advance(Duration::from_millis(4));
+        if shell.icons_pending() == 0 {
+            quiet += 1;
+            if quiet == 3 {
+                return;
+            }
+        } else {
+            quiet = 0;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(shell.icons_pending(), 0, "the icons settle");
 }
 
 /// The back button cell: the first content cell of the directory bar.
@@ -326,6 +348,10 @@ fn an_invalid_path_keeps_the_editor_open_and_shows_a_notice() -> TestResult {
     app.type_text(&missing.to_string_lossy());
     app.press("enter");
 
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().row(0).contains("no such directory")),
+        "the resolve failure settles"
+    );
     let frame = app.render();
     let text = frame.text();
     assert!(frame.row(0).contains("no such directory"), "the notice owns the top row:\n{text}");
@@ -706,10 +732,11 @@ fn the_sort_popup_puts_the_direction_arrow_at_the_right_edge() -> TestResult {
 fn the_sort_popup_shows_a_mode_icon_before_each_label() -> TestResult {
     let tree = TempTree::new("sorticons")?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
 
     let (sx, sy) = sort_cell(&app.render())?;
     app.click(sx, sy);
+    settle_icons(&app, &shell);
     let frame = app.render();
 
     // Every mode row leads with its own two-cell icon slot and a gap.
@@ -737,10 +764,11 @@ fn the_sort_popup_shows_a_mode_icon_before_each_label() -> TestResult {
 fn the_sort_popup_icon_flattens_onto_its_row() -> TestResult {
     let tree = TempTree::new("sorticoncolor")?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
 
     let (sx, sy) = sort_cell(&app.render())?;
     app.click(sx, sy);
+    settle_icons(&app, &shell);
     let frame = app.render();
 
     // Every icon flattens onto its own row's surface and carries ink.
@@ -847,11 +875,17 @@ fn the_root_directory_crumb_shows_the_machine_name_and_its_icon() -> TestResult 
     let app = TestApp::new(120, 24);
     let shell = tfm::shell::build_with_places_and_root_label(&app, &tree.target(), tree.places(), "test-box");
     settle_listing(&app, &shell);
+    settle_icons(&app, &shell);
 
     app.press("ctrl+l");
     app.type_text("/");
     app.press("enter");
 
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("test-box")),
+        "the root resolve settles"
+    );
+    settle_icons(&app, &shell);
     let frame = app.render();
     let text = frame.text();
     let (crumb_x, crumb_y) = find(&frame, "test-box")?;
@@ -866,6 +900,7 @@ fn the_home_crumb_shows_its_icon() -> TestResult {
     let app = TestApp::new(120, 24);
     let shell = tfm::shell::build_with_places(&app, &tree.home_target(), tree.places());
     settle_listing(&app, &shell);
+    settle_icons(&app, &shell);
 
     let frame = app.render();
     let text = frame.text();

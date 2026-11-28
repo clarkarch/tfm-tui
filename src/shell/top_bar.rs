@@ -693,9 +693,10 @@ impl TopBarView {
         for (widgets, role) in [(&mut self.back, CHEVRON_LEFT_ROLE), (&mut self.forward, CHEVRON_RIGHT_ROLE)] {
             let (tint, flatten, background) = nav_colors(widgets.phase, paint.resolved, paint.resting_base);
             widgets.root.bg(background);
-            let stale = widgets.mounted.is_none_or(|mounted| {
-                mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
-            });
+            let stale = widgets.icon.is_pending()
+                || widgets.mounted.is_none_or(|mounted| {
+                    mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
+                });
             if stale {
                 let request = IconSemanticRequest::new(role, BAR_ICON_SLOT, paint.icons, tint, flatten, false);
                 if paint.icon_runtime.present_semantic(&mut widgets.icon, request).is_ok() {
@@ -723,9 +724,10 @@ impl TopBarView {
         };
         self.search_control.bg(background);
         let generation = paint.icon_runtime.generation();
-        let stale = self.search_mounted.is_none_or(|mounted| {
-            mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
-        });
+        let stale = self.search_icon.is_pending()
+            || self.search_mounted.is_none_or(|mounted| {
+                mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
+            });
         if stale {
             let request = IconSemanticRequest::new(SEARCH_ROLE, BAR_ICON_SLOT, paint.icons, tint, flatten, false);
             if paint.icon_runtime.present_semantic(&mut self.search_icon, request).is_ok() {
@@ -751,9 +753,10 @@ impl TopBarView {
         };
         self.sort_control.bg(background);
         let generation = paint.icon_runtime.generation();
-        let stale = self.sort_mounted.is_none_or(|mounted| {
-            mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
-        });
+        let stale = self.sort_icon.is_pending()
+            || self.sort_mounted.is_none_or(|mounted| {
+                mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
+            });
         if stale {
             let request = IconSemanticRequest::new(SORT_ROLE, BAR_ICON_SLOT, paint.icons, tint, flatten, false);
             if paint.icon_runtime.present_semantic(&mut self.sort_icon, request).is_ok() {
@@ -847,6 +850,14 @@ impl TopBarView {
             }
             self.last_layout = Some(bar_layout.clone());
             self.last_bar_width = bar_width;
+            // Re-parenting a row drops the native image, so present it again
+            // even though the descriptor still matches.
+            for index in &bar_layout.visible {
+                if let Some(widgets) = self.crumbs.get_mut(*index) {
+                    widgets.icon_mounted = None;
+                    sync_crumb_icon(widgets, paint);
+                }
+            }
         } else {
             // Repaint separator and ellipsis colors without a rebuild.
             for separator in &self.separators {
@@ -1127,9 +1138,13 @@ fn sync_crumb_icon(widgets: &mut CrumbWidgets, paint: &mut TopBarPaint<'_>) {
     };
     let flatten = if widgets.hovered { paint.resolved.surface_high } else { paint.resting_base };
     let generation = paint.icon_runtime.generation();
-    let stale = widgets.icon_mounted.is_none_or(|mounted| {
-        mounted.role != role || mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
-    });
+    let stale = icon.is_pending()
+        || widgets.icon_mounted.is_none_or(|mounted| {
+            mounted.role != role
+                || mounted.tint != tint
+                || mounted.flatten != flatten
+                || mounted.generation != generation
+        });
     if !stale {
         return;
     }
@@ -1150,12 +1165,13 @@ fn sync_crumb_icon(widgets: &mut CrumbWidgets, paint: &mut TopBarPaint<'_>) {
 /// changed.
 fn sync_row_icon(row: &mut SortRowWidgets, tint: Color, flatten: Color, paint: &mut TopBarPaint<'_>) {
     let generation = paint.icon_runtime.generation();
-    let stale = row.icon_mounted.is_none_or(|mounted| {
-        mounted.role != row.icon_role
-            || mounted.tint != tint
-            || mounted.flatten != flatten
-            || mounted.generation != generation
-    });
+    let stale = row.icon.is_pending()
+        || row.icon_mounted.is_none_or(|mounted| {
+            mounted.role != row.icon_role
+                || mounted.tint != tint
+                || mounted.flatten != flatten
+                || mounted.generation != generation
+        });
     if !stale {
         return;
     }

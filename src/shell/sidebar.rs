@@ -414,9 +414,10 @@ impl SidebarView {
             row.label.fg(label_fg);
         }
         let role = place.icon.role_id();
-        let icon_stale = mounted.is_none_or(|m| {
-            m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
-        });
+        let icon_stale = row.icon.is_pending()
+            || mounted.is_none_or(|m| {
+                m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
+            });
         if icon_stale {
             let request = IconSemanticRequest::new(role, ICON_SLOT, context.icons, tint, flatten, false);
             if context.icon_runtime.present_semantic(&mut row.icon, request).is_ok() {

@@ -267,6 +267,38 @@ fn cell_at(frame: &Capture, column: u16, row: u16) -> Result<&opentui::testing::
 }
 
 /// Wait for the asynchronous first listing, then paint it.
+fn settle_icons(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    // A render can rebuild the bar and queue a fresh icon, so wait for a short
+    // quiet window rather than one zero reading.
+    let mut quiet = 0_u8;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let _ = app.render();
+        app.advance(Duration::from_millis(4));
+        if shell.icons_pending() == 0 {
+            quiet += 1;
+            if quiet == 3 {
+                return;
+            }
+        } else {
+            quiet = 0;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(shell.icons_pending(), 0, "the icons settle");
+}
+
+fn wait_saved(app: &TestApp, path: &std::path::Path, needle: &str) {
+    assert!(
+        app.wait_until(Duration::from_secs(5), || { fs::read_to_string(path).is_ok_and(|text| text.contains(needle)) }),
+        "the config saves"
+    );
+}
+
+fn wait_notice(app: &TestApp, needle: &str) {
+    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains(needle)), "the notice appears");
+}
+
 fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
     // Let the window stat debounce and its worker settle too.
@@ -303,9 +335,10 @@ fn escape_opens_the_root_menu_above_a_dimmed_workspace() -> TestResult {
 fn the_menu_uses_plain_titles_a_blank_row_and_raster_icons() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("menu-structure")?;
-    let _shell = build(&app, &config)?;
+    let shell = build(&app, &config)?;
 
     app.press("escape");
+    settle_icons(&app, &shell);
     let root_frame = app.render();
     let root = root_frame.text();
     assert!(root.contains("Menu"), "the root menu should have a title:\n{root}");
@@ -515,13 +548,14 @@ fn the_settings_footer_wraps_at_the_minimum_width() -> TestResult {
 fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestResult {
     let app = TestApp::new(68, 24);
     let config = TempConfig::new("bottom-settings-description")?;
-    let _shell = build_with_style(&app, &config, UiStyle::Outline)?;
+    let shell = build_with_style(&app, &config, UiStyle::Outline)?;
 
     app.press("escape");
     app.press("down");
     app.press("enter");
     app.press("tab");
 
+    settle_icons(&app, &shell);
     let frame = app.render();
     let bottom_border = find_row_with_cell(&frame, 2, "╰")?;
     let bottom_content_row = bottom_border
@@ -587,6 +621,7 @@ fn changing_the_ui_style_updates_the_open_panel_and_saves_it() -> TestResult {
     let text = frame.text();
     assert!(text.contains("Outline"), "the live UI style should change:\n{text}");
     assert_eq!(cell_at(&frame, 20, 1)?.symbol, "╭", "the open Settings panel should become outlined");
+    wait_saved(&app, &config.path, "ui-style = \"outline\"");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("ui-style = \"outline\""), "the UI style should be saved:\n{saved}");
     Ok(())
@@ -610,6 +645,7 @@ fn the_ui_style_can_switch_back_to_solid_live() -> TestResult {
     let frame = app.render();
     assert!(frame.text().contains("Solid"), "the live UI style should return to Solid:\n{}", frame.text());
     assert_ne!(cell_at(&frame, 20, 1)?.symbol, "╭", "the open Settings panel should lose its border");
+    wait_saved(&app, &config.path, "ui-style = \"solid\"");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("ui-style = \"solid\""), "the UI style should be saved:\n{saved}");
     Ok(())
@@ -619,13 +655,14 @@ fn the_ui_style_can_switch_back_to_solid_live() -> TestResult {
 fn icon_style_and_forced_glyphs_change_the_live_marker() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("icon-marker-live")?;
-    let _shell = build(&app, &config)?;
+    let shell = build(&app, &config)?;
 
     app.press("escape");
     app.press("down");
     app.press("enter");
     app.press("tab");
 
+    settle_icons(&app, &shell);
     let filled = footer_marker_signature(&app.render(), "Choose a built-in theme.")?;
     assert!(!filled.trim().is_empty(), "the filled marker should be visible:\n{filled}");
 
@@ -635,12 +672,14 @@ fn icon_style_and_forced_glyphs_change_the_live_marker() -> TestResult {
     app.press("down");
     app.press("right");
 
+    settle_icons(&app, &shell);
     let outline = footer_marker_signature(&app.render(), "Choose filled or outline icon artwork.")?;
     assert_ne!(outline, filled, "the outline style should change the marker artwork");
 
     app.press("down");
     app.press("right");
 
+    settle_icons(&app, &shell);
     let forced = footer_marker_signature(&app.render(), "Use terminal Nerd Font characters")?;
     assert!(
         forced.contains('\u{f02fd}'),
@@ -653,9 +692,10 @@ fn icon_style_and_forced_glyphs_change_the_live_marker() -> TestResult {
 fn changing_icon_style_changes_the_escape_menu_artwork() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("icon-style-escape-menu")?;
-    let _shell = build(&app, &config)?;
+    let shell = build(&app, &config)?;
 
     app.press("escape");
+    settle_icons(&app, &shell);
     let filled_frame = app.render();
     let filled_settings = menu_icon_signature(&filled_frame, "Settings")?;
     let filled_help = menu_icon_signature(&filled_frame, "Help")?;
@@ -672,6 +712,7 @@ fn changing_icon_style_changes_the_escape_menu_artwork() -> TestResult {
     app.press("escape");
     app.press("escape");
 
+    settle_icons(&app, &shell);
     let outline_frame = app.render();
     assert_ne!(
         filled_settings,
@@ -712,6 +753,7 @@ fn changing_icon_settings_updates_the_panel_and_saves_them() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("Outline"), "the live icon style should change:\n{text}");
     assert!(text.contains("On"), "the live forced glyph setting should change:\n{text}");
+    wait_saved(&app, &config.path, "icon-style = \"outline\"");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("icon-style = \"outline\""), "the icon style should be saved:\n{saved}");
     assert!(saved.contains("forced-glyphs = true"), "forced glyphs should be saved:\n{saved}");
@@ -753,6 +795,7 @@ fn right_adjusts_the_theme_and_saves_it() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("OpenCode"), "the live theme value should change:\n{text}");
+    wait_saved(&app, &config.path, "name = \"opencode\"");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("name = \"opencode\""), "the theme should be saved:\n{saved}");
     Ok(())
@@ -773,6 +816,7 @@ fn the_theme_mode_can_be_adjusted_and_saved() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("Light"), "the live mode should change:\n{text}");
+    wait_saved(&app, &config.path, "mode = \"light\"");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("mode = \"light\""), "the mode should be saved:\n{saved}");
     Ok(())
@@ -782,15 +826,17 @@ fn the_theme_mode_can_be_adjusted_and_saved() -> TestResult {
 fn hovering_the_close_button_highlights_it() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("close-button-hover")?;
-    let _shell = build(&app, &config)?;
+    let shell = build(&app, &config)?;
 
     app.press("escape");
+    settle_icons(&app, &shell);
     let before = app.render();
     let (column, row) = find_icon_after_text(&before, "Menu")?;
     let before_cell = cell_at(&before, column, row)?;
 
     app.hover(column, row);
 
+    settle_icons(&app, &shell);
     let after = app.render();
     let after_cell = cell_at(&after, column, row)?;
     assert_ne!(
@@ -805,9 +851,10 @@ fn hovering_the_close_button_highlights_it() -> TestResult {
 fn clicking_the_close_button_closes_the_menu() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("close-button")?;
-    let _shell = build(&app, &config)?;
+    let shell = build(&app, &config)?;
 
     app.press("escape");
+    settle_icons(&app, &shell);
     let frame = app.render();
     let (column, row) = find_icon_after_text(&frame, "Menu")?;
     app.click(column, row);
@@ -865,6 +912,7 @@ fn clicking_a_settings_row_selects_it() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("Light"), "the clicked row should adjust:\n{text}");
+    wait_saved(&app, &config.path, "mode = \"light\"");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("mode = \"light\""), "the selected row should save:\n{saved}");
     Ok(())
@@ -1262,6 +1310,7 @@ fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
     app.press("tab");
     app.press("right");
 
+    wait_notice(&app, "config not saved");
     let open = app.render().text();
     assert!(open.contains("config not saved"), "the panel should show the failure:\n{open}");
     assert!(open.contains("OpenCode"), "the live theme should remain changed:\n{open}");
@@ -1301,6 +1350,7 @@ fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestRe
     app.press("down");
     app.press("right");
 
+    wait_notice(&app, "config not saved");
     let frame = app.render();
     let text = frame.text();
     assert!(text.contains("config not saved"), "the panel should show the failure:\n{text}");
@@ -1362,6 +1412,7 @@ fn the_ellipsis_row_follows_the_wrap_mode() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("Ellipsis position"), "the row hides once wrap is not none:\n{text}");
+    wait_saved(&app, &config.path, "wrap = \"char\"");
     let saved = fs::read_to_string(&config.path)?;
     assert!(saved.contains("wrap = \"char\""), "the wrap change was saved:\n{saved}");
     Ok(())
@@ -1395,6 +1446,7 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
     app.press("tab");
     app.press("right");
 
+    wait_notice(&app, "config not saved");
     // The save failed; restore write access so cleanup can remove the tree.
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
 
@@ -1611,6 +1663,7 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     }
     app.press("enter");
     app.press("right");
+    wait_notice(&app, "config not saved");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
 
     let frame = app.render();

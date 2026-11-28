@@ -25,6 +25,8 @@ pub enum IconSlotPresentation {
     Placeholder,
     /// The slot contains a raster image.
     Raster,
+    /// The slot is waiting for a raster replacement.
+    Pending,
     /// The slot contains a terminal glyph.
     Glyph(char),
 }
@@ -81,6 +83,7 @@ pub struct IconView {
     thumbnail_cells: Option<(u16, u16)>,
     thumbnail_fit: ImageFit,
     mounted: MountedIcon,
+    pending: Option<u64>,
     dim_exemption: DimExemption,
     #[cfg(test)]
     mount_fault: MountFault,
@@ -128,6 +131,7 @@ impl IconView {
             thumbnail_cells: None,
             thumbnail_fit: ImageFit::Contain,
             mounted: MountedIcon::Empty { generation: 0 },
+            pending: None,
             dim_exemption: DimExemption::Inherit,
             #[cfg(test)]
             mount_fault: MountFault::None,
@@ -204,6 +208,9 @@ impl IconView {
     /// The visible presentation in the slot.
     #[must_use]
     pub fn presentation(&self) -> IconSlotPresentation {
+        if self.pending.is_some() {
+            return IconSlotPresentation::Pending;
+        }
         match &self.mounted {
             MountedIcon::Empty { .. } => IconSlotPresentation::Empty,
             MountedIcon::Placeholder { .. } => IconSlotPresentation::Placeholder,
@@ -215,7 +222,13 @@ impl IconView {
     /// Whether the slot currently has a raster image.
     #[must_use]
     pub fn has_image(&self) -> bool {
-        matches!(self.presentation(), IconSlotPresentation::Raster)
+        matches!(self.mounted, MountedIcon::Raster { .. })
+    }
+
+    /// Whether a raster replacement is pending for this slot.
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some()
     }
 
     /// The mounted raster's exact pixel dimensions.
@@ -337,6 +350,7 @@ impl IconView {
         self.raster.visible(true);
         self.fallback.set_text("");
         self.fallback.visible(false);
+        self.pending = None;
         self.mounted = MountedIcon::Raster { generation, image };
         Ok(MountOutcome::Accepted)
     }
@@ -373,12 +387,10 @@ impl IconView {
         if self.is_stale(generation) {
             return MountOutcome::Stale;
         }
-        if matches!(
-            &self.mounted,
-            MountedIcon::Raster { generation: current, .. } if *current == generation
-        ) {
-            self.raster.visible(true);
-            self.fallback.visible(false);
+        // An old raster or placeholder keeps its pixels until the replacement
+        // settles, so a theme, scrim, or resize cannot flash an empty slot.
+        if matches!(self.mounted, MountedIcon::Raster { .. } | MountedIcon::Placeholder { .. }) {
+            self.pending = Some(generation);
             return MountOutcome::Accepted;
         }
 
@@ -387,6 +399,7 @@ impl IconView {
         self.fallback.set_text("");
         self.fallback.visible(false);
         self.mounted = MountedIcon::Empty { generation };
+        self.pending = Some(generation);
         MountOutcome::Accepted
     }
 
@@ -417,6 +430,7 @@ impl IconView {
         self.raster.visible(true);
         self.fallback.set_text("");
         self.fallback.visible(false);
+        self.pending = None;
         self.mounted = MountedIcon::Raster { generation, image };
         Ok(MountOutcome::Accepted)
     }
@@ -433,6 +447,7 @@ impl IconView {
         self.fallback.fg(OpenColor::rgba(tint.red(), tint.green(), tint.blue(), tint.alpha()));
         self.fallback.set_text(glyph.to_string());
         self.fallback.visible(true);
+        self.pending = None;
         self.mounted = MountedIcon::Glyph { generation, glyph };
         MountOutcome::Accepted
     }
@@ -448,6 +463,7 @@ impl IconView {
         self.resize_raster(self.slot);
         self.fallback.set_text("");
         self.fallback.visible(false);
+        self.pending = None;
         self.mounted = MountedIcon::Empty { generation };
         MountOutcome::Accepted
     }
@@ -657,7 +673,8 @@ mod tests {
         icon.mount_glyph('\u{f024b}', 1, crate::theme::Color::from_rgb(200, 200, 200));
 
         assert_eq!(icon.prepare_raster(2), MountOutcome::Accepted);
-        assert_eq!(icon.presentation(), IconSlotPresentation::Empty);
+        assert_eq!(icon.presentation(), IconSlotPresentation::Pending);
+        assert!(!icon.has_image(), "the glyph is gone and no raster is mounted yet");
     }
 
     #[test]

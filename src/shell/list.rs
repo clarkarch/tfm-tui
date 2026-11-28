@@ -748,9 +748,11 @@ impl Slots {
         let generation_changed = mounted.is_none_or(|m| m.generation != context.generation);
         let fit_changed = mounted.is_some_and(|m| m.thumb_fit != fit);
         let thumb_slot = context.thumbs.active();
-        let icon_stale = mounted.is_none_or(|m| {
-            m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
-        }) || mounted.is_some_and(|m| m.thumb.is_some());
+        let icon_stale = slot.icon.is_pending()
+            || mounted.is_none_or(|m| {
+                m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation
+            })
+            || mounted.is_some_and(|m| m.thumb.is_some());
 
         match &decision {
             ThumbnailDecision::Ready { plan, key, pixels } => {

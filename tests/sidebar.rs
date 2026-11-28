@@ -256,6 +256,7 @@ fn typing_after_a_place_click_searches_the_opened_folder() -> TestResult {
 
     app.type_text("one");
     app.advance(Duration::from_millis(200));
+    assert!(app.wait_until(Duration::from_secs(5), || !app.render().text().contains("two.txt")), "the rank settles");
     let frame = app.render();
     let text = frame.text();
     assert!(text.contains("one.txt"), "the typed query filters the opened folder:\n{text}");
