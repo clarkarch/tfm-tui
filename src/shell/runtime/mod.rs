@@ -2542,6 +2542,30 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_menu_keeps_ready_thumbnails_mounted() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert!(wait_thumbnail_ready(&app, &runtime), "the image decodes");
+
+        // The menu scrim advances the icon generation. The pixels do not change,
+        // so the row must not fall back through a placeholder.
+        let enqueued = runtime.borrow().thumbs.enqueued();
+        let settings = runtime.borrow().theme.request().settings();
+        let effects =
+            runtime.borrow_mut().state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings });
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        let _ = app.render();
+        assert!(runtime.borrow().state.menu_view().is_some(), "the menu opened");
+        assert_eq!(runtime.borrow().grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
+        assert_eq!(runtime.borrow().thumbs.ready_count(), 1, "no re-plan replaced the ready owner");
+        assert_eq!(runtime.borrow().thumbs.enqueued(), enqueued, "the scrim did not re-enqueue the decode");
+    }
+
+    #[test]
     fn a_reused_slot_with_a_different_image_clears_the_old_raster() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();

@@ -23,8 +23,10 @@
 //!   cancellation guard, and starts a new token.
 //! - A `Backlog` to `Window` priority change re-enqueues the same token; a
 //!   downgrade does not.
-//! - A settled request paints only while its token, plan, path, kind, box, and
-//!   generation still match the owner and the guard is live.
+//! - A settled request paints only while its token, plan, path, kind, and box
+//!   still match the owner and the guard is live. The owner's generation is
+//!   rewritten by the deciding pass, so a scrim or theme change reuses the
+//!   owner instead of re-planning it through a placeholder.
 //! - A navigation clears every owner, so every in-flight result is stale.
 //! - Turning thumbnails off clears owners and queued work but keeps the cache.
 //! - Shutdown stops the queue and joins every worker.
@@ -37,6 +39,8 @@
 //! - A `Listed` candidate never replaces a `Shape` pending owner.
 //! - A `Ready` owner matches a `Shape` candidate and serves its pixels, so a
 //!   stat landing mid-flight does not re-plan a mounted thumbnail.
+//! - An owner is matched by path, kind, and box, never by the view generation.
+//!   A reuse rewrites the stored generation.
 //! - A keyed candidate replaces a `Ready` owner only when it matches neither
 //!   the final key nor the planned key.
 //! - A failure is keyed and is not retried until its key changes. A failure

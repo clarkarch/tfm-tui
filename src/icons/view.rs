@@ -286,7 +286,7 @@ impl IconView {
         MountOutcome::Accepted
     }
 
-    /// Show one muted block glyph in the reserved slot.
+    /// Show one muted small square in the reserved slot.
     ///
     /// The fallback text is the only visible child, so the wide slot stays
     /// reserved without a semantic icon.
@@ -294,7 +294,7 @@ impl IconView {
         self.raster.image(None);
         self.raster.visible(false);
         self.fallback.fg(OpenColor::rgba(tint.red(), tint.green(), tint.blue(), tint.alpha()));
-        self.fallback.set_text("\u{2588}");
+        self.fallback.set_text("\u{25ab}");
         self.fallback.visible(true);
         self.mounted = MountedIcon::Placeholder { generation: self.mounted.generation() };
     }

@@ -20,8 +20,10 @@
 //!   guard, and starts a new token.
 //! - A `Backlog` to `Window` upgrade re-enqueues the same token; a downgrade
 //!   only rewrites the stored rank.
-//! - `ThumbnailSettled` paints only when the token, plan, path, kind, box, and
-//!   generation still match the owner and the guard is live.
+//! - `ThumbnailSettled` paints only when the token, plan, path, kind, and box
+//!   still match the owner and the guard is live. The owner's generation is
+//!   rewritten by the deciding pass, so a scrim or theme change reuses the
+//!   owner instead of re-planning it through a placeholder.
 //! - Navigation, a listing replacement, and turning thumbnails off clear every
 //!   owner.
 //! - The worker re-enqueues a cooling request with its measured delay.
@@ -32,6 +34,8 @@
 //! - A `Listed` candidate never replaces a `Shape` pending owner.
 //! - A `Ready` owner serves a `Shape` candidate from its pixels, so a stat
 //!   landing mid-flight does not re-plan a mounted thumbnail.
+//! - An owner is matched by path, kind, and box, never by the view generation.
+//!   A reuse rewrites the stored generation.
 //! - A keyed candidate replaces a `Ready` owner only when it matches neither
 //!   the final key nor the planned key.
 //! - A failure is keyed and is not retried until its key changes. A stat
@@ -90,14 +94,14 @@ struct Target {
 }
 
 impl Target {
-    fn matches(
-        &self,
-        path: &Path,
-        kind: crate::thumbs::ThumbnailKind,
-        box_pixels: ThumbnailBox,
-        generation: u64,
-    ) -> bool {
-        self.path == path && self.kind == kind && self.box_pixels == box_pixels && self.generation == generation
+    /// Whether a candidate names the same file, kind, and pixel box.
+    ///
+    /// The view generation is deliberately not an input. A theme, scrim, or
+    /// capability change only re-renders the same pixels, so a match can reuse
+    /// the owner and the caller rewrites the stored generation instead of
+    /// re-planning through a placeholder.
+    fn matches(&self, path: &Path, kind: crate::thumbs::ThumbnailKind, box_pixels: ThumbnailBox) -> bool {
+        self.path == path && self.kind == kind && self.box_pixels == box_pixels
     }
 }
 
@@ -355,6 +359,12 @@ impl ThumbnailState {
         self.owners.values().filter(|owner| matches!(owner, Owner::Pending { .. })).count()
     }
 
+    /// The number of enqueued requests, for tests.
+    #[cfg(test)]
+    pub(super) fn enqueued(&self) -> u64 {
+        self.enqueued
+    }
+
     /// The one cell size used to turn cell slots into pixel boxes.
     pub(crate) fn set_cell(&mut self, width: u32, height: u32) {
         self.cell = (width.max(1), height.max(1));
@@ -464,8 +474,11 @@ impl ThumbnailState {
         };
 
         if let ExistingOwner::Pending { target, token, priority: previous } = &existing
-            && target.matches(&entry.path, kind, box_pixels, generation)
+            && target.matches(&entry.path, kind, box_pixels)
         {
+            if let Some(Owner::Pending(pending)) = self.owners.get_mut(&slot) {
+                pending.target.generation = generation;
+            }
             if *previous != priority {
                 if let Some(Owner::Pending(pending)) = self.owners.get_mut(&slot) {
                     pending.priority = priority;
@@ -478,8 +491,11 @@ impl ThumbnailState {
         }
 
         if let ExistingOwner::Ready { target, key: ready, pixels } = &existing
-            && target.matches(&entry.path, kind, box_pixels, generation)
+            && target.matches(&entry.path, kind, box_pixels)
         {
+            if let Some(Owner::Ready(owner)) = self.owners.get_mut(&slot) {
+                owner.target.generation = generation;
+            }
             let served = match &plan {
                 ThumbnailPlan::Shape => true,
                 ThumbnailPlan::Listed(candidate) => {
@@ -495,12 +511,15 @@ impl ThumbnailState {
         }
 
         if let ExistingOwner::Failed { target, sentinel } = &existing
-            && target.matches(&entry.path, kind, box_pixels, generation)
+            && target.matches(&entry.path, kind, box_pixels)
             && match &plan {
                 ThumbnailPlan::Listed(candidate) => sentinel.as_ref().is_some_and(|failed| failed == candidate),
                 ThumbnailPlan::Shape => true,
             }
         {
+            if let Some(Owner::Failed(owner)) = self.owners.get_mut(&slot) {
+                owner.target.generation = generation;
+            }
             return ThumbnailDecision::Icon;
         }
 
@@ -1103,6 +1122,48 @@ mod tests {
         assert_eq!(pending_token(&state, ViewMode::Grid, 0), token);
         let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
         assert_eq!(state.enqueued, 2, "an upgrade re-enqueues the same token");
+    }
+
+    #[test]
+    fn a_generation_change_reuses_a_ready_owner_without_enqueueing() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = make_entry("a.png");
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let settled = result(&state, token, &entry, ThumbnailPlan::Listed(key(&entry)), ready(&entry));
+        let ThumbnailOutcome::Ready { key: settled_key, pixels } = &settled.outcome else {
+            panic!("the result is ready");
+        };
+        state.cache_for_test(settled_key.clone(), Arc::clone(pixels));
+        assert!(state.settle(&settled).is_some());
+
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 2, ThumbnailPriority::Window),
+            ThumbnailDecision::Ready { .. }
+        ));
+        assert_eq!(state.enqueued, 1, "a scrim or theme generation does not re-plan");
+    }
+
+    #[test]
+    fn a_generation_change_keeps_a_pending_owner_and_mounts_on_the_new_generation() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 2, ThumbnailPriority::Window),
+            ThumbnailDecision::Pending { .. }
+        ));
+        assert_eq!(pending_token(&state, ViewMode::Grid, 0), token);
+        assert_eq!(state.enqueued, 1, "the request stays live across the generation");
+
+        let settled = result(&state, token, &entry, ThumbnailPlan::Shape, ready(&entry));
+        let Some(super::ThumbnailSettle::Ready { generation, .. }) = state.settle(&settled) else {
+            panic!("the live request settles");
+        };
+        assert_eq!(generation, 2, "the settle mounts on the current generation");
     }
 
     #[test]
