@@ -63,6 +63,7 @@ use crate::shell::runtime::{ThumbnailDecision, ThumbnailState};
 use crate::theme::{Color, ResolvedTheme};
 use crate::thumbs::ThumbnailKey;
 use crate::thumbs::ThumbnailPixels;
+use crate::thumbs::ThumbnailPlan;
 use crate::thumbs::pool::ThumbnailPriority;
 use opentui::native::ImageFit;
 use opentui::prelude::AnimationTick;
@@ -153,6 +154,7 @@ struct Shape {
 
 /// What one row was last mounted with.
 struct Mounted {
+    path: PathBuf,
     role: String,
     name: String,
     ranges: Vec<(usize, usize)>,
@@ -164,7 +166,8 @@ struct Mounted {
     name_fg: OpenColor,
     meta_fg: OpenColor,
     generation: u64,
-    thumb: Option<ThumbnailKey>,
+    thumb: Option<ThumbnailPlan>,
+    thumb_key: Option<ThumbnailKey>,
     thumb_fit: ThumbnailFit,
 }
 
@@ -677,20 +680,9 @@ impl Slots {
             ICON_SLOT.width().saturating_mul(u16::try_from(self.row_height).unwrap_or(u16::MAX)).max(ICON_SLOT.width()),
             u16::try_from(self.row_height).unwrap_or(1),
         );
-        let priority = if self.visible_rows.contains(&index) {
-            ThumbnailPriority::Visible(index)
-        } else {
-            ThumbnailPriority::Backlog
-        };
-        let decision = context.thumbs.decide(
-            ViewMode::List,
-            index,
-            entry,
-            thumb_cells,
-            context.generation,
-            priority,
-            SystemTime::now(),
-        );
+        let priority =
+            if self.visible_rows.contains(&index) { ThumbnailPriority::Window } else { ThumbnailPriority::Backlog };
+        let decision = context.thumbs.decide(ViewMode::List, index, entry, thumb_cells, context.generation, priority);
 
         let Some(slot) = self.pool.get_mut(at) else { return };
         if slot.mounted_index != Some(index) {
@@ -741,11 +733,18 @@ impl Slots {
             slot.root.bg(background);
         }
         let fit = context.thumbs.fit();
-        let latest = match &decision {
-            ThumbnailDecision::Ready { key, .. } | ThumbnailDecision::Pending { key, .. } => Some(key.clone()),
+        let latest: Option<ThumbnailPlan> = match &decision {
+            ThumbnailDecision::Ready { plan, .. } | ThumbnailDecision::Pending { plan, .. } => Some(plan.clone()),
             ThumbnailDecision::Icon => None,
         };
-        let thumb_changed = mounted.and_then(|m| m.thumb.as_ref()) != latest.as_ref();
+        let latest_key: Option<ThumbnailKey> = match &decision {
+            ThumbnailDecision::Ready { key, .. } => Some(key.clone()),
+            ThumbnailDecision::Pending { preview, .. } => preview.as_ref().map(|(key, _)| key.clone()),
+            ThumbnailDecision::Icon => None,
+        };
+        let thumb_changed =
+            mounted.and_then(|m| m.thumb.clone()) != latest || mounted.is_some_and(|m| m.path != entry.path);
+        let key_changed = mounted.and_then(|m| m.thumb_key.clone()) != latest_key;
         let generation_changed = mounted.is_none_or(|m| m.generation != context.generation);
         let fit_changed = mounted.is_some_and(|m| m.thumb_fit != fit);
         let thumb_slot = context.thumbs.active();
@@ -754,7 +753,7 @@ impl Slots {
         }) || mounted.is_some_and(|m| m.thumb.is_some());
 
         match &decision {
-            ThumbnailDecision::Ready { key, pixels } => {
+            ThumbnailDecision::Ready { plan, key, pixels } => {
                 if thumb_changed || generation_changed {
                     let _ = slot.icon.prepare_thumbnail(
                         thumb_cells.0,
@@ -767,6 +766,7 @@ impl Slots {
                     let _ = slot.icon.refit_thumbnail(context.thumbs.image_fit());
                 }
                 slot.mounted = Some(Mounted {
+                    path: entry.path.clone(),
                     role,
                     name,
                     ranges: signature,
@@ -778,11 +778,12 @@ impl Slots {
                     name_fg,
                     meta_fg,
                     generation: context.generation,
-                    thumb: Some(key.clone()),
+                    thumb: Some(plan.clone()),
+                    thumb_key: Some(key.clone()),
                     thumb_fit: fit,
                 });
             }
-            ThumbnailDecision::Pending { key, generation } => {
+            ThumbnailDecision::Pending { plan, generation, preview } => {
                 if thumb_changed || generation_changed || *generation != context.generation {
                     let _ = slot.icon.prepare_thumbnail(
                         thumb_cells.0,
@@ -790,10 +791,18 @@ impl Slots {
                         context.thumbs.image_fit(),
                         *generation,
                     );
+                    if let Some((_, pixels)) = preview {
+                        let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), *generation);
+                    } else {
+                        slot.icon.show_placeholder(tint);
+                    }
+                } else if key_changed && let Some((_, pixels)) = preview {
+                    let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), *generation);
                 } else if fit_changed {
                     let _ = slot.icon.refit_thumbnail(context.thumbs.image_fit());
                 }
                 slot.mounted = Some(Mounted {
+                    path: entry.path.clone(),
                     role,
                     name,
                     ranges: signature,
@@ -805,7 +814,8 @@ impl Slots {
                     name_fg,
                     meta_fg,
                     generation: *generation,
-                    thumb: Some(key.clone()),
+                    thumb: Some(plan.clone()),
+                    thumb_key: latest_key,
                     thumb_fit: fit,
                 });
             }
@@ -817,6 +827,7 @@ impl Slots {
                             slot.icon.reserve_thumbnail_slot(thumb_cells.0, thumb_cells.1);
                         }
                         slot.mounted = Some(Mounted {
+                            path: entry.path.clone(),
                             role,
                             name,
                             ranges: signature,
@@ -829,6 +840,7 @@ impl Slots {
                             meta_fg,
                             generation: context.generation,
                             thumb: None,
+                            thumb_key: None,
                             thumb_fit: fit,
                         });
                     } else {
@@ -930,12 +942,11 @@ impl ListView {
         &self.scroll
     }
 
-    /// The absolute entry indices the viewport touches.
-    pub(crate) fn visible_indices(&self) -> Vec<usize> {
+    pub(crate) fn mounted_indices(&self) -> Vec<u32> {
         let Ok(slots) = self.slots.try_borrow() else {
             return Vec::new();
         };
-        slots.visible_rows.clone().filter_map(|index| usize::try_from(index).ok()).collect()
+        slots.pool.iter().filter_map(|slot| slot.mounted_index).collect()
     }
 
     /// Mount one settled thumbnail into the row that still reserves it.
@@ -943,7 +954,7 @@ impl ListView {
         &mut self,
         index: u32,
         key: &ThumbnailKey,
-        planned: &ThumbnailKey,
+        plan: &ThumbnailPlan,
         pixels: &ThumbnailPixels,
         fit: ThumbnailFit,
         generation: u64,
@@ -958,8 +969,11 @@ impl ListView {
         let Some(mounted) = slot.mounted.as_ref() else {
             return false;
         };
-        if mounted.thumb.as_ref() != Some(planned) || mounted.generation != generation {
+        if mounted.thumb.as_ref() != Some(plan) || mounted.generation != generation {
             return false;
+        }
+        if mounted.thumb_key.as_ref() == Some(key) {
+            return true;
         }
         let image_fit = match fit {
             ThumbnailFit::Fit => ImageFit::Contain,
@@ -974,10 +988,29 @@ impl ListView {
             return false;
         }
         if let Some(mounted) = &mut slot.mounted {
-            mounted.thumb = Some(key.clone());
+            mounted.thumb_key = Some(key.clone());
             mounted.thumb_fit = fit;
         }
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn thumbnail_descriptor(
+        &self,
+        index: u32,
+    ) -> Option<(Option<ThumbnailPlan>, Option<ThumbnailKey>, ThumbnailFit, u64)> {
+        let slots = self.slots.borrow();
+        let slot = slots.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        let mounted = slot.mounted.as_ref()?;
+        Some((mounted.thumb.clone(), mounted.thumb_key.clone(), mounted.thumb_fit, mounted.generation))
+    }
+
+    /// The icon presentation for one index, for tests.
+    #[cfg(test)]
+    pub(crate) fn icon_presentation(&self, index: u32) -> Option<crate::icons::view::IconSlotPresentation> {
+        let slots = self.slots.borrow();
+        let slot = slots.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        Some(slot.icon.presentation())
     }
 
     /// The raster cell box for one index, for tests.

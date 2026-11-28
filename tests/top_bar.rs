@@ -445,7 +445,7 @@ fn choosing_size_changes_the_real_listing_order() -> TestResult {
     TempTree::file(&tree.root, "a.txt", b"a")?;
     TempTree::file(&tree.root, "b.txt", b"bbbbbbbbb")?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
 
     // Name order: a before b.
     let frame = app.render();
@@ -458,6 +458,7 @@ fn choosing_size_changes_the_real_listing_order() -> TestResult {
     let frame = app.render();
     let (mx, my) = find(&frame, "Size")?;
     app.click(mx, my);
+    settle_listing(&app, &shell);
 
     let frame = app.render();
     let (ax, _) = find(&frame, "a.txt")?;
@@ -495,7 +496,7 @@ fn the_sort_popup_keyboard_cursor_and_enter_activate_a_mode() -> TestResult {
     TempTree::file(&tree.root, "a.txt", b"a")?;
     TempTree::file(&tree.root, "b.txt", b"bbbbbbbbb")?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
 
     let frame = app.render();
     let (sx, sy) = sort_cell(&frame)?;
@@ -503,6 +504,7 @@ fn the_sort_popup_keyboard_cursor_and_enter_activate_a_mode() -> TestResult {
     // Cursor starts at Name; down moves to Size, enter activates it.
     app.press("down");
     app.press("enter");
+    settle_listing(&app, &shell);
 
     let frame = app.render();
     let (ax, _) = find(&frame, "a.txt")?;

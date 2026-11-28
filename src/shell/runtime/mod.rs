@@ -1157,6 +1157,53 @@ mod tests {
         runtime
     }
 
+    fn thumbnail_runtime_with_gate(
+        app: &TestApp,
+        tree: &TempTree,
+    ) -> (Rc<std::cell::RefCell<ShellRuntime>>, Arc<crate::work::gate::Gate>, crate::work::gate::Permit) {
+        let gate = Arc::new(crate::work::gate::Gate::new(1));
+        let held = gate.acquire();
+        let settings = ThemeSettings::default();
+        let runtime = Rc::new(std::cell::RefCell::new(ShellRuntime::new(
+            app,
+            &tree.target(),
+            &app.proxy(),
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
+            },
+        )));
+        let handler = Rc::clone(&runtime);
+        app.on_message(move |cx, event| {
+            if let Ok(mut runtime) = handler.try_borrow_mut() {
+                runtime.handle(cx, event);
+            }
+        });
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+            runtime.thumbs.replace_test_gate(Arc::clone(&gate));
+            runtime.refresh_thumbnail_policy(app);
+        }
+        wait_listing_ready(app, &runtime);
+        (runtime, gate, held)
+    }
+
     fn wait_listing_ready(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) {
         for _ in 0..1000 {
             app.advance(Duration::from_millis(5));
@@ -1169,10 +1216,10 @@ mod tests {
     }
 
     fn wait_thumbnail_ready(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> bool {
-        for _ in 0..500 {
+        for _ in 0..2000 {
             let _ = app.render().text();
             app.advance(Duration::from_millis(10));
-            if runtime.borrow().thumbs.ready_count() == 1 {
+            if runtime.borrow().thumbs.ready_count() > 0 {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -1203,20 +1250,21 @@ mod tests {
         );
         assert!(wait_thumbnail_ready(&app, &runtime), "the decode settles");
 
-        let (thumb, generation) = {
+        let (thumb, plan, generation) = {
             let runtime = runtime.borrow();
-            let Some((thumb, fit, generation)) = runtime.grid.thumbnail_descriptor(0) else {
+            let Some((plan, thumb, fit, generation)) = runtime.grid.thumbnail_descriptor(0) else {
                 panic!("index zero is mounted as a thumbnail");
             };
             assert_eq!(fit, crate::config::ThumbnailFit::Fit);
             assert_eq!(runtime.grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
-            (thumb, generation)
+            (thumb, plan, generation)
         };
         let key = thumb.expect("the thumbnail key exists");
+        let plan = plan.expect("the thumbnail plan exists");
         let stale = runtime.borrow_mut().grid.mount_thumbnail(
             0,
             &key,
-            &key,
+            &plan,
             &crate::thumbs::ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"),
             crate::config::ThumbnailFit::Fit,
             generation + 1,
@@ -1234,7 +1282,7 @@ mod tests {
 
         let (before, generation) = {
             let runtime = runtime.borrow();
-            let (_, _, generation) = runtime.grid.thumbnail_descriptor(0).expect("index zero is mounted");
+            let (_, _, _, generation) = runtime.grid.thumbnail_descriptor(0).expect("index zero is mounted");
             (runtime.grid.icon_raster_cells(0).expect("the raster exists"), generation)
         };
         let effects = runtime
@@ -1246,7 +1294,7 @@ mod tests {
         }
         runtime.borrow_mut().refresh_thumbnail_policy(&app);
         let runtime = runtime.borrow();
-        let (_, fit, after_generation) = runtime.grid.thumbnail_descriptor(0).expect("index zero is mounted");
+        let (_, _, fit, after_generation) = runtime.grid.thumbnail_descriptor(0).expect("index zero is mounted");
         assert_eq!(fit, crate::config::ThumbnailFit::Crop);
         assert_eq!(after_generation, generation, "a fit change keeps the generation");
         assert_ne!(runtime.grid.icon_raster_cells(0), Some(before), "crop fills the slot");
@@ -1268,7 +1316,7 @@ mod tests {
         {
             let runtime = runtime.borrow();
             assert_eq!(runtime.thumbs.owner_count(), 0);
-            assert_eq!(runtime.grid.thumbnail_descriptor(0).and_then(|(thumb, _, _)| thumb), None);
+            assert_eq!(runtime.grid.thumbnail_descriptor(0).and_then(|(_, thumb, _, _)| thumb), None);
         }
 
         let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::Thumbnails(true));
@@ -2444,5 +2492,289 @@ mod tests {
         let text = app.render().text();
         assert!(text.contains("Debug overlay"), "the cheat sheet lists the action:\n{text}");
         assert!(text.contains("f9"), "the cheat sheet shows the live binding");
+    }
+
+    #[test]
+    fn a_held_decode_permit_paints_the_placeholder_and_the_wide_box() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
+        let (runtime, _gate, held) = thumbnail_runtime_with_gate(&app, &tree);
+        let _ = app.render();
+
+        {
+            let runtime = runtime.borrow();
+            assert_eq!(
+                runtime.grid.icon_presentation(0),
+                Some(IconSlotPresentation::Placeholder),
+                "an eligible row waits without a semantic icon"
+            );
+            let width = runtime.grid.icon_raster_cells(0).expect("the row is mounted").0;
+            assert!(width > 2, "the wide slot is reserved from the first paint: {width}");
+            assert!(!runtime.grid.mounted_indices().is_empty(), "the grid reports its mounted rows");
+        }
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.apply_browser_event(&app, crate::browser::Event::SetView(crate::browser::ViewMode::List));
+        }
+        let _ = app.render();
+        {
+            let runtime = runtime.borrow();
+            assert_eq!(runtime.list.icon_presentation(0), Some(IconSlotPresentation::Placeholder));
+            assert_eq!(
+                runtime.list.thumbnail_descriptor(0).and_then(|(plan, _, _, _)| plan),
+                Some(crate::thumbs::ThumbnailPlan::Shape)
+            );
+        }
+
+        drop(held);
+        let mut mounted = false;
+        for _ in 0..2000 {
+            let _ = app.render();
+            app.advance(Duration::from_millis(10));
+            if runtime.borrow().list.icon_presentation(0) == Some(IconSlotPresentation::Raster) {
+                mounted = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(mounted, "the released permit decodes and replaces the placeholder");
+    }
+
+    #[test]
+    fn a_reused_slot_with_a_different_image_clears_the_old_raster() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the first fixture writes");
+        std::fs::write(tree.root.join("b.png"), thumbnail_png()).expect("the second fixture writes");
+        let (runtime, gate, held) = thumbnail_runtime_with_gate(&app, &tree);
+        // Clear the owners and keep the window from statting, so both slots stay
+        // on a shape plan where the path is the only difference.
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.thumbs.clear_slots();
+            runtime.stats_complete = true;
+            runtime.sync_file_view(&app);
+        }
+        let _ = app.render();
+        drop(held);
+        let mut mounted = false;
+        for _ in 0..2000 {
+            let _ = app.render();
+            app.advance(Duration::from_millis(10));
+            if runtime.borrow().grid.icon_presentation(0) == Some(IconSlotPresentation::Raster) {
+                mounted = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(mounted, "the first image decodes under a shape plan");
+        assert_eq!(
+            runtime.borrow().grid.thumbnail_descriptor(0).and_then(|(plan, ..)| plan),
+            Some(crate::thumbs::ThumbnailPlan::Shape)
+        );
+
+        // Hold the permit so no decode can start, then drop the cache so the
+        // second image has no preview. Reversing the name order moves it into
+        // the same slot without unmounting it.
+        let held = gate.acquire();
+        runtime.borrow().thumbs.clear_cache_for_test();
+        runtime.borrow_mut().apply_browser_event(&app, crate::browser::Event::ReverseSort);
+        let _ = app.render();
+        assert_eq!(
+            runtime.borrow().grid.icon_presentation(0),
+            Some(IconSlotPresentation::Placeholder),
+            "a different file at the slot cannot keep the old raster"
+        );
+        drop(held);
+    }
+
+    #[test]
+    fn a_reused_list_row_with_a_different_image_clears_the_old_raster() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the first fixture writes");
+        std::fs::write(tree.root.join("b.png"), thumbnail_png()).expect("the second fixture writes");
+        let (runtime, gate, held) = thumbnail_runtime_with_gate(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.apply_browser_event(&app, crate::browser::Event::SetView(crate::browser::ViewMode::List));
+            runtime.thumbs.clear_slots();
+            runtime.stats_complete = true;
+            runtime.sync_file_view(&app);
+        }
+        let _ = app.render();
+        drop(held);
+        let mut mounted = false;
+        for _ in 0..2000 {
+            let _ = app.render();
+            app.advance(Duration::from_millis(10));
+            if runtime.borrow().list.icon_presentation(0) == Some(IconSlotPresentation::Raster) {
+                mounted = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(mounted, "the first image decodes under a shape plan");
+        assert_eq!(
+            runtime.borrow().list.thumbnail_descriptor(0).and_then(|(plan, ..)| plan),
+            Some(crate::thumbs::ThumbnailPlan::Shape)
+        );
+
+        let held = gate.acquire();
+        runtime.borrow().thumbs.clear_cache_for_test();
+        runtime.borrow_mut().apply_browser_event(&app, crate::browser::Event::ReverseSort);
+        let _ = app.render();
+        assert_eq!(
+            runtime.borrow().list.icon_presentation(0),
+            Some(IconSlotPresentation::Placeholder),
+            "a different file at the row cannot keep the old raster"
+        );
+        drop(held);
+    }
+
+    #[test]
+    fn scrolling_a_fixture_folder_never_enters_the_icon_path() {
+        use crate::browser::{Event as BrowserEvent, ViewMode};
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        for index in 0..40 {
+            std::fs::write(tree.root.join(format!("image-{index:02}.png")), thumbnail_png())
+                .expect("the fixture writes");
+        }
+        let (runtime, _gate, held) = thumbnail_runtime_with_gate(&app, &tree);
+        let _ = app.render();
+
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
+        let _ = app.render();
+        for _ in 0..8 {
+            app.scroll(60, 12, true);
+            runtime.borrow_mut().sync_file_view(&app);
+            let _ = app.render();
+            let presentations: Vec<_> = {
+                let runtime = runtime.borrow();
+                runtime
+                    .list
+                    .mounted_indices()
+                    .into_iter()
+                    .filter_map(|index| runtime.list.icon_presentation(index).map(|p| (index, p)))
+                    .collect()
+            };
+            assert!(!presentations.is_empty(), "the scroll mounted rows");
+            for (index, presentation) in presentations {
+                assert!(
+                    matches!(presentation, IconSlotPresentation::Placeholder | IconSlotPresentation::Raster),
+                    "row {index} entered with {presentation:?}"
+                );
+            }
+        }
+        drop(held);
+        assert!(wait_thumbnail_ready(&app, &runtime), "the visible window decodes");
+    }
+
+    #[test]
+    fn stat_candidates_include_mounted_overscan_and_skip_fetched_or_in_flight() {
+        use crate::browser::{Event as BrowserEvent, ViewMode};
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        for index in 0..40 {
+            std::fs::write(tree.root.join(format!("file-{index:02}.txt")), b"x").expect("the entry writes");
+        }
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
+        let _ = app.render();
+
+        let mounted = runtime.borrow().list.mounted_indices();
+        assert!(mounted.len() > 20, "the mounted window includes overscan");
+        let (window, _) = runtime.borrow().stat_candidates();
+        let overscan = mounted
+            .into_iter()
+            .filter_map(|index| {
+                runtime
+                    .borrow()
+                    .browser
+                    .visible_entries()
+                    .get(usize::try_from(index).unwrap_or(usize::MAX))
+                    .map(|entry| entry.path.clone())
+            })
+            .find(|path| window.contains(path))
+            .expect("a mounted overscan path is a candidate");
+
+        runtime.borrow_mut().stats_fetched.insert(overscan.clone());
+        assert!(!runtime.borrow().stat_candidates().0.contains(&overscan), "a fetched path is skipped");
+        let in_flight = runtime.borrow().stat_candidates().0.into_iter().next().expect("another candidate remains");
+        runtime.borrow_mut().stats_in_flight.insert(in_flight.clone());
+        assert!(!runtime.borrow().stat_candidates().0.contains(&in_flight), "an in-flight path is skipped");
+
+        // The grid still needs the window stat: the listed size is the
+        // revalidation key for an in-place edit.
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(ViewMode::Grid));
+        let _ = app.render();
+        let mounted: Vec<_> = runtime
+            .borrow()
+            .grid
+            .mounted_indices()
+            .into_iter()
+            .filter_map(|index| {
+                runtime
+                    .borrow()
+                    .browser
+                    .visible_entries()
+                    .get(usize::try_from(index).unwrap_or(usize::MAX))
+                    .map(|entry| entry.path.clone())
+            })
+            .collect();
+        let window = runtime.borrow().stat_candidates().0;
+        assert!(!window.is_empty(), "a mounted grid window is statted");
+        assert!(window.iter().all(|path| mounted.contains(path)), "only mounted rows are candidates");
+    }
+
+    #[test]
+    fn the_stats_timer_rearms_and_fires_once_after_the_quiet_period() {
+        use crate::browser::{Event as BrowserEvent, ViewMode};
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        for index in 0..60 {
+            std::fs::write(tree.root.join(format!("file-{index:02}.txt")), b"x").expect("the entry writes");
+        }
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
+        let _ = app.render();
+        // Let the startup window pass quiesce before measuring one debounce.
+        for _ in 0..500 {
+            app.advance(Duration::from_millis(5));
+            if runtime.borrow().stats_in_flight.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (expected, armed) = {
+            let mut runtime = runtime.borrow_mut();
+            runtime.cancel_stats_timer(&app);
+            let (window, selected) = runtime.stat_candidates();
+            let armed = app.now();
+            runtime.request_window_stats(&app);
+            runtime.request_window_stats(&app);
+            assert!(runtime.stats_timer.is_some(), "the second request re-arms");
+            (window.len() + selected.len(), armed)
+        };
+        assert!(expected > 0);
+        let before_fetched = runtime.borrow().stats_fetched.len();
+
+        app.advance(Duration::from_millis(24));
+        assert!(runtime.borrow().stats_in_flight.is_empty(), "no pass starts before the quiet period ends");
+        let mut elapsed = Duration::ZERO;
+        for _ in 0..40 {
+            app.advance(Duration::from_millis(1));
+            elapsed = app.now().saturating_duration_since(armed);
+            if !runtime.borrow().stats_in_flight.is_empty() || runtime.borrow().stats_fetched.len() > before_fetched {
+                break;
+            }
+        }
+        assert!(elapsed >= Duration::from_millis(25), "the due event waits out the quiet period: {elapsed:?}");
+        assert!(
+            !runtime.borrow().stats_in_flight.is_empty() || runtime.borrow().stats_fetched.len() > before_fetched,
+            "one due event starts the pass"
+        );
     }
 }

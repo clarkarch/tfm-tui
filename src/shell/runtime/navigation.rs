@@ -324,7 +324,7 @@ impl ShellRuntime {
         );
     }
 
-    /// Visible window paths plus selected paths that still need metadata.
+    /// Mounted window paths plus selected paths that still need metadata.
     pub(super) fn stat_candidates(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         if !matches!(self.browser.location(), Location::Directory(_)) {
             // Virtual places already carry their stats from the store.
@@ -337,17 +337,22 @@ impl ShellRuntime {
         let window: Vec<PathBuf> = match self.browser.preferences().view {
             crate::browser::ViewMode::List => self
                 .list
-                .visible_indices()
+                .mounted_indices()
                 .into_iter()
-                .filter_map(|index| visible.get(index).map(|entry| entry.path.clone()))
+                .filter_map(|index| {
+                    visible.get(usize::try_from(index).unwrap_or(usize::MAX)).map(|entry| entry.path.clone())
+                })
                 .collect(),
-            // A grid tile only shows a thumbnail once the size is known, so the
-            // visible window is needed while thumbnails are active.
+            // A grid tile has no size column, but its window still needs the
+            // stats: the listed size and time are the revalidation key, so an
+            // in-place edit re-plans instead of serving the old raster.
             crate::browser::ViewMode::Grid if self.thumbs.active() => self
                 .grid
-                .visible_indices()
+                .mounted_indices()
                 .into_iter()
-                .filter_map(|index| visible.get(index).map(|entry| entry.path.clone()))
+                .filter_map(|index| {
+                    visible.get(usize::try_from(index).unwrap_or(usize::MAX)).map(|entry| entry.path.clone())
+                })
                 .collect(),
             crate::browser::ViewMode::Grid => Vec::new(),
         };

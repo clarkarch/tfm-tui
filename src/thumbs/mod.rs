@@ -7,17 +7,24 @@
 //! ## States
 //!
 //! - `Absent` has no thumbnail for a slot.
-//! - `Pending` owns one request token, its planned key, and its pixel box.
-//! - `Ready` owns the final key of the pixels now painted.
-//! - `Failed` owns the final key of the failure sentinel.
+//! - `Pending` owns one request token, a cancellation guard, and its target.
+//! - `Ready` owns the target, the final key of the pixels now painted, and
+//!   optional pixels for Off mode.
+//! - `Failed` owns the target and an optional failure sentinel.
+//!
+//! A target carries a [`ThumbnailPlan`]. A `Listed` plan already knows the key
+//! from a listed stat; a `Shape` plan only knows that the extension and kind
+//! are eligible, so the worker stats and keys the source.
 //!
 //! ## Events
 //!
-//! - A plan for a different key replaces the owner and invalidates its token.
-//! - A plan for the same key reuses `Pending`, serves `Ready` from the cache,
-//!   or keeps the icon for `Failed`.
-//! - A settled request paints only while its token, path, key, and pixel box
-//!   still match the owner.
+//! - A plan for the same target reuses the owner.
+//! - A plan for a different target replaces the owner, drops the pending
+//!   cancellation guard, and starts a new token.
+//! - A `Backlog` to `Window` priority change re-enqueues the same token; a
+//!   downgrade does not.
+//! - A settled request paints only while its token, plan, path, kind, box, and
+//!   generation still match the owner and the guard is live.
 //! - A navigation clears every owner, so every in-flight result is stale.
 //! - Turning thumbnails off clears owners and queued work but keeps the cache.
 //! - Shutdown stops the queue and joins every worker.
@@ -25,14 +32,27 @@
 //! ## Invariants
 //!
 //! - One owner exists per slot at most.
-//! - A failure is keyed and is not retried until its key changes.
+//! - Only a `Shape` plan reaches a request without a key. A listed cap miss
+//!   still returns the icon.
+//! - A `Listed` candidate never replaces a `Shape` pending owner.
+//! - A `Ready` owner matches a `Shape` candidate and serves its pixels, so a
+//!   stat landing mid-flight does not re-plan a mounted thumbnail.
+//! - A keyed candidate replaces a `Ready` owner only when it matches neither
+//!   the final key nor the planned key.
+//! - A failure is keyed and is not retried until its key changes. A failure
+//!   during the worker's stat has no key and only the mounted owner blocks a
+//!   retry.
+//! - The wide slot, or a preview, exists from the first paint of every
+//!   eligible row.
+//! - A cancelled request reads nothing, decodes nothing, writes no cache entry,
+//!   and enqueues no persist.
+//! - A cache hit settles without waiting out the cool-off.
 //! - The key names the path, modification time, size, pixel box, decoder
 //!   version, and thumbnail kind.
 //! - The worker re-stats a file before keying it, so a changed file is not
 //!   served from its old pixels.
-//! - A zero-byte file, an oversized file, a directory, a forced-glyph or
-//!   text-only terminal, a disabled toggle, and a missing `ffmpeg` never
-//!   enqueue work.
+//! - A directory, a forced-glyph or text-only terminal, a disabled toggle, and
+//!   a missing `ffmpeg` never enqueue work.
 //! - A recently modified file waits out a short cool-off before it rasterizes.
 
 pub mod cache;
@@ -217,6 +237,32 @@ pub struct ThumbnailKey {
     decoder: u32,
 }
 
+/// How a slot intends to key its thumbnail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThumbnailPlan {
+    /// A listed stat already keyed the slot.
+    Listed(ThumbnailKey),
+    /// The shape is eligible, but no stat has keyed it yet.
+    Shape,
+}
+
+impl ThumbnailPlan {
+    /// The key the plan carries, if the plan is keyed.
+    #[must_use]
+    pub const fn key(&self) -> Option<&ThumbnailKey> {
+        match self {
+            Self::Listed(key) => Some(key),
+            Self::Shape => None,
+        }
+    }
+
+    /// The sentinel a failure settles with, if the plan is keyed.
+    #[must_use]
+    pub fn sentinel(&self) -> Option<ThumbnailKey> {
+        self.key().cloned()
+    }
+}
+
 impl ThumbnailKey {
     /// Build one key. `modified` is measured from the Unix epoch.
     #[must_use]
@@ -310,6 +356,91 @@ impl ThumbnailPolicy {
     }
 }
 
+/// One slot's cancellation flag, shared by the owner guard and the request.
+#[derive(Debug)]
+pub struct SlotToken(std::sync::atomic::AtomicBool);
+
+impl SlotToken {
+    /// Build a live token.
+    #[must_use]
+    pub fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self(std::sync::atomic::AtomicBool::new(false)))
+    }
+
+    /// Mark the token cancelled.
+    pub fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the token was cancelled.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// A request-side guard that reads one slot token.
+#[derive(Clone, Debug)]
+pub struct Live(std::sync::Arc<SlotToken>);
+
+impl Live {
+    /// Build one guard.
+    #[must_use]
+    pub fn new(token: std::sync::Arc<SlotToken>) -> Self {
+        Self(token)
+    }
+
+    /// Whether the slot was cancelled.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    /// Cancel the shared slot token.
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+}
+
+/// An owner-side guard that cancels its slot token on drop.
+///
+/// `Pending` itself has no `Drop`, so its target can move out while the guard
+/// cancels on every removal path.
+#[derive(Debug)]
+pub struct Cancel(std::sync::Arc<SlotToken>);
+
+impl Cancel {
+    /// Build a guard around one fresh token and return both.
+    #[must_use]
+    pub fn new() -> (Self, std::sync::Arc<SlotToken>) {
+        let token = SlotToken::new();
+        (Self(std::sync::Arc::clone(&token)), token)
+    }
+
+    /// Build a fresh `Live` request guard for the same token.
+    #[must_use]
+    pub fn live(&self) -> Live {
+        Live::new(std::sync::Arc::clone(&self.0))
+    }
+
+    /// Whether the token was cancelled.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    /// Cancel the token ahead of the guard's drop.
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// The supported extension of one path, lowercased.
 #[must_use]
 pub fn extension_of(path: &Path) -> Option<String> {
@@ -322,18 +453,18 @@ pub fn kind_for_path(path: &Path) -> Option<ThumbnailKind> {
     extension_of(path).as_deref().and_then(ThumbnailKind::for_extension)
 }
 
-/// Whether one entry may be thumbnailed, and under which kind.
+/// Whether one entry has a thumbnail shape, and under which kind.
+///
+/// The listed size is deliberately not checked here. A names-only listing has
+/// no size to check, and the worker's own stat is the authority for the key,
+/// the cap, and the cool-off.
 #[must_use]
-pub fn eligible(entry: &Entry, policy: ThumbnailPolicy) -> Option<ThumbnailKind> {
+pub fn shape_eligible(entry: &Entry, policy: ThumbnailPolicy) -> Option<ThumbnailKind> {
     if !policy.enabled || policy.forced_glyphs || policy.text_only {
         return None;
     }
     let file = matches!(entry.kind, EntryKind::File | EntryKind::Symlink(crate::fs::listing::SymlinkKind::File));
     if !file {
-        return None;
-    }
-    let size = entry.size?;
-    if size == 0 || size > policy.file_cap_bytes {
         return None;
     }
     let kind = kind_for_path(&entry.path)?;
@@ -367,8 +498,8 @@ pub fn modified_from(modified: Option<SystemTime>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::{
-        COOL_OFF, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPolicy, cool_off_remaining, eligible,
-        kind_for_path,
+        COOL_OFF, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPlan, ThumbnailPolicy, cool_off_remaining,
+        kind_for_path, shape_eligible,
     };
     use crate::fs::listing::{Entry, EntryKind, SymlinkKind};
     use std::path::PathBuf;
@@ -397,36 +528,59 @@ mod tests {
     }
 
     #[test]
-    fn only_enabled_small_non_empty_files_are_eligible() {
-        assert_eq!(eligible(&entry("a.png", EntryKind::File, Some(10)), policy()), Some(ThumbnailKind::Image));
+    fn only_enabled_files_with_a_supported_kind_are_shape_eligible() {
+        assert_eq!(shape_eligible(&entry("a.png", EntryKind::File, Some(10)), policy()), Some(ThumbnailKind::Image));
         assert_eq!(
-            eligible(&entry("a.png", EntryKind::Symlink(SymlinkKind::File), Some(10)), policy()),
+            shape_eligible(&entry("a.png", EntryKind::Symlink(SymlinkKind::File), Some(10)), policy()),
             Some(ThumbnailKind::Image)
         );
-        assert_eq!(eligible(&entry("dir.png", EntryKind::Directory, Some(10)), policy()), None);
-        assert_eq!(eligible(&entry("a.png", EntryKind::File, Some(0)), policy()), None);
-        assert_eq!(eligible(&entry("a.png", EntryKind::File, None), policy()), None);
-        assert_eq!(eligible(&entry("a.png", EntryKind::File, Some(26 * 1024 * 1024)), policy()), None);
-        assert_eq!(eligible(&entry("a.png", EntryKind::File, Some(10)), ThumbnailPolicy::disabled()), None);
+        assert_eq!(shape_eligible(&entry("dir.png", EntryKind::Directory, Some(10)), policy()), None);
+        assert_eq!(
+            shape_eligible(&entry("a.png", EntryKind::File, None), policy()),
+            Some(ThumbnailKind::Image),
+            "a names-only listing has no size to check"
+        );
+        assert_eq!(
+            shape_eligible(&entry("a.png", EntryKind::File, Some(0)), policy()),
+            Some(ThumbnailKind::Image),
+            "the listed size is not a shape input"
+        );
+        assert_eq!(
+            shape_eligible(&entry("a.png", EntryKind::File, Some(26 * 1024 * 1024)), policy()),
+            Some(ThumbnailKind::Image),
+            "the cap is the worker's call"
+        );
+        assert_eq!(shape_eligible(&entry("a.png", EntryKind::File, Some(10)), ThumbnailPolicy::disabled()), None);
 
         let mut off = policy();
         off.enabled = false;
-        assert_eq!(eligible(&entry("a.png", EntryKind::File, Some(10)), off), None);
+        assert_eq!(shape_eligible(&entry("a.png", EntryKind::File, Some(10)), off), None);
         off.enabled = true;
         off.forced_glyphs = true;
-        assert_eq!(eligible(&entry("a.png", EntryKind::File, Some(10)), off), None);
+        assert_eq!(shape_eligible(&entry("a.png", EntryKind::File, Some(10)), off), None);
         off.forced_glyphs = false;
         off.text_only = true;
-        assert_eq!(eligible(&entry("a.png", EntryKind::File, Some(10)), off), None);
+        assert_eq!(shape_eligible(&entry("a.png", EntryKind::File, Some(10)), off), None);
     }
 
     #[test]
     fn a_video_needs_ffmpeg_and_an_image_does_not() {
         let mut without = policy();
         without.ffmpeg = false;
-        assert_eq!(eligible(&entry("a.png", EntryKind::File, Some(10)), without), Some(ThumbnailKind::Image));
-        assert_eq!(eligible(&entry("a.mp4", EntryKind::File, Some(10)), without), None);
-        assert_eq!(eligible(&entry("a.mp4", EntryKind::File, Some(10)), policy()), Some(ThumbnailKind::Video));
+        assert_eq!(shape_eligible(&entry("a.png", EntryKind::File, Some(10)), without), Some(ThumbnailKind::Image));
+        assert_eq!(shape_eligible(&entry("a.mp4", EntryKind::File, Some(10)), without), None);
+        assert_eq!(shape_eligible(&entry("a.mp4", EntryKind::File, Some(10)), policy()), Some(ThumbnailKind::Video));
+    }
+
+    #[test]
+    fn a_plan_only_has_a_key_and_sentinel_when_it_is_listed() {
+        let key =
+            ThumbnailKey::new(PathBuf::from("a.png"), None, 10, ThumbnailBox::clamped(2, 2), ThumbnailKind::Image);
+        let listed = ThumbnailPlan::Listed(key.clone());
+        assert_eq!(listed.key(), Some(&key));
+        assert_eq!(listed.sentinel(), Some(key));
+        assert_eq!(ThumbnailPlan::Shape.key(), None);
+        assert_eq!(ThumbnailPlan::Shape.sentinel(), None);
     }
 
     #[test]

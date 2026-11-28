@@ -11,12 +11,14 @@
 //! - A disk read is capped, and a truncated read is a corrupt entry.
 //! - A disk key hashes every key field, the decoder version, and a format
 //!   version, so an old file never decodes as a new key.
+//! - The hot path index only names a key whose pixel entry is still cached, and
+//!   it drops that record on eviction or on a turn-off.
 
-use super::{CacheMode, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
+use super::{CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
 use crate::sys;
 use rustix::fd::OwnedFd;
 use rustix::io::Errno;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -239,6 +241,7 @@ pub struct ThumbnailCache {
     entries: VecDeque<(ThumbnailKey, Arc<ThumbnailPixels>)>,
     failures: VecDeque<ThumbnailKey>,
     failure_cap: usize,
+    hot: BTreeMap<PathBuf, ThumbnailKey>,
     disk: Option<DiskTier>,
 }
 
@@ -253,6 +256,7 @@ impl std::fmt::Debug for ThumbnailCache {
             .field("entry_cap", &self.entry_cap)
             .field("failures", &self.failures.len())
             .field("failure_cap", &self.failure_cap)
+            .field("hot", &self.hot.len())
             .field("disk", &self.disk.is_some())
             .finish()
     }
@@ -270,6 +274,7 @@ impl ThumbnailCache {
             entries: VecDeque::new(),
             failures: VecDeque::new(),
             failure_cap: FAILURE_CAP,
+            hot: BTreeMap::new(),
             disk,
         }
     }
@@ -285,6 +290,7 @@ impl ThumbnailCache {
         if mode == CacheMode::Off {
             self.entries.clear();
             self.bytes = 0;
+            self.hot.clear();
         }
         self.mode = mode;
     }
@@ -340,12 +346,41 @@ impl ThumbnailCache {
         while !self.entries.is_empty()
             && (self.entries.len() >= self.entry_cap || self.bytes.saturating_add(size) > self.byte_cap)
         {
-            if let Some((_, old)) = self.entries.pop_front() {
+            if let Some((evicted, old)) = self.entries.pop_front() {
                 self.bytes = self.bytes.saturating_sub(u64::try_from(old.bytes().len()).unwrap_or(u64::MAX));
+                self.drop_hot(&evicted);
             }
         }
         self.bytes = self.bytes.saturating_add(size);
+        self.hot.insert(key.path().to_owned(), key.clone());
         self.entries.push_back((key, pixels));
+        while self.hot.len() > self.entry_cap {
+            self.hot.pop_first();
+        }
+    }
+
+    /// Forget one hot record when its pixel entry leaves the cache.
+    fn drop_hot(&mut self, key: &ThumbnailKey) {
+        if self.hot.get(key.path()).is_some_and(|hot| hot == key) {
+            self.hot.remove(key.path());
+        }
+    }
+
+    /// The last key cached for one path, when its kind and box still match.
+    #[must_use]
+    pub fn hot(&self, path: &Path, kind: ThumbnailKind, box_pixels: ThumbnailBox) -> Option<ThumbnailKey> {
+        if self.mode == CacheMode::Off {
+            return None;
+        }
+        let key = self.hot.get(path)?;
+        (key.kind() == kind && key.pixels() == box_pixels).then(|| key.clone())
+    }
+
+    /// The number of hot path records, for tests.
+    #[cfg(test)]
+    #[must_use]
+    pub fn hot_len(&self) -> usize {
+        self.hot.len()
     }
 
     /// Whether one key already failed.
@@ -599,5 +634,37 @@ mod tests {
         let remaining = std::fs::read_dir(&root).expect("the directory reads").flatten().count();
         assert!(remaining <= 1, "older entries were pruned, {remaining} remain");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_hot_index_answers_only_for_the_same_kind_and_box() {
+        let mut cache = ThumbnailCache::new(1 << 20, 8, None);
+        let key = key("a.png");
+        cache.insert(key.clone(), pixels(1));
+        assert_eq!(cache.hot(key.path(), ThumbnailKind::Image, key.pixels()), Some(key.clone()));
+        assert_eq!(cache.hot(key.path(), ThumbnailKind::Video, key.pixels()), None);
+        assert_eq!(cache.hot(key.path(), ThumbnailKind::Image, ThumbnailBox::clamped(3, 3)), None);
+    }
+
+    #[test]
+    fn a_hot_record_drops_when_its_pixel_entry_is_evicted() {
+        let mut cache = ThumbnailCache::new(32, 8, None);
+        let first = key("a.png");
+        cache.insert(first.clone(), pixels(1));
+        cache.insert(key("b.png"), pixels(2));
+        cache.insert(key("c.png"), pixels(3));
+        assert_eq!(cache.hot(first.path(), ThumbnailKind::Image, first.pixels()), None);
+        assert_eq!(cache.hot_len(), 2);
+    }
+
+    #[test]
+    fn off_mode_clears_the_hot_index() {
+        let mut cache = ThumbnailCache::new(1 << 20, 8, None);
+        let key = key("a.png");
+        cache.insert(key.clone(), pixels(1));
+        assert_eq!(cache.hot_len(), 1);
+        cache.set_mode(CacheMode::Off);
+        assert_eq!(cache.hot_len(), 0);
+        assert_eq!(cache.hot(key.path(), ThumbnailKind::Image, key.pixels()), None);
     }
 }

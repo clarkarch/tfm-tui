@@ -4,7 +4,7 @@
 //!
 //! - `Idle`: no scan is queued or in flight.
 //! - `Scanning { generation }`: the worker reads one location for a generation.
-//! - `Stats { generation, paths }`: the worker stats one visible or selected
+//! - `Stats { generation, paths }`: the worker stats one mounted or selected
 //!   window for a settled generation.
 //!
 //! ## Events
@@ -25,7 +25,7 @@
 //!   There is no abort: the token settles late work.
 //! - A names scan never stats a regular file and leaves `size` and `modified`
 //!   unset. Only a symlink's target kind is resolved.
-//! - Stats are requested only while `Ready`, for visible or selected paths that
+//! - Stats are requested only while `Ready`, for mounted or selected paths that
 //!   are neither fetched nor failed.
 //! - Stats patch by path, not index, so a sort or scroll cannot misapply one.
 //! - The listing pool has two workers: a new visible scan must not wait behind

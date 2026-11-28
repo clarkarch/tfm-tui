@@ -105,6 +105,14 @@ fn visible_rows(frame: &Capture) -> usize {
 }
 
 /// Wait for the asynchronous first listing, then paint it.
+fn settle_stats(app: &TestApp) {
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(5));
+        let _ = app.render();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
     // Let the window stat debounce and its worker settle too.
@@ -225,6 +233,7 @@ fn every_count_mode_and_content_toggle_shape_the_line() -> TestResult {
     let app = TestApp::new(120, 24);
     let _shell = build_config(&app, &tree, &bytes)?;
     app.press("down");
+    settle_stats(&app);
     assert!(app.render().text().contains("(1 B)"), "the exact byte sum prints");
 
     let location = tree.config("[status-bar]\ncount = \"none\"\nshow-size = false\n")?;

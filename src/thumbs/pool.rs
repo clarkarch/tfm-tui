@@ -15,25 +15,29 @@
 //!
 //! - `new` spawns the workers around the processor closure.
 //! - `enqueue` pushes one request with its rank and cool-off delay.
+//! - A cooling request is re-enqueued with its measured remaining delay.
 //! - `clear` drops queued requests but keeps the workers alive.
 //! - `shutdown` stops the queue and joins the workers.
 //!
 //! ## Invariants
 //!
-//! - A `Visible` request outranks every `Backlog` request.
+//! - A `Window` request outranks every `Backlog` request.
 //! - Requests of the same rank keep their enqueue order.
 //! - The cache mutex is never held across a decode, a spawn, or a disk write.
 //! - A worker that reads a cache hit still checks the failure sentinel first.
 //! - Every read is capped at the request's source cap.
-//! - The pool sleeps out the cool-off; the processor never sleeps.
+//! - The pool sleeps out a re-queued cool-off; the processor never sleeps.
 //! - Only a cache miss takes a decode permit, and the permit is released once
 //!   the decode settles.
 //! - A cache hit or a failure stays on the work-pool thread.
 //! - A failed decode writes no disk entry.
+//! - A cancelled request reads nothing, decodes nothing, writes no cache entry,
+//!   and enqueues no persist.
 
 use super::cache::ThumbnailCache;
 use super::{
-    CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels, ThumbnailSlot, decode, modified_from, video,
+    CacheMode, Live, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels, ThumbnailPlan, ThumbnailSlot,
+    cool_off_remaining, decode, modified_from, video,
 };
 use crate::sys;
 use crate::work::cpu::CpuPool;
@@ -42,22 +46,22 @@ use crate::work::{Priority, WorkPool};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How soon a request should run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ThumbnailPriority {
-    /// Behind every visible index.
+    /// Behind every window slot.
     Backlog,
-    /// One visible index; lower indices run first.
-    Visible(u32),
+    /// A mounted slot inside the visible window.
+    Window,
 }
 
 impl ThumbnailPriority {
     fn work_priority(self) -> Priority {
         match self {
             Self::Backlog => Priority::Backlog,
-            Self::Visible(index) => Priority::Visible(index),
+            Self::Window => Priority::Visible(0),
         }
     }
 }
@@ -73,8 +77,8 @@ pub struct ThumbnailRequest {
     pub path: PathBuf,
     /// The source kind.
     pub kind: ThumbnailKind,
-    /// The key planned from the listed stats.
-    pub planned_key: ThumbnailKey,
+    /// The slot's key intent.
+    pub plan: ThumbnailPlan,
     /// The output box.
     pub box_pixels: ThumbnailBox,
     /// The rank the pool stores with the job.
@@ -83,6 +87,8 @@ pub struct ThumbnailRequest {
     pub delay: Duration,
     /// The eligible source cap in bytes.
     pub cap_bytes: u64,
+    /// The slot's cancellation guard.
+    pub live: Live,
 }
 
 /// One job for the thumbnail pool.
@@ -111,8 +117,8 @@ pub enum ThumbnailOutcome {
     },
     /// The source failed.
     Failed {
-        /// The final key the sentinel holds.
-        key: ThumbnailKey,
+        /// The sentinel key, when the plan was keyed.
+        sentinel: Option<ThumbnailKey>,
     },
 }
 
@@ -125,8 +131,10 @@ pub struct ThumbnailResult {
     pub slot: ThumbnailSlot,
     /// The source path.
     pub path: PathBuf,
-    /// The key planned at enqueue time.
-    pub planned_key: ThumbnailKey,
+    /// The source kind.
+    pub kind: ThumbnailKind,
+    /// The slot's key intent at enqueue time.
+    pub plan: ThumbnailPlan,
     /// The output box the request named.
     pub box_pixels: ThumbnailBox,
     /// The outcome.
@@ -193,6 +201,7 @@ fn persist(key: &ThumbnailKey, pixels: &ThumbnailPixels, cache: &Arc<Mutex<Thumb
 }
 
 #[allow(clippy::too_many_arguments, reason = "each stage dependency is injected, not global")]
+#[allow(clippy::too_many_lines, reason = "the staged early returns keep one request's path readable")]
 fn process_decode(
     request: ThumbnailRequest,
     cache: &Arc<Mutex<ThumbnailCache>>,
@@ -202,18 +211,17 @@ fn process_decode(
     sink: &ThumbnailSink,
     pool: &Weak<WorkPool<ThumbJob>>,
 ) {
+    if request.live.is_cancelled() {
+        return;
+    }
     let Ok(metadata) = sys::stat::stat(&request.path) else {
-        settle_failed(&request, request.planned_key.clone(), cache, sink);
+        settle_failed(&request, request.plan.sentinel(), cache, sink);
         return;
     };
     let Ok(size) = u64::try_from(metadata.st_size) else {
-        settle_failed(&request, request.planned_key.clone(), cache, sink);
+        settle_failed(&request, request.plan.sentinel(), cache, sink);
         return;
     };
-    if size == 0 || size > request.cap_bytes {
-        settle_failed(&request, request.planned_key.clone(), cache, sink);
-        return;
-    }
     let key = ThumbnailKey::new(
         request.path.clone(),
         modified_from(sys::stat::modified_time(&metadata)),
@@ -221,6 +229,10 @@ fn process_decode(
         request.box_pixels,
         request.kind,
     );
+    if size == 0 || size > request.cap_bytes {
+        settle_failed(&request, Some(key), cache, sink);
+        return;
+    }
 
     let (disk, mode) = cache.lock().map_or((None, CacheMode::Off), |cache| (cache.disk().cloned(), cache.mode()));
     {
@@ -229,7 +241,7 @@ fn process_decode(
         };
         if held.is_failed(&key) {
             drop(held);
-            settle_failed(&request, key, cache, sink);
+            settle_failed(&request, Some(key), cache, sink);
             return;
         }
         if let Some(pixels) = held.get(&key) {
@@ -249,6 +261,21 @@ fn process_decode(
         settle_ready(&request, key, pixels, sink);
         return;
     }
+    if request.live.is_cancelled() {
+        return;
+    }
+
+    // Only a cache miss waits out the cool-off. A later pass re-stats the
+    // source and finds the delay at zero.
+    let delay = cool_off_remaining(sys::stat::modified_time(&metadata), SystemTime::now(), super::COOL_OFF);
+    if !delay.is_zero()
+        && let Some(pool) = pool.upgrade()
+    {
+        let mut again = request.clone();
+        again.delay = delay;
+        enqueue(&pool, again);
+        return;
+    }
 
     // Video extraction is I/O, so it stays on this worker. Only the frame
     // decode below reaches the CPU pool.
@@ -261,7 +288,7 @@ fn process_decode(
         }),
     };
     let Some(bytes) = bytes else {
-        settle_failed(&request, key, cache, sink);
+        settle_failed(&request, Some(key), cache, sink);
         return;
     };
     let sink = Arc::clone(sink);
@@ -271,8 +298,14 @@ fn process_decode(
     let permit = gate.acquire();
     cpu.spawn(move || {
         let _permit = permit;
+        if request.live.is_cancelled() {
+            return;
+        }
         match decode::decode(&bytes, request.box_pixels).map_err(|error| error.reason().to_owned()) {
             Ok(pixels) => {
+                if request.live.is_cancelled() {
+                    return;
+                }
                 let pixels = Arc::new(pixels);
                 if let Ok(mut cache) = cache.lock() {
                     cache.insert(key.clone(), Arc::clone(&pixels));
@@ -284,7 +317,7 @@ fn process_decode(
                     pool.enqueue(ThumbJob::Persist { key, pixels }, Priority::Backlog, Duration::ZERO);
                 }
             }
-            Err(_) => settle_failed(&request, key, &cache, &sink),
+            Err(_) => settle_failed(&request, Some(key), &cache, &sink),
         }
     });
 }
@@ -295,29 +328,33 @@ fn settle_ready(request: &ThumbnailRequest, key: ThumbnailKey, pixels: Arc<Thumb
         token: request.token,
         slot: request.slot,
         path: request.path.clone(),
-        planned_key: request.planned_key.clone(),
+        kind: request.kind,
+        plan: request.plan.clone(),
         box_pixels: request.box_pixels,
         outcome: ThumbnailOutcome::Ready { key, pixels },
     });
 }
 
-/// Mark one key failed and settle it.
+/// Mark one sentinel failed and settle it.
 fn settle_failed(
     request: &ThumbnailRequest,
-    key: ThumbnailKey,
+    sentinel: Option<ThumbnailKey>,
     cache: &Arc<Mutex<ThumbnailCache>>,
     sink: &ThumbnailSink,
 ) {
-    if let Ok(mut cache) = cache.lock() {
+    if let Some(key) = &sentinel
+        && let Ok(mut cache) = cache.lock()
+    {
         cache.mark_failed(key.clone());
     }
     (sink)(ThumbnailResult {
         token: request.token,
         slot: request.slot,
         path: request.path.clone(),
-        planned_key: request.planned_key.clone(),
+        kind: request.kind,
+        plan: request.plan.clone(),
         box_pixels: request.box_pixels,
-        outcome: ThumbnailOutcome::Failed { key },
+        outcome: ThumbnailOutcome::Failed { sentinel },
     });
 }
 
@@ -352,12 +389,16 @@ mod tests {
     use super::{ThumbnailOutcome, ThumbnailPriority, ThumbnailRequest, channel_sink, enqueue, modified_from};
     use crate::browser::ViewMode;
     use crate::thumbs::cache::{DISK_BUDGET, DiskTier, ThumbnailCache};
-    use crate::thumbs::{CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailSlot};
+    use crate::thumbs::{
+        CacheMode, Live, SlotToken, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels, ThumbnailPlan,
+        ThumbnailSlot,
+    };
     use crate::work::cpu::CpuPool;
     use crate::work::gate::Gate;
+    use std::fs::FileTimes;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant, SystemTime};
 
     fn temp_root(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("tfm-thumb-pool-{}-{name}", std::process::id()))
@@ -388,11 +429,12 @@ mod tests {
             slot: ThumbnailSlot { view: ViewMode::List, index: 0 },
             path: path.to_owned(),
             kind: ThumbnailKind::Image,
-            planned_key: key,
+            plan: ThumbnailPlan::Listed(key),
             box_pixels,
-            priority: ThumbnailPriority::Visible(0),
+            priority: ThumbnailPriority::Window,
             delay: Duration::ZERO,
             cap_bytes: 25 * 1024 * 1024,
+            live: Live::new(SlotToken::new()),
         }
     }
 
@@ -423,7 +465,7 @@ mod tests {
         let gate = Arc::new(Gate::new(1));
         let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
         let request = request(&path, 1);
-        let key = request.planned_key.clone();
+        let key = request.plan.key().cloned().expect("the request is keyed");
 
         enqueue(&pool, request);
         let result = receiver.recv_timeout(Duration::from_secs(10)).expect("the decode settles");
@@ -505,6 +547,216 @@ mod tests {
         assert!(receiver.try_recv().is_err(), "the second waits until the first releases the permit");
         let settled = receiver.recv_timeout(Duration::from_secs(10)).expect("the second decode settles");
         assert!(matches!(settled.outcome, ThumbnailOutcome::Ready { .. }));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn shape_request(path: &Path, token: u64) -> ThumbnailRequest {
+        let box_pixels = ThumbnailBox::from_cells(4, 2, 8, 16);
+        ThumbnailRequest {
+            token,
+            slot: ThumbnailSlot { view: ViewMode::List, index: 0 },
+            path: path.to_owned(),
+            kind: ThumbnailKind::Image,
+            plan: ThumbnailPlan::Shape,
+            box_pixels,
+            priority: ThumbnailPriority::Window,
+            delay: Duration::ZERO,
+            cap_bytes: 25 * 1024 * 1024,
+            live: Live::new(SlotToken::new()),
+        }
+    }
+
+    fn set_old(path: &Path) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).expect("the fixture opens");
+        let old = SystemTime::now().checked_sub(Duration::from_secs(3600)).expect("an old time");
+        file.set_times(FileTimes::new().set_modified(old)).expect("the old time writes");
+    }
+
+    #[test]
+    fn a_fresh_file_requeues_once_with_a_measured_delay() {
+        let root = temp_root("cool-off");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("a.png");
+        std::fs::write(&path, png(20)).expect("the fixture writes");
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        let started = Instant::now();
+        enqueue(&pool, shape_request(&path, 1));
+        let result = receiver.recv_timeout(Duration::from_secs(5)).expect("the requeued request settles");
+        assert!(matches!(result.outcome, ThumbnailOutcome::Ready { .. }));
+        assert!(
+            started.elapsed() >= Duration::from_millis(500),
+            "the cooling request waited out its measured delay: {:?}",
+            started.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cache_hit_under_the_same_key_settles_without_the_delay() {
+        let root = temp_root("cool-off-hit");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("a.png");
+        std::fs::write(&path, png(20)).expect("the fixture writes");
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let request = request(&path, 1);
+        let key = request.plan.key().cloned().expect("the request is keyed");
+        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"));
+        cache.lock().expect("the cache locks").insert(key, pixels);
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        let started = Instant::now();
+        enqueue(&pool, request);
+        let result = receiver.recv_timeout(Duration::from_secs(5)).expect("the hit settles");
+        assert!(matches!(result.outcome, ThumbnailOutcome::Ready { .. }));
+        assert!(started.elapsed() < Duration::from_millis(400), "a cache hit skips the cool-off");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancelled_request_settles_nothing_and_leaves_the_cache_empty() {
+        let root = temp_root("cancelled");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("a.png");
+        std::fs::write(&path, png(20)).expect("the fixture writes");
+        set_old(&path);
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        let request = request(&path, 1);
+        let live = request.live.clone();
+        live.cancel();
+        enqueue(&pool, request);
+        assert!(receiver.recv_timeout(Duration::from_millis(400)).is_err(), "a cancelled request settles nothing");
+        let cache = cache.lock().expect("the cache locks");
+        assert!(cache.is_empty(), "a cancelled request writes no pixels");
+        assert_eq!(cache.failures_len(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancel_during_the_cpu_stage_writes_no_entry_and_enqueues_no_persist() {
+        let root = temp_root("cancelled-cpu");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("a.png");
+        std::fs::write(&path, png(1200)).expect("the fixture writes");
+        set_old(&path);
+        let cache_root = root.join("cache");
+        let tier = DiskTier::open(cache_root.clone(), DISK_BUDGET).expect("the tier opens");
+        let mut cache = ThumbnailCache::new(1 << 20, 8, Some(tier));
+        cache.set_mode(CacheMode::Disk);
+        let cache = Arc::new(Mutex::new(cache));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        let request = request(&path, 1);
+        let live = request.live.clone();
+        enqueue(&pool, request);
+        for _ in 0..500 {
+            if pool.queued() == 0 && pool.phase() == crate::work::PhaseView::Running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        live.cancel();
+        drop(held);
+        assert!(receiver.recv_timeout(Duration::from_millis(400)).is_err(), "the cancelled decode settles nothing");
+        assert!(cache.lock().expect("the cache locks").is_empty());
+        assert!(
+            wait_for(|| std::fs::read_dir(&cache_root).is_ok_and(|entries| entries.flatten().count() == 0)),
+            "no persist runs"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stat_failure_settles_without_a_sentinel() {
+        let root = temp_root("missing");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("missing.png");
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        let mut request = shape_request(&path, 1);
+        request.cap_bytes = 25 * 1024 * 1024;
+        enqueue(&pool, request);
+        let result = receiver.recv_timeout(Duration::from_secs(5)).expect("the failure settles");
+        let ThumbnailOutcome::Failed { sentinel } = result.outcome else {
+            panic!("a missing source fails");
+        };
+        assert_eq!(sentinel, None, "an early stat failure has no key");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_over_cap_stat_failure_settles_with_the_fresh_key() {
+        let root = temp_root("over-cap");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("a.png");
+        std::fs::write(&path, png(20)).expect("the fixture writes");
+        set_old(&path);
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        let mut request = shape_request(&path, 1);
+        request.cap_bytes = 8;
+        enqueue(&pool, request);
+        let result = receiver.recv_timeout(Duration::from_secs(5)).expect("the failure settles");
+        let ThumbnailOutcome::Failed { sentinel } = result.outcome else {
+            panic!("an over-cap source fails");
+        };
+        let sentinel = sentinel.expect("the fresh key is a sentinel");
+        assert_eq!(sentinel.path(), path);
+        assert!(cache.lock().expect("the cache locks").is_failed(&sentinel));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_zero_byte_listed_key_settles_with_that_sentinel() {
+        let root = temp_root("zero");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("a.png");
+        std::fs::write(&path, b"").expect("the empty fixture writes");
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        let request = request(&path, 1);
+        let key = request.plan.key().cloned().expect("the listed request is keyed");
+        enqueue(&pool, request);
+        let result = receiver.recv_timeout(Duration::from_secs(5)).expect("the failure settles");
+        let ThumbnailOutcome::Failed { sentinel } = result.outcome else {
+            panic!("a zero-byte source fails");
+        };
+        assert_eq!(sentinel, Some(key));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

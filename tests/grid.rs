@@ -106,6 +106,15 @@ fn settle(app: &TestApp) {
     app.advance(Duration::from_millis(250));
 }
 
+/// Let the window stat debounce and its worker settle.
+fn settle_stats(app: &TestApp) {
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(5));
+        let _ = app.render();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// The background behind one text's first cell: the tile or row surface.
 fn background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
     let (x, y) = find(frame, needle)?;
@@ -552,6 +561,7 @@ fn the_status_bar_reports_the_selection_size() -> TestResult {
     let (x, y) = find(&frame, "alpha.txt")?;
 
     app.click(x, y);
+    settle_stats(&app);
 
     let text = app.render().text();
     assert!(text.contains("1 selected (2.0 KiB)"), "the size summary is selection info:\n{text}");
@@ -612,6 +622,7 @@ fn ctrl_g_switches_between_grid_and_list() -> TestResult {
     assert!(!app.render().text().contains("1 B"), "the grid has no size column");
 
     app.press("ctrl+g");
+    settle_stats(&app);
     let frame = app.render();
     let row = find(&frame, "alpha.txt")?.1;
     assert!(frame.row(u32::from(row)).contains("1 B"), "the list shows size on the entry row:\n{}", frame.text());
@@ -1735,6 +1746,7 @@ fn a_thousand_entries_mount_only_the_window_in_both_views() -> TestResult {
     assert!(counts.grid_mounted <= counts.grid_pool, "the moved window fits the pool");
 
     app.press("ctrl+g");
+    settle_stats(&app);
     let frame = app.render();
     assert!(frame.text().contains("f000.txt"), "the list mounts the top row:\n{}", frame.text());
     let counts = mount_counts();
@@ -2008,6 +2020,7 @@ fn the_list_slides_and_selects_by_entry_index() -> TestResult {
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     app.press("ctrl+g");
+    settle_stats(&app);
     let frame = app.render();
     assert!(frame.text().contains("f000.txt"), "the list starts at the top:\n{}", frame.text());
 

@@ -26,8 +26,8 @@ const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "�
 const ASCII_SPINNER_FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
 /// The quiet interval between two spinner frames.
 const SPIN_INTERVAL: Duration = Duration::from_millis(110);
-/// The quiet period before one window stat starts.
-const STATS_DEBOUNCE: Duration = Duration::from_millis(75);
+/// The quiet period before one window stat starts. A new request re-arms it.
+const STATS_DEBOUNCE: Duration = Duration::from_millis(25);
 
 /// Count folders and files in one entry run.
 fn count_kinds<'a>(entries: impl Iterator<Item = &'a Entry>) -> (usize, usize) {
@@ -390,14 +390,18 @@ impl ShellRuntime {
         self.request_window_stats(app);
     }
 
-    /// Arm the stats debounce when the ready view still needs metadata.
-    fn request_window_stats(&mut self, app: &App) {
-        if !matches!(self.browser.phase(), Phase::Ready { .. }) || self.stats_timer.is_some() {
+    /// Re-arm the stats debounce while the ready view still needs metadata.
+    pub(super) fn request_window_stats(&mut self, app: &App) {
+        if !matches!(self.browser.phase(), Phase::Ready { .. }) {
             return;
         }
         let (window, selected) = self.stat_candidates();
         if window.is_empty() && selected.is_empty() {
+            // A fully fetched or in-flight window keeps the armed timer as it is.
             return;
+        }
+        if let Some(timer) = self.stats_timer.take() {
+            app.cancel_timer(timer);
         }
         let generation = self.browser.listing_generation();
         let proxy = self.proxy.clone();

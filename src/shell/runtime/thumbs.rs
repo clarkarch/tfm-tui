@@ -5,28 +5,41 @@
 //! One owner per `(ViewMode, index)` slot:
 //!
 //! - `Absent` (no map entry) shows the ordinary icon.
-//! - `Pending` owns one token, planned key, request identity, and generation.
-//! - `Ready` owns the final key whose pixels are cached.
-//! - `Failed` owns the final failure key and keeps the icon.
+//! - `Pending` owns one token, a cancellation guard, a target, and its rank.
+//! - `Ready` owns the target, the final key whose pixels are cached, and the
+//!   pixels themselves in Off mode.
+//! - `Failed` owns the target and an optional sentinel key and keeps the icon.
+//!
+//! A target carries a `ThumbnailPlan`. `Listed` already has a key; `Shape`
+//! only knows the extension and kind and leaves the stat to the worker.
 //!
 //! ## Events
 //!
-//! - A plan for a different key or generation replaces the owner and starts a
-//!   new token.
-//! - A plan for the same key reuses `Pending`, serves `Ready` from the cache,
-//!   or keeps the icon for `Failed`.
-//! - `ThumbnailSettled` paints only when the token, path, box, and planned key
-//!   still match the owner.
-//! - Navigation and listing replacement clear every owner.
-//! - Turning thumbnails off clears owners and queued work but keeps the cache.
-//! - Shutdown stops the queue and joins the workers.
+//! - A candidate for the same target reuses the owner.
+//! - A candidate for a different target replaces the owner, drops the pending
+//!   guard, and starts a new token.
+//! - A `Backlog` to `Window` upgrade re-enqueues the same token; a downgrade
+//!   only rewrites the stored rank.
+//! - `ThumbnailSettled` paints only when the token, plan, path, kind, box, and
+//!   generation still match the owner and the guard is live.
+//! - Navigation, a listing replacement, and turning thumbnails off clear every
+//!   owner.
+//! - The worker re-enqueues a cooling request with its measured delay.
 //!
 //! ## Invariants
 //!
 //! - One owner exists per slot at most.
-//! - A result from an older pixel box, generation, path, or token is dropped.
-//! - A pending slot keeps its wide reservation, so no icon flashes before the
-//!   photo.
+//! - A `Listed` candidate never replaces a `Shape` pending owner.
+//! - A `Ready` owner serves a `Shape` candidate from its pixels, so a stat
+//!   landing mid-flight does not re-plan a mounted thumbnail.
+//! - A keyed candidate replaces a `Ready` owner only when it matches neither
+//!   the final key nor the planned key.
+//! - A failure is keyed and is not retried until its key changes. A stat
+//!   failure has no key, so only the mounted owner blocks its retry.
+//! - A settled owner with no cached pixels re-plans with a new token.
+//! - The wide slot, or a preview, exists from the first paint of every
+//!   eligible row.
+//! - A cancelled request settles nothing.
 //! - The cache and the pool are the only shared state, each behind a mutex
 //!   held for one short lookup or insert.
 
@@ -37,8 +50,8 @@ use crate::fs::listing::Entry;
 use crate::thumbs::cache::{DISK_BUDGET, DiskTier, ThumbnailCache};
 use crate::thumbs::pool::{self, ThumbJob, ThumbnailOutcome, ThumbnailPriority, ThumbnailRequest, ThumbnailResult};
 use crate::thumbs::{
-    COOL_OFF, CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailPixels, ThumbnailPolicy, ThumbnailSlot,
-    cool_off_remaining, eligible,
+    CacheMode, Cancel, Live, SlotToken, ThumbnailBox, ThumbnailKey, ThumbnailPixels, ThumbnailPlan, ThumbnailPolicy,
+    ThumbnailSlot, shape_eligible,
 };
 use crate::work::WorkPool;
 use crate::work::cpu::CpuPool;
@@ -48,7 +61,7 @@ use opentui::prelude::{App, AppProxy};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::Duration;
 
 /// The decoded memory cache byte cap.
 const MEMORY_BYTES: u64 = 64 * 1024 * 1024;
@@ -66,30 +79,76 @@ fn cpu_count() -> usize {
     std::thread::available_parallelism().map_or(4, std::num::NonZero::get).saturating_sub(1).clamp(1, 4)
 }
 
+/// The slot intent one owner stores: its plan, path, kind, box, and generation.
 #[derive(Clone, Debug)]
-enum Owner {
-    Pending {
-        token: u64,
-        key: ThumbnailKey,
-        path: PathBuf,
+struct Target {
+    plan: ThumbnailPlan,
+    path: PathBuf,
+    kind: crate::thumbs::ThumbnailKind,
+    box_pixels: ThumbnailBox,
+    generation: u64,
+}
+
+impl Target {
+    fn matches(
+        &self,
+        path: &Path,
+        kind: crate::thumbs::ThumbnailKind,
         box_pixels: ThumbnailBox,
         generation: u64,
-        priority: ThumbnailPriority,
-    },
-    Ready {
-        planned: ThumbnailKey,
-        key: ThumbnailKey,
-        pixels: Option<Arc<ThumbnailPixels>>,
-    },
-    Failed {
-        planned: ThumbnailKey,
-    },
+    ) -> bool {
+        self.path == path && self.kind == kind && self.box_pixels == box_pixels && self.generation == generation
+    }
+}
+
+#[derive(Debug)]
+struct Pending {
+    token: u64,
+    cancel: Cancel,
+    target: Target,
+    priority: ThumbnailPriority,
+}
+
+impl Pending {
+    fn live(&self) -> Live {
+        self.cancel.live()
+    }
+}
+
+#[derive(Debug)]
+struct Ready {
+    target: Target,
+    key: ThumbnailKey,
+    pixels: Option<Arc<ThumbnailPixels>>,
+}
+
+#[derive(Debug)]
+struct Failed {
+    target: Target,
+    sentinel: Option<ThumbnailKey>,
+}
+
+#[derive(Debug)]
+enum Owner {
+    Pending(Pending),
+    Ready(Ready),
+    Failed(Failed),
+}
+
+/// The owner fields one decide pass copies out before mutating the table.
+enum ExistingOwner {
+    Ready { target: Target, key: ThumbnailKey, pixels: Option<Arc<ThumbnailPixels>> },
+    Failed { target: Target, sentinel: Option<ThumbnailKey> },
+    Pending { target: Target, token: u64, priority: ThumbnailPriority },
+    None,
 }
 
 /// What one present pass should paint.
 pub(crate) enum ThumbnailDecision {
     /// Mount these cached pixels.
     Ready {
+        /// The slot's key intent.
+        plan: ThumbnailPlan,
         /// The key the mounted descriptor stores.
         key: ThumbnailKey,
         /// The pixels.
@@ -97,10 +156,12 @@ pub(crate) enum ThumbnailDecision {
     },
     /// Reserve the wide slot and wait.
     Pending {
-        /// The key the mounted descriptor stores.
-        key: ThumbnailKey,
+        /// The slot's key intent.
+        plan: ThumbnailPlan,
         /// The generation the request was keyed under.
         generation: u64,
+        /// Cached pixels to mount until the request revalidates them.
+        preview: Option<(ThumbnailKey, Arc<ThumbnailPixels>)>,
     },
     /// Paint the ordinary icon.
     Icon,
@@ -116,8 +177,8 @@ pub(super) enum ThumbnailSettle {
         index: u32,
         /// The final cache key.
         key: ThumbnailKey,
-        /// The key the reservation stored.
-        planned_key: ThumbnailKey,
+        /// The slot's key intent.
+        plan: ThumbnailPlan,
         /// The pixels.
         pixels: Arc<ThumbnailPixels>,
         /// The generation.
@@ -151,6 +212,12 @@ pub(crate) struct ThumbnailState {
     cpu: Arc<CpuPool>,
     gate: Arc<Gate>,
     pool: Arc<WorkPool<ThumbJob>>,
+    #[allow(dead_code, reason = "read by the test-only gate replacement seam")]
+    ffmpeg_path: Option<PathBuf>,
+    #[allow(dead_code, reason = "read by the test-only gate replacement seam")]
+    sink: pool::ThumbnailSink,
+    #[cfg(test)]
+    enqueued: u64,
 }
 
 impl std::fmt::Debug for ThumbnailState {
@@ -190,6 +257,7 @@ impl ThumbnailState {
             text_only,
             crate::thumbs::video::find_ffmpeg(),
             disk,
+            None,
         )
     }
 
@@ -208,6 +276,7 @@ impl ThumbnailState {
         text_only: bool,
         ffmpeg: Option<PathBuf>,
         disk: Option<DiskTier>,
+        gate: Option<Arc<Gate>>,
     ) -> Self {
         let mut cache = ThumbnailCache::new(MEMORY_BYTES, MEMORY_ENTRIES, disk);
         cache.set_mode(cache_mode);
@@ -219,8 +288,8 @@ impl ThumbnailState {
         let has_ffmpeg = ffmpeg.is_some();
         let cpu_threads = cpu_count();
         let cpu = Arc::new(CpuPool::new(cpu_threads));
-        let gate = Arc::new(Gate::new(cpu_threads));
-        let pool = pool::new(worker_count(), &cache, ffmpeg, &cpu, &gate, &sink);
+        let gate = gate.unwrap_or_else(|| Arc::new(Gate::new(cpu_threads)));
+        let pool = pool::new(worker_count(), &cache, ffmpeg.clone(), &cpu, &gate, &sink);
         Self {
             owners: BTreeMap::new(),
             next_token: 1,
@@ -238,6 +307,10 @@ impl ThumbnailState {
             cpu,
             gate,
             pool,
+            ffmpeg_path: ffmpeg,
+            sink,
+            #[cfg(test)]
+            enqueued: 0,
         }
     }
 
@@ -348,108 +421,190 @@ impl ThumbnailState {
         cells: (u16, u16),
         generation: u64,
         priority: ThumbnailPriority,
-        now: SystemTime,
     ) -> ThumbnailDecision {
         let slot = (view, index);
         let slot_id = ThumbnailSlot { view, index };
-        let Some(kind) = eligible(entry, self.policy()) else {
+        let Some(kind) = shape_eligible(entry, self.policy()) else {
             self.owners.remove(&slot);
             return ThumbnailDecision::Icon;
         };
         let box_pixels = ThumbnailBox::from_cells(cells.0, cells.1, self.cell.0, self.cell.1);
-        let Some(key) = ThumbnailKey::from_entry(entry, box_pixels, kind) else {
+        if matches!(entry.size, Some(0)) || entry.size.is_some_and(|size| size > self.cap_bytes) {
             self.owners.remove(&slot);
             return ThumbnailDecision::Icon;
+        }
+        let plan = match entry.size {
+            Some(_) => {
+                let Some(key) = ThumbnailKey::from_entry(entry, box_pixels, kind) else {
+                    self.owners.remove(&slot);
+                    return ThumbnailDecision::Icon;
+                };
+                ThumbnailPlan::Listed(key)
+            }
+            None => ThumbnailPlan::Shape,
         };
 
-        match self.owners.get(&slot).cloned() {
-            Some(Owner::Ready { planned, key: ready, pixels }) if planned == key => {
-                if let Some(pixels) = pixels {
-                    return ThumbnailDecision::Ready { key: ready, pixels };
+        // Copy the small match fields out first so the enqueue below can borrow
+        // the whole state mutably.
+        let existing = match self.owners.get(&slot) {
+            Some(Owner::Ready(ready)) => ExistingOwner::Ready {
+                target: ready.target.clone(),
+                key: ready.key.clone(),
+                pixels: ready.pixels.clone(),
+            },
+            Some(Owner::Failed(failed)) => {
+                ExistingOwner::Failed { target: failed.target.clone(), sentinel: failed.sentinel.clone() }
+            }
+            Some(Owner::Pending(pending)) => ExistingOwner::Pending {
+                target: pending.target.clone(),
+                token: pending.token,
+                priority: pending.priority,
+            },
+            None => ExistingOwner::None,
+        };
+
+        if let ExistingOwner::Pending { target, token, priority: previous } = &existing
+            && target.matches(&entry.path, kind, box_pixels, generation)
+        {
+            if *previous != priority {
+                if let Some(Owner::Pending(pending)) = self.owners.get_mut(&slot) {
+                    pending.priority = priority;
                 }
-                if let Some(pixels) = self.cache.lock().ok().and_then(|mut cache| cache.get(&ready)) {
-                    return ThumbnailDecision::Ready { key: ready, pixels };
+                if *previous == ThumbnailPriority::Backlog && priority == ThumbnailPriority::Window {
+                    self.enqueue(*token, slot_id, entry, target.plan.clone(), kind, box_pixels, generation, priority);
                 }
             }
-            Some(Owner::Failed { planned: failed }) if failed == key => return ThumbnailDecision::Icon,
-            Some(Owner::Pending {
-                key: pending, token, generation: pending_generation, priority: previous, ..
-            }) if pending == key && pending_generation == generation => {
-                if previous != priority {
-                    self.enqueue(token, slot_id, entry, key.clone(), box_pixels, generation, priority, now);
-                }
-                return ThumbnailDecision::Pending { key, generation };
-            }
-            _ => {}
+            return ThumbnailDecision::Pending { plan: target.plan.clone(), generation, preview: None };
         }
 
-        let token = self.next_token;
+        if let ExistingOwner::Ready { target, key: ready, pixels } = &existing
+            && target.matches(&entry.path, kind, box_pixels, generation)
+        {
+            let served = match &plan {
+                ThumbnailPlan::Shape => true,
+                ThumbnailPlan::Listed(candidate) => {
+                    candidate == ready || target.plan.key().is_some_and(|planned| planned == candidate)
+                }
+            };
+            if served {
+                let pixels = pixels.clone().or_else(|| self.cache.lock().ok().and_then(|mut cache| cache.get(ready)));
+                if let Some(pixels) = pixels {
+                    return ThumbnailDecision::Ready { plan: target.plan.clone(), key: ready.clone(), pixels };
+                }
+            }
+        }
+
+        if let ExistingOwner::Failed { target, sentinel } = &existing
+            && target.matches(&entry.path, kind, box_pixels, generation)
+            && match &plan {
+                ThumbnailPlan::Listed(candidate) => sentinel.as_ref().is_some_and(|failed| failed == candidate),
+                ThumbnailPlan::Shape => true,
+            }
+        {
+            return ThumbnailDecision::Icon;
+        }
+
+        let preview =
+            if matches!(plan, ThumbnailPlan::Shape) { self.hot_preview(entry, kind, box_pixels) } else { None };
+        let (cancel, _) = Cancel::new();
+        let token_id = self.next_token;
         self.next_token = self.next_token.wrapping_add(1);
-        let path = entry.path.clone();
-        self.enqueue(token, slot_id, entry, key.clone(), box_pixels, generation, priority, now);
-        self.owners.insert(slot, Owner::Pending { token, key: key.clone(), path, box_pixels, generation, priority });
-        ThumbnailDecision::Pending { key, generation }
+        self.owners.insert(
+            slot,
+            Owner::Pending(Pending {
+                token: token_id,
+                cancel,
+                target: Target { plan: plan.clone(), path: entry.path.clone(), kind, box_pixels, generation },
+                priority,
+            }),
+        );
+        self.enqueue(token_id, slot_id, entry, plan.clone(), kind, box_pixels, generation, priority);
+        ThumbnailDecision::Pending { plan, generation, preview }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "one request identity, slot, key, box, generation, and rank")]
+    /// Cached pixels that a shape plan can show until the request revalidates
+    /// them.
+    fn hot_preview(
+        &self,
+        entry: &Entry,
+        kind: crate::thumbs::ThumbnailKind,
+        box_pixels: ThumbnailBox,
+    ) -> Option<(ThumbnailKey, Arc<ThumbnailPixels>)> {
+        let mut cache = self.cache.lock().ok()?;
+        let key = cache.hot(&entry.path, kind, box_pixels)?;
+        let pixels = cache.get(&key)?;
+        Some((key, pixels))
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one request identity, slot, plan, box, generation, and rank")]
     fn enqueue(
         &mut self,
         token: u64,
         slot: ThumbnailSlot,
         entry: &Entry,
-        key: ThumbnailKey,
+        plan: ThumbnailPlan,
+        kind: crate::thumbs::ThumbnailKind,
         box_pixels: ThumbnailBox,
         _generation: u64,
         priority: ThumbnailPriority,
-        now: SystemTime,
     ) {
+        let live = match self.owners.get(&(slot.view, slot.index)) {
+            Some(Owner::Pending(pending)) if pending.token == token => pending.live(),
+            _ => Live::new(SlotToken::new()),
+        };
         let request = ThumbnailRequest {
             token,
             slot,
             path: entry.path.clone(),
-            kind: key.kind(),
-            planned_key: key,
+            kind,
+            plan,
             box_pixels,
             priority,
-            delay: cool_off_remaining(entry.modified, now, COOL_OFF),
+            delay: Duration::ZERO,
             cap_bytes: self.cap_bytes,
+            live,
         };
+        #[cfg(test)]
+        {
+            self.enqueued = self.enqueued.saturating_add(1);
+        }
         pool::enqueue(&self.pool, request);
     }
 
     /// Accept one worker result while its owner still matches.
     pub(super) fn settle(&mut self, result: &ThumbnailResult) -> Option<ThumbnailSettle> {
         let slot = (result.slot.view, result.slot.index);
-        let Some(Owner::Pending { token, key, path, box_pixels, generation, .. }) = self.owners.get(&slot) else {
-            return None;
+        let target = match self.owners.get(&slot) {
+            Some(Owner::Pending(pending))
+                if pending.token == result.token
+                    && !pending.cancel.is_cancelled()
+                    && pending.target.path == result.path
+                    && pending.target.box_pixels == result.box_pixels
+                    && pending.target.kind == result.kind
+                    && pending.target.plan == result.plan =>
+            {
+                pending.target.clone()
+            }
+            _ => return None,
         };
-        if *token != result.token
-            || *key != result.planned_key
-            || *path != result.path
-            || *box_pixels != result.box_pixels
-        {
-            return None;
-        }
         let (view, index) = slot;
-        let generation = *generation;
+        let generation = target.generation;
         match &result.outcome {
             ThumbnailOutcome::Ready { key: final_key, pixels } => {
                 let held = (self.cache_mode == CacheMode::Off).then(|| Arc::clone(pixels));
-                self.owners.insert(
-                    slot,
-                    Owner::Ready { planned: result.planned_key.clone(), key: final_key.clone(), pixels: held },
-                );
+                self.owners
+                    .insert(slot, Owner::Ready(Ready { target: target.clone(), key: final_key.clone(), pixels: held }));
                 Some(ThumbnailSettle::Ready {
                     view,
                     index,
                     key: final_key.clone(),
-                    planned_key: result.planned_key.clone(),
+                    plan: target.plan,
                     pixels: Arc::clone(pixels),
                     generation,
                 })
             }
-            ThumbnailOutcome::Failed { .. } => {
-                self.owners.insert(slot, Owner::Failed { planned: result.planned_key.clone() });
+            ThumbnailOutcome::Failed { sentinel } => {
+                self.owners.insert(slot, Owner::Failed(Failed { target, sentinel: sentinel.clone() }));
                 Some(ThumbnailSettle::Failed { view, index })
             }
         }
@@ -463,10 +618,34 @@ impl ThumbnailState {
         }
     }
 
+    /// Drop every cached raster and hot record, keeping the live mode.
+    #[cfg(test)]
+    pub(super) fn clear_cache_for_test(&self) {
+        if let Ok(mut cache) = self.cache.lock() {
+            let mode = cache.mode();
+            cache.set_mode(CacheMode::Off);
+            cache.set_mode(mode);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn for_test(proxy: &AppProxy, ffmpeg: Option<PathBuf>, cache_root: Option<PathBuf>) -> Self {
         let disk = cache_root.and_then(|root| DiskTier::open(root, DISK_BUDGET).ok());
-        Self::with_parts(proxy, true, ThumbnailFit::Fit, 25, CacheMode::Disk, false, false, ffmpeg, disk)
+        Self::with_parts(proxy, true, ThumbnailFit::Fit, 25, CacheMode::Disk, false, false, ffmpeg, disk, None)
+    }
+
+    /// A test state whose decode permits the caller already holds.
+    #[cfg(test)]
+    pub(super) fn for_test_with(proxy: &AppProxy, gate: Arc<Gate>) -> Self {
+        Self::with_parts(proxy, true, ThumbnailFit::Fit, 25, CacheMode::Disk, false, false, None, None, Some(gate))
+    }
+
+    /// Rebuild the pool around a gate the test can hold, for a runtime.
+    #[cfg(test)]
+    pub(super) fn replace_test_gate(&mut self, gate: Arc<Gate>) {
+        let sink = Arc::clone(&self.sink);
+        self.gate = gate;
+        self.pool = pool::new(worker_count(), &self.cache, self.ffmpeg_path.clone(), &self.cpu, &self.gate, &sink);
     }
 
     #[cfg(test)]
@@ -517,11 +696,11 @@ impl ShellRuntime {
             return;
         };
         match settle {
-            ThumbnailSettle::Ready { view, index, key, planned_key, pixels, generation } => {
+            ThumbnailSettle::Ready { view, index, key, plan, pixels, generation } => {
                 let fit = self.thumbs.fit();
                 let mounted = match view {
-                    ViewMode::Grid => self.grid.mount_thumbnail(index, &key, &planned_key, &pixels, fit, generation),
-                    ViewMode::List => self.list.mount_thumbnail(index, &key, &planned_key, &pixels, fit, generation),
+                    ViewMode::Grid => self.grid.mount_thumbnail(index, &key, &plan, &pixels, fit, generation),
+                    ViewMode::List => self.list.mount_thumbnail(index, &key, &plan, &pixels, fit, generation),
                 };
                 if !mounted {
                     // The slot scrolled away or was reused; the cache serves the
@@ -544,101 +723,139 @@ mod tests {
     use crate::browser::ViewMode;
     use crate::fs::listing::{Entry, EntryKind};
     use crate::thumbs::pool::{ThumbnailOutcome, ThumbnailPriority, ThumbnailResult};
-    use crate::thumbs::{CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels, ThumbnailSlot};
+    use crate::thumbs::{
+        CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels, ThumbnailPlan, ThumbnailSlot,
+    };
     use opentui::testing::TestApp;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
 
     fn make_entry(name: &str) -> Entry {
-        Entry { path: PathBuf::from(name), name: name.into(), kind: EntryKind::File, size: Some(10), modified: None }
+        entry_with_size(name, Some(10))
+    }
+
+    fn entry_with_size(name: &str, size: Option<u64>) -> Entry {
+        Entry { path: PathBuf::from(name), name: name.into(), kind: EntryKind::File, size, modified: None }
     }
 
     fn state(app: &opentui::prelude::App) -> ThumbnailState {
         ThumbnailState::for_test(&app.proxy(), None, None)
     }
 
-    fn result(state: &mut ThumbnailState, entry: &Entry, token: u64, outcome: ThumbnailOutcome) -> ThumbnailResult {
-        let box_pixels = ThumbnailBox::from_cells(4, 2, 8, 16);
-        let key = ThumbnailKey::from_entry(entry, box_pixels, ThumbnailKind::Image).expect("the entry keys");
-        let slot = match state.owners.iter().find_map(|(slot, owner)| match owner {
-            super::Owner::Pending { token: found, .. } if *found == token => Some(*slot),
-            _ => None,
-        }) {
-            Some((view, index)) => ThumbnailSlot { view, index },
-            None => ThumbnailSlot { view: ViewMode::List, index: 0 },
-        };
-        ThumbnailResult { token, slot, path: entry.path.clone(), planned_key: key, box_pixels, outcome }
+    fn box_pixels() -> ThumbnailBox {
+        ThumbnailBox::from_cells(4, 2, 8, 16)
     }
 
-    #[test]
-    fn an_ineligible_entry_keeps_the_icon() {
-        let app = TestApp::new(20, 5);
-        let mut state = state(&app);
-        let dir = Entry {
-            path: PathBuf::from("dir"),
-            name: "dir".into(),
-            kind: EntryKind::Directory,
-            size: Some(10),
-            modified: None,
-        };
-        assert!(matches!(
-            state.decide(ViewMode::Grid, 0, &dir, (4, 2), 1, ThumbnailPriority::Visible(0), SystemTime::now()),
-            ThumbnailDecision::Icon
-        ));
-        assert_eq!(state.owner_count(), 0);
+    fn key(entry: &Entry) -> ThumbnailKey {
+        ThumbnailKey::new(entry.path.clone(), None, entry.size.unwrap_or(10), box_pixels(), ThumbnailKind::Image)
     }
 
-    #[test]
-    fn the_same_key_reuses_the_pending_owner() {
-        let app = TestApp::new(20, 5);
-        let mut state = state(&app);
-        let entry = make_entry("a.png");
-        let now = SystemTime::now();
-        assert!(matches!(
-            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now),
-            ThumbnailDecision::Pending { .. }
-        ));
-        let token = match state.owners.get(&(ViewMode::Grid, 0)) {
-            Some(super::Owner::Pending { token, .. }) => *token,
+    fn pending_token(state: &ThumbnailState, view: ViewMode, index: u32) -> u64 {
+        match state.owners.get(&(view, index)) {
+            Some(super::Owner::Pending(pending)) => pending.token,
             _ => 0,
-        };
-        assert!(matches!(
-            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now),
-            ThumbnailDecision::Pending { .. }
-        ));
-        match state.owners.get(&(ViewMode::Grid, 0)) {
-            Some(super::Owner::Pending { token: next, .. }) => assert_eq!(*next, token),
-            _ => panic!("the owner stays pending"),
         }
+    }
+
+    fn pending_plan(state: &ThumbnailState, view: ViewMode, index: u32) -> Option<ThumbnailPlan> {
+        match state.owners.get(&(view, index)) {
+            Some(super::Owner::Pending(pending)) => Some(pending.target.plan.clone()),
+            _ => None,
+        }
+    }
+
+    fn result(
+        state: &ThumbnailState,
+        token: u64,
+        entry: &Entry,
+        plan: ThumbnailPlan,
+        outcome: ThumbnailOutcome,
+    ) -> ThumbnailResult {
+        let slot = state.owners.iter().find_map(|(slot, owner)| match owner {
+            super::Owner::Pending(pending) if pending.token == token => {
+                Some(ThumbnailSlot { view: slot.0, index: slot.1 })
+            }
+            _ => None,
+        });
+        let slot = slot.unwrap_or(ThumbnailSlot { view: ViewMode::List, index: 0 });
+        ThumbnailResult {
+            token,
+            slot,
+            path: entry.path.clone(),
+            kind: ThumbnailKind::Image,
+            plan,
+            box_pixels: box_pixels(),
+            outcome,
+        }
+    }
+
+    fn ready(entry: &Entry) -> ThumbnailOutcome {
+        ThumbnailOutcome::Ready {
+            key: key(entry),
+            pixels: Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels")),
+        }
+    }
+
+    #[test]
+    fn a_shape_entry_pending_reserves_the_wide_box() {
+        let app = TestApp::new(20, 5);
+        let gate = Arc::new(crate::work::gate::Gate::new(1));
+        let _held = gate.acquire();
+        let mut state = ThumbnailState::for_test_with(&app.proxy(), gate);
+        let entry = entry_with_size("a.png", None);
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Pending { preview: None, .. }
+        ));
+        assert_eq!(state.owner_count(), 1);
         assert_eq!(state.pending_count(), 1);
+        let Some(super::Owner::Pending(pending)) = state.owners.get(&(ViewMode::Grid, 0)) else {
+            panic!("the owner is pending");
+        };
+        assert_eq!(pending.target.box_pixels, box_pixels());
+        assert_eq!(pending.target.plan, ThumbnailPlan::Shape);
+    }
+
+    #[test]
+    fn a_zero_byte_or_over_cap_listed_file_keeps_the_icon() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        for entry in [entry_with_size("empty.png", Some(0)), entry_with_size("huge.png", Some(26 * 1024 * 1024))] {
+            assert!(matches!(
+                state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
+                ThumbnailDecision::Icon
+            ));
+            assert_eq!(state.owner_count(), 0);
+        }
+    }
+
+    #[test]
+    fn the_same_target_reuses_the_pending_owner() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Pending { preview: None, .. }
+        ));
+        assert_eq!(pending_token(&state, ViewMode::Grid, 0), token);
+        assert_eq!(state.pending_count(), 1);
+        assert_eq!(state.enqueued, 1, "the same target never enqueues twice");
     }
 
     #[test]
     fn a_late_result_from_a_replaced_token_is_dropped() {
         let app = TestApp::new(20, 5);
         let mut state = state(&app);
-        let first = make_entry("a.png");
-        let second = make_entry("b.png");
-        let now = SystemTime::now();
-        let _ = state.decide(ViewMode::Grid, 0, &first, (4, 2), 1, ThumbnailPriority::Visible(0), now);
-        let token = match state.owners.get(&(ViewMode::Grid, 0)) {
-            Some(super::Owner::Pending { token, .. }) => *token,
-            _ => 0,
-        };
-        let _ = state.decide(ViewMode::Grid, 0, &second, (4, 2), 1, ThumbnailPriority::Visible(0), now);
-
-        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"));
-        let key =
-            ThumbnailKey::from_entry(&first, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image).expect("key");
-        let late = ThumbnailResult {
-            token,
-            slot: ThumbnailSlot { view: ViewMode::Grid, index: 0 },
-            path: first.path.clone(),
-            planned_key: key.clone(),
-            box_pixels: ThumbnailBox::from_cells(4, 2, 8, 16),
-            outcome: ThumbnailOutcome::Ready { key, pixels },
-        };
+        let first = entry_with_size("a.png", None);
+        let second = entry_with_size("b.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &first, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let _ = state.decide(ViewMode::Grid, 0, &second, (4, 2), 1, ThumbnailPriority::Window);
+        let late = result(&state, token, &first, ThumbnailPlan::Shape, ready(&first));
         assert!(state.settle(&late).is_none(), "the replaced token cannot paint");
     }
 
@@ -646,74 +863,202 @@ mod tests {
     fn a_result_for_the_same_index_but_a_different_path_is_dropped() {
         let app = TestApp::new(20, 5);
         let mut state = state(&app);
-        let entry = make_entry("a.png");
-        let now = SystemTime::now();
-        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now);
-        let token = match state.owners.get(&(ViewMode::Grid, 0)) {
-            Some(super::Owner::Pending { token, .. }) => *token,
-            _ => 0,
-        };
-        let other = make_entry("b.png");
-        let result = result(
-            &mut state,
-            &other,
-            token,
-            ThumbnailOutcome::Failed {
-                key: ThumbnailKey::from_entry(&other, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image)
-                    .expect("key"),
-            },
-        );
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let other = entry_with_size("b.png", None);
+        let result = result(&state, token, &other, ThumbnailPlan::Shape, ready(&other));
         assert!(state.settle(&result).is_none());
     }
 
     #[test]
-    fn a_matching_ready_result_lands_and_a_failure_repaints() {
+    fn a_result_for_a_different_box_is_dropped() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let mut result = result(&state, token, &entry, ThumbnailPlan::Shape, ready(&entry));
+        result.box_pixels = ThumbnailBox::from_cells(5, 2, 8, 16);
+        assert!(state.settle(&result).is_none(), "a different box is stale");
+    }
+
+    #[test]
+    fn a_listed_candidate_does_not_replace_a_shape_pending_owner() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let shape = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &shape, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let listed = entry_with_size("a.png", Some(10));
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &listed, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Pending { plan: ThumbnailPlan::Shape, .. }
+        ));
+        assert_eq!(pending_token(&state, ViewMode::Grid, 0), token);
+        assert_eq!(state.pending_count(), 1);
+        assert_eq!(state.enqueued, 1, "the shape request stays authoritative");
+    }
+
+    #[test]
+    fn a_ready_owner_serves_a_shape_candidate_without_enqueueing() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let settled = result(&state, token, &entry, ThumbnailPlan::Shape, ready(&entry));
+        let ThumbnailOutcome::Ready { key: settled_key, pixels } = &settled.outcome else {
+            panic!("the result is ready");
+        };
+        state.cache_for_test(settled_key.clone(), Arc::clone(pixels));
+        assert!(matches!(state.settle(&settled), Some(super::ThumbnailSettle::Ready { .. })));
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Ready { .. }
+        ));
+        assert_eq!(state.enqueued, 1, "a stat landing mid-flight does not re-plan");
+    }
+
+    #[test]
+    fn a_changed_listed_key_on_a_ready_owner_replans() {
         let app = TestApp::new(20, 5);
         let mut state = state(&app);
         let entry = make_entry("a.png");
-        let now = SystemTime::now();
-        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now);
-        let token = match state.owners.get(&(ViewMode::Grid, 0)) {
-            Some(super::Owner::Pending { token, .. }) => *token,
-            _ => 0,
-        };
-        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"));
-        let key =
-            ThumbnailKey::from_entry(&entry, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image).expect("key");
-        state.cache_for_test(key.clone(), Arc::clone(&pixels));
-        let ready = ThumbnailResult {
-            token,
-            slot: ThumbnailSlot { view: ViewMode::Grid, index: 0 },
-            path: entry.path.clone(),
-            planned_key: key.clone(),
-            box_pixels: ThumbnailBox::from_cells(4, 2, 8, 16),
-            outcome: ThumbnailOutcome::Ready { key, pixels },
-        };
-        assert!(matches!(state.settle(&ready), Some(super::ThumbnailSettle::Ready { .. })));
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let settled = result(&state, token, &entry, ThumbnailPlan::Listed(key(&entry)), ready(&entry));
+        assert!(state.settle(&settled).is_some());
+
+        let mut changed = entry.clone();
+        changed.size = Some(11);
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &changed, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Pending { .. }
+        ));
+        assert_eq!(state.enqueued, 2);
+    }
+
+    #[test]
+    fn a_stale_listing_serves_the_fresher_ready_key() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = make_entry("a.png");
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let planned = ThumbnailPlan::Listed(key(&entry));
+        let mut changed = entry.clone();
+        changed.size = Some(11);
+        let fresh = key(&changed);
+        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [4, 5, 6, 255].repeat(4)).expect("valid pixels"));
+        state.cache_for_test(fresh.clone(), Arc::clone(&pixels));
+        let settled = result(&state, token, &entry, planned.clone(), ThumbnailOutcome::Ready { key: fresh, pixels });
+        assert!(state.settle(&settled).is_some());
+
         assert!(
             matches!(
-                state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now),
+                state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
                 ThumbnailDecision::Ready { .. }
             ),
-            "a ready key serves its cached pixels"
+            "the old listing still serves the fresher key instead of re-enqueueing"
         );
+    }
+
+    #[test]
+    fn a_shape_settle_with_the_worker_key_mounts() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let settled = result(&state, token, &entry, ThumbnailPlan::Shape, ready(&entry));
+        let Some(super::ThumbnailSettle::Ready { plan, .. }) = state.settle(&settled) else {
+            panic!("the shape result mounts");
+        };
+        assert_eq!(plan, ThumbnailPlan::Shape);
+        assert_eq!(state.ready_count(), 1);
+    }
+
+    #[test]
+    fn an_over_cap_failure_keeps_its_sentinel() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let mut listed = entry.clone();
+        listed.size = Some(10);
+        let sentinel = key(&listed);
+        let failed = result(
+            &state,
+            token,
+            &entry,
+            ThumbnailPlan::Shape,
+            ThumbnailOutcome::Failed { sentinel: Some(sentinel.clone()) },
+        );
+        assert!(state.settle(&failed).is_some());
+        // A shape candidate has no key to compare, so the mounted sentinel
+        // keeps the icon too.
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Icon
+        ));
+        // The listed candidate whose key matches the sentinel keeps the icon.
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &listed, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Icon
+        ));
+        let mut changed = listed;
+        changed.size = Some(11);
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &changed, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Pending { .. }
+        ));
+    }
+
+    #[test]
+    fn a_stat_failure_without_a_sentinel_blocks_only_the_mounted_owner() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let failed = result(&state, token, &entry, ThumbnailPlan::Shape, ThumbnailOutcome::Failed { sentinel: None });
+        assert!(state.settle(&failed).is_some());
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Icon
+        ));
+        state.clear_slots();
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Pending { .. }
+        ));
+    }
+
+    #[test]
+    fn a_matching_ready_result_lands_and_a_keyed_failure_repaints() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = make_entry("a.png");
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let planned = ThumbnailPlan::Listed(key(&entry));
+        let settled = result(&state, token, &entry, planned.clone(), ready(&entry));
+        let ThumbnailOutcome::Ready { key: settled_key, pixels } = &settled.outcome else {
+            panic!("the result is ready");
+        };
+        state.cache_for_test(settled_key.clone(), Arc::clone(pixels));
+        assert!(matches!(state.settle(&settled), Some(super::ThumbnailSettle::Ready { .. })));
+        assert!(matches!(
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Ready { .. }
+        ));
         assert_eq!(state.cap_mib(), 25);
 
-        let _ = state.decide(ViewMode::Grid, 1, &entry, (4, 2), 1, ThumbnailPriority::Visible(1), now);
-        let failed_key =
-            ThumbnailKey::from_entry(&entry, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image).expect("key");
-        let token = match state.owners.get(&(ViewMode::Grid, 1)) {
-            Some(super::Owner::Pending { token, .. }) => *token,
-            _ => 0,
-        };
-        let failed = ThumbnailResult {
-            token,
-            slot: ThumbnailSlot { view: ViewMode::Grid, index: 1 },
-            path: entry.path.clone(),
-            planned_key: failed_key.clone(),
-            box_pixels: ThumbnailBox::from_cells(4, 2, 8, 16),
-            outcome: ThumbnailOutcome::Failed { key: failed_key },
-        };
+        let _ = state.decide(ViewMode::Grid, 1, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 1);
+        let failed = result(&state, token, &entry, planned, ThumbnailOutcome::Failed { sentinel: Some(key(&entry)) });
         assert!(matches!(state.settle(&failed), Some(super::ThumbnailSettle::Failed { .. })));
     }
 
@@ -721,29 +1066,70 @@ mod tests {
     fn clearing_owners_makes_an_old_settle_stale() {
         let app = TestApp::new(20, 5);
         let mut state = state(&app);
-        let entry = make_entry("a.png");
-        let now = SystemTime::now();
-        let _ = state.decide(ViewMode::List, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now);
-        let token = match state.owners.get(&(ViewMode::List, 0)) {
-            Some(super::Owner::Pending { token, .. }) => *token,
-            _ => 0,
-        };
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::List, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::List, 0);
         state.clear_slots();
-        let result = result(
-            &mut state,
-            &entry,
-            token,
-            ThumbnailOutcome::Failed {
-                key: ThumbnailKey::from_entry(&entry, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image)
-                    .expect("key"),
-            },
-        );
-        assert!(state.settle(&result).is_none());
+        let late = result(&state, token, &entry, ThumbnailPlan::Shape, ready(&entry));
+        assert!(state.settle(&late).is_none());
         assert_eq!(state.owner_count(), 0);
     }
 
+    #[test]
+    fn a_cancelled_request_settles_nothing_and_leaves_the_cache_empty() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::List, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::List, 0);
+        let settled = result(&state, token, &entry, ThumbnailPlan::Shape, ready(&entry));
+        if let Some(super::Owner::Pending(pending)) = state.owners.get(&(ViewMode::List, 0)) {
+            pending.cancel.cancel();
+        }
+        assert!(state.settle(&settled).is_none());
+        assert!(state.cache.lock().is_ok_and(|cache| cache.is_empty()));
+    }
+
+    #[test]
+    fn a_backlog_downgrade_enqueues_nothing_but_an_upgrade_does() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        assert_eq!(state.enqueued, 1);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Backlog);
+        assert_eq!(state.enqueued, 1, "a downgrade only rewrites the rank");
+        assert_eq!(pending_token(&state, ViewMode::Grid, 0), token);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        assert_eq!(state.enqueued, 2, "an upgrade re-enqueues the same token");
+    }
+
+    #[test]
+    fn a_hot_revisit_previews_in_the_first_pending_decision() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let cached = key(&entry);
+        state.cache_for_test(
+            cached.clone(),
+            Arc::new(ThumbnailPixels::from_rgba(2, 2, [7, 8, 9, 255].repeat(4)).expect("valid pixels")),
+        );
+        let ThumbnailDecision::Pending { preview: Some((key, _)), .. } =
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window)
+        else {
+            panic!("the cached key previews");
+        };
+        assert_eq!(key, cached);
+    }
+
     fn cache_entries(path: &std::path::Path) -> usize {
-        std::fs::read_dir(path).map_or(0, |entries| entries.flatten().count())
+        std::fs::read_dir(path).map_or(0, |entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "tfn"))
+                .count()
+        })
     }
 
     fn wait_cache_entry(path: &std::path::Path) -> usize {
@@ -807,15 +1193,7 @@ mod tests {
         let app1 = TestApp::new(120, 24);
         let first = Rc::new(RefCell::new(ThumbnailState::for_test(&app1.proxy(), None, Some(cache_root.clone()))));
         attach(&app1, &first);
-        let _ = first.borrow_mut().decide(
-            ViewMode::Grid,
-            0,
-            &entry,
-            (4, 2),
-            1,
-            ThumbnailPriority::Visible(0),
-            SystemTime::now(),
-        );
+        let _ = first.borrow_mut().decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
         assert!(wait_ready(&app1, &first), "the first run generates and writes the disk entry");
         let written = wait_cache_entry(&cache_root);
         assert_eq!(written, 1, "one disk entry exists before the restart");
@@ -853,55 +1231,9 @@ mod tests {
         let app2 = TestApp::new(120, 24);
         let second = Rc::new(RefCell::new(ThumbnailState::for_test(&app2.proxy(), None, Some(cache_root))));
         attach(&app2, &second);
-        let _ = second.borrow_mut().decide(
-            ViewMode::Grid,
-            0,
-            &entry,
-            (4, 2),
-            1,
-            ThumbnailPriority::Visible(0),
-            SystemTime::now(),
-        );
+        let _ = second.borrow_mut().decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
         assert!(wait_ready(&app2, &second), "a restart must reuse the disk entry");
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_stale_listing_serves_the_fresher_ready_key() {
-        let app = TestApp::new(20, 5);
-        let mut state = state(&app);
-        let entry = make_entry("a.png");
-        let now = SystemTime::now();
-        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now);
-        let token = match state.owners.get(&(ViewMode::Grid, 0)) {
-            Some(super::Owner::Pending { token, .. }) => *token,
-            _ => 0,
-        };
-        let planned = ThumbnailKey::from_entry(&entry, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image)
-            .expect("the planned key");
-        let mut changed = entry.clone();
-        changed.size = Some(11);
-        let fresh = ThumbnailKey::from_entry(&changed, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image)
-            .expect("the fresh key");
-        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [4, 5, 6, 255].repeat(4)).expect("valid pixels"));
-        state.cache_for_test(fresh.clone(), Arc::clone(&pixels));
-        let ready = ThumbnailResult {
-            token,
-            slot: ThumbnailSlot { view: ViewMode::Grid, index: 0 },
-            path: entry.path.clone(),
-            planned_key: planned,
-            box_pixels: ThumbnailBox::from_cells(4, 2, 8, 16),
-            outcome: ThumbnailOutcome::Ready { key: fresh, pixels },
-        };
-        assert!(matches!(state.settle(&ready), Some(super::ThumbnailSettle::Ready { .. })));
-
-        assert!(
-            matches!(
-                state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now),
-                ThumbnailDecision::Ready { .. }
-            ),
-            "the old listing still serves the fresher key instead of re-enqueueing"
-        );
     }
 
     #[test]
@@ -909,7 +1241,7 @@ mod tests {
         let app = TestApp::new(20, 5);
         let mut state = state(&app);
         let entry = make_entry("a.png");
-        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), SystemTime::now());
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
         assert_eq!(state.pending_count(), 1);
 
         state.apply_policy(true, true, false, 25);
@@ -925,27 +1257,13 @@ mod tests {
         let mut state = state(&app);
         state.set_cache_mode(CacheMode::Off);
         let entry = make_entry("a.png");
-        let now = SystemTime::now();
-        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now);
-        let token = match state.owners.get(&(ViewMode::Grid, 0)) {
-            Some(super::Owner::Pending { token, .. }) => *token,
-            _ => 0,
-        };
-        let key = ThumbnailKey::from_entry(&entry, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image)
-            .expect("the key");
-        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"));
-        let ready = ThumbnailResult {
-            token,
-            slot: ThumbnailSlot { view: ViewMode::Grid, index: 0 },
-            path: entry.path.clone(),
-            planned_key: key.clone(),
-            box_pixels: ThumbnailBox::from_cells(4, 2, 8, 16),
-            outcome: ThumbnailOutcome::Ready { key, pixels },
-        };
-        assert!(matches!(state.settle(&ready), Some(super::ThumbnailSettle::Ready { .. })));
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let settled = result(&state, token, &entry, ThumbnailPlan::Listed(key(&entry)), ready(&entry));
+        assert!(matches!(state.settle(&settled), Some(super::ThumbnailSettle::Ready { .. })));
 
         assert!(matches!(
-            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now),
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
             ThumbnailDecision::Ready { .. }
         ));
         assert_eq!(state.pending_count(), 0, "off mode serves the slot result without a new job");
@@ -956,33 +1274,35 @@ mod tests {
         let app = TestApp::new(20, 5);
         let mut state = state(&app);
         let entry = make_entry("a.png");
-        let now = SystemTime::now();
-        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now);
-        let key =
-            ThumbnailKey::from_entry(&entry, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image).expect("key");
-        let token = match state.owners.get(&(ViewMode::Grid, 0)) {
-            Some(super::Owner::Pending { token, .. }) => *token,
-            _ => 0,
-        };
-        let failed = ThumbnailResult {
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let failed = result(
+            &state,
             token,
-            slot: ThumbnailSlot { view: ViewMode::Grid, index: 0 },
-            path: entry.path.clone(),
-            planned_key: key.clone(),
-            box_pixels: ThumbnailBox::from_cells(4, 2, 8, 16),
-            outcome: ThumbnailOutcome::Failed { key },
-        };
+            &entry,
+            ThumbnailPlan::Listed(key(&entry)),
+            ThumbnailOutcome::Failed { sentinel: Some(key(&entry)) },
+        );
         assert!(state.settle(&failed).is_some());
         assert!(matches!(
-            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Visible(0), now),
+            state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
             ThumbnailDecision::Icon
         ));
 
         let mut changed = entry.clone();
         changed.size = Some(11);
         assert!(matches!(
-            state.decide(ViewMode::Grid, 0, &changed, (4, 2), 1, ThumbnailPriority::Visible(0), now),
+            state.decide(ViewMode::Grid, 0, &changed, (4, 2), 1, ThumbnailPriority::Window),
             ThumbnailDecision::Pending { .. }
         ));
+    }
+
+    #[test]
+    fn a_shape_pending_owner_keeps_its_plan_in_the_decision() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = entry_with_size("a.png", None);
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        assert_eq!(pending_plan(&state, ViewMode::Grid, 0), Some(ThumbnailPlan::Shape));
     }
 }

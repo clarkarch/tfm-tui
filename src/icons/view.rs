@@ -21,6 +21,8 @@ pub enum MountOutcome {
 pub enum IconSlotPresentation {
     /// The slot is reserved but empty.
     Empty,
+    /// The slot shows the muted waiting placeholder.
+    Placeholder,
     /// The slot contains a raster image.
     Raster,
     /// The slot contains a terminal glyph.
@@ -29,6 +31,7 @@ pub enum IconSlotPresentation {
 
 enum MountedIcon {
     Empty { generation: u64 },
+    Placeholder { generation: u64 },
     Raster { generation: u64, image: Image },
     Glyph { generation: u64, glyph: char },
 }
@@ -56,9 +59,10 @@ enum MountFault {
 impl MountedIcon {
     fn generation(&self) -> u64 {
         match self {
-            Self::Empty { generation } | Self::Raster { generation, .. } | Self::Glyph { generation, .. } => {
-                *generation
-            }
+            Self::Empty { generation }
+            | Self::Placeholder { generation }
+            | Self::Raster { generation, .. }
+            | Self::Glyph { generation, .. } => *generation,
         }
     }
 }
@@ -202,6 +206,7 @@ impl IconView {
     pub fn presentation(&self) -> IconSlotPresentation {
         match &self.mounted {
             MountedIcon::Empty { .. } => IconSlotPresentation::Empty,
+            MountedIcon::Placeholder { .. } => IconSlotPresentation::Placeholder,
             MountedIcon::Raster { .. } => IconSlotPresentation::Raster,
             MountedIcon::Glyph { glyph, .. } => IconSlotPresentation::Glyph(*glyph),
         }
@@ -279,6 +284,19 @@ impl IconView {
         self.fallback.visible(false);
         self.mounted = MountedIcon::Empty { generation };
         MountOutcome::Accepted
+    }
+
+    /// Show one muted block glyph in the reserved slot.
+    ///
+    /// The fallback text is the only visible child, so the wide slot stays
+    /// reserved without a semantic icon.
+    pub fn show_placeholder(&mut self, tint: Color) {
+        self.raster.image(None);
+        self.raster.visible(false);
+        self.fallback.fg(OpenColor::rgba(tint.red(), tint.green(), tint.blue(), tint.alpha()));
+        self.fallback.set_text("\u{2588}");
+        self.fallback.visible(true);
+        self.mounted = MountedIcon::Placeholder { generation: self.mounted.generation() };
     }
 
     /// Reserve a wide slot without clearing the mounted presentation.
@@ -640,5 +658,20 @@ mod tests {
 
         assert_eq!(icon.prepare_raster(2), MountOutcome::Accepted);
         assert_eq!(icon.presentation(), IconSlotPresentation::Empty);
+    }
+
+    #[test]
+    fn a_placeholder_shows_until_the_settle_mounts() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+        app.root().add(icon.slot());
+        let outcome = icon.prepare_thumbnail(8, 2, ImageFit::Contain, 1);
+        assert_eq!(outcome, MountOutcome::Accepted);
+        icon.show_placeholder(crate::theme::Color::from_rgb(120, 120, 120));
+        assert_eq!(icon.presentation(), IconSlotPresentation::Placeholder);
+        assert_eq!(icon.raster_cells(), (8, 2), "the wide box stays reserved");
+
+        icon.mount_thumbnail(&raster(8, 2), ImageFit::Contain, 1).expect("the thumbnail mounts");
+        assert_eq!(icon.presentation(), IconSlotPresentation::Raster);
     }
 }
