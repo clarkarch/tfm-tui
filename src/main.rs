@@ -53,7 +53,13 @@ fn main() -> ExitCode {
 
     // Painting stays event-driven. The extra headroom keeps the 60 Hz glide
     // target off the frame cap while idle still draws nothing.
-    let app_options = AppOptions { palette_size: 16, max_fps: 120, ..AppOptions::default() };
+    let mut app_options = AppOptions { palette_size: 16, max_fps: 120, ..AppOptions::default() };
+    // Repeat reporting lets the key layer tell a held key from a tap, so it can
+    // cap a repeat burst to one action per painted frame instead of queueing
+    // the whole burst behind a slow repaint. Terminals without Kitty keyboard
+    // support keep sending repeats as presses and simply skip the cap.
+    app_options.host.terminal.kitty_keyboard =
+        app_options.host.terminal.kitty_keyboard.union(opentui::native::KittyKeyboard::EVENT_TYPES);
     let app = match App::new(app_options) {
         Ok(app) => app,
         Err(error) => {

@@ -380,6 +380,7 @@ struct ShellRuntime {
     keybindings: KeyBindings,
     click_state: ClickState,
     capture_gate: CaptureGate,
+    repeat_gate: input::RepeatGate,
     type_search_gate: input::TypeSearchGate,
     proxy: AppProxy,
     search_timer: Option<TimerId>,
@@ -533,6 +534,7 @@ impl ShellRuntime {
             keybindings,
             click_state: ClickState::None,
             capture_gate: CaptureGate::new(),
+            repeat_gate: input::RepeatGate::new(),
             type_search_gate: input::TypeSearchGate::new(browser.type_to_search()),
             proxy: proxy.clone(),
             search_timer: None,
@@ -989,6 +991,7 @@ fn install_with_icon_setup(
     let toolbar_input = runtime.top_bar.input_adapter();
     let focus = runtime.view.focus_adapter();
     let gate = runtime.capture_gate.clone();
+    let repeat = runtime.repeat_gate.clone();
     let type_search = runtime.type_search_gate.clone();
     input::install_input_handlers(
         app,
@@ -998,6 +1001,7 @@ fn install_with_icon_setup(
         focus,
         runtime.keybindings.keymap(),
         gate,
+        repeat,
         type_search,
     );
     runtime.reload_bindings(app);

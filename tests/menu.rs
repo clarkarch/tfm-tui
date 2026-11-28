@@ -1629,3 +1629,63 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     let _ = fs::remove_dir(&dir);
     Ok(())
 }
+
+fn repeat_key(app: &TestApp, shortcut: &str) {
+    let Some(mut key) = opentui::input::KeyEvent::from_shortcut(shortcut) else { return };
+    key.kind = opentui::input::KeyEventKind::Repeat;
+    app.key(key);
+}
+
+fn release_key(app: &TestApp, shortcut: &str) {
+    let Some(mut key) = opentui::input::KeyEvent::from_shortcut(shortcut) else { return };
+    key.kind = opentui::input::KeyEventKind::Release;
+    app.key(key);
+}
+
+#[test]
+fn a_held_theme_key_applies_once_per_frame() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("theme-hold")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    let _ = app.render();
+
+    // A compositor repeat burst lands before the next paint. Only the first
+    // notch may reach the theme, or a burst queues one full repaint each.
+    for _ in 0..10 {
+        repeat_key(&app, "right");
+    }
+    let text = app.render().text();
+    assert!(text.contains("OpenCode"), "one repeat notch should apply:\n{text}");
+    assert!(!text.contains("Aura"), "the rest of the burst should coalesce:\n{text}");
+
+    // The next painted frame admits the next notch.
+    repeat_key(&app, "right");
+    let text = app.render().text();
+    assert!(text.contains("Aura"), "a new frame should admit one more notch:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_press_and_its_release_apply_once() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("theme-release")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    let _ = app.render();
+
+    app.press("right");
+    release_key(&app, "right");
+    let text = app.render().text();
+    assert!(text.contains("OpenCode"), "the tap applies exactly once:\n{text}");
+    assert!(!text.contains("Aura"), "the release must not apply again:\n{text}");
+    Ok(())
+}

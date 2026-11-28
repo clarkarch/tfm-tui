@@ -18,6 +18,7 @@ use crate::shell::menu_view::MenuInputAdapter;
 use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
 use crate::shell::top_bar::{ToolbarInputAdapter, sort_move_for_key};
 use crate::shell::view::ShellFocusAdapter;
+use opentui::input::KeyEventKind;
 use opentui::keymap::Keymap;
 use opentui::prelude::{App, AppProxy, Cx, KeyCode, KeyEvent, Modifiers};
 use std::cell::Cell;
@@ -50,6 +51,39 @@ impl TypeSearchGate {
 
     pub(super) fn sync(&self, enabled: bool) {
         self.0.set(enabled);
+    }
+}
+
+/// Framework-boundary gate that caps held-key repeats to one per painted frame.
+///
+/// A terminal reports a held key as a burst of repeats, and the event loop
+/// drains the whole burst before it paints. Without a cap a slow action (a
+/// theme repaint, an icon re-raster, a config save) runs once per repeat while
+/// the burst keeps growing, so the backlog outlives the key hold. The gate
+/// accepts the first repeat of each frame and drops the rest, which makes the
+/// repeat rate follow the paint rate instead of the terminal repeat rate.
+///
+/// Taps are presses and always pass. A terminal without repeat reporting sends
+/// repeats as presses too, so those keep the old behavior rather than losing
+/// fast double taps.
+#[derive(Debug, Clone)]
+pub(super) struct RepeatGate(Rc<Cell<Option<u64>>>);
+
+impl RepeatGate {
+    pub(super) fn new() -> Self {
+        Self(Rc::new(Cell::new(None)))
+    }
+
+    /// Whether one repeat or press may run in this frame.
+    ///
+    /// Marks the frame as consumed, so any later repeat of the same frame is
+    /// dropped.
+    fn admit(&self, kind: KeyEventKind, frame: u64) -> bool {
+        if kind == KeyEventKind::Repeat && self.0.get() == Some(frame) {
+            return false;
+        }
+        self.0.set(Some(frame));
+        true
     }
 }
 
@@ -291,12 +325,23 @@ pub(super) fn install_input_handlers(
     focus: ShellFocusAdapter,
     keymap: Keymap<()>,
     gate: CaptureGate,
+    repeat: RepeatGate,
     type_search: TypeSearchGate,
 ) {
     let key_proxy = proxy.clone();
     let key_menu_input = menu_input.clone();
     let key_toolbar = toolbar_input.clone();
     app.on_key_capture(move |cx, key| {
+        // Releases exist only because repeat reporting is on. The workspace
+        // routes presses itself, so a release would otherwise fire twice.
+        if key.kind == KeyEventKind::Release {
+            cx.prevent_default();
+            return;
+        }
+        if !repeat.admit(key.kind, cx.app().frame_number()) {
+            cx.prevent_default();
+            return;
+        }
         match gate.mode() {
             CaptureMode::Capturing => {
                 cx.prevent_default();
@@ -500,5 +545,35 @@ fn menu_key(key: &KeyEvent) -> Option<MenuKey> {
         Some(MenuKey::Tab)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RepeatGate;
+    use opentui::input::KeyEventKind;
+
+    #[test]
+    fn a_repeat_burst_admits_one_per_frame() {
+        let gate = RepeatGate::new();
+        assert!(gate.admit(KeyEventKind::Repeat, 1), "the first notch of the burst runs");
+        assert!(!gate.admit(KeyEventKind::Repeat, 1), "the rest of the burst waits for a frame");
+        assert!(!gate.admit(KeyEventKind::Repeat, 1));
+        assert!(gate.admit(KeyEventKind::Repeat, 2), "the next frame admits one more notch");
+    }
+
+    #[test]
+    fn taps_pass_even_in_the_same_frame() {
+        let gate = RepeatGate::new();
+        assert!(gate.admit(KeyEventKind::Press, 7));
+        assert!(gate.admit(KeyEventKind::Press, 7), "a fast press is never a repeat");
+        assert!(!gate.admit(KeyEventKind::Repeat, 7), "a repeat after a tap shares the frame");
+    }
+
+    #[test]
+    fn a_repeat_after_a_press_in_a_new_frame_passes() {
+        let gate = RepeatGate::new();
+        assert!(gate.admit(KeyEventKind::Press, 3));
+        assert!(gate.admit(KeyEventKind::Repeat, 4));
     }
 }
