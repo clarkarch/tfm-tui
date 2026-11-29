@@ -9,6 +9,7 @@
 //! as a nullable path that stands for several phases.
 
 use crate::fs::location::Location;
+use crate::icons::folder::FolderKind;
 use std::path::PathBuf;
 
 /// The semantic icon shown beside one place.
@@ -18,6 +19,18 @@ pub enum PlaceIcon {
     Home,
     /// A user folder or bookmarked folder.
     Folder,
+    /// The Desktop user dir.
+    Desktop,
+    /// The Documents user dir.
+    Documents,
+    /// The Downloads user dir.
+    Downloads,
+    /// The Music user dir.
+    Music,
+    /// The Pictures user dir.
+    Pictures,
+    /// The Videos user dir.
+    Videos,
     /// A GTK bookmark.
     Bookmark,
     /// An internal drive or the root filesystem.
@@ -39,12 +52,39 @@ impl PlaceIcon {
         match self {
             Self::Home => "home",
             Self::Folder => "folder",
+            Self::Desktop => "place-desktop",
+            Self::Documents => "place-documents",
+            Self::Downloads => "place-downloads",
+            Self::Music => "place-music",
+            Self::Pictures => "place-pictures",
+            Self::Videos => "place-videos",
             Self::Bookmark => "bookmark",
             Self::HardDisk => "harddisk",
             Self::Usb => "usb",
             Self::Clock => "clock",
             Self::Star => "star",
             Self::TrashCan => "trash",
+        }
+    }
+
+    /// The folder identity this icon names, when it names one.
+    #[must_use]
+    pub const fn folder_kind(self) -> Option<FolderKind> {
+        match self {
+            Self::Desktop => Some(FolderKind::Desktop),
+            Self::Documents => Some(FolderKind::Documents),
+            Self::Downloads => Some(FolderKind::Downloads),
+            Self::Music => Some(FolderKind::Music),
+            Self::Pictures => Some(FolderKind::Pictures),
+            Self::Videos => Some(FolderKind::Videos),
+            Self::Home
+            | Self::Folder
+            | Self::Bookmark
+            | Self::HardDisk
+            | Self::Usb
+            | Self::Clock
+            | Self::Star
+            | Self::TrashCan => None,
         }
     }
 }
@@ -407,6 +447,7 @@ mod tests {
         build_sections, opens_directory,
     };
     use crate::fs::location::Location;
+    use crate::icons::FolderKind;
     use std::path::PathBuf;
 
     fn visibility(flags: [bool; 6]) -> SectionVisibility {
@@ -549,6 +590,12 @@ mod tests {
         for icon in [
             PlaceIcon::Home,
             PlaceIcon::Folder,
+            PlaceIcon::Desktop,
+            PlaceIcon::Documents,
+            PlaceIcon::Downloads,
+            PlaceIcon::Music,
+            PlaceIcon::Pictures,
+            PlaceIcon::Videos,
             PlaceIcon::Bookmark,
             PlaceIcon::HardDisk,
             PlaceIcon::Usb,
@@ -559,5 +606,19 @@ mod tests {
             let catalog = crate::icons::catalog::Catalog::embedded().expect("the manifest should parse");
             assert!(catalog.role(icon.role_id()).is_ok(), "{} should exist in the catalog", icon.role_id());
         }
+    }
+
+    #[test]
+    fn only_the_six_user_dir_icons_name_a_folder_kind() {
+        assert_eq!(PlaceIcon::Desktop.folder_kind(), Some(FolderKind::Desktop));
+        assert_eq!(PlaceIcon::Documents.folder_kind(), Some(FolderKind::Documents));
+        assert_eq!(PlaceIcon::Downloads.folder_kind(), Some(FolderKind::Downloads));
+        assert_eq!(PlaceIcon::Music.folder_kind(), Some(FolderKind::Music));
+        assert_eq!(PlaceIcon::Pictures.folder_kind(), Some(FolderKind::Pictures));
+        assert_eq!(PlaceIcon::Videos.folder_kind(), Some(FolderKind::Videos));
+        assert_eq!(PlaceIcon::Home.folder_kind(), None);
+        assert_eq!(PlaceIcon::Folder.folder_kind(), None);
+        assert_eq!(PlaceIcon::Bookmark.folder_kind(), None);
+        assert_eq!(PlaceIcon::HardDisk.folder_kind(), None);
     }
 }

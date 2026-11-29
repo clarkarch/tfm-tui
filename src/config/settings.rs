@@ -66,6 +66,8 @@ pub(crate) enum SettingsRowId {
     SidebarWidth,
     /// The sidebar section titles row.
     SectionTitles,
+    /// The sidebar XDG folder icons row.
+    SidebarFolderIcons,
     /// The sidebar title position row.
     TitlePosition,
     /// The sidebar Recent row.
@@ -98,6 +100,8 @@ pub(crate) enum SettingsRowId {
     MatchHighlight,
     /// Whether dot-prefixed folders use the muted text color.
     HiddenMuted,
+    /// Whether folder identity, lock, and link artwork is shown.
+    FolderIcons,
     /// Whether the status bar is visible.
     StatusEnabled,
     /// The status bar alignment.
@@ -191,6 +195,7 @@ pub(crate) struct SettingsContext {
     recursive_search: bool,
     match_highlight: bool,
     hidden_muted: bool,
+    folder_icons: bool,
     status_bar: StatusBarSettings,
     overlay_visible: bool,
     overlay_corner: OverlayCorner,
@@ -228,6 +233,7 @@ impl SettingsContext {
         recursive_search: bool,
         match_highlight: bool,
         hidden_muted: bool,
+        folder_icons: bool,
         status_bar: StatusBarSettings,
         overlay_visible: bool,
         overlay_corner: OverlayCorner,
@@ -256,6 +262,7 @@ impl SettingsContext {
             recursive_search,
             match_highlight,
             hidden_muted,
+            folder_icons,
             status_bar,
             overlay_visible,
             overlay_corner,
@@ -368,6 +375,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn hidden_muted(&self) -> bool {
         self.hidden_muted
+    }
+
+    /// Whether folder identity, lock, and link artwork is shown.
+    #[must_use]
+    pub(crate) const fn folder_icons(&self) -> bool {
+        self.folder_icons
     }
 
     /// The running status bar settings.
@@ -598,6 +611,7 @@ impl SettingsModel {
             | SettingsRowId::ListRowHeight
             | SettingsRowId::SidebarWidth
             | SettingsRowId::SectionTitles
+            | SettingsRowId::SidebarFolderIcons
             | SettingsRowId::TitlePosition
             | SettingsRowId::ShowRecent
             | SettingsRowId::ShowStarred
@@ -614,6 +628,7 @@ impl SettingsModel {
             | SettingsRowId::RecursiveSearch
             | SettingsRowId::MatchHighlight
             | SettingsRowId::HiddenMuted
+            | SettingsRowId::FolderIcons
             | SettingsRowId::Wrap
             | SettingsRowId::TruncatePosition => self.adjust_layout(id, direction, context),
             SettingsRowId::StatusEnabled
@@ -753,6 +768,7 @@ impl SettingsModel {
                 ConfigChange::SidebarWidth,
             )),
             SettingsRowId::SectionTitles
+            | SettingsRowId::SidebarFolderIcons
             | SettingsRowId::TitlePosition
             | SettingsRowId::ShowRecent
             | SettingsRowId::ShowStarred
@@ -814,6 +830,10 @@ impl SettingsModel {
             SettingsRowId::HiddenMuted => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::HiddenMuted(!context.hidden_muted()),
+            }),
+            SettingsRowId::FolderIcons => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::FolderIcons(!context.folder_icons()),
             }),
             SettingsRowId::TruncatePosition => {
                 let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
@@ -923,6 +943,7 @@ impl SettingsModel {
         let visibility = context.sidebar().visibility();
         let (current, change): (bool, fn(bool) -> ConfigChange) = match id {
             SettingsRowId::SectionTitles => (context.sidebar().section_titles(), ConfigChange::SidebarSectionTitles),
+            SettingsRowId::SidebarFolderIcons => (context.sidebar().folder_icons(), ConfigChange::SidebarFolderIcons),
             SettingsRowId::TitlePosition => {
                 let choices = [
                     super::sidebar::TitlePosition::Left,
@@ -961,6 +982,7 @@ impl SettingsModel {
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
                 SidebarKey::Width => SettingsRowId::SidebarWidth,
                 SidebarKey::SectionTitles => SettingsRowId::SectionTitles,
+                SidebarKey::FolderIcons => SettingsRowId::SidebarFolderIcons,
                 SidebarKey::TitlePosition => SettingsRowId::TitlePosition,
                 SidebarKey::ShowRecent => SettingsRowId::ShowRecent,
                 SidebarKey::ShowStarred => SettingsRowId::ShowStarred,
@@ -982,6 +1004,7 @@ impl SettingsModel {
                 FileViewKey::RecursiveSearch => SettingsRowId::RecursiveSearch,
                 FileViewKey::MatchHighlight => SettingsRowId::MatchHighlight,
                 FileViewKey::HiddenMuted => SettingsRowId::HiddenMuted,
+                FileViewKey::FolderIcons => SettingsRowId::FolderIcons,
                 FileViewKey::View
                 | FileViewKey::ShowHidden
                 | FileViewKey::Sort
@@ -1058,6 +1081,7 @@ impl SettingsModel {
             SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
             SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
             SettingsRowId::SectionTitles => on_off(context.sidebar().section_titles()),
+            SettingsRowId::SidebarFolderIcons => on_off(context.sidebar().folder_icons()),
             SettingsRowId::TitlePosition => context.sidebar().title_position().label().to_owned(),
             SettingsRowId::ShowRecent => on_off(context.sidebar().visibility().recent()),
             SettingsRowId::ShowStarred => on_off(context.sidebar().visibility().starred()),
@@ -1077,6 +1101,7 @@ impl SettingsModel {
             SettingsRowId::RecursiveSearch => on_off(context.recursive_search()),
             SettingsRowId::MatchHighlight => on_off(context.match_highlight()),
             SettingsRowId::HiddenMuted => on_off(context.hidden_muted()),
+            SettingsRowId::FolderIcons => on_off(context.folder_icons()),
             SettingsRowId::StatusEnabled => on_off(context.status_bar().enabled()),
             SettingsRowId::StatusAlign => context.status_bar().align().label().to_owned(),
             SettingsRowId::StatusPadding => format!("{} cells", context.status_bar().padding()),
@@ -1304,6 +1329,7 @@ mod tests {
             false,
             true,
             true,
+            true,
             crate::config::StatusBarSettings::default(),
             overlay_visible,
             overlay_corner,
@@ -1321,7 +1347,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 123);
+        assert_eq!(rows.len(), 125);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1339,45 +1365,47 @@ mod tests {
         assert_eq!(rows[14].id, SettingsRowId::RecursiveSearch);
         assert_eq!(rows[15].id, SettingsRowId::MatchHighlight);
         assert_eq!(rows[16].id, SettingsRowId::HiddenMuted);
-        assert_eq!(rows[17].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[18].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[19].id, SettingsRowId::ShowRecent);
-        assert_eq!(rows[20].id, SettingsRowId::ShowStarred);
-        assert_eq!(rows[21].id, SettingsRowId::ShowTrash);
-        assert_eq!(rows[22].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[23].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[24].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[25].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[26].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[27].id, SettingsRowId::StatusEnabled);
-        assert_eq!(rows[28].id, SettingsRowId::StatusAlign);
-        assert_eq!(rows[29].id, SettingsRowId::StatusPadding);
-        assert_eq!(rows[30].id, SettingsRowId::StatusSurface);
-        assert_eq!(rows[31].id, SettingsRowId::StatusCount);
-        assert_eq!(rows[32].id, SettingsRowId::StatusShowSize);
-        assert_eq!(rows[33].id, SettingsRowId::StatusSizeFormat);
-        assert_eq!(rows[34].id, SettingsRowId::StatusShowHidden);
-        assert_eq!(rows[35].id, SettingsRowId::StatusShowBreakdown);
-        assert_eq!(rows[36].id, SettingsRowId::StatusShowSort);
-        assert_eq!(rows[37].id, SettingsRowId::StatusShowView);
-        assert_eq!(rows[38].id, SettingsRowId::StatusClick);
-        assert_eq!(rows[39].id, SettingsRowId::StatusPosition);
-        assert_eq!(rows[40].id, SettingsRowId::StatusTransient);
-        assert_eq!(rows[41].id, SettingsRowId::StatusTransientMs);
-        assert_eq!(rows[42].id, SettingsRowId::StatusTransientNavigation);
-        assert_eq!(rows[43].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[44].id, SettingsRowId::LoadingDelayMs);
-        assert_eq!(rows[45].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[46].id, SettingsRowId::SmoothScrolling);
-        assert_eq!(rows[47].id, SettingsRowId::SmoothScrollMs);
-        assert_eq!(rows[48].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[49].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[50].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[51].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[52].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[53].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[54].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[122].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[17].id, SettingsRowId::FolderIcons);
+        assert_eq!(rows[18].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[19].id, SettingsRowId::SectionTitles);
+        assert_eq!(rows[20].id, SettingsRowId::SidebarFolderIcons);
+        assert_eq!(rows[21].id, SettingsRowId::ShowRecent);
+        assert_eq!(rows[22].id, SettingsRowId::ShowStarred);
+        assert_eq!(rows[23].id, SettingsRowId::ShowTrash);
+        assert_eq!(rows[24].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[25].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[26].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[27].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[28].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[29].id, SettingsRowId::StatusEnabled);
+        assert_eq!(rows[30].id, SettingsRowId::StatusAlign);
+        assert_eq!(rows[31].id, SettingsRowId::StatusPadding);
+        assert_eq!(rows[32].id, SettingsRowId::StatusSurface);
+        assert_eq!(rows[33].id, SettingsRowId::StatusCount);
+        assert_eq!(rows[34].id, SettingsRowId::StatusShowSize);
+        assert_eq!(rows[35].id, SettingsRowId::StatusSizeFormat);
+        assert_eq!(rows[36].id, SettingsRowId::StatusShowHidden);
+        assert_eq!(rows[37].id, SettingsRowId::StatusShowBreakdown);
+        assert_eq!(rows[38].id, SettingsRowId::StatusShowSort);
+        assert_eq!(rows[39].id, SettingsRowId::StatusShowView);
+        assert_eq!(rows[40].id, SettingsRowId::StatusClick);
+        assert_eq!(rows[41].id, SettingsRowId::StatusPosition);
+        assert_eq!(rows[42].id, SettingsRowId::StatusTransient);
+        assert_eq!(rows[43].id, SettingsRowId::StatusTransientMs);
+        assert_eq!(rows[44].id, SettingsRowId::StatusTransientNavigation);
+        assert_eq!(rows[45].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[46].id, SettingsRowId::LoadingDelayMs);
+        assert_eq!(rows[47].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[48].id, SettingsRowId::SmoothScrolling);
+        assert_eq!(rows[49].id, SettingsRowId::SmoothScrollMs);
+        assert_eq!(rows[50].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[51].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[52].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[53].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[54].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[55].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[56].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[124].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 69);
@@ -1531,6 +1559,7 @@ mod tests {
             false,
             true,
             true,
+            true,
             crate::config::StatusBarSettings::default(),
             false,
             OverlayCorner::TopRight,
@@ -1564,6 +1593,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             true,
             true,
             crate::config::StatusBarSettings::default(),
@@ -1607,6 +1637,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             true,
             true,
             crate::config::StatusBarSettings::default(),
@@ -1690,6 +1721,7 @@ mod tests {
             false,
             true,
             true,
+            true,
             crate::config::StatusBarSettings::default()
                 .apply(&ConfigChange::StatusBarCount(crate::config::CountStyle::None))
                 .apply(&ConfigChange::StatusBarShowSize(false))
@@ -1745,6 +1777,7 @@ mod tests {
                 true,
                 crate::config::TitlePosition::Left,
                 crate::places::SectionVisibility::default(),
+                true,
             ),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
             crate::config::LOADING_DELAY_MS_DEFAULT,
@@ -1754,6 +1787,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             true,
             true,
             crate::config::StatusBarSettings::default(),
@@ -1817,12 +1851,32 @@ mod tests {
             .adjust(SettingsRowId::ShowTrash, SettingDirection::Next, &context)
             .expect("the trash flag should adjust");
         assert_eq!(adjustment.change, ConfigChange::SidebarShowTrash(false));
+        let adjustment = model
+            .adjust(SettingsRowId::SidebarFolderIcons, SettingDirection::Next, &context)
+            .expect("the folder icons flag should adjust");
+        assert_eq!(adjustment.change, ConfigChange::SidebarFolderIcons(false));
 
         let rows = model.rows("", &context, Some(super::SettingsCategory::Sidebar));
         let titles = rows.iter().find(|row| row.id == SettingsRowId::SectionTitles).expect("the row exists");
         assert_eq!(titles.value, "Off");
         let devices = rows.iter().find(|row| row.id == SettingsRowId::ShowDevices).expect("the row exists");
         assert_eq!(devices.value, "On");
+        let icons = rows.iter().find(|row| row.id == SettingsRowId::SidebarFolderIcons).expect("the row exists");
+        assert_eq!(icons.value, "On");
+    }
+
+    #[test]
+    fn the_file_view_folder_icon_row_shows_and_flips() {
+        let model = model();
+        let off = context(UiStyle::Solid);
+        let rows = model.rows("", &off, Some(super::SettingsCategory::FileView));
+        let row = rows.iter().find(|row| row.id == SettingsRowId::FolderIcons).expect("the row shows");
+        assert_eq!(row.value, "On");
+
+        let adjustment = model
+            .adjust(SettingsRowId::FolderIcons, SettingDirection::Next, &off)
+            .expect("the folder icons flag should adjust");
+        assert_eq!(adjustment.change, ConfigChange::FolderIcons(false));
     }
 
     #[test]
@@ -2018,6 +2072,7 @@ mod tests {
             false,
             true,
             false,
+            true,
             true,
             true,
             crate::config::StatusBarSettings::default(),

@@ -33,7 +33,7 @@
 //! - Every job stops between entries as soon as the cancel flag is set.
 //! - The first read failure wins and the runtime settles once.
 
-use crate::fs::listing::{Entry, EntryKind, SymlinkKind};
+use crate::fs::listing::{Entry, EntryAccess, EntryKind, SymlinkKind};
 use crate::fs::path_display;
 use crate::sys;
 use rustix::fd::OwnedFd;
@@ -422,33 +422,45 @@ fn join_relative(parent: &OsStr, name: &[u8]) -> OsString {
 }
 
 fn stat_entry(dir: &OwnedFd, name: &[u8], absolute: PathBuf, relative: OsString) -> Option<Entry> {
-    let stat = sys::stat::stat_at(dir, Path::new(OsStr::from_bytes(name))).ok()?;
-    let kind = match FileType::from_raw_mode(stat.st_mode) {
-        FileType::Directory => EntryKind::Directory,
-        FileType::RegularFile => EntryKind::File,
-        FileType::Symlink => EntryKind::Symlink(link_kind(dir, name)),
+    let name_path = Path::new(OsStr::from_bytes(name));
+    let stat = sys::stat::stat_at(dir, name_path).ok()?;
+    let (kind, access) = match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Directory => (EntryKind::Directory, EntryAccess::from_probe(sys::stat::writable_at(dir, name_path))),
+        FileType::RegularFile => (EntryKind::File, EntryAccess::Unknown),
+        // A link's own lstat mode is 0777, so the target access is the one
+        // that matters.
+        FileType::Symlink => {
+            let (kind, access) = link_kind(dir, name);
+            (EntryKind::Symlink(kind), access)
+        }
         FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice | FileType::Unknown => {
-            EntryKind::Other
+            (EntryKind::Other, EntryAccess::Unknown)
         }
     };
     Some(Entry {
         path: absolute,
         name: relative,
         kind,
+        access,
         size: stat_size(&stat),
         modified: sys::stat::modified_time(&stat),
     })
 }
 
 /// Classify a symlink by its target, as a directory listing does.
-fn link_kind(dir: &OwnedFd, name: &[u8]) -> SymlinkKind {
-    match sys::stat::stat_at_following(dir, Path::new(OsStr::from_bytes(name))) {
-        Ok(target) => match FileType::from_raw_mode(target.st_mode) {
-            FileType::Directory => SymlinkKind::Directory,
-            FileType::RegularFile => SymlinkKind::File,
-            _ => SymlinkKind::Other,
-        },
-        Err(_) => SymlinkKind::Missing,
+fn link_kind(dir: &OwnedFd, name: &[u8]) -> (SymlinkKind, EntryAccess) {
+    let name_path = Path::new(OsStr::from_bytes(name));
+    match sys::stat::stat_at_following(dir, name_path) {
+        Ok(target) => {
+            let access = EntryAccess::from_probe(sys::stat::writable_at(dir, name_path));
+            let kind = match FileType::from_raw_mode(target.st_mode) {
+                FileType::Directory => SymlinkKind::Directory,
+                FileType::RegularFile => SymlinkKind::File,
+                _ => SymlinkKind::Other,
+            };
+            (kind, access)
+        }
+        Err(_) => (SymlinkKind::Missing, EntryAccess::Unknown),
     }
 }
 
@@ -478,7 +490,7 @@ mod tests {
         EntryKind, Rank, RankClass, SEARCH_RESULT_LIMIT, SearchError, SearchHit, SearchOptions, SearchOutcome,
         SearchSession, match_name, open_root, search_tree,
     };
-    use crate::fs::listing::Entry;
+    use crate::fs::listing::{Entry, EntryAccess, SymlinkKind};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -640,6 +652,24 @@ mod tests {
     }
 
     #[test]
+    fn a_symlinked_read_only_directory_keeps_the_target_access() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let target = tree.dir("target");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o555)).expect("the mode should be set");
+        std::os::unix::fs::symlink("target", tree.root.join("needle-link")).expect("the symlink should be created");
+
+        let SearchOutcome::Found(hits) = search(&tree.root, "needle", false) else {
+            panic!("the link should match");
+        };
+        let entry = &hits[0].entry;
+
+        assert_eq!(entry.kind, EntryKind::Symlink(SymlinkKind::Directory));
+        assert_eq!(entry.access, EntryAccess::ReadOnly, "the link's own 0777 mode must not win");
+    }
+
+    #[test]
     fn a_cancel_flag_stops_the_walk() {
         let tree = TempTree::new();
         for index in 0..100 {
@@ -677,6 +707,7 @@ mod tests {
                         path: PathBuf::from(format!("z{index}")),
                         name: std::ffi::OsString::from(format!("z{index}-needle")),
                         kind: EntryKind::File,
+                        access: EntryAccess::Unknown,
                         size: None,
                         modified: None,
                     },
@@ -692,6 +723,7 @@ mod tests {
                     path: PathBuf::from("prefix"),
                     name: std::ffi::OsString::from("needle-first"),
                     kind: EntryKind::File,
+                    access: EntryAccess::Unknown,
                     size: None,
                     modified: None,
                 },
@@ -705,6 +737,7 @@ mod tests {
                 path: PathBuf::from("p"),
                 name: std::ffi::OsString::from("needle-first"),
                 kind: EntryKind::File,
+                access: EntryAccess::Unknown,
                 size: None,
                 modified: None,
             },
@@ -715,6 +748,7 @@ mod tests {
                 path: PathBuf::from("z"),
                 name: std::ffi::OsString::from("z0-needle"),
                 kind: EntryKind::File,
+                access: EntryAccess::Unknown,
                 size: None,
                 modified: None,
             },

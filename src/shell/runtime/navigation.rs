@@ -344,9 +344,9 @@ impl ShellRuntime {
                 })
                 .collect(),
             // A grid tile has no size column, but its window still needs the
-            // stats: the listed size and time are the revalidation key, so an
-            // in-place edit re-plans instead of serving the old raster.
-            crate::browser::ViewMode::Grid if self.thumbs.active() => self
+            // stats: a folder's access badge comes from this pass, and the
+            // listed size and time are the thumbnail revalidation key.
+            crate::browser::ViewMode::Grid => self
                 .grid
                 .mounted_indices()
                 .into_iter()
@@ -354,7 +354,6 @@ impl ShellRuntime {
                     visible.get(usize::try_from(index).unwrap_or(usize::MAX)).map(|entry| entry.path.clone())
                 })
                 .collect(),
-            crate::browser::ViewMode::Grid => Vec::new(),
         };
         let selected: Vec<PathBuf> = self
             .browser

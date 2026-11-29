@@ -613,6 +613,7 @@ impl ShellRuntime {
             icons_pending,
         };
         runtime.state.set_binding_errors(Vec::new());
+        runtime.refresh_folder_hints(app);
         let (visible, corner) = (runtime.state.overlay().visible(), runtime.state.overlay().corner());
         runtime.apply_overlay(app, visible, corner);
         runtime.sync_file_area(app);
@@ -1928,6 +1929,77 @@ mod tests {
     }
 
     #[test]
+    fn a_places_load_refreshes_mounted_folder_tiles_without_navigation() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let documents = tree.root.join("Documents");
+        std::fs::create_dir(&documents).expect("the folder tile should exist");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        assert_eq!(runtime.borrow().grid.role_for_index(0).as_deref(), Some("folder"));
+
+        let config = tree.places_home.join(".config");
+        std::fs::write(config.join("user-dirs.dirs"), format!("XDG_DOCUMENTS_DIR=\"{}\"\n", documents.display()))
+            .expect("the user dirs file should be written");
+        let location = runtime.borrow().browser.location().clone();
+
+        runtime.borrow_mut().reload_places(&app);
+
+        assert_eq!(runtime.borrow().browser.location(), &location, "the load does not navigate");
+        assert_eq!(
+            runtime.borrow().grid.role_for_index(0).as_deref(),
+            Some("folder-documents"),
+            "the mounted tile takes the identity badge"
+        );
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(crate::config::BrowserView::List));
+        assert_eq!(runtime.borrow().list.role_for_index(0).as_deref(), Some("folder-documents"), "the list matches");
+    }
+
+    #[test]
+    fn a_locked_folder_locks_and_a_locked_symlink_links() {
+        use crate::fs::listing::EntryAccess;
+        use std::os::unix::fs::PermissionsExt;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let locked = tree.root.join("locked");
+        std::fs::create_dir(&locked).expect("the locked folder should exist");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).expect("the mode should be set");
+        let target = tree.root.join("target");
+        std::fs::create_dir(&target).expect("the target should exist");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o555)).expect("the mode should be set");
+        std::os::unix::fs::symlink("target", tree.root.join("link")).expect("the symlink should exist");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        for _ in 0..500 {
+            app.advance(Duration::from_millis(5));
+            let done = {
+                let runtime = runtime.borrow();
+                let entries = runtime.browser.visible_entries();
+                entries.len() == 3 && entries.iter().all(|entry| entry.access != EntryAccess::Unknown)
+            };
+            if done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        runtime.borrow_mut().sync_file_area(&app);
+
+        let (locked_index, link_index) = {
+            let runtime = runtime.borrow();
+            let entries = runtime.browser.visible_entries();
+            let at = |name: &str| {
+                u32::try_from(entries.iter().position(|entry| entry.name.to_str() == Some(name)).expect("listed"))
+                    .expect("index fits")
+            };
+            (at("locked"), at("link"))
+        };
+
+        assert_eq!(runtime.borrow().grid.role_for_index(locked_index).as_deref(), Some("folder-lock"));
+        assert_eq!(runtime.borrow().grid.role_for_index(link_index).as_deref(), Some("folder-link"));
+    }
+
+    #[test]
     fn an_unmounted_partition_renders_and_activation_reports_honestly() {
         let app = TestApp::new(120, 24);
         let proxy = app.proxy();
@@ -1991,6 +2063,47 @@ mod tests {
         assert!(!text.contains("Places are not loaded"), "the placeholder is gone:\n{text}");
         assert_eq!(runtime.borrow().sidebar.place_icon_presentation(0), Some(IconSlotPresentation::Raster));
         assert_eq!(runtime.borrow().sidebar.place_icon_presentation(1), Some(IconSlotPresentation::Raster));
+    }
+
+    #[test]
+    fn the_sidebar_folder_icon_toggle_falls_back_to_the_plain_folder() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let documents = tree.places_home.join("Documents");
+        std::fs::create_dir(&documents).expect("the documents folder should be created");
+        let data = places::PlacesData::new(
+            places::HomePlace::Known(tree.places_home.clone()),
+            vec![places::Place {
+                label: "Documents".to_owned(),
+                target: places::PlaceTarget::Openable(Location::Directory(documents)),
+                icon: places::PlaceIcon::Documents,
+            }],
+            Vec::new(),
+            places::TrashPlace::Absent,
+        );
+        let effects = runtime
+            .borrow_mut()
+            .places
+            .transition(places::Event::Loaded { data, visibility: places::SectionVisibility::default() });
+        assert_ne!(effects, []);
+        runtime.borrow_mut().sync_sidebar(&app);
+        wait_icons_rc(&app, &runtime);
+        let index = runtime
+            .borrow()
+            .places
+            .places()
+            .iter()
+            .position(|place| place.label == "Documents")
+            .expect("the documents place is listed");
+
+        assert_eq!(runtime.borrow().sidebar.place_role(index), Some("place-documents"));
+
+        runtime.borrow_mut().state.apply_config_change(ConfigChange::SidebarFolderIcons(false));
+        runtime.borrow_mut().sync_sidebar(&app);
+        wait_icons_rc(&app, &runtime);
+
+        assert_eq!(runtime.borrow().sidebar.place_role(index), Some("folder"), "off paints the plain folder");
     }
 
     #[test]

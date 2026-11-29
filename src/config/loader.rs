@@ -212,6 +212,7 @@ struct BrowserLoading {
     recursive_search: Option<bool>,
     match_highlight: Option<bool>,
     hidden_muted: Option<bool>,
+    folder_icons: Option<bool>,
 }
 
 /// The per-domain entry buckets one config document routes into.
@@ -397,6 +398,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                     crate::places::GroupVisibility::from_bool(sidebar.show_bookmarks.unwrap_or(true)),
                     crate::places::GroupVisibility::from_bool(sidebar.show_devices.unwrap_or(true)),
                 ),
+                sidebar.folder_icons.unwrap_or(true),
             ),
             icons: IconSettings::new(
                 icon_style.unwrap_or_default(),
@@ -414,6 +416,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 browser.recursive_search.unwrap_or_default(),
                 browser.match_highlight.unwrap_or(true),
                 browser.hidden_muted.unwrap_or(true),
+                browser.folder_icons.unwrap_or(true),
             ),
             behavior: super::behavior::BehaviorSettings::new(
                 behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
@@ -650,6 +653,7 @@ struct SidebarLoading {
     show_user_dirs: Option<bool>,
     show_bookmarks: Option<bool>,
     show_devices: Option<bool>,
+    folder_icons: Option<bool>,
 }
 
 fn apply_sidebar(
@@ -666,6 +670,7 @@ fn apply_sidebar(
                 }
             }
             Ok(SettingValue::TitlePosition(parsed)) => sidebar.title_position = Some(parsed),
+            Ok(SettingValue::FolderIcons(enabled)) => sidebar.folder_icons = Some(enabled),
             Ok(SettingValue::Boolean(enabled)) => match config_key {
                 ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles) => sidebar.section_titles = Some(enabled),
                 ConfigKey::Sidebar(super::schema::SidebarKey::ShowRecent) => sidebar.show_recent = Some(enabled),
@@ -704,6 +709,7 @@ fn apply_browser(
             Ok(SettingValue::RecursiveSearch(parsed)) => browser.recursive_search = Some(parsed),
             Ok(SettingValue::MatchHighlight(parsed)) => browser.match_highlight = Some(parsed),
             Ok(SettingValue::HiddenMuted(parsed)) => browser.hidden_muted = Some(parsed),
+            Ok(SettingValue::FolderIcons(parsed)) => browser.folder_icons = Some(parsed),
             Ok(SettingValue::Wrap(parsed)) => {
                 browser.layout = browser.layout.apply(crate::browser::geometry::LayoutChange::Wrap(parsed));
             }
@@ -1603,6 +1609,31 @@ mod tests {
         assert_eq!(layout.icon_size(), 3);
         assert_eq!(layout.list_row_height(), 2);
         assert_eq!(layout.truncate(), crate::browser::geometry::TruncatePosition::Left);
+    }
+
+    #[test]
+    fn the_folder_icon_toggles_load_per_surface() {
+        let path = TestPath::new("folder-icons");
+        let loaded = load_text(&path, "[file-view]\nfolder-icons = false\n[sidebar]\nfolder-icons = false\n")
+            .expect("the toggles should load");
+        assert_eq!(loaded.warnings, Vec::new());
+        assert!(!loaded.config.browser.folder_icons());
+        assert!(!loaded.config.sidebar.folder_icons());
+
+        let path = TestPath::new("folder-icons-default");
+        let loaded = load_text(&path, "").expect("the defaults should load");
+        assert!(loaded.config.browser.folder_icons(), "the file view defaults on");
+        assert!(loaded.config.sidebar.folder_icons(), "the sidebar defaults on");
+    }
+
+    #[test]
+    fn invalid_folder_icon_toggles_fall_back_on() {
+        let path = TestPath::new("folder-icons-invalid");
+        let loaded = load_text(&path, "[file-view]\nfolder-icons = \"no\"\n[sidebar]\nfolder-icons = 1\n")
+            .expect("the invalid toggles should fall back");
+        assert_eq!(loaded.warnings.len(), 2);
+        assert!(loaded.config.browser.folder_icons());
+        assert!(loaded.config.sidebar.folder_icons());
     }
 
     #[test]

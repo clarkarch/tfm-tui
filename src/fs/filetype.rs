@@ -3,7 +3,9 @@
 //! This module owns the order that turns a filename into one icon recipe. It
 //! does not inspect file contents or load the shared MIME database.
 
+use crate::fs::listing::{EntryAccess, EntryKind, SymlinkKind};
 use crate::icons::catalog::{Catalog, CatalogError, SemanticIcon};
+use crate::icons::folder::{FolderKind, folder_role};
 use crate::icons::{FileCategory, IconRecipe, IconStyle};
 
 /// The known file categories and their semantic catalog IDs.
@@ -79,9 +81,19 @@ impl<'a> FileClassifier<'a> {
     /// # Errors
     ///
     /// Return [`CatalogError`] when the catalog is missing a referenced role.
-    pub fn classify(&self, name: &str, is_directory: bool, style: IconStyle) -> Result<IconRecipe, CatalogError> {
-        if is_directory {
-            let role = self.catalog.role("folder")?.clone();
+    pub fn classify(
+        &self,
+        name: &str,
+        kind: EntryKind,
+        access: EntryAccess,
+        hint: Option<FolderKind>,
+        folder_icons: bool,
+        style: IconStyle,
+    ) -> Result<IconRecipe, CatalogError> {
+        if matches!(kind, EntryKind::Directory | EntryKind::Symlink(SymlinkKind::Directory)) {
+            let linked = matches!(kind, EntryKind::Symlink(SymlinkKind::Directory));
+            let role_id = folder_role(hint.unwrap_or(FolderKind::Plain), access, linked, folder_icons);
+            let role = self.catalog.role(role_id).or_else(|_| self.catalog.role("folder"))?.clone();
             return self.recipe_for_role(role, style);
         }
 
@@ -185,8 +197,9 @@ fn known_category(extension: &str) -> Option<FileCategory> {
 #[cfg(test)]
 mod tests {
     use super::{FileClassifier, extension_of};
+    use crate::fs::listing::{EntryAccess, EntryKind, SymlinkKind};
     use crate::icons::catalog::Catalog;
-    use crate::icons::{FileCategory, IconRecipe, IconStyle};
+    use crate::icons::{FileCategory, FolderKind, IconRecipe, IconStyle};
 
     #[test]
     fn extension_rules_handle_dotfiles_and_case() {
@@ -202,11 +215,18 @@ mod tests {
         let classifier = FileClassifier::new(&catalog);
 
         let recipes = [
-            classifier.classify("main.rs", false, IconStyle::Filled),
-            classifier.classify("photo.png", false, IconStyle::Filled),
-            classifier.classify("unknown.weirdext", false, IconStyle::Filled),
-            classifier.classify(".bashrc", false, IconStyle::Filled),
-            classifier.classify("folder", true, IconStyle::Filled),
+            classifier.classify("main.rs", EntryKind::File, EntryAccess::Writable, None, true, IconStyle::Filled),
+            classifier.classify("photo.png", EntryKind::File, EntryAccess::Writable, None, true, IconStyle::Filled),
+            classifier.classify(
+                "unknown.weirdext",
+                EntryKind::File,
+                EntryAccess::Writable,
+                None,
+                true,
+                IconStyle::Filled,
+            ),
+            classifier.classify(".bashrc", EntryKind::File, EntryAccess::Writable, None, true, IconStyle::Filled),
+            classifier.classify("folder", EntryKind::Directory, EntryAccess::Writable, None, true, IconStyle::Filled),
         ];
 
         assert!(recipes.iter().all(Result::is_ok));
@@ -217,8 +237,9 @@ mod tests {
         let catalog = Catalog::embedded().expect("the embedded manifest should parse");
         let classifier = FileClassifier::new(&catalog);
 
-        let recipe =
-            classifier.classify("archive.weirdext", false, IconStyle::Filled).expect("classification should succeed");
+        let recipe = classifier
+            .classify("archive.weirdext", EntryKind::File, EntryAccess::Writable, None, true, IconStyle::Filled)
+            .expect("classification should succeed");
 
         assert_eq!(
             recipe,
@@ -232,7 +253,9 @@ mod tests {
         let classifier = FileClassifier::new(&catalog);
 
         for (name, expected) in [(".bashrc", "config-file"), ("README", "generic-file")] {
-            let recipe = classifier.classify(name, false, IconStyle::Filled).expect("classification should succeed");
+            let recipe = classifier
+                .classify(name, EntryKind::File, EntryAccess::Writable, None, true, IconStyle::Filled)
+                .expect("classification should succeed");
             let IconRecipe::Glyph { role, .. } = recipe else {
                 panic!("{name} should use a glyph recipe");
             };
@@ -245,8 +268,12 @@ mod tests {
         let catalog = Catalog::embedded().expect("the embedded manifest should parse");
         let classifier = FileClassifier::new(&catalog);
 
-        let lower = classifier.classify("main.rs", false, IconStyle::Filled).expect("classification should succeed");
-        let upper = classifier.classify("MAIN.RS", false, IconStyle::Filled).expect("classification should succeed");
+        let lower = classifier
+            .classify("main.rs", EntryKind::File, EntryAccess::Writable, None, true, IconStyle::Filled)
+            .expect("classification should succeed");
+        let upper = classifier
+            .classify("MAIN.RS", EntryKind::File, EntryAccess::Writable, None, true, IconStyle::Filled)
+            .expect("classification should succeed");
         assert_eq!(lower, upper);
     }
 
@@ -255,8 +282,9 @@ mod tests {
         let catalog = Catalog::embedded().expect("the embedded manifest should parse");
         let classifier = FileClassifier::new(&catalog);
 
-        let recipe =
-            classifier.classify("Dockerfile", false, IconStyle::Filled).expect("classification should succeed");
+        let recipe = classifier
+            .classify("Dockerfile", EntryKind::File, EntryAccess::Writable, None, true, IconStyle::Filled)
+            .expect("classification should succeed");
         let IconRecipe::Glyph { role, .. } = recipe else {
             panic!("a known filename should use a glyph recipe");
         };
@@ -276,7 +304,9 @@ mod tests {
             (".env", "config-file"),
             (".gitignore", "config-file"),
         ] {
-            let recipe = classifier.classify(name, false, IconStyle::Filled).expect("classification should succeed");
+            let recipe = classifier
+                .classify(name, EntryKind::File, EntryAccess::Writable, None, true, IconStyle::Filled)
+                .expect("classification should succeed");
             let IconRecipe::Glyph { role, .. } = recipe else {
                 panic!("{name} should use a glyph recipe");
             };
@@ -298,7 +328,9 @@ mod tests {
             ("build.gradle.kts", "language-kotlin"),
             ("requirements.txt", "document-file"),
         ] {
-            let recipe = classifier.classify(name, false, IconStyle::Filled).expect("classification should succeed");
+            let recipe = classifier
+                .classify(name, EntryKind::File, EntryAccess::Writable, None, true, IconStyle::Filled)
+                .expect("classification should succeed");
             let IconRecipe::Glyph { role, .. } = recipe else {
                 panic!("{name} should use a glyph recipe");
             };
@@ -311,10 +343,40 @@ mod tests {
         let catalog = Catalog::embedded().expect("the embedded manifest should parse");
         let classifier = FileClassifier::new(&catalog);
 
-        let recipe = classifier.classify("src", true, IconStyle::Filled).expect("classification should succeed");
+        let recipe = classifier
+            .classify("src", EntryKind::Directory, EntryAccess::Writable, None, true, IconStyle::Filled)
+            .expect("classification should succeed");
         let IconRecipe::Glyph { role, .. } = recipe else {
             panic!("a directory should use a glyph recipe");
         };
         assert_eq!(role.as_str(), "folder");
+    }
+
+    #[test]
+    fn directories_follow_the_same_badge_precedence() {
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+        let classifier = FileClassifier::new(&catalog);
+
+        let role = |kind: EntryKind, access: EntryAccess, hint: Option<FolderKind>| {
+            let recipe = classifier
+                .classify("Desktop", kind, access, hint, true, IconStyle::Filled)
+                .expect("classification should succeed");
+            let IconRecipe::Glyph { role, .. } = recipe else {
+                panic!("a directory should use a glyph recipe");
+            };
+            role.as_str().to_owned()
+        };
+
+        assert_eq!(role(EntryKind::Directory, EntryAccess::Writable, None), "folder");
+        assert_eq!(role(EntryKind::Directory, EntryAccess::Writable, Some(FolderKind::Desktop)), "folder-desktop");
+        assert_eq!(
+            role(EntryKind::Symlink(SymlinkKind::Directory), EntryAccess::Writable, Some(FolderKind::Desktop)),
+            "folder-link"
+        );
+        assert_eq!(role(EntryKind::Directory, EntryAccess::ReadOnly, Some(FolderKind::Desktop)), "folder-lock");
+        assert_eq!(
+            role(EntryKind::Symlink(SymlinkKind::Directory), EntryAccess::ReadOnly, Some(FolderKind::Desktop)),
+            "folder-link"
+        );
     }
 }

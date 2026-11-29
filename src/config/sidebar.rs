@@ -61,11 +61,13 @@ impl fmt::Display for TitlePosition {
 
 /// The validated places sidebar presentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent sidebar setting")]
 pub struct SidebarSettings {
     width: u16,
     section_titles: bool,
     title_position: TitlePosition,
     visibility: SectionVisibility,
+    folder_icons: bool,
 }
 
 impl Default for SidebarSettings {
@@ -75,6 +77,7 @@ impl Default for SidebarSettings {
             section_titles: false,
             title_position: TitlePosition::default(),
             visibility: SectionVisibility::default(),
+            folder_icons: true,
         }
     }
 }
@@ -82,12 +85,20 @@ impl Default for SidebarSettings {
 impl SidebarSettings {
     /// Build one validated sidebar snapshot, clamping the width into range.
     #[must_use]
-    pub fn new(width: u16, section_titles: bool, title_position: TitlePosition, visibility: SectionVisibility) -> Self {
+    #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings")]
+    pub fn new(
+        width: u16,
+        section_titles: bool,
+        title_position: TitlePosition,
+        visibility: SectionVisibility,
+        folder_icons: bool,
+    ) -> Self {
         Self {
             width: width.clamp(SIDEBAR_WIDTH_RANGE.0, SIDEBAR_WIDTH_RANGE.1),
             section_titles,
             title_position,
             visibility,
+            folder_icons,
         }
     }
 
@@ -114,6 +125,12 @@ impl SidebarSettings {
     pub const fn visibility(self) -> SectionVisibility {
         self.visibility
     }
+
+    /// Whether the XDG user folder identity icons are shown.
+    #[must_use]
+    pub const fn folder_icons(self) -> bool {
+        self.folder_icons
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +149,7 @@ mod tests {
         assert!(settings.visibility().user_dirs());
         assert!(settings.visibility().bookmarks());
         assert!(settings.visibility().devices());
+        assert!(settings.folder_icons(), "folder icons start on");
     }
 
     #[test]
@@ -147,7 +165,13 @@ mod tests {
     #[test]
     fn the_width_clamps_into_range() {
         let visibility = SectionVisibility::default();
-        assert_eq!(SidebarSettings::new(99, false, TitlePosition::Middle, visibility).width(), SIDEBAR_WIDTH_RANGE.1);
-        assert_eq!(SidebarSettings::new(1, false, TitlePosition::Middle, visibility).width(), SIDEBAR_WIDTH_RANGE.0);
+        assert_eq!(
+            SidebarSettings::new(99, false, TitlePosition::Middle, visibility, true).width(),
+            SIDEBAR_WIDTH_RANGE.1
+        );
+        assert_eq!(
+            SidebarSettings::new(1, false, TitlePosition::Middle, visibility, true).width(),
+            SIDEBAR_WIDTH_RANGE.0
+        );
     }
 }

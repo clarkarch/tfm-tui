@@ -62,6 +62,7 @@ use crate::icons::IconSettings;
 use crate::icons::catalog::Catalog;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::{IconView, MountOutcome};
+use crate::places::FolderHints;
 use crate::shell::runtime::{ThumbnailDecision, ThumbnailState};
 use crate::theme::{Color, ResolvedTheme};
 use crate::thumbs::ThumbnailKey;
@@ -136,6 +137,8 @@ pub(crate) struct GridPaint<'a> {
     pub(crate) match_highlight: bool,
     /// Whether dot-prefixed folders use the muted text color.
     pub(crate) hidden_muted: bool,
+    /// Whether folder identity, lock, and link artwork is shown.
+    pub(crate) folder_icons: bool,
     /// Whether only the visible rows plus overscan are mounted.
     pub(crate) windowed_rendering: bool,
     /// Whether wheel and focus scrolls glide.
@@ -163,6 +166,7 @@ struct TileContext<'a> {
     selected_text: Color,
     match_highlight: bool,
     hidden_muted: bool,
+    folder_icons: bool,
     thumbs: &'a mut ThumbnailState,
 }
 
@@ -225,6 +229,8 @@ struct Slots {
     window: RowWindow,
     labels: BTreeMap<u32, SlotLabels>,
     cache: EntryCache,
+    folder_hints: FolderHints,
+    folder_icons: bool,
     catalog: Option<Catalog>,
     focused: Option<u32>,
     hovered: Option<u32>,
@@ -255,6 +261,15 @@ struct Slots {
 }
 
 impl Slots {
+    /// Apply the folder-icon toggle, clearing cached roles when it changed.
+    fn set_folder_icons(&mut self, enabled: bool) {
+        if self.folder_icons == enabled {
+            return;
+        }
+        self.folder_icons = enabled;
+        self.cache.clear();
+    }
+
     /// The live whole-cell scroll position.
     fn current_cells(&self) -> u32 {
         cell_at(self.scroll.scroll_position().1)
@@ -634,7 +649,15 @@ impl Slots {
             } else {
                 paint.text_fg
             };
-            let (_, label) = self.cache.get(&self.app, entry, self.label_width, layout, self.catalog.as_ref());
+            let (_, label) = self.cache.get(
+                &self.app,
+                entry,
+                self.label_width,
+                layout,
+                &self.folder_hints,
+                self.catalog.as_ref(),
+                self.folder_icons,
+            );
             self.labels.insert(index, SlotLabels { cells: vec![label], background: paint.background, text_fg });
         }
     }
@@ -683,7 +706,15 @@ impl Slots {
             Emphasis::Resting
         };
         let ranges = if context.match_highlight { browser.match_ranges(entry).unwrap_or_default() } else { Vec::new() };
-        let (role, label) = self.cache.get(context.app, entry, self.label_width, context.layout, self.catalog.as_ref());
+        let (role, label) = self.cache.get(
+            context.app,
+            entry,
+            self.label_width,
+            context.layout,
+            &self.folder_hints,
+            self.catalog.as_ref(),
+            context.folder_icons,
+        );
         let paint = surfaces::surfaces(
             emphasis,
             context.resolved,
@@ -899,6 +930,8 @@ impl GridView {
                 window: RowWindow::new(true),
                 labels: BTreeMap::new(),
                 cache: EntryCache::default(),
+                folder_hints: FolderHints::default(),
+                folder_icons: true,
                 catalog: Catalog::embedded().ok(),
                 focused: None,
                 hovered: None,
@@ -949,6 +982,19 @@ impl GridView {
     /// The widget that belongs in the file region body.
     pub(crate) fn widget(&self) -> &ScrollBox {
         &self.scroll
+    }
+
+    /// Replace the XDG folder hints, clearing cached roles when the set changed.
+    ///
+    /// Returns whether the set actually changed.
+    pub(crate) fn set_folder_hints(&mut self, hints: FolderHints) -> bool {
+        let mut slots = self.slots.borrow_mut();
+        if slots.folder_hints == hints {
+            return false;
+        }
+        slots.folder_hints = hints;
+        slots.cache.clear();
+        true
     }
 
     /// Mount one settled thumbnail into the slot that still reserves it.
@@ -1005,6 +1051,14 @@ impl GridView {
             return Vec::new();
         };
         slots.pool.iter().filter_map(|slot| slot.mounted_index).collect()
+    }
+
+    /// The mounted role for one index, for tests.
+    #[cfg(test)]
+    pub(crate) fn role_for_index(&self, index: u32) -> Option<String> {
+        let slots = self.slots.borrow();
+        let slot = slots.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        Some(slot.mounted.as_ref()?.role.clone())
     }
 
     /// The mounted thumbnail descriptor for one index, for tests.
@@ -1137,6 +1191,7 @@ impl GridView {
         slots.wrap = layout.wrap();
         slots.smooth_scrolling = paint.smooth_scrolling;
         slots.smooth_scroll_ms = paint.smooth_scroll_ms;
+        slots.set_folder_icons(paint.folder_icons);
 
         let viewport_rows = slots.viewport_rows;
         let visible = visible_rows(&slots.scroll, slots.stride, content_height, total_rows);
@@ -1213,6 +1268,7 @@ impl GridView {
             selected_text,
             match_highlight: paint.match_highlight,
             hidden_muted: paint.hidden_muted,
+            folder_icons: paint.folder_icons,
             thumbs: paint.thumbs,
         };
         slots.apply(&effect);

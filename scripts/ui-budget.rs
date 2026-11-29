@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tfm::browser::{Preferences, SortDirection, SortMode, ViewMode, rank_filtered};
 use tfm::config::writer::{ConfigChange, ConfigWriter};
 use tfm::config::{ConfigLocation, ConfigOrigin};
-use tfm::fs::listing::{Entry, EntryKind};
+use tfm::fs::listing::{Entry, EntryAccess, EntryKind};
 use tfm::icons::catalog::Catalog;
 use tfm::icons::raster::PixelBox;
 use tfm::icons::state::IconEngine;
@@ -87,6 +87,7 @@ fn measure_rank() -> Duration {
             path: PathBuf::from(format!("/tmp/file-{index:06}-report.txt")),
             name: format!("file-{index:06}-report.txt").into(),
             kind: EntryKind::File,
+            access: EntryAccess::Unknown,
             size: None,
             modified: None,
         })

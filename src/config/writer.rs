@@ -52,6 +52,8 @@ pub enum ConfigChange {
     SidebarWidth(u16),
     /// Change whether sidebar groups are named instead of divided.
     SidebarSectionTitles(bool),
+    /// Change whether the sidebar XDG user folder icons are shown.
+    SidebarFolderIcons(bool),
     /// Change where named section titles sit.
     SidebarTitlePosition(super::sidebar::TitlePosition),
     /// Change whether the Recent place is shown.
@@ -84,6 +86,8 @@ pub enum ConfigChange {
     MatchHighlight(bool),
     /// Change whether dot-prefixed folders use the muted text color.
     HiddenMuted(bool),
+    /// Change whether folder identity, lock, and link artwork is shown.
+    FolderIcons(bool),
     /// Change whether the status bar is visible.
     StatusBarEnabled(bool),
     /// Change the status bar alignment.
@@ -149,6 +153,7 @@ impl ConfigChange {
             Self::BrowserLayout(change) => ConfigKey::FileView(layout_key(*change)),
             Self::SidebarWidth(_) => ConfigKey::Sidebar(super::schema::SidebarKey::Width),
             Self::SidebarSectionTitles(_) => ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles),
+            Self::SidebarFolderIcons(_) => ConfigKey::Sidebar(super::schema::SidebarKey::FolderIcons),
             Self::SidebarTitlePosition(_) => ConfigKey::Sidebar(super::schema::SidebarKey::TitlePosition),
             Self::SidebarShowRecent(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowRecent),
             Self::SidebarShowStarred(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowStarred),
@@ -165,6 +170,7 @@ impl ConfigChange {
             Self::RecursiveSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::RecursiveSearch),
             Self::MatchHighlight(_) => ConfigKey::FileView(super::schema::FileViewKey::MatchHighlight),
             Self::HiddenMuted(_) => ConfigKey::FileView(super::schema::FileViewKey::HiddenMuted),
+            Self::FolderIcons(_) => ConfigKey::FileView(super::schema::FileViewKey::FolderIcons),
             Self::StatusBarEnabled(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Enabled),
             Self::StatusBarAlign(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Align),
             Self::StatusBarPadding(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Padding),
@@ -215,6 +221,7 @@ impl ConfigChange {
             | Self::BrowserLayout(_)
             | Self::SidebarWidth(_)
             | Self::SidebarSectionTitles(_)
+            | Self::SidebarFolderIcons(_)
             | Self::SidebarTitlePosition(_)
             | Self::SidebarShowRecent(_)
             | Self::SidebarShowStarred(_)
@@ -231,6 +238,7 @@ impl ConfigChange {
             | Self::RecursiveSearch(_)
             | Self::MatchHighlight(_)
             | Self::HiddenMuted(_)
+            | Self::FolderIcons(_)
             | Self::StatusBarEnabled(_)
             | Self::StatusBarPadding(_)
             | Self::StatusBarShowSize(_)
@@ -266,6 +274,7 @@ impl ConfigChange {
             Self::ForcedGlyphs(enabled)
             | Self::PreviewEnabled(enabled)
             | Self::SidebarSectionTitles(enabled)
+            | Self::SidebarFolderIcons(enabled)
             | Self::SidebarShowRecent(enabled)
             | Self::SidebarShowStarred(enabled)
             | Self::SidebarShowTrash(enabled)
@@ -276,6 +285,7 @@ impl ConfigChange {
             | Self::RecursiveSearch(enabled)
             | Self::MatchHighlight(enabled)
             | Self::HiddenMuted(enabled)
+            | Self::FolderIcons(enabled)
             | Self::StatusBarEnabled(enabled)
             | Self::StatusBarShowSize(enabled)
             | Self::StatusBarShowHidden(enabled)
@@ -1085,6 +1095,22 @@ mod tests {
     }
 
     #[test]
+    fn the_file_view_folder_icons_flag_saves() {
+        let directory = TestDirectory::new("folder-icons");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[file-view]\nnotAKey = true\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::FolderIcons(false)).expect("the folder icons flag should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["file-view"]["folder-icons"].as_bool(), Some(false));
+        assert_eq!(table["file-view"]["notAKey"].as_bool(), Some(true));
+        assert!(contents.contains("# Show identity, lock, and link artwork on folder tiles."));
+    }
+
+    #[test]
     fn sidebar_flags_save_under_the_sidebar_section() {
         let directory = TestDirectory::new("sidebar-flags");
         let path = directory.path().join("config.toml");
@@ -1098,6 +1124,7 @@ mod tests {
         writer.save(&ConfigChange::SidebarShowUserDirs(false)).expect("the user-dirs flag should save");
         writer.save(&ConfigChange::SidebarShowBookmarks(false)).expect("the bookmarks flag should save");
         writer.save(&ConfigChange::SidebarShowDevices(false)).expect("the devices flag should save");
+        writer.save(&ConfigChange::SidebarFolderIcons(false)).expect("the folder icons flag should save");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
@@ -1106,6 +1133,7 @@ mod tests {
         assert_eq!(table["sidebar"]["show-user-dirs"].as_bool(), Some(false));
         assert_eq!(table["sidebar"]["show-bookmarks"].as_bool(), Some(false));
         assert_eq!(table["sidebar"]["show-devices"].as_bool(), Some(false));
+        assert_eq!(table["sidebar"]["folder-icons"].as_bool(), Some(false));
         assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(30));
         assert_eq!(table["sidebar"]["notAKey"].as_bool(), Some(true));
         assert!(contents.contains("# Name each sidebar group instead of using dividers."));

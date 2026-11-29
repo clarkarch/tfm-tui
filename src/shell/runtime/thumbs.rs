@@ -745,7 +745,7 @@ impl ShellRuntime {
 mod tests {
     use super::{ThumbnailDecision, ThumbnailState};
     use crate::browser::ViewMode;
-    use crate::fs::listing::{Entry, EntryKind};
+    use crate::fs::listing::{Entry, EntryAccess, EntryKind};
     use crate::thumbs::pool::{ThumbnailOutcome, ThumbnailPriority, ThumbnailResult};
     use crate::thumbs::{
         CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels, ThumbnailPlan, ThumbnailSlot,
@@ -760,7 +760,14 @@ mod tests {
     }
 
     fn entry_with_size(name: &str, size: Option<u64>) -> Entry {
-        Entry { path: PathBuf::from(name), name: name.into(), kind: EntryKind::File, size, modified: None }
+        Entry {
+            path: PathBuf::from(name),
+            name: name.into(),
+            kind: EntryKind::File,
+            access: EntryAccess::Unknown,
+            size,
+            modified: None,
+        }
     }
 
     fn state(app: &opentui::prelude::App) -> ThumbnailState {
@@ -1250,6 +1257,7 @@ mod tests {
             path: path.clone(),
             name: "a.png".into(),
             kind: EntryKind::File,
+            access: EntryAccess::Unknown,
             size: Some(metadata.len()),
             modified: Some(modified),
         };

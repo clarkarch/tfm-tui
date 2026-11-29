@@ -75,11 +75,13 @@ type-to-search = true                  # Start a search by typing a printable ke
 recursive-search = false               # Search the whole subtree instead of the open folder.
 match-highlight = true                 # Tint the matched characters in search results.
 hidden-muted = true                    # Tint dot-prefixed entries and their icons in the muted text color.
+folder-icons = true                    # Show identity, lock, and link artwork on folder tiles.
 
 [sidebar]
 # Places sidebar settings.
 sidebar-width = 24                     # Places sidebar width in cells, from 12 to 48.
 section-titles = false                 # Name each sidebar group instead of using dividers.
+folder-icons = true                    # Show the XDG user folder identity icons.
 section-title-position = "left"        # Place section titles left, middle, or right.
 show-recent = true                     # Show the Recent place in the sidebar.
 show-starred = true                    # Show the Starred place in the sidebar.

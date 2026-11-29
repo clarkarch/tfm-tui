@@ -138,7 +138,9 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
-            ConfigChange::SidebarSectionTitles(_) | ConfigChange::SidebarTitlePosition(_) => {
+            ConfigChange::SidebarSectionTitles(_)
+            | ConfigChange::SidebarTitlePosition(_)
+            | ConfigChange::SidebarFolderIcons(_) => {
                 self.sync_sidebar(cx.app());
                 self.sync_menu();
             }
@@ -160,7 +162,8 @@ impl ShellRuntime {
             | ConfigChange::PreviewWidth(_)
             | ConfigChange::PreviewEnabled(_)
             | ConfigChange::MatchHighlight(_)
-            | ConfigChange::HiddenMuted(_) => {
+            | ConfigChange::HiddenMuted(_)
+            | ConfigChange::FolderIcons(_) => {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }

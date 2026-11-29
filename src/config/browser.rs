@@ -21,6 +21,7 @@ pub struct BrowserSettings {
     recursive_search: bool,
     match_highlight: bool,
     hidden_muted: bool,
+    folder_icons: bool,
 }
 
 impl Default for BrowserSettings {
@@ -36,6 +37,7 @@ impl Default for BrowserSettings {
             recursive_search: false,
             match_highlight: true,
             hidden_muted: true,
+            folder_icons: true,
         }
     }
 }
@@ -56,6 +58,7 @@ impl BrowserSettings {
         recursive_search: bool,
         match_highlight: bool,
         hidden_muted: bool,
+        folder_icons: bool,
     ) -> Self {
         Self {
             show_hidden,
@@ -68,6 +71,7 @@ impl BrowserSettings {
             recursive_search,
             match_highlight,
             hidden_muted,
+            folder_icons,
         }
     }
 
@@ -142,6 +146,12 @@ impl BrowserSettings {
     pub const fn hidden_muted(self) -> bool {
         self.hidden_muted
     }
+
+    /// Whether folder identity, lock, and link artwork is shown.
+    #[must_use]
+    pub const fn folder_icons(self) -> bool {
+        self.folder_icons
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +176,7 @@ mod tests {
         assert_eq!(settings.layout().list_row_height(), 1);
         assert!(settings.match_highlight(), "highlighting starts on");
         assert!(settings.hidden_muted(), "hidden entries start muted");
+        assert!(settings.folder_icons(), "folder icons start on");
     }
 
     #[test]
@@ -185,6 +196,7 @@ mod tests {
             BrowserLayout::default(),
             true,
             false,
+            true,
             true,
             true,
         );

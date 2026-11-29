@@ -1,13 +1,18 @@
-//! Metadata queries.
+//! Metadata queries and effective access probes.
 //!
 //! APIs: [`stat`], [`lstat`], [`stat_at`], [`stat_at_following`], [`statx_at`],
-//! [`is_dir`], [`is_file`].
+//! [`writable_at`], [`writable`], [`is_dir`], [`is_file`].
 //!
 //! [`stat_at`] uses `AtFlags::SYMLINK_NOFOLLOW`, because the listing already
 //! knows the entry name and must not follow a link by accident. [`statx_at`]
 //! serves batched metadata reads.
+//!
+//! [`writable_at`] and [`writable`] ask the kernel for the effective
+//! writability with `accessat`, so mode bits that the effective user cannot
+//! use do not read writable. Write and execute are both required: a folder you
+//! can write but not enter is still locked.
 
-use rustix::fs::{AtFlags, FileType, Stat, statat};
+use rustix::fs::{Access, AtFlags, FileType, Stat, statat};
 use rustix::io::Errno;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -99,9 +104,41 @@ pub fn is_file(stat: &Stat) -> bool {
     FileType::from_raw_mode(stat.st_mode).is_file()
 }
 
+/// Reports whether the effective user can write and enter `name` relative to an
+/// open directory, following a final symlink.
+///
+/// The `ACCESS`, `PERM`, and `ROFS` errors mean "locked" rather than failure.
+///
+/// # Errors
+///
+/// The error of the failing `accessat`, except the three access denials.
+pub fn writable_at<Fd: rustix::fd::AsFd>(dirfd: Fd, name: &Path) -> Result<bool, Errno> {
+    access_or_denied(rustix::fs::accessat(dirfd, name, Access::WRITE_OK | Access::EXEC_OK, AtFlags::EACCESS))
+}
+
+/// Reports whether the effective user can write and enter `path`, following a
+/// final symlink.
+///
+/// The `ACCESS`, `PERM`, and `ROFS` errors mean "locked" rather than failure.
+///
+/// # Errors
+///
+/// The error of the failing `accessat`, except the three access denials.
+pub fn writable(path: &Path) -> Result<bool, Errno> {
+    writable_at(rustix::fs::CWD, path)
+}
+
+fn access_or_denied(result: Result<(), Errno>) -> Result<bool, Errno> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_dir, is_file, lstat, modified_time, stat, stat_at, stat_at_following};
+    use super::{is_dir, is_file, lstat, modified_time, stat, stat_at, stat_at_following, writable, writable_at};
     use rustix::fs::StatxFlags;
     use std::path::Path;
     use std::path::PathBuf;
@@ -216,5 +253,35 @@ mod tests {
     fn a_missing_name_fails() {
         let tree = TempTree::new();
         assert!(stat(&tree.join("missing.txt")).is_err());
+    }
+
+    #[test]
+    fn writable_at_reports_the_effective_access() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let folder = tree.join("folder");
+        std::fs::create_dir(&folder).expect("the directory should be created");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).expect("the mode should be set");
+        let directory_fd = std::fs::File::open(&tree.root).expect("the root should open");
+
+        assert!(writable_at(&directory_fd, Path::new("folder")).expect("the probe should run"));
+
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).expect("the mode should be set");
+        assert!(!writable_at(&directory_fd, Path::new("folder")).expect("the probe should run"));
+    }
+
+    #[test]
+    fn writable_follows_the_path_and_a_missing_name_errors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let folder = tree.join("folder");
+        std::fs::create_dir(&folder).expect("the directory should be created");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).expect("the mode should be set");
+        std::os::unix::fs::symlink(&folder, tree.join("link")).expect("the link should be created");
+
+        assert!(!writable(&tree.join("link")).expect("the probe should follow the link"));
+        assert!(writable(&tree.join("missing")).is_err());
     }
 }

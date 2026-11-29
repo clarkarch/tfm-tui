@@ -115,10 +115,23 @@ impl ShellRuntime {
         }
     }
 
+    /// Replace both views' folder hints and repaint the file area when they change.
+    pub(super) fn refresh_folder_hints(&mut self, app: &App) {
+        let hints = places::FolderHints::from_places(self.places.data());
+        let grid_changed = self.grid.set_folder_hints(hints.clone());
+        let list_changed = self.list.set_folder_hints(hints);
+        if grid_changed || list_changed {
+            self.sync_file_area(app);
+        }
+    }
+
     pub(super) fn apply_places_effects(&mut self, app: &App, effects: Vec<places::Effect>) {
         for effect in effects {
             match effect {
-                places::Effect::Changed => self.sync_sidebar(app),
+                places::Effect::Changed => {
+                    self.refresh_folder_hints(app);
+                    self.sync_sidebar(app);
+                }
                 places::Effect::Navigate { target } => match target {
                     places::PlaceTarget::Openable(location) => self.navigate_unfocused(app, location),
                     places::PlaceTarget::Unmounted { device } => {
@@ -159,6 +172,7 @@ impl ShellRuntime {
             wheel_step: self.state.wheel_step(),
             section_titles: self.state.sidebar().section_titles(),
             title_position: self.state.sidebar().title_position(),
+            folder_icons: self.state.sidebar().folder_icons(),
             resting_base,
             selection_base,
             area,

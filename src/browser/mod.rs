@@ -836,6 +836,7 @@ impl Browser {
         for update in updates {
             let Some(at) = index.get(&update.path).copied() else { continue };
             let Some(entry) = entries.get_mut(at) else { continue };
+            entry.access = update.access;
             entry.size = update.size;
             entry.modified = update.modified;
         }
@@ -1413,7 +1414,7 @@ mod tests {
         Browser, Effect, EntryKind, Event, FilterPhase, Focus, FocusMove, FocusRequest, LoadingStage, Location, Phase,
         Preferences, Search, SearchPhase, SearchScope, SortDirection, SortMode, SymlinkKind, ViewMode,
     };
-    use crate::fs::listing::{Entry, ListingError};
+    use crate::fs::listing::{Entry, EntryAccess, ListingError};
     use crate::fs::search::{Rank, RankClass, SearchError, SearchHit, SearchOutcome};
     use rustix::io::Errno;
     use std::ffi::OsString;
@@ -1430,7 +1431,14 @@ mod tests {
     }
 
     fn entry(name: &str, kind: EntryKind, size: Option<u64>) -> Entry {
-        Entry { path: PathBuf::from(name), name: OsString::from(name), kind, size, modified: None }
+        Entry {
+            path: PathBuf::from(name),
+            name: OsString::from(name),
+            kind,
+            access: EntryAccess::Unknown,
+            size,
+            modified: None,
+        }
     }
 
     fn started(entries: Vec<Entry>) -> Browser {
@@ -1514,6 +1522,7 @@ mod tests {
         let generation = browser.listing_generation();
         let update = |name: &str, size: u64| crate::fs::listing::StatUpdate {
             path: PathBuf::from(name),
+            access: EntryAccess::Unknown,
             size: Some(size),
             modified: None,
         };
@@ -1531,12 +1540,35 @@ mod tests {
     }
 
     #[test]
+    fn stats_patch_carries_the_folder_access() {
+        let mut browser =
+            started(vec![entry("locked", EntryKind::Directory, None), entry("open", EntryKind::Directory, None)]);
+        let generation = browser.listing_generation();
+        let update = |name: &str, access: EntryAccess| crate::fs::listing::StatUpdate {
+            path: PathBuf::from(name),
+            access,
+            size: None,
+            modified: None,
+        };
+
+        browser.transition(Event::StatsLoaded {
+            generation,
+            updates: vec![update("locked", EntryAccess::ReadOnly), update("open", EntryAccess::Writable)],
+            resort: false,
+        });
+
+        assert_eq!(browser.visible_entries()[0].access, EntryAccess::ReadOnly);
+        assert_eq!(browser.visible_entries()[1].access, EntryAccess::Writable);
+    }
+
+    #[test]
     fn a_full_stats_pass_resorts_in_the_active_order() {
         let mut browser = started(vec![entry("a", EntryKind::File, None), entry("b", EntryKind::File, None)]);
         browser.transition(Event::SetSort(SortMode::Size));
         let generation = browser.listing_generation();
         let update = |name: &str, size: u64| crate::fs::listing::StatUpdate {
             path: PathBuf::from(name),
+            access: EntryAccess::Unknown,
             size: Some(size),
             modified: None,
         };
@@ -1554,7 +1586,12 @@ mod tests {
     fn a_stale_stats_generation_changes_nothing() {
         let mut browser = started(vec![entry("a", EntryKind::File, None)]);
         let generation = browser.listing_generation();
-        let update = crate::fs::listing::StatUpdate { path: PathBuf::from("a"), size: Some(3), modified: None };
+        let update = crate::fs::listing::StatUpdate {
+            path: PathBuf::from("a"),
+            access: EntryAccess::Unknown,
+            size: Some(3),
+            modified: None,
+        };
 
         browser.transition(Event::StatsLoaded { generation: generation - 1, updates: vec![update], resort: false });
 

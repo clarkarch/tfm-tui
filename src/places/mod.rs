@@ -24,11 +24,13 @@
 //! - Tests inject every path; the machine never reads the real home.
 
 pub mod devices;
+pub mod folder_kinds;
 pub mod model;
 pub mod sources;
 pub mod state;
 
 pub use devices::{DeviceProbe, parse_lsblk_pairs};
+pub use folder_kinds::FolderHints;
 pub use model::{
     GroupVisibility, HomePlace, Place, PlaceIcon, PlaceKey, PlaceTarget, PlacesData, Section, SectionVisibility,
     TrashPlace, build_sections, opens_directory,

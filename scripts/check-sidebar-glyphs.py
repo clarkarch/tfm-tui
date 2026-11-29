@@ -29,6 +29,6 @@ for label, cp in candidates.items():
 print("\nname search:")
 for name in font.getGlyphOrder():
     low = name.lower()
-    if any(k in low for k in ("home", "bookmark", "harddisk", "hdd", "usb")):
+    if any(k in low for k in ("home", "bookmark", "harddisk", "hdd", "usb", "desktop", "documents", "downloads", "music", "pictures", "videos", "monitor", "text_box", "image", "movie")):
         cps = [cp for cp, n in cmap.items() if n == name]
         print(name, [hex(cp) for cp in cps])

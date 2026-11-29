@@ -81,6 +81,7 @@ pub trait ListingBackend: Send + Sync + 'static {
             let updates = self.stats(path, &names);
             for update in updates {
                 let Some(entry) = entries.iter_mut().find(|entry| entry.path == update.path) else { continue };
+                entry.access = update.access;
                 entry.size = update.size;
                 entry.modified = update.modified;
             }

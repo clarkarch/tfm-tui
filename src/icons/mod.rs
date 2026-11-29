@@ -36,6 +36,7 @@
 //! - A procedural fallback always exists for a file recipe.
 
 pub mod catalog;
+pub mod folder;
 pub mod glyph;
 pub mod raster;
 pub mod runtime;
@@ -43,6 +44,7 @@ pub mod state;
 pub mod view;
 
 pub use catalog::SemanticIcon;
+pub use folder::{FolderKind, folder_role, role_for_kind};
 
 use std::fmt;
 

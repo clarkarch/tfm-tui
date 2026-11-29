@@ -1,7 +1,7 @@
 [font]
 name = "Meslo LGS Nerd Font Mono Regular"
 version = "Nerd Fonts v3.5.1, Meslo LG 1.21"
-sha256 = "c0b786f396cc7d94e95f74827d52890bc5bae80f814f20e039ec5955dd49bb18" # the bundled subset digest
+sha256 = "1a81a25e6eab58da1e6df13f09a04d3c33b092db36dc423c167da18a3bb93e1f" # the bundled subset digest
 source_sha256 = "d14fdc035e41392917b9d665f91af5570b717191b63875532b5bb1b5d5aafcf8" # the full source font digest
 
 [glyphs.generic-file]
@@ -98,6 +98,64 @@ outline = "F0256" # md-folder_outline
 [glyphs.home]
 filled = "F02DC" # md-home
 outline = "F06A1" # md-home_outline
+
+[glyphs.place-desktop]
+filled = "F0379" # md-monitor
+
+[glyphs.place-documents]
+filled = "F0219" # md-file_document
+outline = "F09EE" # md-file_document_outline
+
+[glyphs.place-downloads]
+filled = "F01DA" # md-download
+outline = "F0B8F" # md-download_outline
+
+[glyphs.place-music]
+filled = "F075A" # md-music
+
+[glyphs.place-pictures]
+filled = "F02E9" # md-image
+outline = "F0976" # md-image_outline
+
+[glyphs.place-videos]
+filled = "F0381" # md-movie
+outline = "F0DDD" # md-movie_outline
+
+[glyphs.folder-desktop]
+filled = "F10B5" # md-folder_home
+outline = "F10B6" # md-folder_home_outline
+
+[glyphs.folder-documents]
+filled = "F0C82" # md-folder_text
+outline = "F0C83" # md-folder_text_outline
+
+[glyphs.folder-downloads]
+filled = "F024D" # md-folder_download
+outline = "F10E9" # md-folder_download_outline
+
+[glyphs.folder-music]
+filled = "F1359" # md-folder_music
+outline = "F135A" # md-folder_music_outline
+
+[glyphs.folder-pictures]
+filled = "F024F" # md-folder_image
+outline = "F0256" # md-folder_outline
+
+[glyphs.folder-videos]
+filled = "F19FA" # md-folder_play
+outline = "F19FB" # md-folder_play_outline
+
+[glyphs.folder-link]
+filled = "F19EE" # md-folder_arrow_right
+outline = "F19EF" # md-folder_arrow_right_outline
+
+[glyphs.folder-lock]
+filled = "F0250" # md-folder_lock
+outline = "F1AA8" # md-folder_lock_outline
+
+[glyphs.folder-account]
+filled = "F024C" # md-folder_account
+outline = "F0B9C" # md-folder_account_outline
 
 [glyphs.bookmark]
 filled = "F00C0" # md-bookmark

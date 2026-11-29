@@ -505,12 +505,12 @@ mod tests {
         COOL_OFF, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPlan, ThumbnailPolicy, cool_off_remaining,
         kind_for_path, shape_eligible,
     };
-    use crate::fs::listing::{Entry, EntryKind, SymlinkKind};
+    use crate::fs::listing::{Entry, EntryAccess, EntryKind, SymlinkKind};
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
     fn entry(name: &str, kind: EntryKind, size: Option<u64>) -> Entry {
-        Entry { path: PathBuf::from(name), name: name.into(), kind, size, modified: None }
+        Entry { path: PathBuf::from(name), name: name.into(), kind, access: EntryAccess::Unknown, size, modified: None }
     }
 
     fn policy() -> ThumbnailPolicy {

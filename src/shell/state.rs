@@ -576,6 +576,7 @@ pub(crate) struct ShellState {
     recursive_search: bool,
     match_highlight: bool,
     hidden_muted: bool,
+    folder_icons: bool,
     status_bar: StatusBarSettings,
     overlay: OverlayState,
     windowed_rendering: bool,
@@ -628,6 +629,7 @@ impl ShellState {
             recursive_search: browser.recursive_search(),
             match_highlight: browser.match_highlight(),
             hidden_muted: browser.hidden_muted(),
+            folder_icons: browser.folder_icons(),
             status_bar,
             overlay: OverlayState::new(advanced.enabled(), advanced.corner()),
             windowed_rendering: performance.windowed_rendering(),
@@ -825,6 +827,12 @@ impl ShellState {
         self.hidden_muted
     }
 
+    /// Whether folder identity, lock, and link artwork is shown.
+    #[must_use]
+    pub(crate) const fn folder_icons(&self) -> bool {
+        self.folder_icons
+    }
+
     /// The running status bar settings.
     #[must_use]
     pub(crate) const fn status_bar(&self) -> StatusBarSettings {
@@ -943,6 +951,7 @@ impl ShellState {
             self.recursive_search,
             self.match_highlight,
             self.hidden_muted,
+            self.folder_icons,
             self.status_bar,
             self.overlay.visible(),
             self.overlay.corner(),
@@ -1779,6 +1788,7 @@ impl ShellState {
             self.recursive_search = false;
             self.match_highlight = true;
             self.hidden_muted = true;
+            self.folder_icons = true;
             self.status_bar = StatusBarSettings::default();
             self.overlay = OverlayState::default();
             self.windowed_rendering = crate::config::WINDOWED_RENDERING_DEFAULT;
@@ -1814,6 +1824,7 @@ impl ShellState {
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
             ConfigChange::SidebarWidth(_)
             | ConfigChange::SidebarSectionTitles(_)
+            | ConfigChange::SidebarFolderIcons(_)
             | ConfigChange::SidebarTitlePosition(_)
             | ConfigChange::SidebarShowRecent(_)
             | ConfigChange::SidebarShowStarred(_)
@@ -1830,6 +1841,7 @@ impl ShellState {
             ConfigChange::RecursiveSearch(enabled) => self.recursive_search = *enabled,
             ConfigChange::MatchHighlight(enabled) => self.match_highlight = *enabled,
             ConfigChange::HiddenMuted(enabled) => self.hidden_muted = *enabled,
+            ConfigChange::FolderIcons(enabled) => self.folder_icons = *enabled,
             ConfigChange::StatusBarEnabled(_)
             | ConfigChange::StatusBarAlign(_)
             | ConfigChange::StatusBarPadding(_)
@@ -1879,6 +1891,7 @@ impl ShellState {
     }
 
     /// Apply one validated `[sidebar]` change to the running snapshot.
+    #[allow(clippy::too_many_lines, reason = "one constructor call per sidebar field")]
     fn apply_sidebar_change(&mut self, change: &ConfigChange) {
         match change {
             ConfigChange::SidebarWidth(width) => {
@@ -1887,6 +1900,7 @@ impl ShellState {
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     self.sidebar.visibility(),
+                    self.sidebar.folder_icons(),
                 );
             }
             ConfigChange::SidebarSectionTitles(enabled) => {
@@ -1895,6 +1909,16 @@ impl ShellState {
                     *enabled,
                     self.sidebar.title_position(),
                     self.sidebar.visibility(),
+                    self.sidebar.folder_icons(),
+                );
+            }
+            ConfigChange::SidebarFolderIcons(enabled) => {
+                self.sidebar = crate::config::SidebarSettings::new(
+                    self.sidebar.width(),
+                    self.sidebar.section_titles(),
+                    self.sidebar.title_position(),
+                    self.sidebar.visibility(),
+                    *enabled,
                 );
             }
             ConfigChange::SidebarTitlePosition(position) => {
@@ -1903,6 +1927,7 @@ impl ShellState {
                     self.sidebar.section_titles(),
                     *position,
                     self.sidebar.visibility(),
+                    self.sidebar.folder_icons(),
                 );
             }
             ConfigChange::SidebarShowRecent(enabled) => {
@@ -1913,6 +1938,7 @@ impl ShellState {
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
+                    self.sidebar.folder_icons(),
                 );
             }
             ConfigChange::SidebarShowStarred(enabled) => {
@@ -1923,6 +1949,7 @@ impl ShellState {
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
+                    self.sidebar.folder_icons(),
                 );
             }
             ConfigChange::SidebarShowTrash(enabled) => {
@@ -1933,6 +1960,7 @@ impl ShellState {
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
+                    self.sidebar.folder_icons(),
                 );
             }
             ConfigChange::SidebarShowUserDirs(enabled) => {
@@ -1943,6 +1971,7 @@ impl ShellState {
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
+                    self.sidebar.folder_icons(),
                 );
             }
             ConfigChange::SidebarShowBookmarks(enabled) => {
@@ -1953,6 +1982,7 @@ impl ShellState {
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
+                    self.sidebar.folder_icons(),
                 );
             }
             ConfigChange::SidebarShowDevices(enabled) => {
@@ -1963,6 +1993,7 @@ impl ShellState {
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
+                    self.sidebar.folder_icons(),
                 );
             }
             _ => {}
@@ -2276,15 +2307,18 @@ mod tests {
         assert!(!state.recursive_search());
         assert!(state.match_highlight());
         assert!(state.hidden_muted());
+        assert!(state.folder_icons());
 
         let _ = state.apply_config_change(ConfigChange::TypeToSearch(false));
         let _ = state.apply_config_change(ConfigChange::RecursiveSearch(true));
         let _ = state.apply_config_change(ConfigChange::MatchHighlight(false));
         let _ = state.apply_config_change(ConfigChange::HiddenMuted(false));
+        let _ = state.apply_config_change(ConfigChange::FolderIcons(false));
         assert!(!state.type_to_search());
         assert!(state.recursive_search());
         assert!(!state.match_highlight());
         assert!(!state.hidden_muted());
+        assert!(!state.folder_icons());
 
         let _ = state.apply_config_change(ConfigChange::KeymapPreset(crate::keys::presets::KeymapPreset::Yazi));
         assert!(!state.type_to_search(), "the yazi preset disables bare-key search");
@@ -2297,6 +2331,7 @@ mod tests {
         let _ = state.apply_config_change(ConfigChange::RecursiveSearch(true));
         let _ = state.apply_config_change(ConfigChange::MatchHighlight(false));
         let _ = state.apply_config_change(ConfigChange::HiddenMuted(false));
+        let _ = state.apply_config_change(ConfigChange::FolderIcons(false));
         open_settings(&mut state);
         let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
 
@@ -2306,6 +2341,7 @@ mod tests {
         assert!(!state.recursive_search());
         assert!(state.match_highlight());
         assert!(state.hidden_muted());
+        assert!(state.folder_icons());
     }
 
     #[test]

@@ -45,6 +45,7 @@ const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 const ROW_CHROME: u16 = 5;
 
 /// The framework inputs for one sidebar sync pass.
+#[allow(clippy::struct_excessive_bools, reason = "the title and folder-icon flags are independent")]
 pub(crate) struct SidebarPaint<'a> {
     /// The app that owns the widgets.
     pub(crate) app: &'a App,
@@ -60,6 +61,8 @@ pub(crate) struct SidebarPaint<'a> {
     pub(crate) section_titles: bool,
     /// Where named section titles sit.
     pub(crate) title_position: crate::config::TitlePosition,
+    /// Whether the XDG user folder identity icons are shown.
+    pub(crate) folder_icons: bool,
     /// The surface behind resting rows: sidebar chrome, the Outline backdrop
     /// estimate, or the detected terminal background under Force.
     pub(crate) resting_base: Color,
@@ -122,6 +125,7 @@ struct PlaceContext<'a> {
     selected_surface: Color,
     selected_text: Color,
     generation: u64,
+    folder_icons: bool,
 }
 
 /// What one place row was last mounted with.
@@ -204,6 +208,12 @@ impl SidebarView {
         self.place_rows.get(index).map(|row| row.icon.presentation())
     }
 
+    /// The role one place row currently shows, for tests.
+    #[cfg(test)]
+    pub(crate) fn place_role(&self, index: usize) -> Option<&str> {
+        self.place_rows.get(index)?.mounted.as_ref().map(|mounted| mounted.role)
+    }
+
     /// Sync the sidebar with the places state and the running presentation.
     pub(crate) fn sync(&mut self, places: &PlacesState, paint: &mut SidebarPaint<'_>) {
         let (content_width, content_height) = paint.area;
@@ -278,6 +288,7 @@ impl SidebarView {
             selected_surface,
             selected_text,
             generation,
+            folder_icons: paint.folder_icons,
         };
         for (index, place) in flat.iter().enumerate() {
             let emphasis = if opens_directory(place, paint.current_location) {
@@ -413,7 +424,8 @@ impl SidebarView {
         if mounted.is_none_or(|m| m.label_fg != label_fg) {
             row.label.fg(label_fg);
         }
-        let role = place.icon.role_id();
+        let role =
+            if !context.folder_icons && place.icon.folder_kind().is_some() { "folder" } else { place.icon.role_id() };
         let icon_stale = row.icon.is_pending()
             || mounted.is_none_or(|m| {
                 m.role != role || m.tint != tint || m.flatten != flatten || m.generation != context.generation

@@ -19,9 +19,12 @@
 //! ## Invariants
 //!
 //! - A names scan never stats a regular file.
-//! - A names scan leaves `size` and `modified` unset.
+//! - A names scan leaves `size`, `modified`, and `access` unset or `Unknown`.
 //! - A superseded scan skips its symlink phase and returns the names it has.
-//! - A failed stat on one entry leaves that entry's size and time unset.
+//! - A failed stat on one entry leaves that entry's size and time unset, and
+//!   its access `Unknown` unless the probe reads as an access denial.
+//! - Access comes from an effective `accessat` probe, never a mode bit.
+//! - A symlink's access comes from its target, never its own `0777` lstat mode.
 
 use rustix::fd::OwnedFd;
 use rustix::fs::{FileType, Stat};
@@ -45,6 +48,8 @@ pub struct Entry {
     pub name: OsString,
     /// The classified kind of the entry.
     pub kind: EntryKind,
+    /// The access the entry's target grants, once known.
+    pub access: EntryAccess,
     /// The size in bytes, when the stat succeeded.
     pub size: Option<u64>,
     /// The modification time, when the stat succeeded.
@@ -62,6 +67,32 @@ pub enum EntryKind {
     Symlink(SymlinkKind),
     /// Any other filesystem object.
     Other,
+}
+
+/// The write access observed for an entry's target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryAccess {
+    /// Not observed yet: before the stat pass or after a failed stat.
+    Unknown,
+    /// The effective user may write and enter the target.
+    Writable,
+    /// The effective user may not write or enter the target.
+    ReadOnly,
+}
+
+impl EntryAccess {
+    /// Classify one effective writability probe.
+    ///
+    /// A probe error is `Unknown`, except an access denial, which the probe
+    /// already turns into `Ok(false)`.
+    #[must_use]
+    pub fn from_probe(result: Result<bool, Errno>) -> Self {
+        match result {
+            Ok(true) => Self::Writable,
+            Ok(false) => Self::ReadOnly,
+            Err(_) => Self::Unknown,
+        }
+    }
 }
 
 /// The target of a symbolic link.
@@ -135,6 +166,8 @@ const BUFFER_SIZE: usize = 32 * 1024;
 pub struct StatUpdate {
     /// The entry path.
     pub path: PathBuf,
+    /// The access observed for the entry's target.
+    pub access: EntryAccess,
     /// The size in bytes, when the stat succeeded.
     pub size: Option<u64>,
     /// The modification time, when the stat succeeded.
@@ -290,6 +323,7 @@ fn build_name_entry(directory: &OwnedFd, path: &Path, entry: &dir::DirEntryName)
         path: path.join(name_path),
         name: OsString::from_vec(name_bytes.to_vec()),
         kind,
+        access: EntryAccess::Unknown,
         size: None,
         modified: None,
     }
@@ -300,7 +334,9 @@ fn resolve_symlinks(directory: &OwnedFd, entries: &mut [Entry], symlinks: &[usiz
     for index in symlinks {
         let Some(entry) = entries.get_mut(*index) else { continue };
         let name_path = Path::new(entry.name.as_os_str());
-        entry.kind = EntryKind::Symlink(symlink_kind(stat::stat_at_following(directory, name_path)));
+        let (kind, access) = symlink_kind(directory, name_path);
+        entry.kind = EntryKind::Symlink(kind);
+        entry.access = access;
         if cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -318,12 +354,26 @@ pub fn stat_entries(directory: &OwnedFd, names: &[OsString]) -> Vec<StatUpdate> 
         .map(|name| {
             let name_path = Path::new(name);
             match stat::stat_at(directory, name_path) {
-                Ok(metadata) => StatUpdate {
+                Ok(metadata) => {
+                    let access = match FileType::from_raw_mode(metadata.st_mode) {
+                        FileType::Directory | FileType::Symlink => {
+                            EntryAccess::from_probe(stat::writable_at(directory, name_path))
+                        }
+                        _ => EntryAccess::Unknown,
+                    };
+                    StatUpdate {
+                        path: PathBuf::from(name),
+                        access,
+                        size: size_of(&metadata),
+                        modified: stat::modified_time(&metadata),
+                    }
+                }
+                Err(_) => StatUpdate {
                     path: PathBuf::from(name),
-                    size: size_of(&metadata),
-                    modified: stat::modified_time(&metadata),
+                    access: EntryAccess::from_probe(stat::writable_at(directory, name_path)),
+                    size: None,
+                    modified: None,
                 },
-                Err(_) => StatUpdate { path: PathBuf::from(name), size: None, modified: None },
             }
         })
         .collect()
@@ -334,9 +384,15 @@ pub fn stat_entries(directory: &OwnedFd, names: &[OsString]) -> Vec<StatUpdate> 
 pub fn stat_paths(dir: &Path, names: &[OsString]) -> Vec<StatUpdate> {
     let updates = match dir::open_dir(dir) {
         Ok(directory) => stat_entries(&directory, names),
-        Err(_) => {
-            names.iter().map(|name| StatUpdate { path: PathBuf::from(name), size: None, modified: None }).collect()
-        }
+        Err(_) => names
+            .iter()
+            .map(|name| StatUpdate {
+                path: PathBuf::from(name),
+                access: EntryAccess::Unknown,
+                size: None,
+                modified: None,
+            })
+            .collect(),
     };
     updates.into_iter().map(|update| StatUpdate { path: dir.join(update.path), ..update }).collect()
 }
@@ -345,26 +401,48 @@ pub fn stat_paths(dir: &Path, names: &[OsString]) -> Vec<StatUpdate> {
 fn apply_updates(entries: &mut [Entry], updates: &[StatUpdate]) {
     let index: std::collections::HashMap<&OsStr, usize> =
         entries.iter().enumerate().map(|(index, entry)| (entry.name.as_os_str(), index)).collect();
-    let mut found: Vec<(usize, Option<u64>, Option<SystemTime>)> = Vec::new();
+    let mut found: Vec<(usize, EntryAccess, Option<u64>, Option<SystemTime>)> = Vec::new();
     for update in updates {
         let Some(at) = index.get(update.path.as_os_str()).copied() else { continue };
-        found.push((at, update.size, update.modified));
+        found.push((at, update.access, update.size, update.modified));
     }
-    for (at, size, modified) in found {
+    for (at, access, size, modified) in found {
         let Some(entry) = entries.get_mut(at) else { continue };
         entry.size = size;
         entry.modified = modified;
+        // The probe follows a link, so the symlink phase and this pass write
+        // the same target answer.
+        entry.access = access;
     }
 }
 
-fn symlink_kind(target: Result<Stat, Errno>) -> SymlinkKind {
-    match target {
-        Ok(metadata) => match FileType::from_raw_mode(metadata.st_mode) {
-            FileType::Directory => SymlinkKind::Directory,
-            FileType::RegularFile => SymlinkKind::File,
-            _ => SymlinkKind::Other,
-        },
-        Err(_) => SymlinkKind::Missing,
+fn symlink_kind(directory: &OwnedFd, name: &Path) -> (SymlinkKind, EntryAccess) {
+    match stat::stat_at_following(directory, name) {
+        Ok(metadata) => {
+            let access = EntryAccess::from_probe(stat::writable_at(directory, name));
+            let kind = match FileType::from_raw_mode(metadata.st_mode) {
+                FileType::Directory => SymlinkKind::Directory,
+                FileType::RegularFile => SymlinkKind::File,
+                _ => SymlinkKind::Other,
+            };
+            (kind, access)
+        }
+        Err(_) => (SymlinkKind::Missing, EntryAccess::Unknown),
+    }
+}
+
+fn symlink_kind_at_path(path: &Path) -> (SymlinkKind, EntryAccess) {
+    match stat::stat(path) {
+        Ok(metadata) => {
+            let access = EntryAccess::from_probe(stat::writable(path));
+            let kind = match FileType::from_raw_mode(metadata.st_mode) {
+                FileType::Directory => SymlinkKind::Directory,
+                FileType::RegularFile => SymlinkKind::File,
+                _ => SymlinkKind::Other,
+            };
+            (kind, access)
+        }
+        Err(_) => (SymlinkKind::Missing, EntryAccess::Unknown),
     }
 }
 
@@ -380,12 +458,15 @@ fn size_of(metadata: &Stat) -> Option<u64> {
 #[must_use]
 pub fn virtual_entry(path: &Path, modified: Option<SystemTime>) -> Option<Entry> {
     let metadata = stat::lstat(path).ok()?;
-    let kind = match FileType::from_raw_mode(metadata.st_mode) {
-        FileType::Directory => EntryKind::Directory,
-        FileType::RegularFile => EntryKind::File,
-        FileType::Symlink => EntryKind::Symlink(symlink_kind(stat::stat(path))),
+    let (kind, access) = match FileType::from_raw_mode(metadata.st_mode) {
+        FileType::Directory => (EntryKind::Directory, EntryAccess::from_probe(stat::writable(path))),
+        FileType::RegularFile => (EntryKind::File, EntryAccess::Unknown),
+        FileType::Symlink => {
+            let (kind, access) = symlink_kind_at_path(path);
+            (EntryKind::Symlink(kind), access)
+        }
         FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice | FileType::Unknown => {
-            EntryKind::Other
+            (EntryKind::Other, EntryAccess::Unknown)
         }
     };
     let name = path.file_name().map_or_else(|| path.as_os_str().to_owned(), OsStr::to_owned);
@@ -393,6 +474,7 @@ pub fn virtual_entry(path: &Path, modified: Option<SystemTime>) -> Option<Entry>
         path: path.to_owned(),
         name,
         kind,
+        access,
         size: size_of(&metadata),
         modified: modified.or_else(|| stat::modified_time(&metadata)),
     })
@@ -400,7 +482,7 @@ pub fn virtual_entry(path: &Path, modified: Option<SystemTime>) -> Option<Entry>
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryKind, SymlinkKind, read_directory, read_directory_with_buffer};
+    use super::{EntryAccess, EntryKind, SymlinkKind, read_directory, read_directory_with_buffer};
     use std::ffi::OsString;
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
@@ -559,6 +641,107 @@ mod tests {
 
         assert_eq!(entry.size, None);
         assert_eq!(entry.modified, None);
+    }
+
+    #[test]
+    fn a_names_scan_starts_every_entry_unknown() {
+        let tree = TempTree::new();
+        fs::create_dir(tree.path("folder")).expect("the directory should be created");
+
+        let entries = super::scan_names(&tree.root).expect("the directory should list");
+
+        assert!(entries.iter().all(|entry| entry.access == EntryAccess::Unknown));
+    }
+
+    #[test]
+    fn a_stat_pass_marks_a_writable_directory_writable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let path = tree.path("folder");
+        fs::create_dir(&path).expect("the directory should be created");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the mode should be set");
+
+        let entries = read_directory(&tree.root).expect("the directory should list");
+        let entry = entries.iter().find(|entry| entry.name.to_str() == Some("folder")).expect("the folder is listed");
+
+        assert_eq!(entry.access, EntryAccess::Writable);
+    }
+
+    #[test]
+    fn a_read_only_directory_becomes_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let path = tree.path("locked");
+        fs::create_dir(&path).expect("the directory should be created");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).expect("the mode should be set");
+
+        let entries = read_directory(&tree.root).expect("the directory should list");
+        let entry = entries.iter().find(|entry| entry.name.to_str() == Some("locked")).expect("the folder is listed");
+
+        assert_eq!(entry.access, EntryAccess::ReadOnly);
+    }
+
+    #[test]
+    fn a_read_only_directory_symlink_keeps_the_target_access() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let target = tree.path("target");
+        fs::create_dir(&target).expect("the target should be created");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o555)).expect("the mode should be set");
+        std::os::unix::fs::symlink("target", tree.path("link")).expect("the symlink should be created");
+        std::os::unix::fs::symlink("missing", tree.path("broken")).expect("the broken symlink should be created");
+
+        let mut entries = read_directory(&tree.root).expect("the directory should list");
+        let index = entries.iter().position(|entry| entry.name.to_str() == Some("link")).expect("the link is listed");
+        assert_eq!(entries[index].access, EntryAccess::ReadOnly);
+        let broken =
+            entries.iter().find(|entry| entry.name.to_str() == Some("broken")).expect("the broken link is listed");
+        assert_eq!(broken.access, EntryAccess::Unknown, "a broken link has no target access");
+
+        let names = vec![entries[index].name.clone()];
+        let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
+        let updates = super::stat_entries(&directory, &names);
+        super::apply_updates(&mut entries, &updates);
+
+        assert_eq!(entries[index].access, EntryAccess::ReadOnly, "the later pass writes the same target answer");
+    }
+
+    #[test]
+    fn an_access_denied_stat_reads_locked() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let folder = tree.path("locked");
+        fs::create_dir(&folder).expect("the directory should be created");
+        fs::write(folder.join("inner"), b"x").expect("the inner file should be written");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o444)).expect("the mode should be set");
+        let directory = crate::sys::dir::open_dir(&folder).expect("a read-only directory still opens");
+        let names = [OsString::from("inner")];
+
+        let updates = super::stat_entries(&directory, &names);
+
+        assert_eq!(updates[0].access, EntryAccess::ReadOnly, "EACCES reads locked, not unknown");
+        assert_eq!(updates[0].size, None, "the stat still failed");
+    }
+
+    #[test]
+    fn a_failed_stat_stays_unknown() {
+        let tree = TempTree::new();
+        fs::write(tree.path("gone"), b"x").expect("the file should be written");
+        let mut entries = super::scan_names(&tree.root).expect("the directory should list");
+        fs::remove_file(tree.path("gone")).expect("the entry should be removed before the stat");
+        let names: Vec<_> = entries.iter().map(|entry| entry.name.clone()).collect();
+        let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
+
+        let updates = super::stat_entries(&directory, &names);
+        super::apply_updates(&mut entries, &updates);
+        let entry =
+            entries.iter().find(|entry| entry.name.to_str() == Some("gone")).expect("the removed entry is kept");
+
+        assert_eq!(entry.access, EntryAccess::Unknown);
     }
 
     #[test]

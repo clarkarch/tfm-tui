@@ -6,6 +6,7 @@
 //!
 //! Behavior follows the old `places.ts`: user dirs expand `$HOME` and `~`,
 //! skip entries pointing at home itself and non-directories, and sort by key.
+//! Each user dir's icon comes from its XDG key, never its localized label.
 //! Bookmarks keep file order, use the label after the first space or the path
 //! basename, and keep only existing local directories. Remote bookmark lines
 //! are skipped until the network slice owns them.
@@ -123,14 +124,14 @@ pub fn load(environment: &PlacesEnvironment) -> PlacesData {
     PlacesData::new(home, user_dirs, bookmarks, trash)
 }
 
-/// The recognized XDG user-dir keys and their sidebar labels, in key order.
-const XDG_LABELS: [(&str, &str); 6] = [
-    ("XDG_DESKTOP_DIR", "Desktop"),
-    ("XDG_DOCUMENTS_DIR", "Documents"),
-    ("XDG_DOWNLOAD_DIR", "Downloads"),
-    ("XDG_MUSIC_DIR", "Music"),
-    ("XDG_PICTURES_DIR", "Pictures"),
-    ("XDG_VIDEOS_DIR", "Videos"),
+/// The recognized XDG user-dir keys, their sidebar labels, and icons, in key order.
+const XDG_PLACES: [(&str, &str, PlaceIcon); 6] = [
+    ("XDG_DESKTOP_DIR", "Desktop", PlaceIcon::Desktop),
+    ("XDG_DOCUMENTS_DIR", "Documents", PlaceIcon::Documents),
+    ("XDG_DOWNLOAD_DIR", "Downloads", PlaceIcon::Downloads),
+    ("XDG_MUSIC_DIR", "Music", PlaceIcon::Music),
+    ("XDG_PICTURES_DIR", "Pictures", PlaceIcon::Pictures),
+    ("XDG_VIDEOS_DIR", "Videos", PlaceIcon::Videos),
 ];
 
 /// Cap for one place source file.
@@ -153,7 +154,7 @@ pub fn read_user_dirs(config_home: &Path, home: &Path) -> Vec<Place> {
     let Some(text) = read_source(&path) else {
         return Vec::new();
     };
-    let mut found: Vec<(&str, &str, PathBuf)> = Vec::new();
+    let mut found: Vec<(&str, &str, PlaceIcon, PathBuf)> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -163,7 +164,7 @@ pub fn read_user_dirs(config_home: &Path, home: &Path) -> Vec<Place> {
             continue;
         };
         let key = key.trim();
-        let Some((_, label)) = XDG_LABELS.iter().find(|(candidate, _)| *candidate == key) else {
+        let Some((_, label, icon)) = XDG_PLACES.iter().find(|(candidate, _, _)| *candidate == key) else {
             continue;
         };
         let Some(target) = expand_user_dir(value.trim(), home) else {
@@ -174,15 +175,15 @@ pub fn read_user_dirs(config_home: &Path, home: &Path) -> Vec<Place> {
         if target == home || !sys::stat::stat(&target).is_ok_and(|stat| sys::stat::is_dir(&stat)) {
             continue;
         }
-        found.push((key, label, target));
+        found.push((key, label, *icon, target));
     }
     found.sort_by(|first, second| first.0.cmp(second.0));
     found
         .into_iter()
-        .map(|(_, label, target)| Place {
+        .map(|(_, label, icon, target)| Place {
             label: (*label).to_owned(),
             target: PlaceTarget::Openable(Location::Directory(target)),
-            icon: PlaceIcon::Folder,
+            icon,
         })
         .collect()
 }
@@ -334,9 +335,49 @@ mod tests {
         let places = read_user_dirs(&tree.config, &tree.home);
         let labels: Vec<_> = places.iter().map(|place| place.label.as_str()).collect();
         assert_eq!(labels, ["Documents", "Downloads", "Pictures"], "sorted by key, home and missing skipped");
-        assert!(places.iter().all(|place| place.icon == PlaceIcon::Folder));
+        assert_eq!(
+            places.iter().map(|place| place.icon).collect::<Vec<_>>(),
+            [PlaceIcon::Documents, PlaceIcon::Downloads, PlaceIcon::Pictures]
+        );
         assert_eq!(places[0].target, PlaceTarget::Openable(Location::Directory(tree.home.join("Documents"))));
         assert_eq!(places[2].target, PlaceTarget::Openable(Location::Directory(tree.home.join("Pictures"))));
+    }
+
+    #[test]
+    fn every_xdg_key_maps_to_its_own_icon_in_key_order() {
+        let tree = TempTree::new();
+        for directory in ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"] {
+            tree.dir(directory);
+        }
+        tree.write_config(
+            "user-dirs.dirs",
+            "XDG_VIDEOS_DIR=\"$HOME/Videos\"\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_PICTURES_DIR=\"$HOME/Pictures\"\nXDG_MUSIC_DIR=\"$HOME/Music\"\nXDG_DOCUMENTS_DIR=\"$HOME/Documents\"\n",
+        );
+
+        let places = read_user_dirs(&tree.config, &tree.home);
+
+        let expected = [
+            PlaceIcon::Desktop,
+            PlaceIcon::Documents,
+            PlaceIcon::Downloads,
+            PlaceIcon::Music,
+            PlaceIcon::Pictures,
+            PlaceIcon::Videos,
+        ];
+        assert_eq!(places.iter().map(|place| place.icon).collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn a_localized_target_keeps_the_key_icon() {
+        let tree = TempTree::new();
+        tree.dir("Dokumente");
+        tree.write_config("user-dirs.dirs", "XDG_DOCUMENTS_DIR=\"$HOME/Dokumente\"\n");
+
+        let places = read_user_dirs(&tree.config, &tree.home);
+
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].label, "Documents", "the row label stays English");
+        assert_eq!(places[0].icon, PlaceIcon::Documents, "the icon follows the key, not the path basename");
     }
 
     #[test]
