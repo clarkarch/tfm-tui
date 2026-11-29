@@ -386,7 +386,7 @@ impl ToastView {
 }
 
 fn card_colors(level: Level, resolved: &ResolvedTheme) -> (Color, Color, Color) {
-    const BODY_MUTE: u8 = 30;
+    const BODY_MUTE: u8 = 60;
 
     // The card keeps the plain accent surface the old app used and the level
     // lives in the text, taken from the theme's own feedback roles.
