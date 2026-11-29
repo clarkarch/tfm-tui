@@ -386,13 +386,20 @@ impl ToastView {
 }
 
 fn card_colors(level: Level, resolved: &ResolvedTheme) -> (Color, Color, Color) {
-    let fill = match level {
-        Level::Info => resolved.surface_raised,
-        Level::Success => resolved.surface_raised.blend(resolved.feedback_success, 18),
-        Level::Error => resolved.surface_danger,
-    };
-    let title = resolved.text_base.readable_on(fill);
-    let body = resolved.text_muted.readable_on(fill);
+    const BODY_MUTE: u8 = 30;
+
+    // The card keeps the plain accent surface the old app used and the level
+    // lives in the text, taken from the theme's own feedback roles.
+    let fill = resolved.surface_selected;
+    let title = match level {
+        Level::Info => resolved.text_base,
+        Level::Success => resolved.feedback_success,
+        Level::Error => resolved.feedback_error,
+    }
+    .readable_on(fill);
+    // The body keeps the level color but pulls toward the fill before
+    // repairing, so it sits muted while still clearing the readable threshold.
+    let body = title.blend(fill, BODY_MUTE).readable_on(fill);
     (fill, title, body)
 }
 
@@ -400,4 +407,23 @@ fn title_line(toast: &Toast, budget: usize, app: &App) -> String {
     let title =
         if toast.count() > 1 { format!("{} ×{}", toast.title(), toast.count()) } else { toast.title().to_owned() };
     label::truncate_right(app, &title, u16::try_from(budget).unwrap_or(u16::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Level, card_colors};
+    use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
+
+    #[test]
+    fn the_body_is_quieter_than_the_title_and_stays_readable() {
+        let resolution =
+            resolve(&ThemeSettings::default(), &TerminalThemeInput::new()).expect("the default theme resolves");
+        let resolved = *resolution.theme();
+        for level in [Level::Info, Level::Success, Level::Error] {
+            let (fill, title, body) = card_colors(level, &resolved);
+            assert!(title.contrast_ratio(fill) >= 4.5, "{level:?} title is readable");
+            assert!(body.contrast_ratio(fill) >= 4.5, "{level:?} body is readable");
+            assert!(body.contrast_ratio(fill) < title.contrast_ratio(fill), "{level:?} body sits below the title");
+        }
+    }
 }

@@ -174,6 +174,30 @@ fn clicks_reach_the_menu_below_a_visible_toast() -> TestResult {
 }
 
 #[test]
+fn level_cards_share_the_accent_surface_and_color_the_title() -> TestResult {
+    let app = TestApp::new(120, 30);
+    let tree = TempTree::new("fills")?;
+    let handle = build(&app, &tree, quiet())?;
+    wait_listing(&app);
+    let fill = opentui::prelude::Color::rgb(0x29, 0x2e, 0x42);
+    let expected = [
+        (Level::Info, "InfoCard", opentui::prelude::Color::rgb(0xc0, 0xca, 0xf5)),
+        (Level::Success, "SuccessCard", opentui::prelude::Color::rgb(0x9e, 0xce, 0x6a)),
+        (Level::Error, "ErrorCard", opentui::prelude::Color::rgb(0xf7, 0x76, 0x8e)),
+    ];
+    for (level, title, fg) in expected {
+        handle.notify(level, title, "body")?;
+        app.render();
+        let frame = app.render();
+        let (x, y) = find(&frame, title)?;
+        let cell = frame.cell(u32::from(x), u32::from(y)).ok_or("cell")?;
+        assert_eq!(cell.bg, fill, "{title} keeps the shared accent surface");
+        assert_eq!(cell.fg, fg, "{title} colors the title from the theme role");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_card_paints_at_the_top_right_above_an_open_menu() -> TestResult {
     let app = TestApp::new(120, 30);
     let tree = TempTree::new("paint")?;
