@@ -57,8 +57,9 @@ headers = {"appearance": "Palette and interface appearance settings.", "file-vie
            "status-bar": "Status bar settings.",
            "behavior": "Interaction threshold settings.",
            "performance": "Rendering and memory settings.",
+           "notifications": "Notification settings.",
            "advanced": "Diagnostics and maintenance settings.", "keys": "Keybinding settings."}
-for sec in ["appearance", "file-view", "sidebar", "preview", "status-bar", "behavior", "performance", "advanced", "keys"]:
+for sec in ["appearance", "file-view", "sidebar", "preview", "status-bar", "behavior", "performance", "notifications", "advanced", "keys"]:
     lines.append((f"[{sec}]", None))
     lines.append((None, headers[sec]))
     for sp in specs:

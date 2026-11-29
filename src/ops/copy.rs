@@ -5,7 +5,7 @@
 //! A same-device pair tries `copy_file_range` first, then `sendfile`, then a
 //! buffered loop; a rejection is cached per device pair.
 
-use super::{Fault, OpEvent, OpId, cancel_check, fail, split};
+use super::{Fault, OpControls, OpEvent, OpId, ProgressUnit, fail, split};
 use crate::sys::{dir, file, stat};
 use rustix::fd::OwnedFd;
 use rustix::fs::{FileType, Mode, OFlags, Stat, openat};
@@ -15,7 +15,6 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
 
 /// Range and sendfile chunk.
 const RANGE_CHUNK: usize = 4 * 1024 * 1024;
@@ -28,7 +27,7 @@ struct Plan<'a> {
     id: OpId,
     follow: bool,
     force: bool,
-    cancel: &'a AtomicBool,
+    controls: &'a OpControls,
     devices: &'a Mutex<HashMap<(u64, u64), bool>>,
     sink: &'a super::EventSink,
 }
@@ -36,14 +35,14 @@ struct Plan<'a> {
 pub(super) fn run(
     sink: &super::EventSink,
     devices: &Mutex<HashMap<(u64, u64), bool>>,
-    cancel: &AtomicBool,
+    controls: &OpControls,
     job: &super::CopyJob,
 ) -> Result<(), Fault> {
     let (src_parent_path, src_name) = split(&job.from)?;
     let (dst_parent_path, dst_name) = split(&job.to)?;
     let src_parent = dir::open_dir(&src_parent_path)?;
     let dst_parent = dir::open_dir(&dst_parent_path)?;
-    let plan = Plan { id: job.id, follow: job.follow, force: job.force, cancel, devices, sink };
+    let plan = Plan { id: job.id, follow: job.follow, force: job.force, controls, devices, sink };
     copy_entry(&plan, &src_parent, &src_name, &dst_parent, &dst_name)
 }
 
@@ -54,7 +53,7 @@ fn copy_entry(
     dst_parent: &OwnedFd,
     dst_name: &Path,
 ) -> Result<(), Fault> {
-    cancel_check(plan.cancel)?;
+    plan.controls.checkpoint()?;
     let metadata =
         if plan.follow { stat::stat_at_following(src_parent, src_name)? } else { stat::stat_at(src_parent, src_name)? };
     let file_type = FileType::from_raw_mode(metadata.st_mode);
@@ -106,7 +105,7 @@ fn copy_dir(
     let mut names = Vec::new();
     dir::read_names(&src_dir, &mut buffer, &mut names)?;
     for entry in &names {
-        cancel_check(plan.cancel)?;
+        plan.controls.checkpoint()?;
         let child = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
         copy_entry(plan, &src_dir, child, &dst_dir, child)?;
     }
@@ -189,7 +188,7 @@ fn range_copy(
 ) -> Result<Option<u64>, Fault> {
     let mut copied = 0_u64;
     loop {
-        cancel_check(plan.cancel)?;
+        plan.controls.checkpoint()?;
         match file::copy_file_range(src, dst, RANGE_CHUNK) {
             Ok(0) => {
                 cache(plan.devices, pair, true);
@@ -208,7 +207,7 @@ fn range_copy(
 fn send_copy(plan: &Plan<'_>, src: &OwnedFd, dst: &OwnedFd, total: u64) -> Result<Option<u64>, Fault> {
     let mut copied = 0_u64;
     loop {
-        cancel_check(plan.cancel)?;
+        plan.controls.checkpoint()?;
         match file::sendfile(dst, src, RANGE_CHUNK) {
             Ok(0) => return Ok(Some(copied)),
             Ok(count) => {
@@ -225,7 +224,7 @@ fn buffered_copy(plan: &Plan<'_>, src: &OwnedFd, dst: &OwnedFd, total: u64) -> R
     let mut buffer = vec![0_u8; BUFFER_CHUNK];
     let mut copied = 0_u64;
     loop {
-        cancel_check(plan.cancel)?;
+        plan.controls.checkpoint()?;
         let count = match rustix::io::read(src, &mut buffer) {
             Ok(0) => return Ok(copied),
             Ok(count) => count,
@@ -235,6 +234,7 @@ fn buffered_copy(plan: &Plan<'_>, src: &OwnedFd, dst: &OwnedFd, total: u64) -> R
         let Some(bytes) = buffer.get(..count) else {
             return Err(fail(Errno::FAULT));
         };
+        plan.controls.checkpoint()?;
         file::write_all(dst, bytes)?;
         copied = copied.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
         progress(plan, copied, total);
@@ -252,5 +252,5 @@ fn cache(devices: &Mutex<HashMap<(u64, u64), bool>>, pair: (u64, u64), usable: b
 }
 
 fn progress(plan: &Plan<'_>, copied: u64, total: u64) {
-    (plan.sink)(OpEvent::Progress { id: plan.id, copied, total });
+    (plan.sink)(OpEvent::Progress { id: plan.id, copied, total, unit: ProgressUnit::Bytes });
 }

@@ -1,9 +1,10 @@
 //! The pure Settings model used by the floating Settings panel.
 
 use super::advanced::OverlayCorner;
+use super::notification::NotificationSettings;
 use super::schema::{
-    AdvancedKey, BehaviorKey, ConfigKey, FileViewKey, PerformanceKey, PreviewKey, SettingSpec, SettingsCategory,
-    SidebarKey, StatusBarKey, visible_specs,
+    AdvancedKey, BehaviorKey, ConfigKey, FileViewKey, NotificationKey, PerformanceKey, PreviewKey, SettingSpec,
+    SettingsCategory, SidebarKey, StatusBarKey, visible_specs,
 };
 use super::status_bar::{
     Alignment, BarPosition, CountStyle, SizeFormat, StatusBarSettings, StatusClick, StatusSurface,
@@ -144,6 +145,12 @@ pub(crate) enum SettingsRowId {
     SmoothScrolling,
     /// The drain budget for one scroll burst.
     SmoothScrollMs,
+    /// The toast duration.
+    NotificationDurationMs,
+    /// The desktop-notice policy.
+    NotificationDesktop,
+    /// Whether toast motion is enabled.
+    NotificationAnimation,
     /// Whether thumbnails are generated.
     Thumbnails,
     /// The largest thumbnail source in MiB.
@@ -202,6 +209,7 @@ pub(crate) struct SettingsContext {
     windowed_rendering: bool,
     smooth_scrolling: bool,
     smooth_scroll_ms: u16,
+    notifications: NotificationSettings,
     thumbnails: bool,
     thumbnail_file_cap: u16,
     thumbnail_cache: crate::thumbs::CacheMode,
@@ -240,6 +248,7 @@ impl SettingsContext {
         windowed_rendering: bool,
         smooth_scrolling: bool,
         smooth_scroll_ms: u16,
+        notifications: NotificationSettings,
         thumbnails: bool,
         thumbnail_file_cap: u16,
         thumbnail_cache: crate::thumbs::CacheMode,
@@ -269,6 +278,7 @@ impl SettingsContext {
             windowed_rendering,
             smooth_scrolling,
             smooth_scroll_ms,
+            notifications,
             thumbnails,
             thumbnail_file_cap,
             thumbnail_cache,
@@ -417,6 +427,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn smooth_scroll_ms(&self) -> u16 {
         self.smooth_scroll_ms
+    }
+
+    /// The running notification settings.
+    #[must_use]
+    pub(crate) const fn notifications(&self) -> NotificationSettings {
+        self.notifications
     }
 
     /// The current icon presentation settings.
@@ -679,6 +695,32 @@ impl SettingsModel {
                 direction,
                 ConfigChange::SmoothScrollMs,
             )),
+            SettingsRowId::NotificationDurationMs => Some(size_adjustment(
+                self,
+                context.notifications().duration().get(),
+                super::notification::NOTIFICATION_DURATION_RANGE,
+                250,
+                direction,
+                ConfigChange::NotificationDurationMs,
+            )),
+            SettingsRowId::NotificationDesktop => {
+                let choices = [
+                    super::notification::DesktopNoticePolicy::Auto,
+                    super::notification::DesktopNoticePolicy::Always,
+                    super::notification::DesktopNoticePolicy::Off,
+                ];
+                let current_index = choices.iter().position(|choice| *choice == context.notifications().desktop())?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let policy = *choices.get(next_index)?;
+                Some(SettingsAdjustment {
+                    settings: self.settings.clone(),
+                    change: ConfigChange::NotificationDesktop(policy),
+                })
+            }
+            SettingsRowId::NotificationAnimation => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::NotificationAnimation(!context.notifications().animation()),
+            }),
             SettingsRowId::Thumbnails => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::Thumbnails(!context.thumbnails()),
@@ -991,6 +1033,11 @@ impl SettingsModel {
                 SidebarKey::ShowBookmarks => SettingsRowId::ShowBookmarks,
                 SidebarKey::ShowDevices => SettingsRowId::ShowDevices,
             },
+            ConfigKey::Notification(notification_key) => match notification_key {
+                NotificationKey::DurationMs => SettingsRowId::NotificationDurationMs,
+                NotificationKey::Animation => SettingsRowId::NotificationAnimation,
+                NotificationKey::Desktop => SettingsRowId::NotificationDesktop,
+            },
             ConfigKey::KeymapPreset => SettingsRowId::KeymapPreset,
             ConfigKey::FileView(browser_key) => match browser_key {
                 FileViewKey::TileWidth => SettingsRowId::TileWidth,
@@ -1129,6 +1176,9 @@ impl SettingsModel {
                     format!("{} ms", context.smooth_scroll_ms())
                 }
             }
+            SettingsRowId::NotificationDurationMs => format!("{} ms", context.notifications().duration().get()),
+            SettingsRowId::NotificationDesktop => context.notifications().desktop().label().to_owned(),
+            SettingsRowId::NotificationAnimation => on_off(context.notifications().animation()),
             SettingsRowId::Thumbnails => on_off(context.thumbnails()),
             SettingsRowId::ThumbnailFileCap => format!("{} MiB", context.thumbnail_file_cap()),
             SettingsRowId::ThumbnailCache => context.thumbnail_cache().label().to_owned(),
@@ -1281,6 +1331,7 @@ mod tests {
     use crate::browser::geometry::{
         BrowserLayout, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
     };
+    use crate::config::NotificationSettings;
     use crate::config::advanced::OverlayCorner;
     use crate::config::ui::{ThumbnailFit, TransparentBg, UiStyle};
     use crate::config::writer::ConfigChange;
@@ -1302,7 +1353,7 @@ mod tests {
 
     #[allow(clippy::fn_params_excessive_bools, reason = "test-only snapshot builder carries independent live bools")]
     #[allow(clippy::too_many_arguments, reason = "test-only snapshot builder carries one argument per live field")]
-    fn context_full(
+    pub(super) fn context_full(
         ui_style: UiStyle,
         transparent_bg: TransparentBg,
         overlay_visible: bool,
@@ -1336,6 +1387,7 @@ mod tests {
             windowed_rendering,
             smooth_scrolling,
             smooth_scroll_ms,
+            NotificationSettings::default(),
             thumbnails,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -1347,7 +1399,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 125);
+        assert_eq!(rows.len(), 128);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1398,14 +1450,17 @@ mod tests {
         assert_eq!(rows[47].id, SettingsRowId::WheelStep);
         assert_eq!(rows[48].id, SettingsRowId::SmoothScrolling);
         assert_eq!(rows[49].id, SettingsRowId::SmoothScrollMs);
-        assert_eq!(rows[50].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[51].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[52].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[53].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[54].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[55].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[56].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[124].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[50].id, SettingsRowId::NotificationDurationMs);
+        assert_eq!(rows[51].id, SettingsRowId::NotificationDesktop);
+        assert_eq!(rows[52].id, SettingsRowId::NotificationAnimation);
+        assert_eq!(rows[53].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[54].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[55].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[56].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[57].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[58].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[59].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[127].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 69);
@@ -1566,6 +1621,7 @@ mod tests {
             true,
             true,
             160,
+            NotificationSettings::default(),
             true,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -1602,6 +1658,7 @@ mod tests {
             true,
             true,
             160,
+            NotificationSettings::default(),
             true,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -1646,6 +1703,7 @@ mod tests {
             true,
             true,
             160,
+            NotificationSettings::default(),
             true,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -1731,6 +1789,7 @@ mod tests {
             true,
             true,
             160,
+            NotificationSettings::default(),
             true,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -1796,6 +1855,7 @@ mod tests {
             true,
             true,
             160,
+            NotificationSettings::default(),
             true,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -1898,7 +1958,7 @@ mod tests {
         let model = model();
 
         assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 2);
-        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 5);
+        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 6);
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
         assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);
@@ -2081,6 +2141,7 @@ mod tests {
             true,
             true,
             160,
+            NotificationSettings::default(),
             true,
             25,
             crate::thumbs::CacheMode::Disk,
@@ -2090,5 +2151,51 @@ mod tests {
             .adjust(SettingsRowId::ForcedGlyphs, SettingDirection::Next, &forced)
             .expect("forced glyphs should adjust");
         assert_eq!(adjustment.change, ConfigChange::ForcedGlyphs(false));
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::tests::context_full;
+    use crate::config::settings::{SettingDirection, SettingsModel, SettingsRowId};
+    use crate::config::writer::ConfigChange;
+    use crate::theme::ThemeSettings;
+
+    #[test]
+    fn the_notification_rows_render_and_adjust() {
+        let context = context_full(
+            crate::config::UiStyle::Solid,
+            crate::config::TransparentBg::Off,
+            false,
+            crate::config::OverlayCorner::TopRight,
+            true,
+            true,
+            false,
+            160,
+        );
+        let model = SettingsModel::new(ThemeSettings::default());
+        let rows = model.rows("", &context, Some(crate::config::schema::SettingsCategory::Behavior));
+        let duration = rows.iter().find(|row| row.id == SettingsRowId::NotificationDurationMs).expect("duration");
+        assert_eq!(duration.value, "3000 ms");
+        let desktop = rows.iter().find(|row| row.id == SettingsRowId::NotificationDesktop).expect("desktop");
+        assert_eq!(desktop.value, "Auto");
+        let animation = rows.iter().find(|row| row.id == SettingsRowId::NotificationAnimation).expect("animation");
+        assert_eq!(animation.value, "On");
+
+        let change = model
+            .adjust(SettingsRowId::NotificationDurationMs, SettingDirection::Next, &context)
+            .expect("duration adjusts")
+            .change;
+        assert_eq!(change, ConfigChange::NotificationDurationMs(3250));
+        let change = model
+            .adjust(SettingsRowId::NotificationDesktop, SettingDirection::Next, &context)
+            .expect("desktop adjusts")
+            .change;
+        assert_eq!(change, ConfigChange::NotificationDesktop(crate::config::DesktopNoticePolicy::Always));
+        let change = model
+            .adjust(SettingsRowId::NotificationAnimation, SettingDirection::Next, &context)
+            .expect("animation adjusts")
+            .change;
+        assert_eq!(change, ConfigChange::NotificationAnimation(false));
     }
 }

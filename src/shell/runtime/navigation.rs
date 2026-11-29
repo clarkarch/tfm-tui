@@ -382,7 +382,7 @@ impl ShellRuntime {
             BrowserEffect::Load { location, generation } => self.start_listing(app, location, generation),
             BrowserEffect::GoHome => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
                 Some(home) => self.navigate_fresh(app, Location::Directory(home), None),
-                None => self.show_notice(app, "the home directory is not set".to_owned()),
+                None => self.push_info(app, "Home unavailable", "The home directory is not set."),
             },
             BrowserEffect::Navigate { location, selected } => self.navigate_fresh(app, location, selected),
             BrowserEffect::OpenFile { path } => match std::process::Command::new("xdg-open")
@@ -405,13 +405,18 @@ impl ShellRuntime {
                     reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
                 }
                 Err(error) => {
-                    self.show_notice(app, format!("could not open {}: {error}", path_display::encode_path(&path)));
+                    self.push_error(
+                        app,
+                        "Open failed",
+                        &format!("Could not open {}: {error}", path_display::encode_path(&path)),
+                    );
                 }
             },
             BrowserEffect::CannotOpen { path } => {
-                self.show_notice(
+                self.push_error(
                     app,
-                    format!("cannot open {}: not a file or directory", path_display::encode_path(&path)),
+                    "Open failed",
+                    &format!("Could not open {}: not a file or directory", path_display::encode_path(&path)),
                 );
             }
             BrowserEffect::None

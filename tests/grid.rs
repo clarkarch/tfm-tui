@@ -810,8 +810,9 @@ fn open_failure_with_no_path() -> TestResult {
     app.click(x, y);
     app.click(x, y);
 
+    app.advance(Duration::from_millis(220));
     let text = app.render().text();
-    assert!(text.contains("could not open"), "the failure is reported:\n{text}");
+    assert!(text.contains("Could not open"), "the failure is reported:\n{text}");
     assert!(!text.contains("Opened"), "no false success is claimed:\n{text}");
     Ok(())
 }
@@ -1112,8 +1113,9 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("enter");
     app.press("escape");
 
+    app.advance(Duration::from_millis(220));
     let text = app.render().text();
-    assert!(text.contains("settings reset to defaults"), "the reset is announced:\n{text}");
+    assert!(text.contains("Settings reset"), "the reset is announced:\n{text}");
     assert!(
         app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config)
             .is_ok_and(|text| text.contains("name = \"tokyonight\""))),
@@ -1154,7 +1156,8 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
 
     app.press("enter");
     app.press("escape");
-    assert!(app.render().text().contains("settings reset to defaults"), "the scrolled reset row activates");
+    app.advance(Duration::from_millis(220));
+    assert!(app.render().text().contains("Settings reset"), "the scrolled reset row activates");
     Ok(())
 }
 
@@ -1214,7 +1217,7 @@ fn the_wheel_scrolls_settings_rows() -> TestResult {
     let frame = app.render();
     assert!(frame.text().contains("Keymap preset"), "the Keys category starts at the preset row");
 
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.scroll(45, 7, true);
     }
     settle(&app);
@@ -1532,9 +1535,10 @@ fn clicking_the_reset_row_restores_the_live_workspace() -> TestResult {
     app.click(x, y);
     app.press("escape");
 
+    app.advance(Duration::from_millis(220));
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("settings reset to defaults"), "the reset is announced:\n{text}");
+    assert!(text.contains("Settings reset"), "the reset is announced:\n{text}");
     let alpha = find(&frame, "alpha.txt")?;
     let beta = find(&frame, "beta.rs")?;
     assert_eq!(alpha.1, beta.1, "default tiles fit all three entries on one row");
@@ -2192,8 +2196,9 @@ fn startup_with_windowing_off_mounts_everything_and_reset_restores_on() -> TestR
     app.press("enter");
     app.press("escape");
 
+    app.advance(Duration::from_millis(220));
     let text = app.render().text();
-    assert!(text.contains("settings reset to defaults"), "the reset ran:\n{text}");
+    assert!(text.contains("Settings reset"), "the reset ran:\n{text}");
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("windowed-rendering = true"), "the reset restored on:\n{saved}");
     let counts = mount_counts();

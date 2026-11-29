@@ -9,6 +9,7 @@ use super::ShellRuntime;
 use crate::browser::Event as BrowserEvent;
 use crate::config::writer::ConfigChange;
 use crate::keys::presets::KeymapPreset;
+use crate::notify::NotificationApi;
 use crate::places;
 use crate::shell::state::{ShellEffect, ShellEvent};
 use crate::shell::status::StatusEvent;
@@ -21,6 +22,9 @@ impl ShellRuntime {
     pub(super) fn reset_settings(&mut self, cx: &mut Cx<'_>) {
         let defaults = ThemeSettings::default();
         self.cancel_status_timer(cx.app());
+        self.notify = NotificationApi::new(crate::config::NotificationSettings::default());
+        let cleared = self.notify.clear();
+        self.apply_toast_effects(cx.app(), cleared);
         let (visible, corner) = (self.state.overlay().visible(), self.state.overlay().corner());
         self.apply_overlay(cx.app(), visible, corner);
         let _ = self.status.transition(StatusEvent::TransientCleared);
@@ -47,7 +51,7 @@ impl ShellRuntime {
         self.apply_places_effects(cx.app(), effects);
         let writer = self.writer.as_ref().map(Arc::clone);
         self.save.submit_reset(writer);
-        self.show_notice(cx.app(), "settings reset to defaults".to_owned());
+        self.push_success(cx.app(), "Settings reset", "Every setting is back at its default.");
         self.sync_file_area(cx.app());
         self.sync_menu();
     }
@@ -238,6 +242,13 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
+            ConfigChange::NotificationDurationMs(_)
+            | ConfigChange::NotificationDesktop(_)
+            | ConfigChange::NotificationAnimation(_) => {
+                self.notify.set_settings(self.state.notifications());
+                self.sync_toasts(cx.app());
+                self.sync_menu();
+            }
         }
 
         self.save_config(change);
@@ -270,5 +281,7 @@ impl ShellRuntime {
         self.top_bar.apply_theme(open_theme);
         self.published_theme = *resolved;
         self.repaint_icon_surfaces(cx.app());
+        self.toasts.invalidate();
+        self.sync_toasts(cx.app());
     }
 }

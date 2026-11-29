@@ -136,6 +136,12 @@ pub enum ConfigChange {
     ThumbnailFileCap(u16),
     /// Change the thumbnail cache mode.
     ThumbnailCache(crate::thumbs::CacheMode),
+    /// Change the toast duration.
+    NotificationDurationMs(u16),
+    /// Change the desktop-notice policy.
+    NotificationDesktop(super::notification::DesktopNoticePolicy),
+    /// Change whether toast motion is enabled.
+    NotificationAnimation(bool),
 }
 
 impl ConfigChange {
@@ -197,6 +203,9 @@ impl ConfigChange {
             Self::Thumbnails(_) => ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails),
             Self::ThumbnailFileCap(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap),
             Self::ThumbnailCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailCache),
+            Self::NotificationDurationMs(_) => ConfigKey::Notification(super::schema::NotificationKey::DurationMs),
+            Self::NotificationDesktop(_) => ConfigKey::Notification(super::schema::NotificationKey::Desktop),
+            Self::NotificationAnimation(_) => ConfigKey::Notification(super::schema::NotificationKey::Animation),
         }
     }
 
@@ -208,6 +217,7 @@ impl ConfigChange {
             Self::StatusBarSizeFormat(value) => Some(value.as_str()),
             Self::StatusBarClick(value) => Some(value.as_str()),
             Self::StatusBarPosition(value) => Some(value.as_str()),
+            Self::NotificationDesktop(value) => Some(value.as_str()),
             Self::DebugOverlayCorner(value) => Some(value.as_str()),
             Self::ThemeName(_)
             | Self::ThemeMode(_)
@@ -255,7 +265,9 @@ impl ConfigChange {
             | Self::SmoothScrollMs(_)
             | Self::Thumbnails(_)
             | Self::ThumbnailFileCap(_)
-            | Self::ThumbnailCache(_) => None,
+            | Self::ThumbnailCache(_)
+            | Self::NotificationDurationMs(_)
+            | Self::NotificationAnimation(_) => None,
         }
     }
 
@@ -297,7 +309,8 @@ impl ConfigChange {
             | Self::DebugOverlay(enabled)
             | Self::WindowedRendering(enabled)
             | Self::SmoothScrolling(enabled)
-            | Self::Thumbnails(enabled) => Value::Boolean(*enabled),
+            | Self::Thumbnails(enabled)
+            | Self::NotificationAnimation(enabled) => Value::Boolean(*enabled),
             Self::StatusBarPadding(value) | Self::StatusBarTransientMs(value) => Value::Integer(i64::from(*value)),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::SidebarTitlePosition(position) => Value::String(position.as_str().to_owned()),
@@ -308,6 +321,7 @@ impl ConfigChange {
             Self::WheelStep(step) | Self::ThumbnailFileCap(step) | Self::SmoothScrollMs(step) => {
                 Value::Integer(i64::from(*step))
             }
+            Self::NotificationDurationMs(step) => Value::Integer(i64::from(*step)),
             _ => Value::String(String::new()),
         }
     }
@@ -667,7 +681,8 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
             }
             appearance.insert(spec.toml_key.to_owned(), change.toml_value());
         }
-        "sidebar" | "file-view" | "behavior" | "preview" | "status-bar" | "advanced" | "performance" | "keys" => {
+        "sidebar" | "file-view" | "behavior" | "preview" | "status-bar" | "advanced" | "performance"
+        | "notifications" | "keys" => {
             let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
             let Some(section) = section.as_table_mut() else {
                 return Err(ConfigSaveError::InvalidSection {
@@ -802,6 +817,7 @@ fn add_setting_comments(rendered: &str) -> String {
                 "[status-bar]" => output.push_str("# Status bar settings.\n"),
                 "[advanced]" => output.push_str("# Diagnostics and maintenance settings.\n"),
                 "[performance]" => output.push_str("# Rendering and memory settings.\n"),
+                "[notifications]" => output.push_str("# Notification settings.\n"),
                 "[keys]" => output.push_str("# Keybinding settings.\n"),
                 _ => {}
             }
@@ -817,6 +833,7 @@ fn add_setting_comments(rendered: &str) -> String {
                 | "[status-bar]"
                 | "[advanced]"
                 | "[performance]"
+                | "[notifications]"
                 | "[keys]"
         ) && let Some((key, _)) = trimmed.split_once('=')
         {
@@ -1027,6 +1044,31 @@ mod tests {
         assert!(contents.contains("# Off mounts every file, which costs memory in very large folders."));
         assert!(contents.contains("# Glide wheel notches and focus reveals instead of jumping."));
         assert!(contents.contains("# Burst drain budget in milliseconds, from 0 to 800; 0 is instant."));
+    }
+
+    #[test]
+    fn notification_settings_save_under_the_notifications_section() {
+        let directory = TestDirectory::new("notifications");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[notifications]\nnotAKey = true\n[file-view]\nfolder-icons = false\n")
+            .expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::NotificationDurationMs(2500)).expect("the duration saves");
+        writer
+            .save(&ConfigChange::NotificationDesktop(crate::config::DesktopNoticePolicy::Off))
+            .expect("the policy saves");
+        writer.save(&ConfigChange::NotificationAnimation(false)).expect("the animation flag saves");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["notifications"]["duration-ms"].as_integer(), Some(2500));
+        assert_eq!(table["notifications"]["desktop"].as_str(), Some("off"));
+        assert_eq!(table["notifications"]["animation"].as_bool(), Some(false));
+        assert_eq!(table["notifications"]["notAKey"].as_bool(), Some(true));
+        assert_eq!(table["file-view"]["folder-icons"].as_bool(), Some(false), "other sections survive");
+        assert!(contents.contains("# Notification settings."));
+        assert!(contents.contains("# Milliseconds a toast stays, from 1000 to 10000."));
     }
 
     #[test]

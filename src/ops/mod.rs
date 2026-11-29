@@ -12,15 +12,21 @@
 //! The public result of a settled job is an [`Outcome`]: `Done`, `Cancelled`,
 //! or `Failed`.
 //!
+//! A running job may also sit paused at a checkpoint. Pause is not a phase: the
+//! job stays `Running`, its worker waits on the job's pause gate, and finishing
+//! or cancelling wakes it.
+//!
 //! ## Events
 //!
-//! - `submit` allocates an id, registers a cancel flag and a pending phase, and
+//! - `submit` allocates an id, registers its controls and a pending phase, and
 //!   enqueues the job.
-//! - `cancel` flips the job's flag; a pending job then settles `Cancelled`
-//!   without touching the filesystem.
+//! - `pause` and `resume` set and clear the job's pause gate.
+//! - `cancel` sets the job's cancel flag and wakes a paused worker; a pending job
+//!   then settles `Cancelled` without touching the filesystem.
 //! - `clear` settles every pending job `Cancelled` and drops them from the
 //!   queue. Running jobs keep going.
-//! - `shutdown` does the same, then stops the pool and joins the workers.
+//! - `shutdown` cancels running controls, settles pending jobs, then stops the
+//!   pool and joins the workers.
 //! - The worker emits `Started`, any number of `Progress`, and one `Settled`.
 //! - One `Settled` follows every `submit`, including a submit against a stopped
 //!   engine.
@@ -28,11 +34,14 @@
 //! ## Invariants
 //!
 //! - A job runs on the engine's bounded pool only, never on the UI thread.
-//! - The cancel flag is checked before the first syscall, before every copy
+//! - Pause and cancel are checked before the first syscall, before every copy
 //!   chunk, before every written buffer, and between directory entries.
+//! - Cancelling a paused job wakes its worker.
+//! - Shutdown cancels a running job before joining, so a paused worker cannot
+//!   hang the join.
 //! - A cancellation keeps whatever bytes or tree already landed.
 //! - A failed child keeps the partial tree and settles the job `Failed`.
-//! - The settle path removes the cancel flag and the phase entry.
+//! - The settle path removes the controls and the phase entry.
 //! - `copy_file_range` is skipped across devices, and a rejection is cached per
 //!   device pair so the pair only pays the failed syscall once.
 //! - Copy decisions follow `follow` for the source only: a symlink is copied as
@@ -44,12 +53,13 @@ mod copy;
 mod delete;
 mod r#move;
 
+use crate::notify::model::ProgressControl;
 use crate::work::{Priority, WorkPool};
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// A submitted operation identifier.
@@ -180,6 +190,15 @@ pub enum Outcome {
     Failed(String),
 }
 
+/// What a progress count measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgressUnit {
+    /// Bytes copied.
+    Bytes,
+    /// Filesystem members visited.
+    Members,
+}
+
 /// What happened to a job. Only `Settled` closes one job.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpEvent {
@@ -196,6 +215,8 @@ pub enum OpEvent {
         copied: u64,
         /// The source size seen before the copy began.
         total: u64,
+        /// What the counts measure.
+        unit: ProgressUnit,
     },
     /// The job ended. Exactly one follows every submit.
     Settled {
@@ -212,9 +233,131 @@ enum Phase {
     Running,
 }
 
+/// A pause gate around one worker's checkpoints.
+#[derive(Debug, Default)]
+struct PauseGate {
+    paused: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl PauseGate {
+    fn pause(&self) {
+        if let Ok(mut paused) = self.paused.lock() {
+            *paused = true;
+        }
+    }
+
+    fn resume(&self) {
+        if let Ok(mut paused) = self.paused.lock() {
+            *paused = false;
+        }
+        self.wake.notify_all();
+    }
+
+    fn paused(&self) -> bool {
+        self.paused.lock().is_ok_and(|paused| *paused)
+    }
+
+    fn wait_if_paused(&self, cancel: &AtomicBool) {
+        let Ok(mut paused) = self.paused.lock() else {
+            return;
+        };
+        while *paused && !cancel.load(Ordering::Acquire) {
+            let Ok(next) = self.wake.wait(paused) else {
+                return;
+            };
+            paused = next;
+        }
+    }
+}
+
+/// The pause and cancel handles for one submitted job.
+#[derive(Debug, Default)]
+pub struct OpControls {
+    cancel: AtomicBool,
+    gate: PauseGate,
+}
+
+impl OpControls {
+    /// Ask the job to pause at its next checkpoint.
+    pub fn pause(&self) {
+        self.gate.pause();
+    }
+
+    /// Resume a paused job and wake its worker.
+    pub fn resume(&self) {
+        self.gate.resume();
+    }
+
+    /// Ask the job to cancel and wake a paused worker.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+        self.gate.resume();
+    }
+
+    /// Whether the job is paused.
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.gate.paused()
+    }
+
+    /// Whether the job was cancelled.
+    #[must_use]
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+
+    fn checkpoint(&self) -> Result<(), Fault> {
+        if self.cancelled() {
+            return Err(Fault::Cancelled);
+        }
+        self.gate.wait_if_paused(&self.cancel);
+        if self.cancelled() { Err(Fault::Cancelled) } else { Ok(()) }
+    }
+}
+
+impl ProgressControl for OpControls {
+    fn pause(&self) {
+        self.pause();
+    }
+
+    fn resume(&self) {
+        self.resume();
+    }
+
+    fn cancel(&self) {
+        self.cancel();
+    }
+
+    fn paused(&self) -> bool {
+        self.paused()
+    }
+}
+
+/// One submitted job and its controls.
+#[derive(Debug, Clone)]
+pub struct OpHandle {
+    id: OpId,
+    controls: Arc<OpControls>,
+}
+
+impl OpHandle {
+    /// The job id.
+    #[must_use]
+    pub const fn id(&self) -> OpId {
+        self.id
+    }
+
+    /// The pause and cancel controls.
+    #[must_use]
+    pub fn controls(&self) -> Arc<OpControls> {
+        Arc::clone(&self.controls)
+    }
+}
+
 struct Shared {
     sink: EventSink,
-    cancels: Mutex<HashMap<OpId, Arc<AtomicBool>>>,
+    controls: Mutex<HashMap<OpId, Arc<OpControls>>>,
     phases: Mutex<HashMap<OpId, Phase>>,
     devices: Mutex<HashMap<(u64, u64), bool>>,
     next_id: AtomicU64,
@@ -251,10 +394,6 @@ impl From<rustix::io::Errno> for Fault {
     }
 }
 
-fn cancel_check(flag: &AtomicBool) -> Result<(), Fault> {
-    if flag.load(Ordering::Acquire) { Err(Fault::Cancelled) } else { Ok(()) }
-}
-
 fn fail(error: rustix::io::Errno) -> Fault {
     Fault::from_errno(error)
 }
@@ -269,7 +408,7 @@ impl Engine {
     pub fn new(workers: usize, sink: EventSink) -> Self {
         let shared = Arc::new(Shared {
             sink,
-            cancels: Mutex::new(HashMap::new()),
+            controls: Mutex::new(HashMap::new()),
             phases: Mutex::new(HashMap::new()),
             devices: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -282,15 +421,17 @@ impl Engine {
     /// Queues `job` and returns its id.
     ///
     /// An engine that already stopped settles the job `Cancelled` right away.
-    pub fn submit(&self, mut job: Job, priority: Priority) -> OpId {
+    pub fn submit(&self, mut job: Job, priority: Priority) -> OpHandle {
         let id = OpId(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
         job.set_id(id);
+        let controls = Arc::new(OpControls::default());
+        let handle = OpHandle { id, controls: Arc::clone(&controls) };
         if self.pool.phase() == crate::work::PhaseView::Stopped {
             self.settle(id, Outcome::Cancelled);
-            return id;
+            return handle;
         }
-        if let Ok(mut cancels) = self.shared.cancels.lock() {
-            let _ = cancels.insert(id, Arc::new(AtomicBool::new(false)));
+        if let Ok(mut current) = self.shared.controls.lock() {
+            let _ = current.insert(id, controls);
         }
         if let Ok(mut phases) = self.shared.phases.lock() {
             let _ = phases.insert(id, Phase::Pending);
@@ -299,18 +440,18 @@ impl Engine {
         if self.pool.phase() == crate::work::PhaseView::Stopped {
             self.settle_pending(id);
         }
-        id
+        handle
     }
 
     /// Asks the job to stop at its next check.
     ///
     /// Reports whether the id was still unsettled.
     pub fn cancel(&self, id: OpId) -> bool {
-        let flag = self.shared.cancels.lock().ok().and_then(|cancels| cancels.get(&id).map(Arc::clone));
-        let Some(flag) = flag else {
+        let controls = self.shared.controls.lock().ok().and_then(|current| current.get(&id).map(Arc::clone));
+        let Some(controls) = controls else {
             return false;
         };
-        flag.store(true, Ordering::Release);
+        controls.cancel();
         true
     }
 
@@ -327,6 +468,12 @@ impl Engine {
 
     /// Settles pending jobs, stops the pool, and joins the workers.
     pub fn shutdown(&mut self) {
+        // A paused running job would otherwise hold the worker join forever.
+        if let Ok(controls) = self.shared.controls.lock() {
+            for control in controls.values() {
+                control.cancel();
+            }
+        }
         let taking = self.take_pending();
         self.pool.shutdown();
         for id in taking {
@@ -344,9 +491,9 @@ impl Engine {
             let _ = phases.remove(id);
         }
         drop(phases);
-        if let Ok(mut cancels) = self.shared.cancels.lock() {
+        if let Ok(mut controls) = self.shared.controls.lock() {
             for id in &taking {
-                let _ = cancels.remove(id);
+                let _ = controls.remove(id);
             }
         }
         taking
@@ -361,15 +508,15 @@ impl Engine {
         }
         let _ = phases.remove(&id);
         drop(phases);
-        if let Ok(mut cancels) = self.shared.cancels.lock() {
-            let _ = cancels.remove(&id);
+        if let Ok(mut controls) = self.shared.controls.lock() {
+            let _ = controls.remove(&id);
         }
         (self.shared.sink)(OpEvent::Settled { id, outcome: Outcome::Cancelled });
     }
 
     fn settle(&self, id: OpId, outcome: Outcome) {
         let _ = self.shared.phases.lock().map(|mut phases| phases.remove(&id));
-        let _ = self.shared.cancels.lock().map(|mut cancels| cancels.remove(&id));
+        let _ = self.shared.controls.lock().map(|mut controls| controls.remove(&id));
         (self.shared.sink)(OpEvent::Settled { id, outcome });
     }
 }
@@ -382,8 +529,8 @@ impl Drop for Engine {
 
 fn process(shared: &Arc<Shared>, job: Job) {
     let id = job.id();
-    let flag = shared.cancels.lock().ok().and_then(|cancels| cancels.get(&id).map(Arc::clone));
-    let Some(flag) = flag else {
+    let controls = shared.controls.lock().ok().and_then(|current| current.get(&id).map(Arc::clone));
+    let Some(controls) = controls else {
         return;
     };
     let started = shared.phases.lock().is_ok_and(|mut phases| match phases.get_mut(&id) {
@@ -396,19 +543,19 @@ fn process(shared: &Arc<Shared>, job: Job) {
     if !started {
         return;
     }
-    if flag.load(Ordering::Acquire) {
+    if controls.cancelled() {
         settle(shared, id, Outcome::Cancelled);
         return;
     }
     (shared.sink)(OpEvent::Started { id });
 
     let result = match job {
-        Job::Copy(job) => copy::run(&shared.sink, &shared.devices, &flag, &job),
-        Job::Delete(job) => delete::run(&flag, &job),
-        Job::Move(job) => r#move::run(&shared.sink, &shared.devices, &flag, &job),
+        Job::Copy(job) => copy::run(&shared.sink, &shared.devices, &controls, &job),
+        Job::Delete(job) => delete::run(&shared.sink, &controls, &job),
+        Job::Move(job) => r#move::run(&shared.sink, &shared.devices, &controls, &job),
     };
     let outcome = match result {
-        Ok(()) if flag.load(Ordering::Acquire) => Outcome::Cancelled,
+        Ok(()) if controls.cancelled() => Outcome::Cancelled,
         Ok(()) => Outcome::Done,
         Err(Fault::Cancelled) => Outcome::Cancelled,
         Err(Fault::Failed(message)) => Outcome::Failed(message),
@@ -418,7 +565,7 @@ fn process(shared: &Arc<Shared>, job: Job) {
 
 fn settle(shared: &Shared, id: OpId, outcome: Outcome) {
     let _ = shared.phases.lock().map(|mut phases| phases.remove(&id));
-    let _ = shared.cancels.lock().map(|mut cancels| cancels.remove(&id));
+    let _ = shared.controls.lock().map(|mut controls| controls.remove(&id));
     (shared.sink)(OpEvent::Settled { id, outcome });
 }
 

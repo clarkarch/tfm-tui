@@ -628,16 +628,13 @@ fn reset_restores_the_opaque_solid_workspace_live() -> Result<(), Box<dyn std::e
     app.press("enter");
     app.press("escape");
 
+    app.advance(Duration::from_millis(220));
     let frame = app.render();
-    assert!(frame.text().contains("settings reset to defaults"), "the reset is announced:\n{}", frame.text());
-    // The notice row follows the restored canvas base.
-    assert_eq!(
-        text_background(&frame, "settings reset to defaults")?,
-        OpenColor::rgb(0x1a, 0x1b, 0x27),
-        "reset restores the nudged opaque canvas"
-    );
-    // The notice occupies row 0, so the workspace starts at row 1.
-    let corner = frame.cell(0, 1).ok_or_else(|| io::Error::other("sidebar header cell"))?;
+    assert!(frame.text().contains("Settings reset"), "the reset is announced:\n{}", frame.text());
+    // The success toast is a filled card, not the old notice row.
+    assert_ne!(text_background(&frame, "Settings reset")?, OpenColor::TRANSPARENT, "the toast is filled");
+    // Without a notice row the workspace starts at row 0.
+    let corner = frame.cell(0, 0).ok_or_else(|| io::Error::other("sidebar header cell"))?;
     assert_ne!(corner.symbol, "╭", "reset restores the borderless Solid style");
     assert_eq!(corner.bg, OpenColor::rgb(0x16, 0x16, 0x1e), "reset refills the sidebar chrome");
     assert_eq!(

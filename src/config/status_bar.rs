@@ -480,7 +480,10 @@ impl StatusBarSettings {
             | ConfigChange::DebugOverlayCorner(_)
             | ConfigChange::WindowedRendering(_)
             | ConfigChange::SmoothScrolling(_)
-            | ConfigChange::SmoothScrollMs(_) => {}
+            | ConfigChange::SmoothScrollMs(_)
+            | ConfigChange::NotificationDurationMs(_)
+            | ConfigChange::NotificationDesktop(_)
+            | ConfigChange::NotificationAnimation(_) => {}
         }
         next
     }

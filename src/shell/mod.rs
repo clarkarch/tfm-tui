@@ -63,6 +63,7 @@ mod label;
 mod layout;
 mod list;
 mod menu_view;
+mod notify_view;
 mod overlay;
 mod probe;
 pub(crate) mod runtime;
@@ -131,6 +132,7 @@ pub fn build_with_settings_and_warnings(
             status_bar: crate::config::StatusBarSettings::default(),
             advanced: crate::config::AdvancedSettings::default(),
             performance: crate::config::PerformanceSettings::default(),
+            notifications: crate::config::NotificationSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: None,
@@ -179,6 +181,7 @@ pub fn build_with_loaded_config_and_places(
             status_bar: loaded.config.status_bar,
             advanced: loaded.config.advanced,
             performance: loaded.config.performance,
+            notifications: loaded.config.notifications,
             keys: loaded.config.keys.clone(),
             startup_warnings,
             config_location: Some(loaded.location.clone()),
@@ -225,6 +228,7 @@ pub fn build_with_places_and_root_label(
             status_bar: crate::config::StatusBarSettings::default(),
             advanced: crate::config::AdvancedSettings::default(),
             performance: crate::config::PerformanceSettings::default(),
+            notifications: crate::config::NotificationSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings: Vec::new(),
             config_location: None,
@@ -261,6 +265,7 @@ pub fn build_with_places_and_backend(
             status_bar: crate::config::StatusBarSettings::default(),
             advanced: crate::config::AdvancedSettings::default(),
             performance: crate::config::PerformanceSettings::default(),
+            notifications: crate::config::NotificationSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings: Vec::new(),
             config_location: None,
@@ -299,6 +304,7 @@ pub fn build_with_loaded_config_and_places_and_backend(
             status_bar: loaded.config.status_bar,
             advanced: loaded.config.advanced,
             performance: loaded.config.performance,
+            notifications: loaded.config.notifications,
             keys: loaded.config.keys.clone(),
             startup_warnings,
             config_location: Some(loaded.location.clone()),
@@ -338,6 +344,7 @@ pub fn build_with_settings_and_warnings_and_location(
             status_bar: crate::config::StatusBarSettings::default(),
             advanced: crate::config::AdvancedSettings::default(),
             performance: crate::config::PerformanceSettings::default(),
+            notifications: crate::config::NotificationSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: Some(config_location),

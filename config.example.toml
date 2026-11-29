@@ -129,6 +129,12 @@ thumbnails = true                      # Show image and video thumbnails instead
 thumbnail-cache = "disk"               # Keep decoded thumbnails off, in memory, or on disk across restarts.
 thumbnail-file-cap = 25                # Largest file in MiB that still gets a thumbnail, from 1 to 256.
 
+[notifications]
+# Notification settings.
+duration-ms = 3000                     # Milliseconds a toast stays, from 1000 to 10000.
+desktop = "auto"                       # Send a desktop notice when the terminal is unfocused: auto, always, or off.
+animation = true                       # Slide and fade toasts, and reflow the stack with motion.
+
 [advanced]
 # Diagnostics and maintenance settings.
 debug-overlay = false                  # Show native frame statistics. Costs one repaint per second while idle.

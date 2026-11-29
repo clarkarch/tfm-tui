@@ -54,6 +54,25 @@ impl TypeSearchGate {
     }
 }
 
+/// Framework-boundary gate that a visible toast stack feeds the Escape key.
+#[derive(Debug, Clone)]
+pub(super) struct ToastGate(Rc<Cell<bool>>);
+
+impl ToastGate {
+    pub(super) fn new() -> Self {
+        Self(Rc::new(Cell::new(false)))
+    }
+
+    pub(super) fn set(&self, visible: bool) -> bool {
+        self.0.set(visible);
+        visible
+    }
+
+    fn visible(&self) -> bool {
+        self.0.get()
+    }
+}
+
 /// Framework-boundary gate that caps held-key repeats to one per painted frame.
 ///
 /// A terminal reports a held key as a burst of repeats, and the event loop
@@ -256,13 +275,18 @@ impl ShellRuntime {
             Action::RangeFirst => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::First)),
             Action::RangeLast => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Last)),
             Action::Open => self.apply_browser_event(app, BrowserEvent::OpenFocused),
+            Action::Copy => self.mark_clipboard(app, false),
+            Action::Cut => self.mark_clipboard(app, true),
+            Action::Paste => self.paste_clipboard(app),
+            Action::Duplicate => self.duplicate_selection(app),
+            Action::Trash => self.trash_selection(app),
             Action::ToggleSelection => self.apply_browser_event(app, BrowserEvent::ToggleSelection),
             Action::SelectAll => self.apply_browser_event(app, BrowserEvent::SelectAll),
             Action::InvertSelection => self.apply_browser_event(app, BrowserEvent::InvertSelection),
             Action::Parent => self.apply_browser_event(app, BrowserEvent::GoToParent),
             Action::Home => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
                 Some(home) => self.navigate_fresh(app, Location::Directory(home), None),
-                None => self.show_notice(app, "the home directory is not set".to_owned()),
+                None => self.push_info(app, "Home unavailable", "The home directory is not set."),
             },
             Action::ToggleHidden => self.apply_browser_event(app, BrowserEvent::ToggleHiddenFiles),
             Action::SwitchView => self.apply_browser_event(app, BrowserEvent::ToggleView),
@@ -270,7 +294,7 @@ impl ShellRuntime {
             Action::ZoomIn => self.apply_browser_event(app, BrowserEvent::ZoomIn),
             Action::ZoomOut => self.apply_browser_event(app, BrowserEvent::ZoomOut),
             Action::ReverseSort => self.apply_browser_event(app, BrowserEvent::ReverseSort),
-            other => self.show_notice(app, format!("{} is not available yet", other.label())),
+            other => self.push_info(app, other.label(), &format!("{} is not available yet.", other.label())),
         }
     }
 
@@ -327,6 +351,7 @@ pub(super) fn install_input_handlers(
     gate: CaptureGate,
     repeat: RepeatGate,
     type_search: TypeSearchGate,
+    toast_gate: ToastGate,
 ) {
     let key_proxy = proxy.clone();
     let key_menu_input = menu_input.clone();
@@ -417,7 +442,11 @@ pub(super) fn install_input_handlers(
         if key.matches("escape") {
             if focus.target() != FocusTarget::Terminal {
                 cx.prevent_default();
-                let _ = key_proxy.send(RuntimeEvent::OpenMenu(super::MenuOpenSource::Escape));
+                if toast_gate.visible() {
+                    let _ = key_proxy.send(RuntimeEvent::ToastDismissNewest);
+                } else {
+                    let _ = key_proxy.send(RuntimeEvent::OpenMenu(super::MenuOpenSource::Escape));
+                }
             }
             return;
         }

@@ -340,7 +340,7 @@ fn a_valid_path_commits_and_navigates() -> TestResult {
 #[test]
 fn an_invalid_path_keeps_the_editor_open_and_shows_a_notice() -> TestResult {
     let tree = TempTree::new("invalid")?;
-    let app = TestApp::new(120, 24);
+    let app = TestApp::new(240, 24);
     let _shell = build(&app, &tree);
     let missing = tree.root.join("missing");
 
@@ -348,15 +348,20 @@ fn an_invalid_path_keeps_the_editor_open_and_shows_a_notice() -> TestResult {
     app.type_text(&missing.to_string_lossy());
     app.press("enter");
 
-    assert!(
-        app.wait_until(Duration::from_secs(5), || app.render().row(0).contains("no such directory")),
-        "the resolve failure settles"
-    );
+    for _ in 0..4 {
+        app.advance(Duration::from_millis(250));
+        app.render();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let frame = app.render();
+    assert!(frame.text().contains("no such"), "the resolve failure settles:\n{}", frame.text());
+    app.advance(Duration::from_millis(220));
     let frame = app.render();
     let text = frame.text();
-    assert!(frame.row(0).contains("no such directory"), "the notice owns the top row:\n{text}");
-    assert!(frame.row(1).contains("missing"), "the editor keeps the invalid draft below the notice:\n{text}");
-    assert!(!frame.row(1).contains("Root"), "the crumbs stay hidden while editing:\n{text}");
+    assert!(text.contains("Path failed"), "the failure is a toast:\n{text}");
+    assert!(text.contains("no such") && text.contains("directory"), "the failure names the reason:\n{text}");
+    assert!(frame.row(0).contains("missing"), "the editor keeps the invalid draft:\n{text}");
+    assert!(!frame.row(0).contains("Root"), "the crumbs stay hidden while editing:\n{text}");
     Ok(())
 }
 
@@ -800,20 +805,30 @@ fn the_sort_popup_icon_flattens_onto_its_row() -> TestResult {
 fn a_notice_keeps_the_sort_popup_anchored_below_the_bar() -> TestResult {
     let tree = TempTree::new("sortnotice")?;
     let app = TestApp::new(120, 24);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
 
     let (sx, sy) = sort_cell(&app.render())?;
     app.click(sx, sy);
     assert!(app.render().text().contains("Modified"), "the popup opens");
 
-    // The app-level palette stub raises a notice while the popup stays open.
+    // The palette stub raises a toast while the popup stays open.
     app.press("ctrl+p");
+    app.advance(Duration::from_millis(220));
     let frame = app.render();
-    assert!(frame.row(0).contains("not available yet"), "the notice owns the top row:\n{}", frame.text());
-    let (_, sort_y) = sort_cell_in_row(&frame, 1, frame.width)?;
-    assert_eq!(sort_y, 1, "the bar shifts below the notice:\n{}", frame.text());
+    assert!(frame.text().contains("available yet."), "the toast shows:\n{}", frame.text());
+    let (_, sort_y) = sort_cell_in_row(&frame, 0, frame.width)?;
+    assert_eq!(sort_y, 0, "the toasts never shift the bar:\n{}", frame.text());
+    shell.dismiss_all_notifications()?;
+    app.advance(Duration::from_millis(220));
+    app.render();
+    let frame = app.render();
+    if !frame.text().contains("Modified") {
+        let (sx, sy) = sort_cell_in_row(&frame, 0, frame.width)?;
+        app.click(sx, sy);
+    }
+    let frame = app.render();
     let (_, modified_y) = find(&frame, "Modified")?;
-    assert_eq!(modified_y, 4, "the popup re-anchors below the shifted bar:\n{}", frame.text());
+    assert_eq!(modified_y, 3, "the popup stays below the bar:\n{}", frame.text());
     Ok(())
 }
 

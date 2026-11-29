@@ -2,40 +2,59 @@
 //!
 //! One directory descriptor is held per level. Entries are removed with
 //! `unlinkat`, and each directory is removed after its children.
+//!
+//! ## Pause and progress
+//!
+//! Every entry passes one checkpoint, so a paused delete stops between
+//! entries. Each visited entry increments a member count, and a count event is
+//! sent every `PROGRESS_EVERY` entries so a large tree does not wake the UI once
+//! per entry.
 
-use super::{DeleteJob, Fault, cancel_check, split};
+use super::{DeleteJob, Fault, OpControls, OpEvent, ProgressUnit, split};
 use crate::sys::{dir, stat};
 use rustix::fd::OwnedFd;
 use rustix::fs::FileType;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-pub(super) fn run(cancel: &AtomicBool, job: &DeleteJob) -> Result<(), Fault> {
+/// Visited entries between progress events.
+const PROGRESS_EVERY: u64 = 32;
+
+pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &DeleteJob) -> Result<(), Fault> {
     let (parent_path, name) = split(&job.path)?;
     let parent = dir::open_dir(&parent_path)?;
     let metadata = stat::stat_at(&parent, &name)?;
     // A symlink to a directory is unlinked, not descended: the target stays.
     if FileType::from_raw_mode(metadata.st_mode).is_symlink() || !stat::is_dir(&metadata) {
-        cancel_check(cancel)?;
+        controls.checkpoint()?;
         dir::remove_file_at(&parent, &name)?;
+        progress(sink, job.id, 1);
         return Ok(());
     }
     let root = dir::open_dir_at(&parent, &name)?;
-    delete_dir(&root, cancel)?;
+    let done = AtomicU64::new(0);
+    delete_dir(&root, controls, sink, job.id, &done)?;
     drop(root);
-    cancel_check(cancel)?;
+    controls.checkpoint()?;
     dir::unlink_dir_at(&parent, &name)?;
+    progress(sink, job.id, done.load(Ordering::Relaxed).saturating_add(1));
     Ok(())
 }
 
-fn delete_dir(dirfd: &OwnedFd, cancel: &AtomicBool) -> Result<(), Fault> {
+fn delete_dir(
+    dirfd: &OwnedFd,
+    controls: &OpControls,
+    sink: &super::EventSink,
+    id: super::OpId,
+    done: &AtomicU64,
+) -> Result<(), Fault> {
     let mut buffer = Vec::new();
     let mut names = Vec::new();
     dir::read_names(dirfd, &mut buffer, &mut names)?;
     for entry in &names {
-        cancel_check(cancel)?;
+        controls.checkpoint()?;
         let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
         let is_dir = match entry.file_type() {
             FileType::Directory => true,
@@ -44,12 +63,20 @@ fn delete_dir(dirfd: &OwnedFd, cancel: &AtomicBool) -> Result<(), Fault> {
         };
         if is_dir {
             let child = dir::open_dir_at(dirfd, name)?;
-            delete_dir(&child, cancel)?;
+            delete_dir(&child, controls, sink, id, done)?;
             drop(child);
             dir::unlink_dir_at(dirfd, name)?;
         } else {
             dir::remove_file_at(dirfd, name)?;
         }
+        let count = done.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        if count.is_multiple_of(PROGRESS_EVERY) {
+            progress(sink, id, count);
+        }
     }
     Ok(())
+}
+
+fn progress(sink: &super::EventSink, id: super::OpId, done: u64) {
+    (sink)(OpEvent::Progress { id, copied: done, total: 0, unit: ProgressUnit::Members });
 }

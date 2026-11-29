@@ -14,6 +14,7 @@
 //! - [`settings`]: theme and config application, saves, and reset.
 //! - [`icons`]: icon presentation, graphics capability, and repaint.
 //! - [`manage`]: the floating menu and its Settings rows.
+//! - [`notify_ops`]: operation submission, progress batches, and outcome toasts.
 //!
 //! The runtime owns no invariants of its own beyond "one owner updates the
 //! mounted widgets from one source of truth": every state change goes through
@@ -27,6 +28,7 @@ mod listing;
 mod manage;
 mod memory;
 mod navigation;
+mod notify_ops;
 mod places;
 mod resolve;
 mod save;
@@ -39,6 +41,7 @@ use super::grid::GridView;
 use super::layout::ShellLayout;
 use super::list::ListView;
 use super::menu_view::{MenuPanelKind, MenuView};
+use super::notify_view::{ProgressAction, ToastView};
 use super::sidebar::SidebarView;
 use super::state::{
     FocusTarget, MenuOpenSource, MenuView as MenuState, SettingsPane, ShellEffect, ShellEvent, ShellNotice,
@@ -58,6 +61,10 @@ use crate::keys::capture::CaptureEvent;
 use crate::keys::config::KeyConfig;
 use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
+use crate::notify::{
+    Effect as ToastEffect, HoldReason, NotificationApi, ProgressEvent, ToastDraft, ToastId, ToastKind,
+};
+use crate::ops::{Engine, EventSink as OpEventSink, OpEvent};
 use crate::places::{DeviceProbe, PlacesEnvironment, PlacesState};
 use crate::theme::{ResolvedMode, ResolvedTheme, TerminalThemeInput, ThemeController, ThemeEvent};
 use crate::work::WorkPool;
@@ -69,7 +76,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use input::CaptureGate;
+use input::{CaptureGate, ToastGate};
 pub use listing::{ListingBackend, SystemListingBackend};
 use places::DeviceJob;
 use resolve::ResolveState;
@@ -243,6 +250,73 @@ pub(crate) enum RuntimeEvent {
         /// The stamped listing generation.
         generation: u64,
     },
+    /// Push one toast draft.
+    ToastPush(ToastDraft),
+    /// Start one progress toast.
+    ToastProgressStart {
+        /// The operation name.
+        verb: String,
+        /// What the counters mean.
+        unit: crate::notify::ProgressUnit,
+        /// The total, when known.
+        total: Option<u64>,
+        /// The operation controls.
+        control: Arc<dyn crate::notify::ProgressControl>,
+    },
+    /// Dismiss one toast.
+    ToastDismiss(ToastId),
+    /// Dismiss every toast.
+    ToastDismissAll,
+    /// Dismiss the newest visible toast.
+    ToastDismissNewest,
+    /// Pointer hover changed over one toast.
+    ToastHover {
+        /// The toast.
+        id: ToastId,
+        /// Whether the pointer entered or left.
+        hovered: bool,
+    },
+    /// One toast card was clicked.
+    ToastClick(ToastId),
+    /// One toast expiry timer came due.
+    ToastExpire {
+        /// The toast.
+        id: ToastId,
+        /// The stamped generation.
+        generation: u64,
+    },
+    /// One expanded collapse timer came due.
+    ToastCollapse {
+        /// The toast.
+        id: ToastId,
+        /// The stamped generation.
+        generation: u64,
+    },
+    /// One toast fade finished.
+    ToastFadeFinished {
+        /// The toast.
+        id: ToastId,
+        /// The fade token.
+        token: u64,
+    },
+    /// One progress label was clicked.
+    ToastProgress {
+        /// The progress toast.
+        id: ToastId,
+        /// The requested control.
+        action: ProgressAction,
+    },
+    /// The terminal gained or lost focus.
+    TerminalFocus(bool),
+    /// One operation emitted an event.
+    Op(OpEvent),
+    /// The progress-toast delay for one batch came due.
+    OpToastDue {
+        /// The batch.
+        batch: u64,
+        /// The stamped generation.
+        generation: u64,
+    },
     /// The stats debounce came due.
     StatsDue {
         /// The stamped listing generation.
@@ -266,6 +340,7 @@ pub struct ShellHandle {
     startup_warnings: Vec<String>,
     settled: Arc<std::sync::atomic::AtomicU64>,
     icons_pending: Arc<std::sync::atomic::AtomicUsize>,
+    desktop_sent: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl ShellHandle {
@@ -352,6 +427,100 @@ impl ShellHandle {
     pub fn observe_terminal_palette(&self, terminal: TerminalThemeInput) -> Result<(), ProxyError> {
         self.proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalPaletteObserved(terminal)))
     }
+
+    /// Push a plain toast without a desktop outcome.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn notify(&self, level: crate::notify::Level, title: &str, message: &str) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::ToastPush(ToastDraft::new(level, title, message)))
+    }
+
+    /// Push a sticky toast.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn notify_sticky(&self, level: crate::notify::Level, title: &str, message: &str) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::ToastPush(ToastDraft::new(level, title, message).sticky()))
+    }
+
+    /// Dismiss one toast.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn dismiss_notification(&self, id: ToastId) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::ToastDismiss(id))
+    }
+
+    /// Start one progress toast with caller-owned controls.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn notify_progress(
+        &self,
+        verb: &str,
+        unit: crate::notify::ProgressUnit,
+        total: Option<u64>,
+        control: Arc<dyn crate::notify::ProgressControl>,
+    ) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::ToastProgressStart { verb: verb.to_owned(), unit, total, control })
+    }
+
+    /// Dismiss every toast.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn dismiss_all_notifications(&self) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::ToastDismissAll)
+    }
+
+    /// Send one desktop notice through the policy, focus state, and cooldown.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn notify_desktop(
+        &self,
+        outcome: crate::notify::DesktopOutcome,
+        title: &str,
+        message: &str,
+    ) -> Result<(), ProxyError> {
+        self.push_desktop(outcome, title, message)
+    }
+
+    /// Apply a terminal focus change, as the focus handler would.
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the app has ended or its event queue is full.
+    pub fn set_terminal_focus(&self, focused: bool) -> Result<(), ProxyError> {
+        self.proxy.send(RuntimeEvent::TerminalFocus(focused))
+    }
+
+    /// The desktop notice bodies sent in this session.
+    #[must_use]
+    pub fn desktop_sent(&self) -> Vec<String> {
+        self.desktop_sent.lock().map(|sent| sent.clone()).unwrap_or_default()
+    }
+
+    fn push_desktop(
+        &self,
+        outcome: crate::notify::DesktopOutcome,
+        title: &str,
+        message: &str,
+    ) -> Result<(), ProxyError> {
+        let level = match outcome {
+            crate::notify::DesktopOutcome::Done => crate::notify::Level::Success,
+            crate::notify::DesktopOutcome::Failed => crate::notify::Level::Error,
+            crate::notify::DesktopOutcome::Cancelled => crate::notify::Level::Info,
+        };
+        self.proxy.send(RuntimeEvent::ToastPush(ToastDraft::new(level, title, message).with_outcome(outcome)))
+    }
 }
 
 /// The double-click detector state. Only plain clicks arm or compare it.
@@ -379,6 +548,7 @@ pub(super) struct ShellStartup<'a> {
     pub(super) status_bar: crate::config::StatusBarSettings,
     pub(super) advanced: crate::config::AdvancedSettings,
     pub(super) performance: crate::config::PerformanceSettings,
+    pub(super) notifications: crate::config::NotificationSettings,
     pub(super) keys: KeyConfig,
     pub(super) startup_notice: Option<&'a str>,
     pub(super) config_location: Option<ConfigLocation>,
@@ -456,6 +626,16 @@ struct ShellRuntime {
     status_timer: Option<TimerId>,
     memory_timer: Option<TimerId>,
     icons_pending: Arc<std::sync::atomic::AtomicUsize>,
+    notify: NotificationApi,
+    toasts: ToastView,
+    toast_gate: ToastGate,
+    toast_expiry: std::collections::HashMap<ToastId, (TimerId, Instant, u64)>,
+    toast_collapse: std::collections::HashMap<ToastId, (TimerId, u64)>,
+    desktop_sent: Arc<std::sync::Mutex<Vec<String>>>,
+    ops: Engine,
+    batches: std::collections::HashMap<u64, notify_ops::Batch>,
+    next_batch: u64,
+    clipboard: Option<notify_ops::Clipboard>,
 }
 
 impl ShellRuntime {
@@ -472,6 +652,7 @@ impl ShellRuntime {
             status_bar,
             advanced,
             performance,
+            notifications,
             keys,
             startup_notice,
             config_location,
@@ -492,6 +673,7 @@ impl ShellRuntime {
             status_bar,
             advanced,
             performance,
+            notifications,
         );
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
@@ -516,6 +698,16 @@ impl ShellRuntime {
         let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport(), ui.style());
         menu.apply_theme(open_theme);
         menu.set_visible(false);
+
+        let mut notify = NotificationApi::new(notifications);
+        notify.set_focused(true);
+        let toasts = ToastView::new(app, proxy);
+        let desktop_sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let op_proxy = proxy.clone();
+        let op_sink: OpEventSink = Arc::new(move |event| {
+            let _ = op_proxy.send(RuntimeEvent::Op(event));
+        });
+        let ops = Engine::new(2, op_sink);
 
         let mut icon_runtime = icons::build_icon_runtime(app, ui);
         let icons_pending = icon_runtime.pending_counter();
@@ -611,6 +803,16 @@ impl ShellRuntime {
             status_timer: None,
             memory_timer: None,
             icons_pending,
+            notify,
+            toasts,
+            toast_gate: ToastGate::new(),
+            toast_expiry: std::collections::HashMap::new(),
+            toast_collapse: std::collections::HashMap::new(),
+            desktop_sent,
+            ops,
+            batches: std::collections::HashMap::new(),
+            next_batch: 1,
+            clipboard: None,
         };
         runtime.state.set_binding_errors(Vec::new());
         runtime.refresh_folder_hints(app);
@@ -698,6 +900,9 @@ impl ShellRuntime {
                 self.icon_runtime.set_terminal_cells(*width, *height);
                 self.sync_thumbnail_cell();
                 self.repaint_icon_surfaces(cx.app());
+                let measure = |text: &str| super::label::width_of(cx.app(), text);
+                let effects = self.notify.relayout(*width, *height, &measure);
+                self.apply_toast_effects(cx.app(), effects);
             }
             RuntimeEvent::PixelResolution { width, height } => {
                 let metrics = self.icon_runtime.metrics();
@@ -728,7 +933,7 @@ impl ShellRuntime {
                 if let Some(result) = self.resolve.settle(*generation, result.clone()) {
                     match result {
                         Ok(location) => self.apply_state_event(cx, ShellEvent::CommitPathEditor { location }),
-                        Err(error) => self.show_notice(cx.app(), error.clone()),
+                        Err(error) => self.push_error(cx.app(), "Path failed", &error),
                     }
                 }
             }
@@ -772,7 +977,213 @@ impl ShellRuntime {
             RuntimeEvent::StatsSettled { generation, updates, full } => {
                 self.apply_stats_settle(cx.app(), *generation, updates, *full);
             }
+            RuntimeEvent::ToastPush(draft) => self.handle_toast_push(cx.app(), draft.clone()),
+            RuntimeEvent::ToastProgressStart { verb, unit, total, control } => {
+                self.handle_toast_progress_start(cx.app(), verb.clone(), *unit, *total, Arc::clone(control));
+            }
+            RuntimeEvent::ToastDismiss(id) => {
+                let effects = self.notify.dismiss(*id);
+                self.apply_toast_effects(cx.app(), effects);
+            }
+            RuntimeEvent::ToastDismissAll => {
+                let effects = self.notify.dismiss_all();
+                self.apply_toast_effects(cx.app(), effects);
+            }
+            RuntimeEvent::ToastDismissNewest => {
+                if let Some(id) = self.notify.model().newest_visible() {
+                    let effects = self.notify.dismiss(id);
+                    self.apply_toast_effects(cx.app(), effects);
+                }
+            }
+            RuntimeEvent::ToastHover { id, hovered } => self.handle_toast_hover(cx.app(), *id, *hovered),
+            RuntimeEvent::ToastClick(id) => self.handle_toast_click(cx.app(), *id),
+            RuntimeEvent::ToastExpire { id, generation } => {
+                // A timer that already fired can still be queued after a hold
+                // rearmed the same toast. Only the matching generation owns
+                // the live deadline entry.
+                if self.toast_expiry.get(id).is_some_and(|(_, _, armed)| armed == generation) {
+                    self.toast_expiry.remove(id);
+                }
+                let effects = self.notify.expire(*id, *generation);
+                self.apply_toast_effects(cx.app(), effects);
+            }
+            RuntimeEvent::ToastCollapse { id, generation } => {
+                if self.toast_collapse.get(id).is_some_and(|(_, armed)| armed == generation) {
+                    self.toast_collapse.remove(id);
+                }
+                let effects = self.notify.collapse(*id, *generation);
+                self.apply_toast_effects(cx.app(), effects);
+            }
+            RuntimeEvent::ToastFadeFinished { id, token } => {
+                let effects = self.notify.fade_finished(*id, *token);
+                self.apply_toast_effects(cx.app(), effects);
+            }
+            RuntimeEvent::ToastProgress { id, action } => self.handle_toast_progress(cx.app(), *id, *action),
+            RuntimeEvent::TerminalFocus(focused) => self.handle_terminal_focus(cx.app(), *focused),
+            RuntimeEvent::Op(event) => self.handle_op(cx.app(), event),
+            RuntimeEvent::OpToastDue { batch, generation } => self.handle_op_toast_due(cx.app(), *batch, *generation),
         }
+    }
+
+    fn handle_toast_push(&mut self, app: &App, draft: ToastDraft) {
+        let (width, height) = app.size();
+        let measure = |text: &str| super::label::width_of(app, text);
+        let effects = self.notify.push(draft, width, height, &measure);
+        self.apply_toast_effects(app, effects);
+    }
+
+    fn handle_toast_progress_start(
+        &mut self,
+        app: &App,
+        verb: String,
+        unit: crate::notify::ProgressUnit,
+        total: Option<u64>,
+        control: Arc<dyn crate::notify::ProgressControl>,
+    ) {
+        let (width, height) = app.size();
+        let measure = |text: &str| super::label::width_of(app, text);
+        let (_, effects) = self.notify.progress_started(verb, unit, total, control, width, height, &measure);
+        self.apply_toast_effects(app, effects);
+    }
+
+    fn handle_toast_hover(&mut self, app: &App, id: ToastId, hovered: bool) {
+        let remaining = self.toast_expiry.get(&id).map_or(0, |(_, deadline, _)| {
+            u64::try_from(deadline.saturating_duration_since(Instant::now()).as_millis()).unwrap_or(0)
+        });
+        let effects = if hovered {
+            self.notify.hold(id, HoldReason::Pointer, remaining)
+        } else {
+            self.notify.release(id, HoldReason::Pointer)
+        };
+        self.apply_toast_effects(app, effects);
+    }
+
+    fn handle_toast_click(&mut self, app: &App, id: ToastId) {
+        let Some(toast) = self.notify.model().toasts().iter().find(|toast| toast.id() == id) else {
+            return;
+        };
+        if matches!(toast.kind(), ToastKind::Progress { .. }) {
+            let settled = matches!(
+                toast.kind(),
+                ToastKind::Progress {
+                    status: crate::notify::ProgressStatus::Failed
+                        | crate::notify::ProgressStatus::Done
+                        | crate::notify::ProgressStatus::Cancelled,
+                    ..
+                }
+            );
+            if !settled {
+                return;
+            }
+            let effects = self.notify.dismiss(id);
+            self.apply_toast_effects(app, effects);
+            return;
+        }
+        let effects = if toast.body().can_expand() { self.notify.toggle_expand(id) } else { self.notify.dismiss(id) };
+        self.apply_toast_effects(app, effects);
+    }
+
+    fn handle_toast_progress(&mut self, app: &App, id: ToastId, action: ProgressAction) {
+        let Some(toast) = self.notify.model().toasts().iter().find(|toast| toast.id() == id) else {
+            return;
+        };
+        let ToastKind::Progress { control, .. } = toast.kind() else {
+            return;
+        };
+        let control = Arc::clone(control);
+        let measure = |text: &str| super::label::width_of(app, text);
+        let effect = match action {
+            ProgressAction::Toggle => {
+                if control.paused() {
+                    control.resume();
+                    ProgressEvent::Resumed
+                } else {
+                    control.pause();
+                    ProgressEvent::Paused
+                }
+            }
+            ProgressAction::Cancel => {
+                control.cancel();
+                return;
+            }
+        };
+        let effects = self.notify.progress(id, effect, &measure);
+        self.apply_toast_effects(app, effects);
+    }
+
+    fn handle_terminal_focus(&mut self, app: &App, focused: bool) {
+        let effects = self.notify.focus_changed(focused);
+        self.apply_toast_effects(app, effects);
+    }
+
+    fn sync_toasts(&mut self, app: &App) {
+        if self.toasts.revision() == self.notify.model().revision() {
+            return;
+        }
+        let (width, height) = app.size();
+        let resolved = self.published_theme;
+        let animation = self.state.notifications().animation();
+        self.toasts.sync(self.notify.model(), (width, height), &resolved, animation);
+        self.toast_gate.set(self.notify.is_visible());
+    }
+
+    fn apply_toast_effects(&mut self, app: &App, effects: Vec<ToastEffect>) {
+        let mut sync = false;
+        for effect in effects {
+            match effect {
+                ToastEffect::Sync | ToastEffect::OverflowChanged => sync = true,
+                ToastEffect::ArmExpiry { id, generation, after_ms } => {
+                    if let Some((timer, _, _)) = self.toast_expiry.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                    let proxy = self.proxy.clone();
+                    let timer = app.set_timeout(Duration::from_millis(after_ms), move |_| {
+                        let _ = proxy.send(RuntimeEvent::ToastExpire { id, generation });
+                    });
+                    self.toast_expiry.insert(id, (timer, Instant::now() + Duration::from_millis(after_ms), generation));
+                }
+                ToastEffect::CancelExpiry(id) => {
+                    if let Some((timer, _, _)) = self.toast_expiry.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                }
+                ToastEffect::ArmCollapse { id, generation, after_ms } => {
+                    if let Some((timer, _)) = self.toast_collapse.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                    let proxy = self.proxy.clone();
+                    let timer = app.set_timeout(Duration::from_millis(after_ms), move |_| {
+                        let _ = proxy.send(RuntimeEvent::ToastCollapse { id, generation });
+                    });
+                    self.toast_collapse.insert(id, (timer, generation));
+                }
+                ToastEffect::CancelCollapse(id) => {
+                    if let Some((timer, _)) = self.toast_collapse.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                }
+                ToastEffect::Fade { id, token, animated } => {
+                    if let Some((timer, _, _)) = self.toast_expiry.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                    if let Some((timer, _)) = self.toast_collapse.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                    self.toasts.fade(id, token, animated);
+                }
+                ToastEffect::Removed(id) => self.toasts.remove(id),
+                ToastEffect::DesktopNotice { title, message } => {
+                    if let Ok(mut sent) = self.desktop_sent.lock() {
+                        sent.push(message.clone());
+                    }
+                    let _ = app.notify(&message, Some(&title));
+                }
+            }
+        }
+        if sync {
+            self.sync_toasts(app);
+        }
+        self.toast_gate.set(self.notify.is_visible());
     }
 
     /// Stop every worker and wait for the pending save before the app ends.
@@ -785,6 +1196,16 @@ impl ShellRuntime {
         self.icon_runtime.shutdown();
         self.resolve.shutdown();
         self.save.flush();
+        let expiries: Vec<TimerId> = self.toast_expiry.drain().map(|(_, value)| value.0).collect();
+        for timer in expiries {
+            app.cancel_timer(timer);
+        }
+        let collapses: Vec<TimerId> = self.toast_collapse.drain().map(|(_, value)| value.0).collect();
+        for timer in collapses {
+            app.cancel_timer(timer);
+        }
+        self.toasts.clear();
+        self.ops.shutdown();
         if let Some(mut reaper) = self.reaper.take()
             && let Some(pool) = Arc::get_mut(&mut reaper)
         {
@@ -1005,6 +1426,8 @@ pub(super) struct ShellInstall<'a> {
     pub(super) advanced: crate::config::AdvancedSettings,
     /// The validated performance settings.
     pub(super) performance: crate::config::PerformanceSettings,
+    /// The validated notification settings.
+    pub(super) notifications: crate::config::NotificationSettings,
     /// The validated keybinding settings.
     pub(super) keys: KeyConfig,
     /// The startup warnings.
@@ -1044,6 +1467,7 @@ fn install_with_icon_setup(
         status_bar,
         advanced,
         performance,
+        notifications,
         keys,
         mut startup_warnings,
         config_location,
@@ -1069,6 +1493,7 @@ fn install_with_icon_setup(
             status_bar,
             advanced,
             performance,
+            notifications,
             keys,
             startup_notice,
             config_location,
@@ -1090,6 +1515,7 @@ fn install_with_icon_setup(
     let gate = runtime.capture_gate.clone();
     let repeat = runtime.repeat_gate.clone();
     let type_search = runtime.type_search_gate.clone();
+    let toast_gate = runtime.toast_gate.clone();
     input::install_input_handlers(
         app,
         &proxy,
@@ -1100,6 +1526,7 @@ fn install_with_icon_setup(
         gate,
         repeat,
         type_search,
+        toast_gate,
     );
     runtime.reload_bindings(app);
     if runtime.devices_probe {
@@ -1148,11 +1575,17 @@ fn install_with_icon_setup(
 
     app.on_color_scheme(|cx| cx.app().refresh_palette());
 
+    let focus_proxy = proxy.clone();
+    app.on_terminal_focus(move |_, focused| {
+        let _ = focus_proxy.send(RuntimeEvent::TerminalFocus(focused));
+    });
+
     let settled = Arc::clone(&runtime.settled);
     let icons_pending = Arc::clone(&runtime.icons_pending);
+    let desktop_sent = Arc::clone(&runtime.desktop_sent);
     app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
 
-    ShellHandle { proxy, startup_warnings, settled, icons_pending }
+    ShellHandle { proxy, startup_warnings, settled, icons_pending, desktop_sent }
 }
 
 #[cfg(test)]
@@ -1237,6 +1670,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1283,6 +1717,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1450,10 +1885,25 @@ mod tests {
 
         assert!(
             app.wait_until(Duration::from_secs(5), || {
-                runtime.borrow().state.notice().map(|notice| notice.message.as_str()) == Some("enter a path")
+                app.advance(Duration::from_millis(20));
+                app.render().text().contains("enter a path")
             }),
-            "the resolve failure settles on the event thread"
+            "the resolve failure settles as an error toast:\n{} toasts={:?} revs=({},{}) cards={} debug={:?}",
+            app.render().text(),
+            runtime
+                .borrow()
+                .notify
+                .model()
+                .toasts()
+                .iter()
+                .map(|t| (t.title().to_owned(), format!("{:?}", t.phase())))
+                .collect::<Vec<_>>(),
+            runtime.borrow().toasts.revision(),
+            runtime.borrow().notify.model().revision(),
+            runtime.borrow().toasts.card_count(),
+            runtime.borrow().toasts.debug_card()
         );
+        assert!(app.render().text().contains("Path failed"));
     }
 
     #[test]
@@ -1860,6 +2310,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_warnings: vec!["existing warning".to_owned()],
                 config_location: None,
@@ -1902,6 +2353,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2021,6 +2473,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2045,8 +2498,12 @@ mod tests {
                 target: places::PlaceTarget::Unmounted { device: "/dev/sda4".to_owned() },
             }],
         );
+        app.advance(Duration::from_millis(200));
         let text = app.render().text();
-        assert!(text.contains("mounting /dev/sda4 is not available yet"), "activation is honest:\n{text}");
+        assert!(
+            text.contains("Mounting /dev/sda4 is not") && text.contains("available yet."),
+            "activation is honest:\n{text}"
+        );
     }
 
     #[test]
@@ -2165,6 +2622,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2206,6 +2664,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2289,6 +2748,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2343,6 +2803,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2392,6 +2853,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2590,6 +3052,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2706,6 +3169,7 @@ mod tests {
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced,
                 performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,

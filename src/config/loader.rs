@@ -42,6 +42,8 @@ pub struct Config {
     pub performance: super::performance::PerformanceSettings,
     /// The validated keybinding configuration.
     pub keys: crate::keys::config::KeyConfig,
+    /// The validated notification settings.
+    pub notifications: super::notification::NotificationSettings,
 }
 
 /// The loaded config, its source, and any non-fatal warnings.
@@ -227,6 +229,7 @@ struct EntryBuckets {
     status_bar: Vec<(ConfigKey, String, Value)>,
     advanced: Vec<(ConfigKey, String, Value)>,
     performance: Vec<(ConfigKey, String, Value)>,
+    notifications: Vec<(ConfigKey, String, Value)>,
     keys: Vec<(ConfigKey, String, Value)>,
 }
 
@@ -247,6 +250,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::StatusBar(_) => &mut buckets.status_bar,
         ConfigKey::Advanced(_) => &mut buckets.advanced,
         ConfigKey::Performance(_) => &mut buckets.performance,
+        ConfigKey::Notification(_) => &mut buckets.notifications,
         ConfigKey::KeymapPreset | ConfigKey::Binding(_) => &mut buckets.keys,
     }
 }
@@ -269,6 +273,7 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
             | "status-bar"
             | "advanced"
             | "performance"
+            | "notifications"
             | "keys"
     );
     if !legacy && !current {
@@ -336,6 +341,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut status_bar = StatusBarLoading::default();
     let mut advanced = AdvancedLoading::default();
     let mut performance = PerformanceLoading::default();
+    let mut notifications = NotificationLoading::default();
     let mut key_preset = None;
     let mut key_overrides = Vec::new();
     let mut warnings = Vec::new();
@@ -373,6 +379,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     apply_status_bar(&buckets.status_bar, &mut status_bar, &mut warnings);
     apply_advanced(&buckets.advanced, &mut advanced, &mut warnings);
     apply_performance(&buckets.performance, &mut performance, &mut warnings);
+    apply_notification(&buckets.notifications, &mut notifications, &mut warnings);
     apply_keys(&buckets.keys, &mut key_preset, &mut key_overrides, &mut warnings);
 
     let preset = key_preset.unwrap_or_default();
@@ -458,6 +465,11 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 performance.thumbnail_cache.unwrap_or(crate::config::THUMBNAIL_CACHE_DEFAULT),
             ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
+            notifications: super::notification::NotificationSettings::new(
+                notifications.duration_ms.unwrap_or(crate::config::NOTIFICATION_DURATION_DEFAULT),
+                notifications.desktop.unwrap_or_default(),
+                notifications.animation.unwrap_or(crate::config::NOTIFICATION_ANIMATION_DEFAULT),
+            ),
         },
         warnings,
     )
@@ -517,6 +529,14 @@ struct PerformanceLoading {
     thumbnail_cache: Option<crate::thumbs::CacheMode>,
 }
 
+/// The notification settings still being loaded from `[notifications]`.
+#[derive(Default)]
+struct NotificationLoading {
+    duration_ms: Option<u16>,
+    desktop: Option<super::notification::DesktopNoticePolicy>,
+    animation: Option<bool>,
+}
+
 fn apply_theme(
     entries: &[(ConfigKey, String, Value)],
     name: &mut Option<ThemeName>,
@@ -563,6 +583,7 @@ fn apply_theme(
                     | ConfigKey::StatusBar(_)
                     | ConfigKey::Advanced(_)
                     | ConfigKey::Performance(_)
+                    | ConfigKey::Notification(_)
                     | ConfigKey::KeymapPreset
                     | ConfigKey::Binding(_) => {}
                 }
@@ -633,6 +654,7 @@ fn apply_ui(
                     | ConfigKey::StatusBar(_)
                     | ConfigKey::Advanced(_)
                     | ConfigKey::Performance(_)
+                    | ConfigKey::Notification(_)
                     | ConfigKey::KeymapPreset
                     | ConfigKey::Binding(_) => {}
                 }
@@ -951,6 +973,46 @@ fn apply_performance(
     }
 }
 
+fn apply_notification(
+    entries: &[(ConfigKey, String, Value)],
+    notification: &mut NotificationLoading,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
+        match validate(*config_key, value) {
+            Ok(SettingValue::Boolean(enabled)) => notification.animation = Some(enabled),
+            Ok(SettingValue::Integer(number)) => {
+                if let Ok(size) = u16::try_from(number) {
+                    notification.duration_ms = Some(super::notification::NotificationDuration::new(size).get());
+                }
+            }
+            Ok(SettingValue::DesktopNoticePolicy(policy)) => notification.desktop = Some(policy),
+            Ok(_) => {}
+            Err(error) => {
+                warnings.push(ConfigWarning::InvalidValue {
+                    setting,
+                    value: display_value(value),
+                    expected: error.expected.to_owned(),
+                    fallback: error.fallback.to_owned(),
+                });
+                match config_key {
+                    ConfigKey::Notification(super::schema::NotificationKey::DurationMs) => {
+                        notification.duration_ms = Some(crate::config::NOTIFICATION_DURATION_DEFAULT);
+                    }
+                    ConfigKey::Notification(super::schema::NotificationKey::Desktop) => {
+                        notification.desktop = Some(crate::config::DESKTOP_NOTICE_DEFAULT);
+                    }
+                    ConfigKey::Notification(super::schema::NotificationKey::Animation) => {
+                        notification.animation = Some(crate::config::NOTIFICATION_ANIMATION_DEFAULT);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 fn apply_keys(
     entries: &[(ConfigKey, String, Value)],
     preset: &mut Option<KeymapPreset>,
@@ -1159,6 +1221,37 @@ mod tests {
         assert!(loaded.config.theme.name().is_system());
         assert_eq!(loaded.config.theme.mode(), ThemeMode::System);
         assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn notification_settings_load_and_the_legacy_duration_moves() {
+        let path = TestPath::new("notifications");
+        let loaded = load_text(&path, "[notifications]\nduration-ms = 1200\ndesktop = \"always\"\nanimation = false\n")
+            .expect("the notification settings should load");
+        assert_eq!(loaded.config.notifications.duration().get(), 1200);
+        assert_eq!(loaded.config.notifications.desktop(), crate::config::DesktopNoticePolicy::Always);
+        assert!(!loaded.config.notifications.animation());
+        assert_eq!(loaded.warnings, Vec::new());
+
+        let legacy = TestPath::new("notifications-legacy");
+        let loaded = load_text(&legacy, "[ui]\ntoast-duration-ms = 1400\n").expect("the legacy duration should load");
+        assert_eq!(loaded.config.notifications.duration().get(), 1400);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert!(loaded.warnings[0].to_string().contains("notifications.duration-ms"));
+    }
+
+    #[test]
+    fn an_invalid_notification_value_falls_back_with_an_exact_warning() {
+        let path = TestPath::new("notifications-invalid");
+        let loaded = load_text(&path, "[notifications]\ndesktop = \"sometimes\"\nduration-ms = 999\n")
+            .expect("an invalid notification value falls back");
+        assert_eq!(loaded.config.notifications.desktop(), crate::config::DesktopNoticePolicy::Auto);
+        assert_eq!(
+            loaded.config.notifications.duration().get(),
+            3000,
+            "the invalid duration falls back to the default"
+        );
+        assert_eq!(loaded.warnings.len(), 2);
     }
 
     #[test]

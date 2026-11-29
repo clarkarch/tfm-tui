@@ -27,13 +27,16 @@
 //! icons, three icon transparency modes, and explicit forced terminal glyphs.
 //! The advanced section carries the debug overlay toggle and its corner.
 //! The performance section carries the windowed-rendering and thumbnail
-//! toggles, the thumbnail file cap, and the thumbnail cache mode.
+//! toggles, the thumbnail file cap, and the thumbnail cache mode. The
+//! notification section carries the toast duration, desktop-notice policy, and
+//! toast motion.
 //! Other settings remain deferred and produce exact warnings.
 
 pub mod advanced;
 pub mod behavior;
 pub mod browser;
 mod loader;
+pub mod notification;
 mod path;
 pub mod performance;
 pub mod preview;
@@ -54,6 +57,10 @@ pub use behavior::{
 };
 pub use browser::{BrowserSettings, BrowserView};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
+pub use notification::{
+    DESKTOP_NOTICE_DEFAULT, DesktopNoticePolicy, NOTIFICATION_ANIMATION_DEFAULT, NOTIFICATION_DURATION_DEFAULT,
+    NOTIFICATION_DURATION_RANGE, NotificationDuration, NotificationSettings,
+};
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
 pub use performance::{
     PerformanceSettings, THUMBNAIL_CACHE_DEFAULT, THUMBNAIL_FILE_CAP_DEFAULT_MIB, THUMBNAIL_FILE_CAP_RANGE,

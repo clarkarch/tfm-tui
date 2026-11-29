@@ -388,6 +388,7 @@ fn ctrl_r_reloads_the_place_sources() -> TestResult {
     TempTree::dir(&tree.home, "later")?;
     tree.write_bookmark("later", "later")?;
     app.press("ctrl+r");
+    app.advance(Duration::from_millis(220));
 
     let text = app.render().text();
     assert!(text.contains("later"), "the new bookmark appears after reload:\n{text}");
@@ -834,11 +835,15 @@ fn a_reload_that_drops_the_cursor_place_repairs_and_announces() -> TestResult {
 
     fs::remove_dir_all(tree.home.join("projects"))?;
     app.press("ctrl+r");
+    app.advance(Duration::from_millis(220));
 
     let frame = app.render();
     let text = frame.text();
     assert!(!text.contains("proj"), "the vanished bookmark is gone:\n{text}");
-    assert!(text.contains("the selected place is no longer available"), "the repair is announced:\n{text}");
+    assert!(
+        text.contains("Place unavailable") && text.contains("longer available."),
+        "the repair is announced:\n{text}"
+    );
     assert_eq!(background(&frame, "Home")?, cursor, "the cursor repaired to the first place");
     Ok(())
 }

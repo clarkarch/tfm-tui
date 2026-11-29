@@ -582,6 +582,7 @@ pub(crate) struct ShellState {
     windowed_rendering: bool,
     smooth_scrolling: bool,
     smooth_scroll_ms: u16,
+    notifications: crate::config::NotificationSettings,
     thumbnails: bool,
     thumbnail_file_cap: u16,
     thumbnail_cache: crate::thumbs::CacheMode,
@@ -606,6 +607,7 @@ impl ShellState {
         status_bar: StatusBarSettings,
         advanced: AdvancedSettings,
         performance: crate::config::PerformanceSettings,
+        notifications: crate::config::NotificationSettings,
     ) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
@@ -635,6 +637,7 @@ impl ShellState {
             windowed_rendering: performance.windowed_rendering(),
             smooth_scrolling: behavior.smooth_scrolling(),
             smooth_scroll_ms: behavior.smooth_scroll_ms(),
+            notifications,
             thumbnails: performance.thumbnails(),
             thumbnail_file_cap: performance.thumbnail_file_cap(),
             thumbnail_cache: performance.thumbnail_cache(),
@@ -863,6 +866,12 @@ impl ShellState {
         self.smooth_scroll_ms
     }
 
+    /// The running notification settings.
+    #[must_use]
+    pub(crate) const fn notifications(&self) -> crate::config::NotificationSettings {
+        self.notifications
+    }
+
     /// The running thumbnail fit.
     #[must_use]
     pub(crate) const fn thumbnail_fit(&self) -> crate::config::ThumbnailFit {
@@ -958,6 +967,7 @@ impl ShellState {
             self.windowed_rendering,
             self.smooth_scrolling,
             self.smooth_scroll_ms,
+            self.notifications,
             self.thumbnails,
             self.thumbnail_file_cap,
             self.thumbnail_cache,
@@ -1794,6 +1804,7 @@ impl ShellState {
             self.windowed_rendering = crate::config::WINDOWED_RENDERING_DEFAULT;
             self.smooth_scrolling = crate::config::SMOOTH_SCROLLING_DEFAULT;
             self.smooth_scroll_ms = crate::config::SMOOTH_SCROLL_MS_DEFAULT;
+            self.notifications = crate::config::NotificationSettings::default();
             self.thumbnails = crate::config::THUMBNAILS_DEFAULT;
             self.thumbnail_file_cap = crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB;
             self.thumbnail_cache = crate::config::THUMBNAIL_CACHE_DEFAULT;
@@ -1807,6 +1818,7 @@ impl ShellState {
     }
 
     /// Apply one validated config change to the running state and report it.
+    #[allow(clippy::too_many_lines, reason = "one exhaustive dispatch keeps each setting and its effect together")]
     pub(crate) fn apply_config_change(&mut self, change: ConfigChange) -> Vec<ShellEffect> {
         let overlay = match &change {
             ConfigChange::DebugOverlay(_) | ConfigChange::DebugOverlayCorner(_) => self.overlay.apply(&change),
@@ -1868,6 +1880,27 @@ impl ShellState {
                 self.thumbnail_file_cap = crate::config::PerformanceSettings::clamp_cap(*cap);
             }
             ConfigChange::ThumbnailCache(mode) => self.thumbnail_cache = *mode,
+            ConfigChange::NotificationDurationMs(ms) => {
+                self.notifications = crate::config::NotificationSettings::new(
+                    *ms,
+                    self.notifications.desktop(),
+                    self.notifications.animation(),
+                );
+            }
+            ConfigChange::NotificationDesktop(policy) => {
+                self.notifications = crate::config::NotificationSettings::new(
+                    self.notifications.duration().get(),
+                    *policy,
+                    self.notifications.animation(),
+                );
+            }
+            ConfigChange::NotificationAnimation(enabled) => {
+                self.notifications = crate::config::NotificationSettings::new(
+                    self.notifications.duration().get(),
+                    self.notifications.desktop(),
+                    *enabled,
+                );
+            }
             ConfigChange::KeymapPreset(preset) => {
                 self.type_to_search = !preset.disables_type_to_search();
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
@@ -2504,6 +2537,7 @@ mod tests {
             crate::config::StatusBarSettings::default(),
             crate::config::AdvancedSettings::default(),
             crate::config::PerformanceSettings::default(),
+            crate::config::NotificationSettings::default(),
         )
     }
 

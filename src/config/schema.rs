@@ -2,6 +2,7 @@
 
 use super::advanced::OverlayCorner;
 use super::browser::BrowserView;
+use super::notification::{DesktopNoticePolicy, NOTIFICATION_DURATION_RANGE};
 use super::status_bar::{Alignment, BarPosition, CountStyle, SizeFormat, StatusClick, StatusSurface};
 use super::ui::{TransparentBg, UiStyle};
 use crate::browser::geometry::{
@@ -54,6 +55,8 @@ pub enum ConfigKey {
     Advanced(AdvancedKey),
     /// One performance setting from `[performance]`.
     Performance(PerformanceKey),
+    /// One notification setting from `[notifications]`.
+    Notification(NotificationKey),
     /// The selected keymap preset.
     KeymapPreset,
     /// One action binding from `[keys]`.
@@ -207,6 +210,17 @@ pub enum PerformanceKey {
     ThumbnailCache,
 }
 
+/// One notification setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationKey {
+    /// How long a toast stays on screen in milliseconds.
+    DurationMs,
+    /// When a desktop notice is sent.
+    Desktop,
+    /// Whether toast slide and fade motion runs.
+    Animation,
+}
+
 /// A category shown in the Settings panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsCategory {
@@ -313,6 +327,8 @@ pub enum SettingKind {
     CountStyle,
     /// A status bar position.
     BarPosition,
+    /// A desktop-notice policy.
+    DesktopNoticePolicy,
     /// A debug overlay corner.
     OverlayCorner,
     /// A named keymap preset.
@@ -1178,6 +1194,48 @@ const SMOOTH_SCROLL_MS_SPEC: SettingSpec = SettingSpec {
     gate: Some(SettingGate { key: ConfigKey::Behavior(BehaviorKey::SmoothScrolling), equals: "true" }),
 };
 
+const NOTIFICATION_DURATION_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Notification(NotificationKey::DurationMs),
+    section: "notifications",
+    toml_key: "duration-ms",
+    kind: SettingKind::Integer,
+    label: "Toast duration",
+    category: SettingsCategory::Behavior,
+    default_text: "3000",
+    help: "Milliseconds a toast stays, from 1000 to 10000.",
+    tradeoff: Some("A held toast resumes with the time it had left."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const NOTIFICATION_DESKTOP_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Notification(NotificationKey::Desktop),
+    section: "notifications",
+    toml_key: "desktop",
+    kind: SettingKind::DesktopNoticePolicy,
+    label: "Desktop notifications",
+    category: SettingsCategory::Behavior,
+    default_text: "auto",
+    help: "Send a desktop notice when the terminal is unfocused: auto, always, or off.",
+    tradeoff: Some("Toasts always show; only the desktop notice follows this setting."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const NOTIFICATION_ANIMATION_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Notification(NotificationKey::Animation),
+    section: "notifications",
+    toml_key: "animation",
+    kind: SettingKind::Boolean,
+    label: "Toast animation",
+    category: SettingsCategory::Behavior,
+    default_text: "true",
+    help: "Slide and fade toasts, and reflow the stack with motion.",
+    tradeoff: Some("Off applies every final position in one frame."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::KeymapPreset,
     section: "keys",
@@ -1353,6 +1411,9 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         WHEEL_STEP_SPEC,
         SMOOTH_SCROLLING_SPEC,
         SMOOTH_SCROLL_MS_SPEC,
+        NOTIFICATION_DURATION_SPEC,
+        NOTIFICATION_DESKTOP_SPEC,
+        NOTIFICATION_ANIMATION_SPEC,
         KEYMAP_PRESET_SPEC,
         WINDOWED_RENDERING_SPEC,
         THUMBNAILS_SPEC,
@@ -1410,6 +1471,7 @@ pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
         ("ui", "sidebar-show-devices") => return key("sidebar", "show-devices"),
         ("ui", "type-to-search") => return key("file-view", "type-to-search"),
         ("ui", "recursive-search") => return key("file-view", "recursive-search"),
+        ("ui", "toast-duration-ms") => return key("notifications", "duration-ms"),
         ("browser", "double-click-ms") => "behavior",
         ("theme" | "ui", _) => "appearance",
         ("browser", _) => "file-view",
@@ -1494,6 +1556,7 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
         ConfigKey::StatusBar(status_key) => validate_status_bar(status_key, value),
         ConfigKey::Advanced(advanced_key) => validate_advanced(advanced_key, value),
         ConfigKey::Performance(performance_key) => validate_performance(performance_key, value),
+        ConfigKey::Notification(notification_key) => validate_notification(notification_key, value),
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
     }
@@ -1693,6 +1756,26 @@ fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingVal
     }
 }
 
+fn validate_notification(key: NotificationKey, value: &Value) -> Result<SettingValue, ValidationError> {
+    match key {
+        NotificationKey::DurationMs => {
+            validate_size(value, NOTIFICATION_DURATION_RANGE, ValidationError::notification_duration)
+        }
+        NotificationKey::Desktop => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::notification_desktop());
+            };
+            DesktopNoticePolicy::parse(text)
+                .map(SettingValue::DesktopNoticePolicy)
+                .ok_or_else(ValidationError::notification_desktop)
+        }
+        NotificationKey::Animation => match value.as_bool() {
+            Some(enabled) => Ok(SettingValue::Boolean(enabled)),
+            None => Err(ValidationError::notification_animation()),
+        },
+    }
+}
+
 fn validate_browser(key: FileViewKey, value: &Value) -> Result<SettingValue, ValidationError> {
     match key {
         FileViewKey::View => {
@@ -1886,6 +1969,8 @@ pub enum SettingValue {
     CountStyle(CountStyle),
     /// A validated status bar position.
     StatusPosition(BarPosition),
+    /// A validated desktop-notice policy.
+    DesktopNoticePolicy(DesktopNoticePolicy),
     /// A validated debug overlay corner.
     OverlayCorner(OverlayCorner),
     /// A validated boolean.
@@ -2132,6 +2217,18 @@ impl ValidationError {
         Self { expected: "one of bottom, top", fallback: "'bottom'" }
     }
 
+    fn notification_duration() -> Self {
+        Self { expected: "an integer from 1000 to 10000", fallback: "3000" }
+    }
+
+    fn notification_desktop() -> Self {
+        Self { expected: "one of auto, always, off", fallback: "'auto'" }
+    }
+
+    fn notification_animation() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
     fn keymap_preset() -> Self {
         Self { expected: "one of tfm, yazi", fallback: "'tfm'" }
     }
@@ -2207,7 +2304,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 168);
+        assert_eq!(rows.len(), 171);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2234,7 +2331,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 59);
+        assert_eq!(rows.len(), 62);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2288,22 +2385,25 @@ mod tests {
         assert_eq!(rows[49].label, "Wheel step");
         assert_eq!(rows[50].label, "Smooth scrolling");
         assert_eq!(rows[51].label, "Smooth scroll duration");
-        assert_eq!(rows[52].label, "Keymap preset");
-        assert_eq!(rows[53].label, "Windowed rendering");
-        assert_eq!(rows[54].label, "Thumbnails");
-        assert_eq!(rows[55].label, "Thumbnail file cap");
-        assert_eq!(rows[56].label, "Thumbnail cache");
-        assert_eq!(rows[57].label, "Debug overlay");
-        assert_eq!(rows[58].label, "Corner");
+        assert_eq!(rows[52].label, "Toast duration");
+        assert_eq!(rows[53].label, "Desktop notifications");
+        assert_eq!(rows[54].label, "Toast animation");
+        assert_eq!(rows[55].label, "Keymap preset");
+        assert_eq!(rows[56].label, "Windowed rendering");
+        assert_eq!(rows[57].label, "Thumbnails");
+        assert_eq!(rows[58].label, "Thumbnail file cap");
+        assert_eq!(rows[59].label, "Thumbnail cache");
+        assert_eq!(rows[60].label, "Debug overlay");
+        assert_eq!(rows[61].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..19].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[19..29].iter().all(|row| row.category == SettingsCategory::Sidebar));
         assert!(rows[29..31].iter().all(|row| row.category == SettingsCategory::Preview));
         assert!(rows[31..47].iter().all(|row| row.category == SettingsCategory::StatusBar));
-        assert!(rows[47..52].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[52].category, SettingsCategory::Keys);
-        assert!(rows[53..57].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[57..59].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[47..55].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[55].category, SettingsCategory::Keys);
+        assert!(rows[56..60].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[60..62].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             4,
@@ -2319,18 +2419,21 @@ mod tests {
         assert_eq!(rows[17].help, "Tint dot-prefixed entries and their icons in the muted text color.");
         assert_eq!(rows[18].help, "Show identity, lock, and link artwork on folder tiles.");
         assert_eq!(rows[21].help, "Show the XDG user folder identity icons.");
-        assert_eq!(rows[53].help, "Mount only the visible rows plus a small overscan.");
+        assert_eq!(rows[52].help, "Milliseconds a toast stays, from 1000 to 10000.");
+        assert_eq!(rows[53].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
+        assert_eq!(rows[54].help, "Slide and fade toasts, and reflow the stack with motion.");
+        assert_eq!(rows[56].help, "Mount only the visible rows plus a small overscan.");
         assert_eq!(
             rows[48].help,
             "Delay before the loading placeholder paints, from 0 to 5000; 0 paints it at once and large values keep the previous listing."
         );
         assert_eq!(rows[50].help, "Glide wheel notches and focus reveals instead of jumping.");
         assert_eq!(rows[51].help, "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[54].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[55].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[56].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[57].help, "Show native frame statistics. Costs one repaint per second while idle.");
-        assert_eq!(rows[58].help, "Choose where the panel sits.");
+        assert_eq!(rows[57].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[58].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[59].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[60].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[61].help, "Choose where the panel sits.");
         assert!(rows[50].tradeoff.is_some());
         assert!(rows[51].tradeoff.is_some());
         assert!(rows[52].tradeoff.is_some());
@@ -2339,7 +2442,10 @@ mod tests {
         assert!(rows[55].tradeoff.is_some());
         assert!(rows[56].tradeoff.is_some());
         assert!(rows[57].tradeoff.is_some());
-        assert!(rows[58].tradeoff.is_none());
+        assert!(rows[58].tradeoff.is_some());
+        assert!(rows[59].tradeoff.is_some());
+        assert!(rows[60].tradeoff.is_some());
+        assert!(rows[61].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());
@@ -2371,17 +2477,20 @@ mod tests {
         assert_eq!(rows[52].gate, None);
         assert_eq!(rows[53].gate, None);
         assert_eq!(rows[54].gate, None);
-        assert_eq!(
-            rows[55].gate,
-            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
-        );
-        assert_eq!(
-            rows[56].gate,
-            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
-        );
+        assert_eq!(rows[55].gate, None);
+        assert_eq!(rows[56].gate, None);
         assert_eq!(rows[57].gate, None);
         assert_eq!(
             rows[58].gate,
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+        );
+        assert_eq!(
+            rows[59].gate,
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+        );
+        assert_eq!(rows[60].gate, None);
+        assert_eq!(
+            rows[61].gate,
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
         );
     }
@@ -2596,6 +2705,44 @@ mod tests {
             super::legacy_key("ui", "recursive-search"),
             Some(ConfigKey::FileView(FileViewKey::RecursiveSearch))
         );
+    }
+
+    #[test]
+    fn the_notification_settings_validate_and_map_the_legacy_alias() {
+        use super::{NotificationKey, SettingValue};
+
+        assert_eq!(key("notifications", "duration-ms"), Some(ConfigKey::Notification(NotificationKey::DurationMs)));
+        assert_eq!(
+            super::legacy_key("ui", "toast-duration-ms"),
+            Some(ConfigKey::Notification(NotificationKey::DurationMs))
+        );
+        assert_eq!(
+            validate(ConfigKey::Notification(NotificationKey::DurationMs), &Value::Integer(1000)),
+            Ok(SettingValue::Integer(1000))
+        );
+        assert_eq!(
+            validate(ConfigKey::Notification(NotificationKey::DurationMs), &Value::Integer(999)),
+            Err(super::ValidationError::notification_duration())
+        );
+        assert_eq!(super::ValidationError::notification_duration().fallback, "3000");
+        assert_eq!(
+            validate(ConfigKey::Notification(NotificationKey::Desktop), &Value::String("always".to_owned())),
+            Ok(SettingValue::DesktopNoticePolicy(crate::config::DesktopNoticePolicy::Always))
+        );
+        assert_eq!(
+            validate(ConfigKey::Notification(NotificationKey::Desktop), &Value::String("sometimes".to_owned())),
+            Err(super::ValidationError::notification_desktop())
+        );
+        assert_eq!(super::ValidationError::notification_desktop().fallback, "'auto'");
+        assert_eq!(
+            validate(ConfigKey::Notification(NotificationKey::Animation), &Value::Boolean(false)),
+            Ok(SettingValue::Boolean(false))
+        );
+        assert_eq!(
+            validate(ConfigKey::Notification(NotificationKey::Animation), &Value::String("yes".to_owned())),
+            Err(super::ValidationError::notification_animation())
+        );
+        assert_eq!(super::ValidationError::notification_animation().fallback, "true");
     }
 
     #[test]

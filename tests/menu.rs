@@ -98,6 +98,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
             status_bar: tfm::config::StatusBarSettings::default(),
             advanced: tfm::config::AdvancedSettings::default(),
             performance: tfm::config::PerformanceSettings::default(),
+            notifications: tfm::config::NotificationSettings::default(),
         },
         location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },
         warnings: Vec::new(),
