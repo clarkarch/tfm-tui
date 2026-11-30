@@ -198,6 +198,44 @@ fn level_cards_share_the_accent_surface_and_color_the_title() -> TestResult {
 }
 
 #[test]
+fn a_level_card_tints_its_icon_beside_the_title_and_mutes_the_body() -> TestResult {
+    let app = TestApp::new(120, 30);
+    let tree = TempTree::new("icon")?;
+    let handle = build(&app, &tree, quiet())?;
+    wait_listing(&app);
+    handle.notify(Level::Success, "Saved", "body")?;
+    let mut quiet = 0_u8;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let _ = app.render();
+        app.advance(Duration::from_millis(4));
+        std::thread::sleep(Duration::from_millis(2));
+        if handle.icons_pending() == 0 {
+            quiet += 1;
+            if quiet == 3 {
+                break;
+            }
+        } else {
+            quiet = 0;
+        }
+    }
+    let frame = app.render();
+    let fill = opentui::prelude::Color::rgb(0x29, 0x2e, 0x42);
+    let tint = opentui::prelude::Color::rgb(0x9e, 0xce, 0x6a);
+    let (x, y) = find(&frame, "Saved")?;
+    let icon_tinted = [x.saturating_sub(1), x.saturating_sub(2), x.saturating_sub(3)]
+        .into_iter()
+        .filter_map(|column| frame.cell(u32::from(column), u32::from(y)))
+        .any(|cell| cell.fg == tint || cell.bg == tint);
+    assert!(icon_tinted, "the level icon sits left of the title and carries the level tint");
+    let (body_x, body_y) = find(&frame, "body")?;
+    let body = frame.cell(u32::from(body_x), u32::from(body_y)).ok_or("body cell")?;
+    assert_eq!(body.bg, fill, "the body keeps the accent surface");
+    assert_ne!(body.fg, tint, "the body stays muted instead of taking the level color");
+    Ok(())
+}
+
+#[test]
 fn a_card_paints_at_the_top_right_above_an_open_menu() -> TestResult {
     let app = TestApp::new(120, 30);
     let tree = TempTree::new("paint")?;

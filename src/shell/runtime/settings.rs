@@ -281,7 +281,5 @@ impl ShellRuntime {
         self.top_bar.apply_theme(open_theme);
         self.published_theme = *resolved;
         self.repaint_icon_surfaces(cx.app());
-        self.toasts.invalidate();
-        self.sync_toasts(cx.app());
     }
 }

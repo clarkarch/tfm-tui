@@ -441,6 +441,10 @@ impl ToastModel {
     pub const COLLAPSE_MS: u64 = 30_000;
     /// The maximum visible toasts.
     pub const MAX_VISIBLE: usize = 5;
+    /// The icon column width in cells.
+    pub const ICON_WIDTH: u16 = 2;
+    /// The gap between the icon column and the text column.
+    pub const ICON_GAP: u16 = 1;
 
     /// Replace the duration new toasts receive.
     pub fn set_duration(&mut self, duration_ms: u64) {
@@ -522,7 +526,12 @@ impl ToastModel {
     /// The text budget inside a card.
     #[must_use]
     pub fn text_budget(&self) -> usize {
-        usize::from(self.card_width().saturating_sub(self.card_padding() * 2))
+        usize::from(
+            self.card_width()
+                .saturating_sub(self.card_padding() * 2)
+                .saturating_sub(Self::ICON_WIDTH)
+                .saturating_sub(Self::ICON_GAP),
+        )
     }
 
     /// The card height for one toast.
@@ -1358,7 +1367,7 @@ mod tests {
         model.push(ToastDraft::new(Level::Info, "a", "/a/very/long/path/without/spaces"), 10, 24, &width);
         assert_eq!(model.card_width(), 10);
         assert!(model.card_width() <= 10);
-        assert_eq!(model.text_budget(), 8);
+        assert_eq!(model.text_budget(), 5);
         let lines = model.toasts()[0].body().lines(false, model.text_budget(), &width);
         assert!(lines.len() <= ToastModel::COMPACT_ROWS);
         assert!(lines[lines.len() - 1].ends_with('…'));
@@ -1373,8 +1382,9 @@ mod tests {
     fn a_wide_character_costs_two_cells() {
         let mut model = ToastModel::default();
         model.push(ToastDraft::new(Level::Info, "a", "日本語日本語"), 20, 24, &width);
-        let lines = model.toasts()[0].body().lines(false, model.text_budget(), &width);
-        assert!(lines.iter().all(|line| width(line) <= 18));
+        let budget = model.text_budget();
+        let lines = model.toasts()[0].body().lines(false, budget, &width);
+        assert!(lines.iter().all(|line| width(line) <= u32::try_from(budget).unwrap_or(u32::MAX)));
     }
 
     #[test]

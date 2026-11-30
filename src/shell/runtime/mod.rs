@@ -1123,7 +1123,8 @@ impl ShellRuntime {
         let (width, height) = app.size();
         let resolved = self.published_theme;
         let animation = self.state.notifications().animation();
-        self.toasts.sync(self.notify.model(), (width, height), &resolved, animation);
+        let icons = self.state.icons();
+        self.toasts.sync(self.notify.model(), (width, height), &mut self.icon_runtime, icons, &resolved, animation);
         self.toast_gate.set(self.notify.is_visible());
     }
 

@@ -1,7 +1,7 @@
 [font]
 name = "Meslo LGS Nerd Font Mono Regular"
 version = "Nerd Fonts v3.5.1, Meslo LG 1.21"
-sha256 = "1a81a25e6eab58da1e6df13f09a04d3c33b092db36dc423c167da18a3bb93e1f" # the bundled subset digest
+sha256 = "1882c615aee3b5021bd84506694d94f7cf073fe2405a5ab134b14260dfa68d10" # the bundled subset digest
 source_sha256 = "d14fdc035e41392917b9d665f91af5570b717191b63875532b5bb1b5d5aafcf8" # the full source font digest
 
 [glyphs.generic-file]
@@ -11,6 +11,14 @@ outline = "F0224" # md-file_outline
 [glyphs.information]
 filled = "F02FC" # md-information
 outline = "F02FD" # md-information_outline
+
+[glyphs.check]
+filled = "F05E0" # md-check_circle
+outline = "F05E1" # md-check_circle_outline
+
+[glyphs.error]
+filled = "F0159" # md-close_circle
+outline = "F015A" # md-close_circle_outline
 
 [glyphs.close]
 filled = "F0156" # md-close

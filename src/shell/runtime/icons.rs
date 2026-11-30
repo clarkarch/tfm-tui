@@ -75,5 +75,7 @@ impl ShellRuntime {
         self.refresh_graphics_support(app);
         self.sync_menu();
         self.sync_file_area(app);
+        self.toasts.invalidate();
+        self.sync_toasts(app);
     }
 }

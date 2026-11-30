@@ -15,6 +15,8 @@ pub const EMBEDDED_MANIFEST: &str = include_str!("../../assets/icons/manifest.to
 pub(crate) const REQUIRED_GLYPHS: &[&str] = &[
     "generic-file",
     INFORMATION_ROLE,
+    CHECK_ROLE,
+    ERROR_ROLE,
     CLOSE_ROLE,
     SETTINGS_ROLE,
     HELP_ROLE,
@@ -82,6 +84,10 @@ pub(crate) const REQUIRED_GLYPHS: &[&str] = &[
 
 /// The stable semantic role for an information marker.
 pub const INFORMATION_ROLE: &str = "information";
+/// The stable semantic role for a completed outcome marker.
+pub const CHECK_ROLE: &str = "check";
+/// The stable semantic role for a failed outcome marker.
+pub const ERROR_ROLE: &str = "error";
 /// The stable semantic role for the floating-panel close button.
 pub const CLOSE_ROLE: &str = "close";
 /// The stable semantic role for the Settings menu item.
@@ -679,6 +685,18 @@ mod tests {
 
         assert!(definition.outline().is_some());
         assert_ne!(definition.codepoint(crate::icons::IconStyle::Outline), definition.filled());
+    }
+
+    #[test]
+    fn the_outcome_roles_have_distinct_outline_variants() {
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+
+        for role_id in [INFORMATION_ROLE, super::CHECK_ROLE, super::ERROR_ROLE] {
+            let role = catalog.role(role_id).expect("the outcome role should exist");
+            let definition = catalog.glyph(role).expect("the outcome glyph should exist");
+            assert!(definition.outline().is_some(), "{role_id} keeps an outline variant");
+            assert_ne!(definition.codepoint(crate::icons::IconStyle::Outline), definition.filled());
+        }
     }
 
     #[test]
