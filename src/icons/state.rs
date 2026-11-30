@@ -359,6 +359,11 @@ pub enum IconEvent {
         /// The new generation.
         generation: u64,
     },
+    /// Advance the generation for a presentation change that keeps pixels.
+    ScrimChanged {
+        /// The new generation.
+        generation: u64,
+    },
 }
 
 struct RenderSpec {
@@ -536,6 +541,7 @@ impl IconCache {
                 self.size_changed(generation)
             }
             IconEvent::Invalidate { generation } => self.invalidate(generation),
+            IconEvent::ScrimChanged { generation } => self.scrim_changed(generation),
         }
     }
 
@@ -742,6 +748,21 @@ impl IconCache {
         self.generation = generation;
         self.records.clear();
         self.final_pixels.clear();
+        TransitionResult { changed: true, reason: TransitionReason::Accepted }
+    }
+
+    /// Advance the generation for a scrim change while keeping settled pixels.
+    ///
+    /// The scrim darkening is part of the tint and background, so dimmed and
+    /// undimmed pixels have distinct final keys. Keeping them lets a scrim
+    /// open or close reuse the other variant instead of re-rasterizing every
+    /// icon from scratch.
+    fn scrim_changed(&mut self, generation: u64) -> TransitionResult {
+        if generation < self.generation {
+            return TransitionResult { changed: false, reason: TransitionReason::StaleGeneration };
+        }
+        self.generation = generation;
+        self.remove_active_records();
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }
 
@@ -1018,6 +1039,13 @@ impl IconEngine {
     pub fn invalidate(&mut self) -> u64 {
         let generation = self.cache.generation().saturating_add(1);
         self.cache.transition(IconEvent::Invalidate { generation });
+        generation
+    }
+
+    /// Advance the generation for a scrim change while keeping settled pixels.
+    pub fn scrim_changed(&mut self) -> u64 {
+        let generation = self.cache.generation().saturating_add(1);
+        self.cache.transition(IconEvent::ScrimChanged { generation });
         generation
     }
 }

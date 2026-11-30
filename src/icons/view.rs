@@ -174,6 +174,13 @@ impl IconView {
         self.sync_placement_opacity();
     }
 
+    /// Whether this slot currently keeps its raster opaque through a scrim.
+    #[cfg(test)]
+    #[must_use]
+    pub fn is_dim_exempt(&self) -> bool {
+        !matches!(self.dim_exemption, DimExemption::Inherit)
+    }
+
     fn sync_placement_opacity(&self) {
         let opacity = match self.dim_exemption {
             DimExemption::Inherit => None,
@@ -182,12 +189,13 @@ impl IconView {
         self.raster.placement_opacity(opacity);
     }
 
-    /// Paint the slot background only while a scrim shades the icon cells.
+    /// Paint an opaque slot background for a scrim-shaded or floating icon.
     ///
     /// A resting row is transparent, so without this the scrim fill blends over
     /// the renderer backdrop and leaves a square behind the icon. The slot
     /// carries the same undimmed surface the raster flattens onto, so the scrim
-    /// darkens it exactly like its neighbours.
+    /// darkens it exactly like its neighbours. A floating layer sits above the
+    /// scrim and keeps its own opaque surface even when no scrim is active.
     pub fn set_scrim_surface(&mut self, visible: bool, surface: Option<Color>) {
         let background = if visible {
             surface.map_or(OpenColor::TRANSPARENT, |color| {
