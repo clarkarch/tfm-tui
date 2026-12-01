@@ -13,9 +13,31 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tfm::launch::Target;
 
+mod support;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 type TestResult = Result<(), Box<dyn Error>>;
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_places(
+    app: &TestApp,
+    target: &Target,
+    places: tfm::places::PlacesEnvironment,
+) -> tfm::shell::ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_places(app, target, places)
+}
+
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_loaded(
+    app: &TestApp,
+    target: &Target,
+    loaded: &tfm::config::LoadedConfig,
+    places: Option<tfm::places::PlacesEnvironment>,
+) -> tfm::shell::ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_loaded_config_and_places(app, target, loaded, places)
+}
 
 struct TempTree {
     root: PathBuf,
@@ -102,7 +124,7 @@ fn file_entries_are_targets_in_both_views() -> TestResult {
     let tree = TempTree::new("entries")?;
     tree.file("alpha.txt")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     assert_eq!(pointer_over(&app, "alpha.txt")?, MousePointer::POINTER, "the grid tile is a target");
@@ -128,7 +150,7 @@ fn sidebar_places_and_crumbs_are_targets() -> TestResult {
     let tree = TempTree::new("places")?;
     tree.source("Documents")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     assert_eq!(pointer_over(&app, "Documents")?, MousePointer::POINTER, "a place row is a target");
@@ -141,7 +163,7 @@ fn sidebar_places_and_crumbs_are_targets() -> TestResult {
 fn menu_and_settings_rows_are_targets() -> TestResult {
     let tree = TempTree::new("menu")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     app.press("escape");
@@ -159,7 +181,7 @@ fn the_status_bar_only_becomes_a_target_when_it_clicks() -> TestResult {
     let tree = TempTree::new("status")?;
     tree.file("alpha.txt")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     assert_eq!(pointer_over(&app, "0 selected")?, MousePointer::DEFAULT, "the plain bar keeps the arrow");
 
@@ -167,8 +189,7 @@ fn the_status_bar_only_becomes_a_target_when_it_clicks() -> TestResult {
     fs::write(&config, "[status-bar]\nclick-action = \"invert-selection\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let clicking = TestApp::new(120, 24);
-    let _clicking_shell =
-        tfm::shell::build_with_loaded_config_and_places(&clicking, &tree.target(), &loaded, Some(tree.places()));
+    let _clicking_shell = shell_with_loaded(&clicking, &tree.target(), &loaded, Some(tree.places()));
     assert_eq!(pointer_over(&clicking, "0 selected")?, MousePointer::POINTER, "a clickable bar is a target");
     Ok(())
 }

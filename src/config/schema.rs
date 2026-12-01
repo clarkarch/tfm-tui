@@ -57,6 +57,8 @@ pub enum ConfigKey {
     Performance(PerformanceKey),
     /// One notification setting from `[notifications]`.
     Notification(NotificationKey),
+    /// One right-click menu behavior from `[context-menu]`.
+    ContextMenu(ContextMenuKey),
     /// The selected keymap preset.
     KeymapPreset,
     /// One action binding from `[keys]`.
@@ -221,6 +223,29 @@ pub enum NotificationKey {
     Animation,
 }
 
+/// One right-click menu behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextMenuKey {
+    /// Whether right-click menus open.
+    Enabled,
+    /// Whether rows show icons.
+    ShowIcons,
+    /// Whether shortcut hints show.
+    ShowShortcuts,
+    /// Whether the target header shows.
+    ShowHeader,
+    /// Whether the `Only this item` row shows.
+    ShowOnlyThis,
+    /// Whether the customize row shows.
+    ShowCustomizeRow,
+    /// Whether type-ahead filters.
+    TypeAhead,
+    /// Whether reordering animates.
+    AnimateReorder,
+    /// The reorder duration in milliseconds.
+    ReorderMs,
+}
+
 /// A category shown in the Settings panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsCategory {
@@ -238,6 +263,8 @@ pub enum SettingsCategory {
     Behavior,
     /// Keybindings and presets.
     Keys,
+    /// The right-click menu layout and commands.
+    ContextMenu,
     /// Rendering and memory tradeoffs.
     Performance,
     /// App-level maintenance and diagnostics actions.
@@ -256,6 +283,7 @@ impl SettingsCategory {
             Self::StatusBar => "Status bar",
             Self::Behavior => "Behavior",
             Self::Keys => "Keys",
+            Self::ContextMenu => "Right-click",
             Self::Performance => "Performance",
             Self::Advanced => "Advanced",
         }
@@ -272,6 +300,7 @@ impl SettingsCategory {
             Self::StatusBar => crate::icons::catalog::CATEGORY_STATUS_BAR_ROLE,
             Self::Behavior => crate::icons::catalog::CATEGORY_BEHAVIOR_ROLE,
             Self::Keys => crate::icons::catalog::CATEGORY_KEYS_ROLE,
+            Self::ContextMenu => crate::icons::catalog::CATEGORY_CONTEXT_MENU_ROLE,
             Self::Performance => crate::icons::catalog::CATEGORY_OPTIMIZATION_ROLE,
             Self::Advanced => crate::icons::catalog::CATEGORY_ADVANCED_ROLE,
         }
@@ -1334,6 +1363,132 @@ const DEBUG_OVERLAY_CORNER_SPEC: SettingSpec = SettingSpec {
     gate: Some(SettingGate { key: ConfigKey::Advanced(AdvancedKey::DebugOverlay), equals: "true" }),
 };
 
+const CONTEXT_ENABLED_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ContextMenu(ContextMenuKey::Enabled),
+    section: "context-menu",
+    toml_key: "enabled",
+    kind: SettingKind::Boolean,
+    label: "Right-click menus",
+    category: SettingsCategory::ContextMenu,
+    default_text: "true",
+    help: "Open the menu on right click.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const CONTEXT_SHOW_ICONS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ContextMenu(ContextMenuKey::ShowIcons),
+    section: "context-menu",
+    toml_key: "show-icons",
+    kind: SettingKind::Boolean,
+    label: "Show icons",
+    category: SettingsCategory::ContextMenu,
+    default_text: "true",
+    help: "Put a semantic icon on every command row.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const CONTEXT_SHOW_SHORTCUTS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ContextMenu(ContextMenuKey::ShowShortcuts),
+    section: "context-menu",
+    toml_key: "show-shortcuts",
+    kind: SettingKind::Boolean,
+    label: "Show shortcut hints",
+    category: SettingsCategory::ContextMenu,
+    default_text: "true",
+    help: "Right-align the live key binding for a command.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const CONTEXT_SHOW_HEADER_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ContextMenu(ContextMenuKey::ShowHeader),
+    section: "context-menu",
+    toml_key: "show-header",
+    kind: SettingKind::Boolean,
+    label: "Show target header",
+    category: SettingsCategory::ContextMenu,
+    default_text: "true",
+    help: "Name the clicked target above the rows.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const CONTEXT_SHOW_ONLY_THIS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ContextMenu(ContextMenuKey::ShowOnlyThis),
+    section: "context-menu",
+    toml_key: "show-only-this",
+    kind: SettingKind::Boolean,
+    label: "Show Only this item",
+    category: SettingsCategory::ContextMenu,
+    default_text: "true",
+    help: "Offer the single clicked item beside a whole selection.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const CONTEXT_SHOW_CUSTOMIZE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ContextMenu(ContextMenuKey::ShowCustomizeRow),
+    section: "context-menu",
+    toml_key: "show-customize-row",
+    kind: SettingKind::Boolean,
+    label: "Show Customize this menu",
+    category: SettingsCategory::ContextMenu,
+    default_text: "true",
+    help: "Put the editor shortcut at the bottom of every menu.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const CONTEXT_TYPE_AHEAD_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ContextMenu(ContextMenuKey::TypeAhead),
+    section: "context-menu",
+    toml_key: "type-ahead",
+    kind: SettingKind::Boolean,
+    label: "Type-ahead",
+    category: SettingsCategory::ContextMenu,
+    default_text: "true",
+    help: "Filter rows by typed label text.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const CONTEXT_ANIMATE_REORDER_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ContextMenu(ContextMenuKey::AnimateReorder),
+    section: "context-menu",
+    toml_key: "animate-reorder",
+    kind: SettingKind::Boolean,
+    label: "Animate reordering",
+    category: SettingsCategory::ContextMenu,
+    default_text: "true",
+    help: "Slide rows when the layout editor reorders them.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+const CONTEXT_REORDER_MS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ContextMenu(ContextMenuKey::ReorderMs),
+    section: "context-menu",
+    toml_key: "reorder-ms",
+    kind: SettingKind::Integer,
+    label: "Reorder length",
+    category: SettingsCategory::ContextMenu,
+    default_text: "120",
+    help: "Reorder animation in milliseconds, from 0 to 400.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::ContextMenu(ContextMenuKey::AnimateReorder), equals: "true" }),
+};
+
 fn binding_spec(action: Action) -> SettingSpec {
     SettingSpec {
         key: ConfigKey::Binding(action),
@@ -1415,6 +1570,15 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         NOTIFICATION_DESKTOP_SPEC,
         NOTIFICATION_ANIMATION_SPEC,
         KEYMAP_PRESET_SPEC,
+        CONTEXT_ENABLED_SPEC,
+        CONTEXT_SHOW_ICONS_SPEC,
+        CONTEXT_SHOW_SHORTCUTS_SPEC,
+        CONTEXT_SHOW_HEADER_SPEC,
+        CONTEXT_SHOW_ONLY_THIS_SPEC,
+        CONTEXT_SHOW_CUSTOMIZE_SPEC,
+        CONTEXT_TYPE_AHEAD_SPEC,
+        CONTEXT_ANIMATE_REORDER_SPEC,
+        CONTEXT_REORDER_MS_SPEC,
         WINDOWED_RENDERING_SPEC,
         THUMBNAILS_SPEC,
         THUMBNAIL_FILE_CAP_SPEC,
@@ -1557,6 +1721,7 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
         ConfigKey::Advanced(advanced_key) => validate_advanced(advanced_key, value),
         ConfigKey::Performance(performance_key) => validate_performance(performance_key, value),
         ConfigKey::Notification(notification_key) => validate_notification(notification_key, value),
+        ConfigKey::ContextMenu(context_key) => validate_context_menu(context_key, value),
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
     }
@@ -1882,6 +2047,27 @@ fn validate_size(
     }
 }
 
+fn validate_context_menu(key: ContextMenuKey, value: &Value) -> Result<SettingValue, ValidationError> {
+    match key {
+        ContextMenuKey::ReorderMs => {
+            validate_size(value, (0, super::context_menu::REORDER_MS_MAX), ValidationError::context_reorder_ms)
+        }
+        ContextMenuKey::Enabled
+        | ContextMenuKey::ShowIcons
+        | ContextMenuKey::ShowShortcuts
+        | ContextMenuKey::ShowHeader
+        | ContextMenuKey::ShowOnlyThis
+        | ContextMenuKey::ShowCustomizeRow
+        | ContextMenuKey::TypeAhead
+        | ContextMenuKey::AnimateReorder => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::context_flag());
+            };
+            Ok(SettingValue::Boolean(enabled))
+        }
+    }
+}
+
 fn validate_keymap_preset(value: &Value) -> Result<SettingValue, ValidationError> {
     let Some(text) = value.as_str() else {
         return Err(ValidationError::keymap_preset());
@@ -2019,6 +2205,14 @@ impl ValidationError {
 
     fn forced_glyphs() -> Self {
         Self { expected: "true or false", fallback: "false" }
+    }
+
+    fn context_flag() -> Self {
+        Self { expected: "true or false", fallback: "the context menu default" }
+    }
+
+    fn context_reorder_ms() -> Self {
+        Self { expected: "an integer from 0 to 400", fallback: "120" }
     }
 
     fn color() -> Self {
@@ -2304,7 +2498,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 171);
+        assert_eq!(rows.len(), 181);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2331,7 +2525,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 62);
+        assert_eq!(rows.len(), 71);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2389,12 +2583,21 @@ mod tests {
         assert_eq!(rows[53].label, "Desktop notifications");
         assert_eq!(rows[54].label, "Toast animation");
         assert_eq!(rows[55].label, "Keymap preset");
-        assert_eq!(rows[56].label, "Windowed rendering");
-        assert_eq!(rows[57].label, "Thumbnails");
-        assert_eq!(rows[58].label, "Thumbnail file cap");
-        assert_eq!(rows[59].label, "Thumbnail cache");
-        assert_eq!(rows[60].label, "Debug overlay");
-        assert_eq!(rows[61].label, "Corner");
+        assert_eq!(rows[56].label, "Right-click menus");
+        assert_eq!(rows[57].label, "Show icons");
+        assert_eq!(rows[58].label, "Show shortcut hints");
+        assert_eq!(rows[59].label, "Show target header");
+        assert_eq!(rows[60].label, "Show Only this item");
+        assert_eq!(rows[61].label, "Show Customize this menu");
+        assert_eq!(rows[62].label, "Type-ahead");
+        assert_eq!(rows[63].label, "Animate reordering");
+        assert_eq!(rows[64].label, "Reorder length");
+        assert_eq!(rows[65].label, "Windowed rendering");
+        assert_eq!(rows[66].label, "Thumbnails");
+        assert_eq!(rows[67].label, "Thumbnail file cap");
+        assert_eq!(rows[68].label, "Thumbnail cache");
+        assert_eq!(rows[69].label, "Debug overlay");
+        assert_eq!(rows[70].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..19].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[19..29].iter().all(|row| row.category == SettingsCategory::Sidebar));
@@ -2402,8 +2605,9 @@ mod tests {
         assert!(rows[31..47].iter().all(|row| row.category == SettingsCategory::StatusBar));
         assert!(rows[47..55].iter().all(|row| row.category == SettingsCategory::Behavior));
         assert_eq!(rows[55].category, SettingsCategory::Keys);
-        assert!(rows[56..60].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[60..62].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[56..65].iter().all(|row| row.category == SettingsCategory::ContextMenu));
+        assert!(rows[65..69].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[69..71].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             4,
@@ -2422,30 +2626,31 @@ mod tests {
         assert_eq!(rows[52].help, "Milliseconds a toast stays, from 1000 to 10000.");
         assert_eq!(rows[53].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
         assert_eq!(rows[54].help, "Slide and fade toasts, and reflow the stack with motion.");
-        assert_eq!(rows[56].help, "Mount only the visible rows plus a small overscan.");
+        assert_eq!(rows[56].help, "Open the menu on right click.");
+        assert_eq!(rows[65].help, "Mount only the visible rows plus a small overscan.");
         assert_eq!(
             rows[48].help,
             "Delay before the loading placeholder paints, from 0 to 5000; 0 paints it at once and large values keep the previous listing."
         );
         assert_eq!(rows[50].help, "Glide wheel notches and focus reveals instead of jumping.");
         assert_eq!(rows[51].help, "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[57].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[58].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[59].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[60].help, "Show native frame statistics. Costs one repaint per second while idle.");
-        assert_eq!(rows[61].help, "Choose where the panel sits.");
+        assert_eq!(rows[66].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[67].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[68].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[69].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[70].help, "Choose where the panel sits.");
         assert!(rows[50].tradeoff.is_some());
         assert!(rows[51].tradeoff.is_some());
         assert!(rows[52].tradeoff.is_some());
         assert!(rows[53].tradeoff.is_some());
         assert!(rows[54].tradeoff.is_some());
         assert!(rows[55].tradeoff.is_some());
-        assert!(rows[56].tradeoff.is_some());
-        assert!(rows[57].tradeoff.is_some());
-        assert!(rows[58].tradeoff.is_some());
-        assert!(rows[59].tradeoff.is_some());
-        assert!(rows[60].tradeoff.is_some());
-        assert!(rows[61].tradeoff.is_none());
+        assert!(rows[65].tradeoff.is_some());
+        assert!(rows[66].tradeoff.is_some());
+        assert!(rows[67].tradeoff.is_some());
+        assert!(rows[68].tradeoff.is_some());
+        assert!(rows[69].tradeoff.is_some());
+        assert!(rows[70].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());
@@ -2480,17 +2685,29 @@ mod tests {
         assert_eq!(rows[55].gate, None);
         assert_eq!(rows[56].gate, None);
         assert_eq!(rows[57].gate, None);
-        assert_eq!(
-            rows[58].gate,
-            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
-        );
-        assert_eq!(
-            rows[59].gate,
-            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
-        );
+        assert_eq!(rows[58].gate, None);
+        assert_eq!(rows[59].gate, None);
         assert_eq!(rows[60].gate, None);
+        assert_eq!(rows[61].gate, None);
+        assert_eq!(rows[62].gate, None);
+        assert_eq!(rows[63].gate, None);
         assert_eq!(
-            rows[61].gate,
+            rows[64].gate,
+            Some(SettingGate { key: ConfigKey::ContextMenu(super::ContextMenuKey::AnimateReorder), equals: "true" })
+        );
+        assert_eq!(rows[65].gate, None);
+        assert_eq!(rows[66].gate, None);
+        assert_eq!(
+            rows[67].gate,
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+        );
+        assert_eq!(
+            rows[68].gate,
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+        );
+        assert_eq!(rows[69].gate, None);
+        assert_eq!(
+            rows[70].gate,
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
         );
     }

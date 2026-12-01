@@ -71,6 +71,31 @@ pub fn statx_at<Fd: rustix::fd::AsFd>(
     rustix::fs::statx(dirfd, name, AtFlags::SYMLINK_NOFOLLOW, mask)
 }
 
+/// Queries the identity fields of `name` relative to an open directory.
+///
+/// The birth time is only present when `stx_mask` proves the field exists.
+///
+/// # Errors
+///
+/// [`Errno::NOSYS`] where the kernel has no `statx`, or the error of the
+/// failing call.
+#[cfg(target_os = "linux")]
+pub fn identity_at<Fd: rustix::fd::AsFd>(dirfd: &Fd, name: &Path) -> Result<crate::fs::identity::FileId, Errno> {
+    use rustix::fs::StatxFlags;
+
+    let stat = rustix::fs::statx(dirfd, name, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::BASIC_STATS | StatxFlags::BTIME)?;
+    let birth = if stat.stx_mask & StatxFlags::BTIME.bits() != 0 {
+        Some(crate::fs::identity::BirthTime { seconds: stat.stx_btime.tv_sec, nanos: stat.stx_btime.tv_nsec })
+    } else {
+        None
+    };
+    Ok(crate::fs::identity::FileId {
+        device: u64::from(stat.stx_dev_major) << 32 | u64::from(stat.stx_dev_minor),
+        inode: stat.stx_ino,
+        birth,
+    })
+}
+
 /// Converts a stat modification time to [`SystemTime`], including times before
 /// the epoch.
 ///

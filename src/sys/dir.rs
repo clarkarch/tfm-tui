@@ -1,7 +1,8 @@
 //! Directory handles and `*at` mutations.
 //!
-//! APIs: [`open_dir`], [`open_dir_at`], [`read_names`], [`create_dir_all_at`],
-//! [`remove_file_at`], [`rename_at`], [`unlink_dir_at`], [`readlinkat`],
+//! APIs: [`open_dir`], [`open_dir_at`], [`read_names`], [`read_names_limited`],
+//! [`create_dir_all_at`], [`mkdir_exclusive_at`], [`remove_file_at`],
+//! [`rename_at`], [`rename_noreplace_at`], [`unlink_dir_at`], [`readlinkat`],
 //! [`symlinkat`].
 //!
 //! [`read_names`] reads a caller-owned [`rustix::fs::RawDir`] buffer and retries
@@ -10,7 +11,9 @@
 //! worker keeps one allocation instead of one per directory.
 
 use rustix::fd::{AsFd, OwnedFd};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawDir, mkdirat, open, openat, renameat, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, FileType, Mode, OFlags, RawDir, RenameFlags, mkdirat, open, openat, renameat, statat, unlinkat,
+};
 use rustix::io::Errno;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
@@ -77,6 +80,70 @@ pub fn open_dir_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> 
 /// the error of the failing `getdents`.
 pub fn read_names<Fd: AsFd>(dirfd: &Fd, buffer: &mut Vec<u8>, out: &mut Vec<DirEntryName>) -> Result<(), Errno> {
     read_names_with_minimum(dirfd, buffer, out, DIR_BUFFER_MIN)
+}
+
+/// Appends at most `max` entry names in `dirfd` to `out`.
+///
+/// Returns whether the scan stopped at the cap with entries still unread.
+///
+/// # Errors
+///
+/// [`Errno::INVAL`] when a single name needs more than the maximum buffer, or
+/// the error of the failing `getdents`.
+pub fn read_names_limited<Fd: AsFd>(
+    dirfd: &Fd,
+    buffer: &mut Vec<u8>,
+    out: &mut Vec<DirEntryName>,
+    max: usize,
+) -> Result<bool, Errno> {
+    if max == 0 {
+        return Ok(false);
+    }
+    read_names_limited_with_minimum(dirfd, buffer, out, max, DIR_BUFFER_MIN)
+}
+
+fn read_names_limited_with_minimum<Fd: AsFd>(
+    dirfd: &Fd,
+    buffer: &mut Vec<u8>,
+    out: &mut Vec<DirEntryName>,
+    max: usize,
+    minimum: usize,
+) -> Result<bool, Errno> {
+    if buffer.capacity() < minimum {
+        buffer.reserve(minimum - buffer.capacity());
+    }
+    loop {
+        let mut retry = false;
+        {
+            let mut entries = RawDir::new(dirfd, buffer.spare_capacity_mut());
+            while let Some(entry) = entries.next() {
+                match entry {
+                    Ok(entry) => {
+                        let name = entry.file_name();
+                        if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                            continue;
+                        }
+                        out.push(DirEntryName { name: name.to_owned(), file_type: entry.file_type() });
+                        if out.len() >= max {
+                            return Ok(true);
+                        }
+                    }
+                    Err(Errno::INVAL) => {
+                        retry = true;
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if !retry {
+            return Ok(false);
+        }
+        if buffer.capacity() >= DIR_BUFFER_MAX {
+            return Err(Errno::INVAL);
+        }
+        buffer.reserve(buffer.capacity().saturating_mul(2));
+    }
 }
 
 fn read_names_with_minimum<Fd: AsFd>(
@@ -147,6 +214,16 @@ pub fn create_dir_all_at<Fd: AsFd>(dirfd: &Fd, path: &Path) -> Result<(), Errno>
     Ok(())
 }
 
+/// Creates the directory `name` below `dirfd`, failing with [`Errno::EXIST`]
+/// when the name is already taken.
+///
+/// # Errors
+///
+/// [`Errno::EXIST`] for a taken name, or the error of the failing `mkdirat`.
+pub fn mkdir_exclusive_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<(), Errno> {
+    mkdirat(dirfd, name, Mode::RWXU | Mode::RWXG | Mode::RWXO)
+}
+
 /// Removes the regular file or symlink `name` below `dirfd`.
 ///
 /// # Errors
@@ -178,6 +255,22 @@ pub fn rename_at<A: AsFd, B: AsFd>(
     new_name: &Path,
 ) -> Result<(), Errno> {
     renameat(old_dirfd, old_name, new_dirfd, new_name)
+}
+
+/// Renames `old_name` to `new_name` without replacing an existing target.
+///
+/// # Errors
+///
+/// [`Errno::EXIST`] when the target already exists, [`Errno::INVAL`] or
+/// [`Errno::NOSYS`] where `renameat2` is unavailable, or the error of the
+/// failing call.
+pub fn rename_noreplace_at<A: AsFd, B: AsFd>(
+    old_dirfd: &A,
+    old_name: &Path,
+    new_dirfd: &B,
+    new_name: &Path,
+) -> Result<(), Errno> {
+    rustix::fs::renameat_with(old_dirfd, old_name, new_dirfd, new_name, RenameFlags::NOREPLACE)
 }
 
 /// Reads the target of the symlink `name` below `dirfd`.

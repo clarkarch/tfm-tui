@@ -142,6 +142,8 @@ pub enum ConfigChange {
     NotificationDesktop(super::notification::DesktopNoticePolicy),
     /// Change whether toast motion is enabled.
     NotificationAnimation(bool),
+    /// Replace the complete right-click menu document.
+    ContextMenuDocument(super::context_menu::ContextMenuSettings),
 }
 
 impl ConfigChange {
@@ -206,6 +208,7 @@ impl ConfigChange {
             Self::NotificationDurationMs(_) => ConfigKey::Notification(super::schema::NotificationKey::DurationMs),
             Self::NotificationDesktop(_) => ConfigKey::Notification(super::schema::NotificationKey::Desktop),
             Self::NotificationAnimation(_) => ConfigKey::Notification(super::schema::NotificationKey::Animation),
+            Self::ContextMenuDocument(_) => ConfigKey::ContextMenu(super::schema::ContextMenuKey::Enabled),
         }
     }
 
@@ -219,7 +222,8 @@ impl ConfigChange {
             Self::StatusBarPosition(value) => Some(value.as_str()),
             Self::NotificationDesktop(value) => Some(value.as_str()),
             Self::DebugOverlayCorner(value) => Some(value.as_str()),
-            Self::ThemeName(_)
+            Self::ContextMenuDocument(_)
+            | Self::ThemeName(_)
             | Self::ThemeMode(_)
             | Self::UiStyle(_)
             | Self::TransparentBg(_)
@@ -283,6 +287,7 @@ impl ConfigChange {
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
             Self::ThumbnailFit(fit) => Value::String(fit.as_str().to_owned()),
             Self::ThumbnailCache(mode) => Value::String(mode.as_str().to_owned()),
+            Self::ContextMenuDocument(document) => Value::Table(document.to_toml()),
             Self::ForcedGlyphs(enabled)
             | Self::PreviewEnabled(enabled)
             | Self::SidebarSectionTitles(enabled)
@@ -668,6 +673,9 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
         path: path.to_owned(),
     })?;
     match spec.section {
+        "context-menu" => {
+            table.insert("context-menu".to_owned(), change.toml_value());
+        }
         "appearance" => {
             let appearance = table.entry("appearance").or_insert_with(|| Value::Table(Table::new()));
             let Some(appearance) = appearance.as_table_mut() else {
@@ -819,6 +827,7 @@ fn add_setting_comments(rendered: &str) -> String {
                 "[performance]" => output.push_str("# Rendering and memory settings.\n"),
                 "[notifications]" => output.push_str("# Notification settings.\n"),
                 "[keys]" => output.push_str("# Keybinding settings.\n"),
+                "[context-menu]" => output.push_str("# Right-click menu behavior, layout, and custom commands.\n"),
                 _ => {}
             }
         }
@@ -835,6 +844,7 @@ fn add_setting_comments(rendered: &str) -> String {
                 | "[performance]"
                 | "[notifications]"
                 | "[keys]"
+                | "[context-menu]"
         ) && let Some((key, _)) = trimmed.split_once('=')
         {
             let key = key.trim();

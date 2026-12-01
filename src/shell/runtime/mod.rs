@@ -21,6 +21,9 @@
 //! [`ShellState::transition`] and every widget update goes through a `sync`
 //! here or in a submodule.
 
+mod context_menu;
+mod dialogs;
+mod edit;
 mod files;
 mod icons;
 mod input;
@@ -102,12 +105,27 @@ pub(crate) enum MenuKey {
     Tab,
     /// Previous Settings pane.
     BackTab,
+    /// Shift+Up.
+    ShiftUp,
+    /// Shift+Down.
+    ShiftDown,
+    /// First row.
+    Home,
+    /// Last row.
+    End,
+    /// Insert key.
+    Insert,
+    /// Backspace.
+    Backspace,
+    /// Delete key.
+    Delete,
     /// A printable character, used to start or extend the Settings search.
     Char(char),
 }
 
 /// A message sent to the shell runtime.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant, reason = "a menu or dialog payload is one live mode")]
 pub(crate) enum RuntimeEvent {
     /// A pure shell state event.
     State(ShellEvent),
@@ -151,6 +169,81 @@ pub(crate) enum RuntimeEvent {
     FileViewScrolled(crate::browser::ViewMode),
     /// The empty file-area background was clicked.
     FileEmptyClick,
+    /// A file tile or row was right-clicked.
+    ContextClick {
+        /// The visible index.
+        index: usize,
+        /// The pointer column.
+        column: u16,
+        /// The pointer row.
+        row: u16,
+    },
+    /// The empty file-area background was right-clicked.
+    ContextEmptyClick {
+        /// The pointer column.
+        column: u16,
+        /// The pointer row.
+        row: u16,
+    },
+    /// A sidebar place was right-clicked.
+    ContextPlaceClick {
+        /// The flattened place index.
+        index: usize,
+        /// The pointer column.
+        column: u16,
+        /// The pointer row.
+        row: u16,
+    },
+    /// Close the context menu.
+    CloseContextMenu,
+    /// Right click at one cell while a menu is open.
+    ContextRetarget {
+        /// The pointer column.
+        column: u16,
+        /// The pointer row.
+        row: u16,
+    },
+    /// Move the dialog action cursor.
+    DialogMove(bool),
+    /// Toggle or cycle the focused dialog field.
+    DialogToggle(bool),
+    /// Type into a dialog text field.
+    DialogType(char),
+    /// Remove one dialog character.
+    DialogBackspace,
+    /// Activate one dialog action.
+    DialogActivate(usize),
+    /// Open the command editor for one command or a new one.
+    OpenCommandEditor(Option<crate::config::CustomCommandId>),
+    /// A command test settled.
+    CommandTested {
+        /// The stamped generation.
+        generation: u64,
+        /// The output text.
+        output: String,
+    },
+    /// Escape the dialog.
+    DialogEscape,
+    /// Type into the inline editor.
+    InlineType(char),
+    /// Backspace the inline editor.
+    InlineBackspace,
+    /// Move the context-menu cursor.
+    ContextMenuMove(crate::shell::context_menu::Move),
+    /// Hover one context-menu row.
+    ContextMenuHover(Option<usize>),
+    /// Type one filter character.
+    ContextMenuType(char),
+    /// Remove one filter character.
+    ContextMenuBackspace,
+    /// Escape: clear the filter or close.
+    ContextMenuEscape,
+    /// Activate one row, or the selected row.
+    ContextMenuActivate(Option<usize>),
+    /// Open the submenu on the selected row.
+    ContextMenuOpenSelected,
+    /// Close the open submenu.
+    ContextMenuCloseSubmenu,
     /// The status bar was clicked.
     StatusBarClick,
     /// A status transient timer came due.
@@ -549,6 +642,7 @@ pub(super) struct ShellStartup<'a> {
     pub(super) advanced: crate::config::AdvancedSettings,
     pub(super) performance: crate::config::PerformanceSettings,
     pub(super) notifications: crate::config::NotificationSettings,
+    pub(super) context_menu: crate::config::ContextMenuSettings,
     pub(super) keys: KeyConfig,
     pub(super) startup_notice: Option<&'a str>,
     pub(super) config_location: Option<ConfigLocation>,
@@ -571,6 +665,11 @@ struct ShellRuntime {
     state: ShellState,
     view: ShellView,
     menu: MenuView,
+    context_view: super::context_menu_view::ContextMenuView,
+    context_gate: super::context_menu_view::ContextMenuGate,
+    dialog_view: super::dialog_view::DialogView,
+    dialog_gate: super::dialog_view::DialogGate,
+    inline_view: super::inline_edit_view::InlineEditView,
     theme: ThemeController,
     published_theme: ResolvedTheme,
     icon_runtime: IconRuntime,
@@ -636,6 +735,15 @@ struct ShellRuntime {
     batches: std::collections::HashMap<u64, notify_ops::Batch>,
     next_batch: u64,
     clipboard: Option<notify_ops::Clipboard>,
+    next_clipboard: u64,
+    undo_history: crate::ops::History,
+    command_jobs: std::collections::HashMap<crate::ops::OpId, String>,
+    pending_dialog: Option<dialogs::DialogFollowup>,
+    pending_conflict: Option<crate::shell::dialog::ConflictChoice>,
+    pending_entries: Option<notify_ops::PendingConflict>,
+    pending_commands: Option<Vec<crate::ops::CommandSpec>>,
+    pending_create: Option<(crate::ops::OpId, PathBuf, crate::shell::inline_edit::CreateKind)>,
+    test_generation: u64,
 }
 
 impl ShellRuntime {
@@ -653,6 +761,7 @@ impl ShellRuntime {
             advanced,
             performance,
             notifications,
+            context_menu,
             keys,
             startup_notice,
             config_location,
@@ -674,6 +783,7 @@ impl ShellRuntime {
             advanced,
             performance,
             notifications,
+            context_menu,
         );
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
@@ -698,6 +808,14 @@ impl ShellRuntime {
         let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport(), ui.style());
         menu.apply_theme(open_theme);
         menu.set_visible(false);
+        let mut context_view = super::context_menu_view::ContextMenuView::new(app, &open_theme);
+        context_view.apply_ui_style(ui.style());
+        super::context_menu_view::attach_outside(&context_view.root_view(), proxy);
+        let context_gate = super::context_menu_view::ContextMenuGate::new();
+        let mut dialog_view = super::dialog_view::DialogView::new(app, proxy, &open_theme);
+        dialog_view.apply_ui_style(ui.style());
+        let dialog_gate = super::dialog_view::DialogGate::new();
+        let inline_view = super::inline_edit_view::InlineEditView::new(app, proxy, &open_theme);
 
         let mut notify = NotificationApi::new(notifications);
         notify.set_focused(true);
@@ -707,7 +825,7 @@ impl ShellRuntime {
         let op_sink: OpEventSink = Arc::new(move |event| {
             let _ = op_proxy.send(RuntimeEvent::Op(event));
         });
-        let ops = Engine::new(2, op_sink);
+        let ops = Engine::new(1, op_sink);
 
         let mut icon_runtime = icons::build_icon_runtime(app, ui);
         let icons_pending = icon_runtime.pending_counter();
@@ -755,6 +873,11 @@ impl ShellRuntime {
             state,
             view,
             menu,
+            context_view,
+            context_gate,
+            dialog_view,
+            dialog_gate,
+            inline_view,
             theme,
             published_theme: resolved,
             icon_runtime,
@@ -813,6 +936,15 @@ impl ShellRuntime {
             batches: std::collections::HashMap::new(),
             next_batch: 1,
             clipboard: None,
+            next_clipboard: 0,
+            undo_history: crate::ops::History::default(),
+            command_jobs: std::collections::HashMap::new(),
+            pending_dialog: None,
+            pending_conflict: None,
+            pending_entries: None,
+            pending_commands: None,
+            pending_create: None,
+            test_generation: 0,
         };
         runtime.state.set_binding_errors(Vec::new());
         runtime.refresh_folder_hints(app);
@@ -870,11 +1002,57 @@ impl ShellRuntime {
                 }
             }
             RuntimeEvent::FileEmptyClick => {
-                // Claim the file region here, before clearing, so the empty click
-                // also works when another region still owns the keyboard.
                 self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
                 self.apply_browser_event(cx.app(), BrowserEvent::EmptyAreaClick);
             }
+            RuntimeEvent::ContextClick { index, column, row } => {
+                self.handle_context_click(cx, *index, *column, *row);
+            }
+            RuntimeEvent::ContextEmptyClick { column, row } => self.handle_context_empty(cx, *column, *row),
+            RuntimeEvent::ContextPlaceClick { index, column, row } => {
+                self.handle_context_place(cx, *index, *column, *row);
+            }
+            RuntimeEvent::CloseContextMenu => {
+                for effect in self.state.transition(ShellEvent::CloseContextMenu) {
+                    self.apply_effect(cx.app(), effect);
+                }
+            }
+            RuntimeEvent::ContextRetarget { column, row } => {
+                self.handle_context_retarget(cx, *column, *row);
+            }
+            RuntimeEvent::ContextMenuMove(direction) => {
+                self.context_state(cx, ShellEvent::MoveContext(*direction));
+            }
+            RuntimeEvent::ContextMenuHover(index) => self.context_state(cx, ShellEvent::HoverContext(*index)),
+            RuntimeEvent::ContextMenuType(character) => self.context_state(cx, ShellEvent::TypeContext(*character)),
+            RuntimeEvent::ContextMenuBackspace => self.context_state(cx, ShellEvent::BackspaceContext),
+            RuntimeEvent::ContextMenuEscape => self.context_state(cx, ShellEvent::EscapeContext),
+            RuntimeEvent::ContextMenuActivate(index) => self.activate_context(cx, *index),
+            RuntimeEvent::ContextMenuOpenSelected => {
+                if let Some(index) =
+                    self.state.context_menu().and_then(crate::shell::context_menu::ContextMenu::selected)
+                {
+                    self.context_state(cx, ShellEvent::OpenContextSubmenu(index));
+                }
+            }
+            RuntimeEvent::ContextMenuCloseSubmenu => self.context_state(cx, ShellEvent::CloseContextSubmenu),
+            RuntimeEvent::DialogMove(down) => self.dialog_state(cx, ShellEvent::MoveDialog(*down)),
+            RuntimeEvent::DialogToggle(forward) => self.dialog_state(cx, ShellEvent::DialogToggle(*forward)),
+            RuntimeEvent::DialogType(character) => self.dialog_state(cx, ShellEvent::DialogType(*character)),
+            RuntimeEvent::DialogBackspace => self.dialog_state(cx, ShellEvent::DialogBackspace),
+            RuntimeEvent::DialogActivate(index) => self.activate_dialog(cx, *index),
+            RuntimeEvent::DialogEscape => self.escape_dialog(cx),
+            RuntimeEvent::OpenCommandEditor(id) => {
+                let command = id.and_then(|id| self.state.context_settings().command(id).cloned());
+                self.open_command_editor(cx.app(), command);
+            }
+            RuntimeEvent::CommandTested { generation, output } => {
+                self.command_tested(cx, *generation, output.clone());
+            }
+            RuntimeEvent::InlineType(character) => {
+                self.apply_inline_edit(cx, ShellEvent::TypeInline(*character));
+            }
+            RuntimeEvent::InlineBackspace => self.apply_inline_edit(cx, ShellEvent::BackspaceInline),
             RuntimeEvent::StatusBarClick => self.handle_status_bar_click(cx.app()),
             RuntimeEvent::StatusBarTransientExpired { generation } => {
                 self.apply_status_event(cx.app(), StatusEvent::TransientExpired(*generation));
@@ -1262,6 +1440,9 @@ impl ShellRuntime {
         {
             self.resolve.invalidate();
         }
+        if matches!(event, ShellEvent::ResetContextAll) {
+            self.pending_dialog = Some(dialogs::DialogFollowup::ResetAllMenus);
+        }
         let effects = self.state.transition(event);
         self.apply_shell_effects(cx, effects);
     }
@@ -1320,8 +1501,38 @@ impl ShellRuntime {
                 if target == FocusTarget::Menu {
                     self.sync_menu();
                 }
+                if target == FocusTarget::ContextMenu {
+                    self.sync_context_menu(app);
+                }
                 if target == FocusTarget::Toolbar {
                     self.top_bar.focus_toolbar(self.state.toolbar_mode());
+                } else {
+                    self.top_bar.focus_toolbar(None);
+                }
+            }
+            ShellEffect::ContextMenuChanged => self.sync_context_menu(app),
+            ShellEffect::ContextMenuClosed => self.hide_context_menu(),
+            ShellEffect::ContextPageChanged => self.sync_menu(),
+            ShellEffect::DialogChanged => {
+                self.sync_dialog(app);
+                // A dialog opened from a menu replaces that layer on screen.
+                self.sync_menu();
+            }
+            ShellEffect::InlineEditChanged => self.sync_inline(app),
+            ShellEffect::InlineEditClosed => self.hide_inline(),
+            ShellEffect::InlineSubmitted { edit, target } => self.submit_inline_effect(app, &edit, target.clone()),
+            ShellEffect::InlineCancelled { placeholder } => self.cancel_inline_effect(app, &placeholder),
+            ShellEffect::DialogClosed => {
+                self.hide_dialog();
+                self.sync_menu();
+            }
+            ShellEffect::OpenCommandEditor(id) => {
+                let command = id.and_then(|id| self.state.context_settings().command(id).cloned());
+                self.open_command_editor(app, command);
+            }
+            ShellEffect::OpenDialog(dialog) => {
+                for effect in self.state.transition(ShellEvent::OpenDialog(dialog.clone())) {
+                    self.apply_effect(app, effect);
                 }
             }
             ShellEffect::Layout => {
@@ -1429,6 +1640,8 @@ pub(super) struct ShellInstall<'a> {
     pub(super) performance: crate::config::PerformanceSettings,
     /// The validated notification settings.
     pub(super) notifications: crate::config::NotificationSettings,
+    /// The validated right-click menu document.
+    pub(super) context_menu: crate::config::ContextMenuSettings,
     /// The validated keybinding settings.
     pub(super) keys: KeyConfig,
     /// The startup warnings.
@@ -1469,6 +1682,7 @@ fn install_with_icon_setup(
         advanced,
         performance,
         notifications,
+        context_menu,
         keys,
         mut startup_warnings,
         config_location,
@@ -1495,6 +1709,7 @@ fn install_with_icon_setup(
             advanced,
             performance,
             notifications,
+            context_menu,
             keys,
             startup_notice,
             config_location,
@@ -1517,6 +1732,8 @@ fn install_with_icon_setup(
     let repeat = runtime.repeat_gate.clone();
     let type_search = runtime.type_search_gate.clone();
     let toast_gate = runtime.toast_gate.clone();
+    let context_gate = runtime.context_gate.clone();
+    let dialog_gate = runtime.dialog_gate.clone();
     input::install_input_handlers(
         app,
         &proxy,
@@ -1528,6 +1745,8 @@ fn install_with_icon_setup(
         repeat,
         type_search,
         toast_gate,
+        context_gate,
+        dialog_gate,
     );
     runtime.reload_bindings(app);
     if runtime.devices_probe {
@@ -1536,9 +1755,16 @@ fn install_with_icon_setup(
 
     let mouse_proxy = proxy.clone();
     let mouse_toolbar = toolbar_input.clone();
+    let mouse_context = runtime.context_gate.clone();
     app.on_mouse(move |_, event| {
+        if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) && mouse_context.open() {
+            let _ = mouse_proxy.send(RuntimeEvent::CloseContextMenu);
+            return;
+        }
         if event.kind == MouseEventKind::Up(MouseButton::Left) {
-            if menu_input.is_active() {
+            if mouse_context.open() {
+                let _ = mouse_proxy.send(RuntimeEvent::CloseContextMenu);
+            } else if menu_input.is_active() {
                 let _ = mouse_proxy.send(RuntimeEvent::State(ShellEvent::CloseMenu));
             } else if mouse_toolbar.is_active() {
                 // Top-bar widget clicks stop propagation, so a click reaching
@@ -1672,6 +1898,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -1719,6 +1946,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2312,6 +2540,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_warnings: vec!["existing warning".to_owned()],
                 config_location: None,
@@ -2355,6 +2584,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2475,6 +2705,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2624,6 +2855,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2666,6 +2898,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2750,6 +2983,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2805,6 +3039,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -2855,6 +3090,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -3054,6 +3290,7 @@ mod tests {
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,
@@ -3171,6 +3408,7 @@ mod tests {
                 advanced,
                 performance: crate::config::PerformanceSettings::default(),
                 notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 startup_notice: None,
                 config_location: None,

@@ -1,0 +1,1108 @@
+//! The built context-menu model.
+//!
+//! ## States
+//!
+//! A menu is one [`ContextMenu`]. `selected` is `None` or an actionable row;
+//! `hovered` is any row, separators included. `submenu` names one live submenu
+//! row. Movement skips non-actionable rows. Opening another parent closes the
+//! previous submenu and closing closes the submenu first.
+//!
+//! ## Events and owners
+//!
+//! The runtime builds the menu from the frozen [`MenuTargets`] and the config
+//! document. The menu owns only cursor, filter, and submenu state. Activation
+//! returns the command and targets; the caller closes before running.
+//!
+//! ## Invariants
+//!
+//! - `clicked` exists only for item menus.
+//! - A filtered list keeps the order of the unfiltered builder output.
+//! - `selected` stays on an actionable visible row or becomes `None`.
+//! - The submenu parent is a live, visible submenu row.
+//! - `submenu` depth is one.
+
+#![allow(
+    unreachable_pub,
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::struct_excessive_bools,
+    clippy::indexing_slicing,
+    clippy::match_same_arms,
+    clippy::needless_pass_by_value,
+    clippy::collapsible_if,
+    clippy::len_zero,
+    clippy::assert_is_empty,
+    reason = "the menu builder table is one cohesive structure"
+)]
+
+use crate::config::context_menu::{
+    BuiltinCommand, CommandTargets, ContextMenuSettings, CustomCommandId, MenuCommand, MenuEntry, MenuSurface,
+    SubmenuId,
+};
+use crate::fs::location::Location;
+use crate::keys::action::Action;
+use std::path::PathBuf;
+
+/// What a menu action applies to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuTargets {
+    /// The frozen item selection.
+    Items(Vec<PathBuf>),
+    /// The empty background of a directory, or a virtual background.
+    EmptyArea {
+        /// The real directory, when there is one.
+        directory: Option<PathBuf>,
+    },
+    /// One sidebar place.
+    Place {
+        /// The place to open, when it opens something.
+        open: Option<Location>,
+        /// A writable destination, when the place accepts a paste.
+        destination: Option<PathBuf>,
+        /// Whether the place is the Trash.
+        trash: bool,
+        /// The device path of an unmounted partition.
+        device: Option<String>,
+    },
+}
+
+impl MenuTargets {
+    /// The frozen item paths.
+    #[must_use]
+    pub fn items(&self) -> &[PathBuf] {
+        match self {
+            Self::Items(paths) => paths,
+            Self::EmptyArea { .. } | Self::Place { .. } => &[],
+        }
+    }
+
+    /// A count for the target header.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items().len()
+    }
+
+    /// Whether there are no items.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items().is_empty()
+    }
+}
+
+/// One built row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuRow {
+    /// A runnable command.
+    Command {
+        /// The command.
+        command: MenuCommand,
+        /// The visible label.
+        label: String,
+        /// The icon role.
+        icon: String,
+        /// The shortcut hint, from the live binding table.
+        shortcut: Option<String>,
+        /// Whether the command is destructive.
+        danger: bool,
+        /// Whether it applies now.
+        enabled: bool,
+        /// Why it cannot run right now.
+        reason: Option<String>,
+        /// The item path when this is the `Only this item` row.
+        only: Option<PathBuf>,
+    },
+    /// A submenu.
+    Submenu {
+        /// The submenu.
+        id: SubmenuId,
+        /// The visible label.
+        label: String,
+        /// The icon role.
+        icon: String,
+        /// Whether it applies now.
+        enabled: bool,
+        /// Why it cannot run right now.
+        reason: Option<String>,
+    },
+    /// A divider.
+    Divider,
+    /// A blank row.
+    Blank,
+}
+
+impl MenuRow {
+    /// Whether an arrow may stop here or activation may run it.
+    #[must_use]
+    pub const fn actionable(&self) -> bool {
+        matches!(self, Self::Command { enabled: true, .. })
+    }
+
+    /// The visible label.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Command { label, .. } | Self::Submenu { label, .. } => label,
+            Self::Divider => "Divider",
+            Self::Blank => "",
+        }
+    }
+}
+
+/// What activation produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Activation {
+    /// Run one built-in command.
+    Builtin(BuiltinCommand, MenuTargets),
+    /// Run one custom command.
+    Custom(CustomCommandId, MenuTargets),
+    /// Open a submenu.
+    Submenu(SubmenuId),
+    /// Narrow a multi-selection to the clicked item.
+    OnlyThis(PathBuf, MenuTargets, bool, (u16, u16)),
+    /// Open the Settings editor at this surface.
+    Customize(MenuSurface),
+}
+
+/// One direction over the row list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// Up one actionable row.
+    Up,
+    /// Down one actionable row.
+    Down,
+    /// The first actionable row.
+    First,
+    /// The last actionable row.
+    Last,
+}
+
+/// The built menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextMenu {
+    document: ContextMenuSettings,
+    bindings: crate::keys::config::KeyConfig,
+    surface: MenuSurface,
+    targets: MenuTargets,
+    clicked: Option<PathBuf>,
+    clicked_dir: bool,
+    title: String,
+    anchor: (u16, u16),
+    viewport: (u16, u16),
+    clipboard_len: usize,
+    rows: Vec<MenuRow>,
+    all_rows: Option<Vec<MenuRow>>,
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    submenu: Option<MenuSubmenu>,
+    filter: String,
+}
+
+/// One open submenu panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuSubmenu {
+    id: SubmenuId,
+    parent: usize,
+    title: String,
+    rows: Vec<MenuRow>,
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    anchor: (u16, u16),
+}
+
+impl MenuSubmenu {
+    /// The parent row.
+    #[must_use]
+    pub const fn parent(&self) -> usize {
+        self.parent
+    }
+
+    /// The rows.
+    #[must_use]
+    pub fn rows(&self) -> &[MenuRow] {
+        &self.rows
+    }
+
+    /// The selected row.
+    #[must_use]
+    pub const fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// The hovered row.
+    #[must_use]
+    pub const fn hovered(&self) -> Option<usize> {
+        self.hovered
+    }
+}
+
+impl ContextMenu {
+    /// The frozen targets.
+    #[must_use]
+    pub const fn targets(&self) -> &MenuTargets {
+        &self.targets
+    }
+
+    /// The title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The anchor cell.
+    #[must_use]
+    pub const fn anchor(&self) -> (u16, u16) {
+        self.anchor
+    }
+
+    /// The current rows after filtering.
+    #[must_use]
+    pub fn rows(&self) -> &[MenuRow] {
+        &self.rows
+    }
+
+    /// The selected row.
+    #[must_use]
+    pub const fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// The hovered row.
+    #[must_use]
+    pub const fn hovered(&self) -> Option<usize> {
+        self.hovered
+    }
+
+    /// The open submenu.
+    #[must_use]
+    pub const fn submenu(&self) -> Option<&MenuSubmenu> {
+        self.submenu.as_ref()
+    }
+
+    /// The filter text.
+    #[cfg(test)]
+    #[must_use]
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Moves the anchor to the pointer, clamped inside the viewport.
+    pub fn set_anchor(&mut self, column: u16, row: u16, viewport_width: u16) {
+        self.anchor = super::context_menu_view::clamp_anchor(column, row, self.width(), 1, (viewport_width, u16::MAX));
+    }
+
+    /// The panel width in cells.
+    #[must_use]
+    pub fn width(&self) -> u16 {
+        let longest = self.rows.iter().map(|row| row.label().chars().count()).max().unwrap_or(0);
+        u16::try_from(longest.saturating_add(8)).unwrap_or(u16::MAX).max(16)
+    }
+
+    /// Moves the cursor over actionable rows.
+    pub fn move_selection(&mut self, direction: Move) {
+        let indices: Vec<usize> = match &mut self.submenu {
+            Some(submenu) => {
+                let indices = actionable(&submenu.rows);
+                move_cursor(&indices, &mut submenu.selected, direction);
+                return;
+            }
+            None => actionable(&self.rows),
+        };
+        move_cursor(&indices, &mut self.selected, direction);
+    }
+
+    /// Sets the selected row by click.
+    #[cfg(test)]
+    pub fn select(&mut self, index: usize) {
+        match &mut self.submenu {
+            Some(submenu) => {
+                if submenu.rows.get(index).is_some_and(MenuRow::actionable) {
+                    submenu.selected = Some(index);
+                }
+            }
+            None => {
+                if self.rows.get(index).is_some_and(MenuRow::actionable) {
+                    self.selected = Some(index);
+                }
+            }
+        }
+    }
+
+    /// Hovers a row, opening a submenu when one is hovered.
+    pub fn hover(&mut self, index: Option<usize>) {
+        if let Some(submenu) = &mut self.submenu {
+            submenu.hovered = index;
+            return;
+        }
+        self.hovered = index;
+        match index.and_then(|index| self.rows.get(index)) {
+            Some(MenuRow::Submenu { id, enabled: true, .. }) => {
+                let id = *id;
+                self.open_submenu(id);
+            }
+            _ => self.submenu = None,
+        }
+    }
+
+    /// Opens one submenu as a sibling panel.
+    pub fn open_submenu(&mut self, id: SubmenuId) {
+        if let Some(existing) = &self.submenu
+            && existing.id == id
+        {
+            return;
+        }
+        let Some(parent) =
+            self.rows.iter().position(|row| matches!(row, MenuRow::Submenu { id: found, .. } if *found == id))
+        else {
+            return;
+        };
+        let Some(rows) = self.build_submenu_rows(id) else {
+            return;
+        };
+        let (column, row) = self.anchor;
+        let anchor = super::context_menu_view::submenu_anchor(column, row, parent, self.width(), 10, self.viewport);
+        self.selected = Some(parent);
+        self.submenu =
+            Some(MenuSubmenu { id, parent, title: String::new(), rows, selected: None, hovered: None, anchor });
+    }
+
+    /// Closes the submenu and keeps its parent selected.
+    pub fn close_submenu(&mut self) -> bool {
+        self.submenu.take().is_some()
+    }
+
+    /// Adds one typed character and filters the list.
+    pub fn type_char(&mut self, character: char) {
+        self.filter.push(character);
+        let filter = self.filter.to_lowercase();
+        if let Some(submenu) = &mut self.submenu {
+            filter_list(&mut submenu.rows, &filter);
+            submenu.selected = actionable(&submenu.rows).first().copied();
+            return;
+        }
+        self.filter_rows();
+        self.selected = actionable(&self.rows).first().copied();
+        let _ = filter;
+    }
+
+    /// Removes the last filter character.
+    pub fn backspace(&mut self) {
+        let _ = self.filter.pop();
+        if self.submenu.is_some() {
+            return;
+        }
+        self.filter_rows();
+        self.selected = actionable(&self.rows).first().copied();
+    }
+
+    /// Clears the filter and returns to the unfiltered list.
+    ///
+    /// Returns whether there was a filter to clear.
+    pub fn clear_filter(&mut self) -> bool {
+        if self.filter.is_empty() {
+            return false;
+        }
+        self.filter.clear();
+        self.filter_rows();
+        self.selected = None;
+        true
+    }
+
+    /// Activates the selected row, or one clicked row.
+    pub fn activate(&mut self, index: Option<usize>) -> Option<Activation> {
+        if let Some(submenu) = &self.submenu {
+            let index = index.or(submenu.selected)?;
+            let row = submenu.rows.get(index)?;
+            return match row {
+                MenuRow::Command { command, .. } => Some(self.command_activation(*command)),
+                _ => None,
+            };
+        }
+        let index = index.or(self.selected)?;
+        let row = self.rows.get(index)?.clone();
+        match row {
+            MenuRow::Submenu { id, .. } => {
+                self.open_submenu(id);
+                Some(Activation::Submenu(id))
+            }
+            MenuRow::Command { command, only, .. } => match only {
+                Some(path) => Some(Activation::OnlyThis(path, self.targets.clone(), self.clicked_dir, self.anchor)),
+                None => Some(self.command_activation(command)),
+            },
+            MenuRow::Divider | MenuRow::Blank => None,
+        }
+    }
+
+    fn command_activation(&self, command: MenuCommand) -> Activation {
+        match command {
+            MenuCommand::Builtin(BuiltinCommand::Customize) => Activation::Customize(self.surface),
+            MenuCommand::Builtin(command) => Activation::Builtin(command, self.targets.clone()),
+            MenuCommand::Custom(id) => Activation::Custom(id, self.targets.clone()),
+        }
+    }
+
+    fn shortcut_for(&self, command: BuiltinCommand) -> Option<String> {
+        let action = action_for(command)?;
+        let table = self.bindings.binding_table();
+        let shortcut = table.get(action).first()?;
+        crate::keys::presets::canonical_shortcut(shortcut)
+    }
+
+    fn rows_for(&self, entries: &[MenuEntry]) -> Vec<MenuRow> {
+        let mut rows = Vec::new();
+        let mut last_divider = false;
+        for entry in entries {
+            let row = match *entry {
+                MenuEntry::Divider { .. } => {
+                    if last_divider {
+                        continue;
+                    }
+                    MenuRow::Divider
+                }
+                MenuEntry::Blank { .. } => MenuRow::Blank,
+                MenuEntry::Submenu(id) => self.submenu_row(id),
+                MenuEntry::Action(MenuCommand::Builtin(command)) => {
+                    let row = self.command_row(command, None);
+                    if !self.relevant(command) {
+                        continue;
+                    }
+                    row
+                }
+                MenuEntry::Action(MenuCommand::Custom(id)) => self.custom_row(id),
+            };
+            last_divider = matches!(row, MenuRow::Divider);
+            rows.push(row);
+        }
+        if matches!(rows.last(), Some(MenuRow::Divider)) {
+            let _ = rows.pop();
+        }
+        rows
+    }
+
+    fn command_row(&self, command: BuiltinCommand, only: Option<PathBuf>) -> MenuRow {
+        let enabled = self.enabled(command);
+        let reason = self.reason(command).map(str::to_owned);
+        let mut label = self.label(command);
+        if let Some(reason) = &reason {
+            label.push_str(" · ");
+            label.push_str(reason);
+        }
+        MenuRow::Command {
+            command: MenuCommand::Builtin(command),
+            label,
+            icon: command.icon().to_owned(),
+            shortcut: self.shortcut_for(command),
+            danger: command.danger(),
+            enabled,
+            reason,
+            only,
+        }
+    }
+
+    fn custom_row(&self, id: CustomCommandId) -> MenuRow {
+        let Some(command) = self.document.command(id) else {
+            return MenuRow::Command {
+                command: MenuCommand::Custom(id),
+                label: "Missing command".to_owned(),
+                icon: "executable-file".to_owned(),
+                shortcut: None,
+                danger: false,
+                enabled: false,
+                reason: None,
+                only: None,
+            };
+        };
+        MenuRow::Command {
+            command: MenuCommand::Custom(id),
+            label: command.label.clone(),
+            icon: command.icon.clone(),
+            shortcut: None,
+            danger: false,
+            enabled: self.surface_applies(&command.surfaces) && self.target_applies(command.targets),
+            reason: (!self.target_applies(command.targets)).then(|| "Select a target first".to_owned()),
+            only: None,
+        }
+    }
+
+    fn submenu_row(&self, id: SubmenuId) -> MenuRow {
+        match self.document.submenu(id) {
+            Some(submenu) => MenuRow::Submenu {
+                id,
+                label: submenu.label.clone(),
+                icon: submenu.icon.clone(),
+                enabled: self.surface_applies(&submenu.surfaces),
+                reason: None,
+            },
+            None => MenuRow::Submenu {
+                id,
+                label: "Missing submenu".to_owned(),
+                icon: "folder".to_owned(),
+                enabled: false,
+                reason: None,
+            },
+        }
+    }
+
+    fn build_submenu_rows(&self, id: SubmenuId) -> Option<Vec<MenuRow>> {
+        let submenu = self.document.submenu(id)?;
+        let mut rows = self.rows_for(&submenu.entries);
+        if !submenu.label.is_empty() {
+            rows.insert(0, MenuRow::Blank);
+        }
+        Some(rows)
+    }
+
+    fn surface_applies(&self, surfaces: &[MenuSurface]) -> bool {
+        surfaces.contains(&self.surface)
+    }
+
+    fn target_applies(&self, targets: CommandTargets) -> bool {
+        match targets {
+            CommandTargets::None => true,
+            CommandTargets::Folder => self.clicked.is_some(),
+            CommandTargets::Each | CommandTargets::All => !self.targets.is_empty(),
+        }
+    }
+
+    fn relevant(&self, command: BuiltinCommand) -> bool {
+        if !command.available() {
+            return false;
+        }
+        match command {
+            BuiltinCommand::Open => self.clicked.is_some() || self.place_open(),
+            BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash => {
+                self.surface == MenuSurface::Files && self.clicked.is_some()
+            }
+            BuiltinCommand::Rename => self.surface == MenuSurface::Files && self.clicked.is_some(),
+            BuiltinCommand::Restore | BuiltinCommand::DeleteForever => {
+                self.surface == MenuSurface::Trash && !self.targets.is_empty()
+            }
+            BuiltinCommand::Paste => {
+                self.writable_background()
+                    || self.writable_place()
+                    || (self.surface == MenuSurface::Files && self.clicked_dir)
+            }
+            BuiltinCommand::NewFile | BuiltinCommand::NewFolder => self.writable_background(),
+            BuiltinCommand::SelectAll => {
+                matches!(self.surface, MenuSurface::Files | MenuSurface::Background | MenuSurface::Trash)
+            }
+            BuiltinCommand::EmptyTrash => match &self.targets {
+                MenuTargets::Place { trash, .. } => *trash,
+                _ => self.surface == MenuSurface::Trash && self.clicked.is_none(),
+            },
+            BuiltinCommand::Mount => matches!(&self.targets, MenuTargets::Place { device: Some(_), .. }),
+            BuiltinCommand::Customize => self.document.show_customize_row(),
+            BuiltinCommand::OnlyThis => self.targets.len() > 1 && self.clicked.is_some(),
+            _ => false,
+        }
+    }
+
+    fn enabled(&self, command: BuiltinCommand) -> bool {
+        match command {
+            BuiltinCommand::Copy
+            | BuiltinCommand::Cut
+            | BuiltinCommand::Duplicate
+            | BuiltinCommand::Trash
+            | BuiltinCommand::Restore
+            | BuiltinCommand::DeleteForever => !self.targets.is_empty(),
+            BuiltinCommand::Rename => self.targets.len() == 1,
+            BuiltinCommand::Open => self.targets.len() == 1 || self.place_open(),
+            BuiltinCommand::Paste => self.clipboard_len > 0 && self.paste_target(),
+            BuiltinCommand::NewFile | BuiltinCommand::NewFolder => self.writable_background(),
+            BuiltinCommand::EmptyTrash | BuiltinCommand::Mount | BuiltinCommand::SelectAll => true,
+            BuiltinCommand::Customize | BuiltinCommand::OnlyThis => true,
+            _ => false,
+        }
+    }
+
+    fn reason(&self, command: BuiltinCommand) -> Option<&'static str> {
+        if self.enabled(command) {
+            return None;
+        }
+        match command {
+            BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash => {
+                Some("Select something first")
+            }
+            BuiltinCommand::Rename => Some("Select one item"),
+            BuiltinCommand::Paste => Some("Copy or cut something first"),
+            BuiltinCommand::Open => Some("Select one item"),
+            _ => None,
+        }
+    }
+
+    fn writable_background(&self) -> bool {
+        matches!(&self.targets, MenuTargets::EmptyArea { directory: Some(path) } if crate::sys::stat::writable(path).unwrap_or(false))
+    }
+
+    fn writable_place(&self) -> bool {
+        matches!(&self.targets, MenuTargets::Place { destination: Some(_), .. })
+    }
+
+    fn paste_target(&self) -> bool {
+        self.writable_background() || self.writable_place() || (self.surface == MenuSurface::Files && self.clicked_dir)
+    }
+
+    fn place_open(&self) -> bool {
+        matches!(&self.targets, MenuTargets::Place { open: Some(_), .. })
+    }
+
+    fn label(&self, command: BuiltinCommand) -> String {
+        let count = self.targets.len();
+        match command {
+            BuiltinCommand::Copy | BuiltinCommand::Cut if count > 1 => format!("{} {count} items", command.label()),
+            BuiltinCommand::Duplicate if count > 1 => format!("Duplicate {count} items"),
+            BuiltinCommand::Rename if count > 1 => format!("Rename {count} items..."),
+            BuiltinCommand::Trash if count > 1 => format!("Trash {count} items"),
+            BuiltinCommand::Restore if count > 1 => format!("Restore {count} items"),
+            BuiltinCommand::DeleteForever if count > 1 => format!("Delete {count} items Permanently"),
+            BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash
+                if self.clicked_dir && count == 1 =>
+            {
+                format!("{} Folder", command.label())
+            }
+            BuiltinCommand::Paste if self.surface == MenuSurface::Files => {
+                format!("Paste {} items into folder", self.clipboard_len.max(1))
+            }
+            BuiltinCommand::Paste if self.clipboard_len > 1 => format!("Paste {} items", self.clipboard_len),
+            BuiltinCommand::Paste => "Paste".to_owned(),
+            _ => command.label().to_owned(),
+        }
+    }
+
+    fn filter_rows(&mut self) {
+        let filter = self.filter.to_lowercase();
+        if filter.is_empty() {
+            if let Some(all) = &self.all_rows {
+                self.rows.clone_from(all);
+            }
+            return;
+        }
+        let Some(all) = &self.all_rows else {
+            return;
+        };
+        self.rows = all
+            .iter()
+            .filter(|row| {
+                matches!(row, MenuRow::Divider | MenuRow::Blank) || row.label().to_lowercase().contains(&filter)
+            })
+            .cloned()
+            .collect();
+        collapse_dividers(&mut self.rows);
+    }
+}
+
+/// The builder inputs.
+pub struct Build<'a> {
+    /// The config document.
+    pub document: &'a ContextMenuSettings,
+    /// The key bindings for shortcut hints.
+    pub bindings: &'a crate::keys::config::KeyConfig,
+    /// The surface.
+    pub surface: MenuSurface,
+    /// The frozen targets.
+    pub targets: MenuTargets,
+    /// The clicked item.
+    pub clicked: Option<PathBuf>,
+    /// Whether the clicked item is a directory.
+    pub clicked_dir: bool,
+    /// The target header.
+    pub title: String,
+    /// The pointer anchor.
+    pub anchor: (u16, u16),
+    /// The viewport.
+    pub viewport: (u16, u16),
+    /// The clipboard item count.
+    pub clipboard_len: usize,
+}
+
+/// The built menu plus its unfiltered rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltMenu {
+    /// The menu.
+    pub menu: ContextMenu,
+    /// Every built row before filtering.
+    pub all_rows: Vec<MenuRow>,
+}
+
+impl ContextMenu {
+    /// Builds one menu from the frozen inputs.
+    #[must_use]
+    pub fn build(input: Build<'_>) -> BuiltMenu {
+        let mut menu = ContextMenu {
+            document: input.document.clone(),
+            bindings: input.bindings.clone(),
+            surface: input.surface,
+            targets: input.targets,
+            clicked: input.clicked,
+            clicked_dir: input.clicked_dir,
+            title: input.title.clone(),
+            anchor: input.anchor,
+            viewport: input.viewport,
+            clipboard_len: input.clipboard_len,
+            rows: Vec::new(),
+            all_rows: None,
+            selected: None,
+            hovered: None,
+            submenu: None,
+            filter: String::new(),
+        };
+        let entries = input.document.layout().surface(input.surface);
+        let mut rows = Vec::new();
+        let mut last_divider = false;
+        if input.document.show_header() && !input.title.is_empty() {
+            rows.push(MenuRow::Blank);
+        }
+        if input.document.show_only_this() && menu.targets.len() > 1 {
+            if let Some(clicked) = &menu.clicked {
+                rows.push(menu.command_row(BuiltinCommand::OnlyThis, Some(clicked.clone())));
+                rows.push(MenuRow::Blank);
+            }
+        }
+        for entry in entries {
+            let row = match *entry {
+                MenuEntry::Divider { .. } => {
+                    if last_divider {
+                        continue;
+                    }
+                    MenuRow::Divider
+                }
+                MenuEntry::Blank { .. } => MenuRow::Blank,
+                MenuEntry::Submenu(id) => menu.submenu_row(id),
+                MenuEntry::Action(MenuCommand::Builtin(command)) => {
+                    if !menu.relevant(command) {
+                        continue;
+                    }
+                    menu.command_row(command, None)
+                }
+                MenuEntry::Action(MenuCommand::Custom(id)) => menu.custom_row(id),
+            };
+            last_divider = matches!(row, MenuRow::Divider);
+            rows.push(row);
+        }
+        // The header text is painted by the view; rows start with the blank below it.
+        if rows.iter().all(|row| !row.actionable()) {
+            rows.retain(|row| !matches!(row, MenuRow::Divider | MenuRow::Blank));
+            rows.push(MenuRow::Command {
+                command: MenuCommand::Builtin(BuiltinCommand::NoActions),
+                label: "No actions".to_owned(),
+                icon: String::new(),
+                shortcut: None,
+                danger: false,
+                enabled: false,
+                reason: None,
+                only: None,
+            });
+        }
+        if let Some(last) = rows.last()
+            && matches!(last, MenuRow::Divider)
+        {
+            let _ = rows.pop();
+        }
+        rows.push(MenuRow::Divider);
+        rows.push(menu.command_row(BuiltinCommand::Customize, None));
+        menu.all_rows = Some(rows.clone());
+        menu.rows = rows;
+        BuiltMenu { all_rows: menu.all_rows.clone().unwrap_or_default(), menu }
+    }
+}
+
+fn actionable(rows: &[MenuRow]) -> Vec<usize> {
+    rows.iter().enumerate().filter(|(_, row)| row.actionable()).map(|(index, _)| index).collect()
+}
+
+fn move_cursor(indices: &[usize], selected: &mut Option<usize>, direction: Move) {
+    let Some(first) = indices.first().copied() else {
+        *selected = None;
+        return;
+    };
+    let Some(last) = indices.last().copied() else {
+        *selected = None;
+        return;
+    };
+    *selected = match direction {
+        Move::First => Some(first),
+        Move::Last => Some(last),
+        Move::Up => match selected.and_then(|current| indices.iter().rev().find(|index| **index < current)) {
+            Some(index) => Some(*index),
+            None => *selected,
+        },
+        Move::Down => match selected.and_then(|current| indices.iter().find(|index| **index > current)) {
+            Some(index) => Some(*index),
+            None => *selected,
+        },
+    };
+}
+
+fn collapse_dividers(rows: &mut Vec<MenuRow>) {
+    let mut last = false;
+    rows.retain(|row| {
+        let divider = matches!(row, MenuRow::Divider);
+        let keep = !divider || !last;
+        last = divider;
+        keep
+    });
+    if matches!(rows.last(), Some(MenuRow::Divider)) {
+        let _ = rows.pop();
+    }
+}
+
+fn filter_list(rows: &mut Vec<MenuRow>, filter: &str) {
+    if filter.is_empty() {
+        return;
+    }
+    rows.retain(|row| matches!(row, MenuRow::Divider | MenuRow::Blank) || row.label().to_lowercase().contains(filter));
+    collapse_dividers(rows);
+}
+
+fn action_for(command: BuiltinCommand) -> Option<Action> {
+    match command {
+        BuiltinCommand::Open => Some(Action::Open),
+        BuiltinCommand::Copy => Some(Action::Copy),
+        BuiltinCommand::Cut => Some(Action::Cut),
+        BuiltinCommand::Paste => Some(Action::Paste),
+        BuiltinCommand::Duplicate => Some(Action::Duplicate),
+        BuiltinCommand::Rename => Some(Action::Rename),
+        BuiltinCommand::Trash => Some(Action::Trash),
+        BuiltinCommand::Restore => Some(Action::Restore),
+        BuiltinCommand::EmptyTrash => Some(Action::EmptyTrash),
+        BuiltinCommand::NewFile => Some(Action::NewFile),
+        BuiltinCommand::NewFolder => Some(Action::NewFolder),
+        BuiltinCommand::SelectAll => Some(Action::SelectAll),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Activation, Build, ContextMenu, MenuTargets, Move};
+    use crate::config::context_menu::{
+        BuiltinCommand, CommandTargets, ContextMenuSettings, CustomCommand, MenuEntry, MenuSurface,
+    };
+    use crate::keys::config::KeyConfig;
+    use std::path::PathBuf;
+
+    fn build(
+        document: &ContextMenuSettings,
+        surface: MenuSurface,
+        clicked: Option<&str>,
+        items: &[&str],
+    ) -> ContextMenu {
+        let paths: Vec<PathBuf> = items.iter().map(PathBuf::from).collect();
+        ContextMenu::build(Build {
+            document,
+            bindings: &KeyConfig::default(),
+            surface,
+            targets: MenuTargets::Items(paths),
+            clicked: clicked.map(PathBuf::from),
+            clicked_dir: false,
+            title: "2 items".to_owned(),
+            anchor: (4, 4),
+            viewport: (80, 24),
+            clipboard_len: 0,
+        })
+        .menu
+    }
+
+    #[test]
+    fn the_cursor_starts_empty() {
+        let document = ContextMenuSettings::default();
+        let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
+        assert_eq!(menu.selected(), None);
+    }
+
+    #[test]
+    fn movement_skips_dividers_and_disabled_rows() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.move_selection(Move::First);
+        let first = menu.selected().expect("an actionable row should select");
+        assert!(menu.rows()[first].actionable());
+        menu.move_selection(Move::Down);
+        let second = menu.selected().expect("the cursor should move");
+        assert!(second > first);
+        assert!(menu.rows()[second].actionable());
+    }
+
+    #[test]
+    fn a_file_item_menu_only_offers_item_rows() {
+        let document = ContextMenuSettings::default();
+        let menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Open"));
+        assert!(labels.contains(&"Copy"));
+        assert!(labels.contains(&"Cut"));
+        assert!(!labels.contains(&"New File"));
+    }
+
+    #[test]
+    fn a_multi_selection_labels_the_target_count() {
+        let document = ContextMenuSettings::default();
+        let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Copy 2 items"));
+        assert!(labels.contains(&"Trash 2 items"));
+        assert!(labels.iter().any(|label| label.starts_with("Rename 2 items...")));
+        assert!(labels.contains(&"Only this item"));
+    }
+
+    #[test]
+    fn a_trash_item_offers_restore_open_and_delete_forever() {
+        let document = ContextMenuSettings::default();
+        let menu = build(&document, MenuSurface::Trash, Some("a"), &["a"]);
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Restore"));
+        assert!(labels.contains(&"Open"));
+        assert!(labels.contains(&"Delete Permanently"));
+        assert!(!labels.contains(&"Empty Trash"));
+    }
+
+    #[test]
+    fn an_unmounted_place_offers_mount_not_paste() {
+        let document = ContextMenuSettings::default();
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Sidebar,
+            targets: MenuTargets::Place {
+                open: None,
+                destination: None,
+                trash: false,
+                device: Some("/dev/sdb1".to_owned()),
+            },
+            clicked: None,
+            clicked_dir: false,
+            title: "Stick".to_owned(),
+            anchor: (0, 0),
+            viewport: (80, 24),
+            clipboard_len: 2,
+        })
+        .menu;
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Mount"));
+        assert!(!labels.contains(&"Paste"));
+    }
+
+    #[test]
+    fn a_trash_background_offers_empty_and_select_all() {
+        let document = ContextMenuSettings::default();
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Trash,
+            targets: MenuTargets::EmptyArea { directory: Some(PathBuf::from("/t")) },
+            clicked: None,
+            clicked_dir: false,
+            title: "Trash".to_owned(),
+            anchor: (0, 0),
+            viewport: (80, 24),
+            clipboard_len: 0,
+        })
+        .menu;
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Empty Trash"));
+        assert!(labels.contains(&"Select All"));
+    }
+
+    #[test]
+    fn an_all_off_surface_shows_no_actions_and_customize() {
+        let mut document = ContextMenuSettings::default();
+        document.reset_all();
+        document.layout_mut().background = vec![MenuEntry::builtin(BuiltinCommand::Rename)];
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Background,
+            targets: MenuTargets::EmptyArea { directory: Some(PathBuf::from("/x")) },
+            clicked: None,
+            clicked_dir: false,
+            title: String::new(),
+            anchor: (0, 0),
+            viewport: (80, 24),
+            clipboard_len: 0,
+        })
+        .menu;
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"No actions"));
+        assert!(labels.contains(&"Customize this menu..."));
+    }
+
+    #[test]
+    fn a_custom_command_hidden_without_a_target() {
+        let mut document = ContextMenuSettings::default();
+        let mut command = CustomCommand::new("x".to_owned(), "X".to_owned(), "true".to_owned());
+        command.targets = CommandTargets::Each;
+        let session = command.session;
+        document.upsert_command(command);
+        document.layout_mut().files.push(MenuEntry::custom(session));
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::EmptyArea { directory: None },
+            clicked: None,
+            clicked_dir: false,
+            title: String::new(),
+            anchor: (0, 0),
+            viewport: (80, 24),
+            clipboard_len: 0,
+        })
+        .menu;
+        let row = menu.rows().iter().find(|row| row.label() == "X").expect("the row is present");
+        assert!(!row.actionable());
+    }
+
+    #[test]
+    fn escape_clears_one_filter_before_closing() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.type_char('c');
+        assert!(menu.clear_filter());
+        assert!(!menu.clear_filter());
+        assert!(menu.filter().is_empty());
+    }
+
+    #[test]
+    fn filtering_keeps_only_matching_labels() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.type_char('c');
+        menu.type_char('o');
+        menu.type_char('p');
+        assert!(menu.rows().iter().any(|row| row.label() == "Copy"));
+        assert!(!menu.rows().iter().any(|row| row.label() == "Trash"));
+    }
+
+    #[test]
+    fn a_submenu_opens_as_a_sibling_and_closes_first() {
+        let mut document = ContextMenuSettings::default();
+        let mut submenu = crate::config::context_menu::Submenu::new("open-with".to_owned(), "Open with".to_owned());
+        submenu.entries = vec![MenuEntry::builtin(BuiltinCommand::Open)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.push(MenuEntry::Submenu(id));
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let parent =
+            menu.rows().iter().position(|row| matches!(row, super::MenuRow::Submenu { .. })).expect("the submenu row");
+        menu.select(parent);
+        assert!(menu.activate(Some(parent)).is_some());
+        assert!(menu.submenu().is_some());
+        assert!(menu.close_submenu());
+        assert!(menu.submenu().is_none());
+    }
+
+    #[test]
+    fn activation_returns_the_targets_and_a_customize_choice_opens_settings() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.move_selection(Move::Last);
+        let activation = menu.activate(None).expect("the customize row activates");
+        assert!(matches!(activation, Activation::Customize(MenuSurface::Files)));
+    }
+
+    #[test]
+    fn the_anchor_clamps_inside_the_viewport() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.set_anchor(200, 10, 80);
+        assert!(menu.anchor().0 < 200);
+    }
+}

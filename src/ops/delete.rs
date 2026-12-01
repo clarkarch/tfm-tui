@@ -10,7 +10,7 @@
 //! sent every `PROGRESS_EVERY` entries so a large tree does not wake the UI once
 //! per entry.
 
-use super::{DeleteJob, Fault, OpControls, OpEvent, ProgressUnit, split};
+use super::{DeleteForeverJob, DeleteJob, Fault, Guard, OpControls, OpEvent, ProgressUnit, check_guard, split};
 use crate::sys::{dir, stat};
 use rustix::fd::OwnedFd;
 use rustix::fs::FileType;
@@ -25,6 +25,7 @@ const PROGRESS_EVERY: u64 = 32;
 pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &DeleteJob) -> Result<(), Fault> {
     let (parent_path, name) = split(&job.path)?;
     let parent = dir::open_dir(&parent_path)?;
+    check_guard(&parent, &name, job.guard)?;
     let metadata = stat::stat_at(&parent, &name)?;
     // A symlink to a directory is unlinked, not descended: the target stays.
     if FileType::from_raw_mode(metadata.st_mode).is_symlink() || !stat::is_dir(&metadata) {
@@ -41,6 +42,69 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &DeleteJo
     dir::unlink_dir_at(&parent, &name)?;
     progress(sink, job.id, done.load(Ordering::Relaxed).saturating_add(1));
     Ok(())
+}
+
+/// Removes one path permanently, then its sibling info file.
+pub(super) fn run_forever(sink: &super::EventSink, controls: &OpControls, job: &DeleteForeverJob) -> Result<(), Fault> {
+    let (parent_path, name) = split(&job.path)?;
+    let parent = dir::open_dir(&parent_path)?;
+    check_guard(&parent, &name, job.guard)?;
+    let metadata = stat::stat_at(&parent, &name)?;
+    if FileType::from_raw_mode(metadata.st_mode).is_symlink() || !stat::is_dir(&metadata) {
+        controls.checkpoint()?;
+        dir::remove_file_at(&parent, &name)?;
+        progress(sink, job.id, 1);
+    } else {
+        let root = dir::open_dir_at(&parent, &name)?;
+        let done = AtomicU64::new(0);
+        delete_dir(&root, controls, sink, job.id, &done)?;
+        drop(root);
+        controls.checkpoint()?;
+        dir::unlink_dir_at(&parent, &name)?;
+        progress(sink, job.id, done.load(Ordering::Relaxed).saturating_add(1));
+    }
+    if let Some(info) = &job.info {
+        let Some(info_name) = info.file_name() else {
+            return Ok(());
+        };
+        let info_parent = info.parent().map_or_else(|| parent_path.clone(), Path::to_path_buf);
+        if let Ok(info_dir) = dir::open_dir(&info_parent) {
+            let _ = dir::remove_file_at(&info_dir, Path::new(info_name));
+        }
+    }
+    Ok(())
+}
+
+/// Removes one tree below `dirfd` for a caller without a job.
+pub(super) fn remove_tree_at(dirfd: &OwnedFd, name: &Path) -> Result<(), Fault> {
+    let metadata = stat::stat_at(dirfd, name)?;
+    if FileType::from_raw_mode(metadata.st_mode).is_symlink() || !stat::is_dir(&metadata) {
+        return dir::remove_file_at(dirfd, name).map_err(Fault::from);
+    }
+    let child = dir::open_dir_at(dirfd, name)?;
+    let mut buffer = Vec::new();
+    let mut names = Vec::new();
+    dir::read_names(&child, &mut buffer, &mut names)?;
+    for entry in &names {
+        let entry_name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
+        let is_dir = match entry.file_type() {
+            FileType::Directory => true,
+            FileType::Unknown => stat::stat_at(&child, entry_name).is_ok_and(|metadata| stat::is_dir(&metadata)),
+            _ => false,
+        };
+        if is_dir {
+            remove_tree_at(&child, entry_name)?;
+        } else {
+            dir::remove_file_at(&child, entry_name)?;
+        }
+    }
+    drop(child);
+    dir::unlink_dir_at(dirfd, name).map_err(Fault::from)
+}
+
+/// Guards a plain delete job.
+pub(super) const fn _guard_of(job: &DeleteJob) -> Guard {
+    job.guard
 }
 
 fn delete_dir(

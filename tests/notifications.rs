@@ -20,6 +20,8 @@ use tfm::launch::Target;
 use tfm::notify::{DesktopOutcome, Level, ProgressControl, ProgressUnit, SimpleControl};
 use tfm::theme::{ThemeMode, ThemeName, ThemeSettings};
 
+mod support;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -70,6 +72,7 @@ fn loaded(notifications: NotificationSettings) -> tfm::config::LoadedConfig {
             advanced: AdvancedSettings::default(),
             performance: PerformanceSettings::default(),
             notifications,
+            context_menu: tfm::config::ContextMenuSettings::default(),
         },
         location: tfm::config::ConfigLocation {
             path: PathBuf::from("/nonexistent/tfm/config.toml"),
@@ -85,6 +88,7 @@ fn quiet() -> NotificationSettings {
 
 #[allow(clippy::unnecessary_wraps, reason = "one fixture shape keeps every test's `?` uniform")]
 fn build(app: &TestApp, tree: &TempTree, notifications: NotificationSettings) -> io::Result<tfm::shell::ShellHandle> {
+    support::no_open();
     Ok(tfm::shell::build_with_loaded_config_and_places(
         app,
         &tree.target(),

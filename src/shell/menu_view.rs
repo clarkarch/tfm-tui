@@ -6,6 +6,7 @@ use super::state::{HeaderButtonState, MenuView as MenuState, RootMenuItem, Setti
 use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRow, SettingsRowId};
+use crate::icons::runtime::IconRuntime;
 use crate::icons::runtime::IconSlotSize;
 use crate::icons::view::IconView;
 use crate::keys::action::Action;
@@ -45,6 +46,14 @@ pub(crate) struct MenuPaint<'a> {
     pub(crate) selected_match_fg: ThemeColor,
     /// The live key-capture state.
     pub(crate) capture: &'a crate::keys::capture::CaptureState,
+    /// The published theme.
+    pub(crate) resolved: &'a crate::theme::ResolvedTheme,
+    /// The context Settings page, when the category is open.
+    pub(crate) context_page: Option<&'a super::context_settings::ContextPage>,
+    /// The live context-menu document.
+    pub(crate) context_document: &'a crate::config::ContextMenuSettings,
+    /// Whether the Settings page owns focus.
+    pub(crate) settings_focused: bool,
 }
 
 /// The fixed opacity for the shared floating-panel scrim.
@@ -54,7 +63,7 @@ const SETTINGS_CHEVRON_WIDTH: usize = 2;
 /// The width of the centered Settings value between the chevrons.
 const SETTINGS_VALUE_WIDTH: usize = 16;
 /// The Settings category column width in cells.
-const CATEGORY_WIDTH: u16 = 20;
+pub(crate) const CATEGORY_WIDTH: u16 = 20;
 /// The expanded Settings search field width in cells.
 const SETTINGS_SEARCH_WIDTH: u16 = 20;
 /// The height reserved for the wrapped Settings description.
@@ -267,7 +276,9 @@ pub(crate) struct MenuView {
     settings_scroll: ScrollBox,
     settings_wheel_stride: Rc<Cell<u16>>,
     settings_columns: View,
+    settings_context: super::context_settings_view::ContextSettingsView,
     settings_content_height: u16,
+    chrome_base: u16,
     chrome: SettingsChrome,
     scroll_hint_row: View,
     scroll_hint: Text,
@@ -284,6 +295,7 @@ pub(crate) struct MenuView {
 
 impl MenuView {
     /// Build and mount the floating layer above the workspace.
+    #[allow(clippy::too_many_lines, reason = "one startup mount keeps every child in order")]
     pub(crate) fn new(
         app: &App,
         proxy: &AppProxy,
@@ -313,6 +325,7 @@ impl MenuView {
         let (settings_wheel_stride, category_wheel_stride) = (settings.wheel_stride, settings.category_wheel_stride);
         let (scroll_hint_row, scroll_hint) = (settings.hint_row, settings.hint);
         let (settings_columns, settings_content) = (settings.columns, settings.content);
+        let settings_context = settings.context;
         let (footer, save_error) = (settings.footer, settings.save_error);
 
         let search_input = build_settings_search_field(app, proxy);
@@ -350,6 +363,7 @@ impl MenuView {
             .child(&View::new(app).height(1))
             .child(&root_content)
             .child(&settings_content)
+            .child(settings_context.root())
             .child(&help.root)
             .child(&about.root);
         attach_panel_handler(&panel);
@@ -380,7 +394,9 @@ impl MenuView {
             settings_scroll,
             settings_wheel_stride,
             settings_columns,
+            settings_context,
             settings_content_height: 0,
+            chrome_base: SETTINGS_BASE_CHROME,
             chrome: SettingsChrome::Plain,
             scroll_hint_row,
             scroll_hint,
@@ -497,12 +513,21 @@ impl MenuView {
     }
 
     /// Synchronize the visible menu with the tagged shell state.
-    pub(crate) fn sync(&mut self, state: Option<&MenuState>, settings: Option<&SettingsModel>, paint: &MenuPaint<'_>) {
+    #[allow(clippy::too_many_lines, reason = "one state match owns every floating page")]
+    pub(crate) fn sync(
+        &mut self,
+        state: Option<&MenuState>,
+        settings: Option<&SettingsModel>,
+        paint: &MenuPaint<'_>,
+        icons: &mut IconRuntime,
+    ) {
         let Some(state) = state else {
             self.set_visible(false);
             return;
         };
         self.set_visible(true);
+        self.settings_content.gap(1);
+        self.chrome_base = SETTINGS_BASE_CHROME;
         self.settings_wheel_stride.set(paint.context.wheel_step());
         self.category_wheel_stride.set(paint.context.wheel_step());
         self.set_close_button_state(paint.close_button);
@@ -515,6 +540,26 @@ impl MenuView {
             }
             MenuState::Settings { pane, search, category } => {
                 self.set_view(MenuPanelKind::Settings, "Settings");
+                let context_active = *category == SettingsCategory::ContextMenu && paint.context_page.is_some();
+                self.settings_scroll.visible(!context_active);
+                self.settings_context.set_visible(context_active);
+                if let (true, Some(page)) = (context_active, paint.context_page) {
+                    let focused = matches!(pane, SettingsPane::Row { .. } | SettingsPane::Category { .. })
+                        && paint.settings_focused;
+                    let app = self.app.clone();
+                    let proxy = self.proxy.clone();
+                    let resolved = paint.resolved;
+                    self.settings_context.sync(
+                        &app,
+                        page,
+                        paint.context_document,
+                        resolved,
+                        &proxy,
+                        focused,
+                        icons,
+                        paint.context.icons(),
+                    );
+                }
                 let open = search.is_open();
                 let search_pane = matches!(pane, SettingsPane::Search { .. } | SettingsPane::NoResults);
                 self.set_search_open(SearchField::new(open, search_pane));
@@ -522,9 +567,15 @@ impl MenuView {
                 self.set_search_value(query);
                 let filter = if query.trim().is_empty() { Some(*category) } else { None };
                 let rows = settings.map(|model| model.rows(query, paint.context, filter)).unwrap_or_default();
+                if context_active {
+                    // The page owns its own footer treatment and gives the
+                    // gap row back to the list.
+                    self.settings_content.gap(0);
+                    self.chrome_base = SETTINGS_BASE_CHROME - 2;
+                }
                 let base = self
                     .settings_content_height
-                    .saturating_sub(SETTINGS_BASE_CHROME + if paint.save_error.is_some() { 2 } else { 0 });
+                    .saturating_sub(self.chrome_base + if paint.save_error.is_some() { 2 } else { 0 });
                 let overflow = rows.len() > usize::from(base);
                 // The hint only earns its row when at least one row survives it.
                 let hint = overflow && base >= 2;
@@ -535,8 +586,15 @@ impl MenuView {
                     (true, true) => SettingsChrome::SaveErrorAndHint,
                 };
                 self.scroll_hint_row.visible(hint);
-                self.footer.root.height(self.chrome.footer_height());
+                if paint.context_page.is_some() && context_active {
+                    // The page carries the instruction in its footer text, so
+                    // the hint row gives its row back to the list.
+                    self.chrome = SettingsChrome::Plain;
+                    self.scroll_hint_row.visible(false);
+                }
+                self.footer.root.height(if context_active { 2 } else { self.chrome.footer_height() });
                 self.apply_rows_height();
+                self.settings_context.set_height(self.rows_height());
                 let selected = selected_settings_row(state);
                 let searching = !query.trim().is_empty();
                 let highlight = paint.context.match_highlight() && searching;
@@ -552,6 +610,15 @@ impl MenuView {
                     highlight,
                     match_fg,
                 );
+                if context_active && let Some(page) = paint.context_page {
+                    let footer = page.footer(paint.context_document);
+                    let text = if page.tab() == super::context_settings::ContextTab::Layout {
+                        format!("{}\n{}", footer.help, super::context_settings_view::instruction())
+                    } else {
+                        footer.help
+                    };
+                    self.set_footer_literal(&text, page.focus().is_some());
+                }
             }
             MenuState::Help => {
                 self.set_view(MenuPanelKind::Help, "Help");
@@ -610,6 +677,7 @@ impl MenuView {
     /// Apply the live interface style to every floating surface.
     pub(crate) fn apply_ui_style(&mut self, ui_style: UiStyle) {
         self.ui_style = ui_style;
+        self.settings_context.apply_ui_style(ui_style);
         self.apply_surface_style();
         self.apply_layout(self.viewport, self.panel_kind);
     }
@@ -656,19 +724,26 @@ impl MenuView {
                 .saturating_sub(SETTINGS_FOOTER_GAP),
         );
         self.panel_header_row.width(layout.content_width);
+        self.scroll_hint_row.width(layout.content_width.saturating_sub(CATEGORY_WIDTH + 2));
         self.panel
             .width(layout.width)
             .height(layout.height)
             .position(Edge::Left, layout.left)
             .position(Edge::Top, layout.top);
         self.settings_content_height = layout.content_height;
+        self.settings_context.apply_layout(
+            CATEGORY_WIDTH + 2,
+            1,
+            layout.content_width.saturating_sub(CATEGORY_WIDTH + 2),
+            self.rows_height(),
+        );
         self.apply_rows_height();
     }
 
     /// The row viewport: content minus the base chrome and whatever extra
     /// chrome rows are live. One owner for sync, layout, and selection scroll.
     fn rows_height(&self) -> u16 {
-        self.settings_content_height.saturating_sub(SETTINGS_BASE_CHROME + self.chrome.extra_rows())
+        self.settings_content_height.saturating_sub(self.chrome_base + self.chrome.extra_rows())
     }
 
     /// Push the shared row viewport into the column and the scroll box.
@@ -931,6 +1006,11 @@ impl MenuView {
         self.footer.icon_slot.visible(row.is_some() && matches!(capture, CaptureState::Idle));
     }
 
+    fn set_footer_literal(&mut self, text: &str, with_icon: bool) {
+        self.footer.text.set_text(text.to_owned());
+        self.footer.icon_slot.visible(with_icon);
+    }
+
     fn resting_surface(&self) -> Color {
         match self.ui_style {
             UiStyle::Solid => self.theme.surface,
@@ -1045,6 +1125,7 @@ struct SettingsWidgets {
     category_wheel_stride: Rc<Cell<u16>>,
     rows: Vec<SettingsRowWidgets>,
     scroll: ScrollBox,
+    context: super::context_settings_view::ContextSettingsView,
     wheel_stride: Rc<Cell<u16>>,
     hint_row: View,
     hint: Text,
@@ -1069,8 +1150,9 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
     let settings_scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false).grow(1.0);
     let settings_wheel_stride = Rc::new(Cell::new(1));
     super::grid::attach_wheel_instant(&settings_scroll, settings_wheel_stride.clone());
+    let context_view = super::context_settings_view::ContextSettingsView::new(app, proxy, theme);
     let columns = View::new(app).row().gap(2).child(&category_scroll).child(&settings_scroll);
-    let scroll_hint = Text::new(app, "↑/↓ or wheel to scroll").fg(theme.muted).selectable(false);
+    let scroll_hint = Text::new(app, "↑/↓ or wheel to scroll").fg(theme.muted).truncate(true).selectable(false);
     let scroll_hint_row = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&scroll_hint);
     let footer = build_settings_footer(app, theme, &scroll_hint_row);
     let save_error = Text::new(app, "").fg(theme.error).selectable(false).truncate(true).visible(false);
@@ -1084,6 +1166,7 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
         category_wheel_stride,
         rows: settings_rows,
         scroll: settings_scroll,
+        context: context_view,
         wheel_stride: settings_wheel_stride,
         hint_row: scroll_hint_row,
         hint: scroll_hint,

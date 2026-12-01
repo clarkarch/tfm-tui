@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tfm::launch::Target;
 
+mod support;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -90,6 +92,7 @@ fn build_config(
     tree: &TempTree,
     config: &std::path::Path,
 ) -> Result<tfm::shell::ShellHandle, Box<dyn Error>> {
+    support::no_open();
     let loaded = tfm::config::load_startup(Some(config))?;
     let shell = tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(app, &shell);

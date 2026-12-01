@@ -19,6 +19,8 @@ use std::fmt;
 use std::path::Path;
 use std::string::FromUtf8Error;
 
+pub use std::fs::File;
+
 /// Cap for a config file read.
 pub const CONFIG_READ_MAX: usize = 4 * 1024 * 1024;
 
@@ -85,6 +87,15 @@ impl From<FromUtf8Error> for ReadTextError {
 /// The error of the failing `open`.
 pub fn open_read(path: &Path) -> Result<OwnedFd, Errno> {
     open(path, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())
+}
+
+/// Opens `name` below `dirfd` for reading.
+///
+/// # Errors
+///
+/// The error of the failing `openat`.
+pub fn open_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> {
+    openat(dirfd, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())
 }
 
 /// Creates or truncates `path` for writing, with mode `0o666` before umask.

@@ -443,7 +443,8 @@ impl StatusBarSettings {
                 next.transient_ms = (*value).clamp(TRANSIENT_MS_RANGE.0, TRANSIENT_MS_RANGE.1);
             }
             ConfigChange::StatusBarTransientNavigation(value) => next.transient_navigation = *value,
-            ConfigChange::ThemeName(_)
+            ConfigChange::ContextMenuDocument(_)
+            | ConfigChange::ThemeName(_)
             | ConfigChange::ThemeMode(_)
             | ConfigChange::UiStyle(_)
             | ConfigChange::TransparentBg(_)

@@ -519,7 +519,11 @@ impl ShellView {
             FocusTarget::Workspace(WorkspaceRegion::Files) => self.files.root.focus(),
             FocusTarget::Workspace(WorkspaceRegion::Preview) => self.preview.focus(),
             FocusTarget::Terminal => self.terminal.focus(),
-            FocusTarget::Menu | FocusTarget::Toolbar => {}
+            FocusTarget::Menu
+            | FocusTarget::Toolbar
+            | FocusTarget::ContextMenu
+            | FocusTarget::Dialog
+            | FocusTarget::InlineEdit => {}
         }
     }
 

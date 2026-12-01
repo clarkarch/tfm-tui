@@ -1,0 +1,279 @@
+//! Name validation, unique names, temporary names, and trash escaping.
+//!
+//! ## Invariants
+//!
+//! - A rename or create accepts one basename only: no `/`, no empty name, no
+//!   `.` or `..`, and no NUL.
+//! - A temporary name is exactly `<base>.tfm-part-<pid>-<8 lower hex>`. The base
+//!   is shortened by bytes until the whole name fits `NAME_MAX`, so long names
+//!   still stage.
+//! - A unique name keeps the Nautilus shape: `name (copy)`, then
+//!   `name (copy 2)`, and so on.
+//! - Trash info escaping encodes every byte outside their safe set as uppercase
+//!   `%XX`; `/` stays literal.
+
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The longest legal basename on the supported filesystems.
+pub const NAME_MAX: usize = 255;
+
+/// The marker between the base and the temp suffix.
+const TEMP_MARKER: &str = ".tfm-part-";
+
+/// Process-local token so two temps in one process differ even in the same
+/// nanosecond.
+static TOKEN: AtomicU64 = AtomicU64::new(1);
+
+/// Why a name is not a legal basename.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameError {
+    /// The name is empty.
+    Empty,
+    /// The name is `.` or `..`.
+    Dot,
+    /// The name contains `/`.
+    Separator,
+    /// The name contains NUL.
+    Nul,
+    /// The name is longer than [`NAME_MAX`] bytes.
+    TooLong,
+}
+
+impl std::fmt::Display for NameError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Empty => "the name is empty",
+            Self::Dot => "the name cannot be . or ..",
+            Self::Separator => "the name cannot contain /",
+            Self::Nul => "the name cannot contain NUL",
+            Self::TooLong => "the name is too long",
+        })
+    }
+}
+
+impl std::error::Error for NameError {}
+
+/// Validates one basename.
+///
+/// # Errors
+///
+/// The first [`NameError`] the name violates.
+pub fn validate(name: &OsStr) -> Result<(), NameError> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() {
+        return Err(NameError::Empty);
+    }
+    if bytes == b"." || bytes == b".." {
+        return Err(NameError::Dot);
+    }
+    if bytes.contains(&b'/') {
+        return Err(NameError::Separator);
+    }
+    if bytes.contains(&0) {
+        return Err(NameError::Nul);
+    }
+    if bytes.len() > NAME_MAX {
+        return Err(NameError::TooLong);
+    }
+    Ok(())
+}
+
+/// Validates that `path` is one legal basename.
+///
+/// # Errors
+///
+/// [`NameError`] for a missing or illegal final name.
+pub fn validate_path(path: &Path) -> Result<(), NameError> {
+    let Some(name) = path.file_name() else {
+        return Err(NameError::Empty);
+    };
+    validate(name)
+}
+
+/// A fresh temporary name for `base`.
+///
+/// The name is claimed exclusively by the caller; this helper only constructs
+/// it.
+#[must_use]
+pub fn temp_name(base: &OsStr, pid: u32) -> OsString {
+    let token = next_token();
+    let suffix = format!("{TEMP_MARKER}{pid}-{token:08x}");
+    let base = base.as_bytes();
+    let keep = NAME_MAX.saturating_sub(suffix.len());
+    let mut bytes = base.get(..base.len().min(keep)).unwrap_or(base).to_vec();
+    bytes.extend_from_slice(suffix.as_bytes());
+    OsString::from_vec(bytes)
+}
+
+/// Whether `name` has the exact temporary-name shape.
+#[must_use]
+pub fn is_temp_name(name: &OsStr) -> bool {
+    let bytes = name.as_bytes();
+    let Some(index) = find_marker(bytes) else {
+        return false;
+    };
+    let Some(base) = bytes.get(..index) else {
+        return false;
+    };
+    if base.is_empty() {
+        return false;
+    }
+    let Some(tail) = bytes.get(index + TEMP_MARKER.len()..) else {
+        return false;
+    };
+    let Some(dash) = tail.iter().position(|byte| *byte == b'-') else {
+        return false;
+    };
+    let (pid, hex) = tail.split_at(dash);
+    let Some(hex) = hex.get(1..) else {
+        return false;
+    };
+    !pid.is_empty()
+        && pid.iter().all(u8::is_ascii_digit)
+        && hex.len() == 8
+        && hex.iter().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn find_marker(bytes: &[u8]) -> Option<usize> {
+    let marker = TEMP_MARKER.as_bytes();
+    bytes.windows(marker.len()).rposition(|window| window == marker)
+}
+
+/// The `attempt`th unique name for `name`: 1 is `name (copy)`, 2 is
+/// `name (copy 2)`.
+#[must_use]
+pub fn copy_name(name: &OsStr, attempt: u32) -> OsString {
+    let mut out = name.to_os_string();
+    if attempt <= 1 {
+        out.push(" (copy)");
+    } else {
+        out.push(format!(" (copy {attempt})"));
+    }
+    out
+}
+
+/// Percent-encodes a byte path for a `.trashinfo` `Path=` line.
+#[must_use]
+pub fn percent_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for byte in bytes {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(char::from(*byte));
+        } else {
+            out.push('%');
+            let _ = write!(out, "{byte:02X}");
+        }
+    }
+    out
+}
+
+/// Decodes a percent-encoded `.trashinfo` path.
+///
+/// # Errors
+///
+/// A stray `%` or a pair that is not two hex digits.
+#[allow(clippy::result_unit_err, reason = "a decode failure carries no payload")]
+pub fn percent_decode(text: &str) -> Result<Vec<u8>, ()> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while let Some(byte) = bytes.get(index) {
+        if *byte != b'%' {
+            out.push(*byte);
+            index += 1;
+            continue;
+        }
+        let high = bytes.get(index + 1).and_then(|byte| hex(*byte)).ok_or(())?;
+        let low = bytes.get(index + 2).and_then(|byte| hex(*byte)).ok_or(())?;
+        out.push(high << 4 | low);
+        index += 3;
+    }
+    Ok(out)
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// The current Unix timestamp in seconds, for trash info.
+#[must_use]
+pub fn now_seconds() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| i64::try_from(duration.as_secs()).unwrap_or(0))
+}
+
+fn next_token() -> u32 {
+    let counter = TOKEN.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.subsec_nanos());
+    (nanos ^ u32::try_from(counter).unwrap_or(0)).wrapping_mul(2_654_435_761)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NameError, copy_name, is_temp_name, percent_decode, percent_encode, temp_name, validate};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn validation_rejects_the_illegal_shapes() {
+        assert_eq!(validate(OsStr::new("")), Err(NameError::Empty));
+        assert_eq!(validate(OsStr::new(".")), Err(NameError::Dot));
+        assert_eq!(validate(OsStr::new("..")), Err(NameError::Dot));
+        assert_eq!(validate(OsStr::new("a/b")), Err(NameError::Separator));
+        assert!(validate(OsStr::new("plain.txt")).is_ok());
+    }
+
+    #[test]
+    fn a_temp_name_matches_the_exact_shape() {
+        let name = temp_name(OsStr::new("notes"), 42);
+        assert!(is_temp_name(&name), "{name:?}");
+        let text = name.to_string_lossy();
+        assert!(text.starts_with("notes.tfm-part-42-"));
+        assert_eq!(text.rsplit('-').next().map(str::len), Some(8));
+    }
+
+    #[test]
+    fn a_real_name_that_merely_contains_the_marker_is_not_a_temp() {
+        assert!(!is_temp_name(OsStr::new("notes.tfm-part-2.md")));
+        assert!(!is_temp_name(OsStr::new(".tfm-part-1-abcdef12")));
+        assert!(!is_temp_name(OsStr::new("notes.tfm-part--abcdef12")));
+        assert!(!is_temp_name(OsStr::new("notes.tfm-part-1-ABCDEF12")));
+    }
+
+    #[test]
+    fn a_long_base_is_shortened_under_name_max() {
+        let base = "x".repeat(400);
+        let name = temp_name(OsStr::new(&base), 7);
+        assert_eq!(name.as_bytes().len(), super::NAME_MAX);
+        assert!(is_temp_name(&name));
+    }
+
+    #[test]
+    fn copy_names_follow_the_nautilus_shape() {
+        assert_eq!(copy_name(OsStr::new("a"), 1), "a (copy)");
+        assert_eq!(copy_name(OsStr::new("a"), 2), "a (copy 2)");
+    }
+
+    #[test]
+    fn percent_encoding_round_trips_every_byte() {
+        let bytes = b"a b/\xff\t";
+        let encoded = percent_encode(bytes);
+        assert_eq!(encoded, "a%20b/%FF%09");
+        assert_eq!(percent_decode(&encoded).expect("the text should decode"), bytes);
+    }
+
+    #[test]
+    fn a_broken_escape_fails() {
+        assert!(percent_decode("100%").is_err());
+        assert!(percent_decode("%zz").is_err());
+    }
+}

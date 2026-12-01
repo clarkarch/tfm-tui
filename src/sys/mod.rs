@@ -23,6 +23,7 @@
 
 pub mod dir;
 pub mod file;
+pub mod mounts;
 pub mod path;
 pub mod proc;
 pub mod stat;

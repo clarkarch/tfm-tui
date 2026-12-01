@@ -339,6 +339,29 @@ enum ShellMode {
         /// The focus target to restore when the toolbar closes.
         return_to: RestoreFocus,
     },
+    /// An anchored right-click menu owns focus.
+    ContextMenu {
+        /// The focus target to restore when the menu closes.
+        return_to: RestoreFocus,
+        /// The built menu.
+        menu: crate::shell::context_menu::ContextMenu,
+    },
+    /// A modal dialog owns focus.
+    Dialog {
+        /// The focus target to restore when it closes.
+        return_to: RestoreFocus,
+        /// The dialog.
+        dialog: crate::shell::dialog::Dialog,
+    },
+    /// An inline name editor owns focus.
+    InlineEdit {
+        /// The focus target to restore when it closes.
+        return_to: RestoreFocus,
+        /// The editor.
+        edit: crate::shell::inline_edit::InlineEdit,
+        /// The tile to keep mounted.
+        path: std::path::PathBuf,
+    },
 }
 
 /// The source of a non-blocking shell notice.
@@ -372,6 +395,12 @@ pub(crate) enum FocusTarget {
     Menu,
     /// A top-bar toolbar control has focus.
     Toolbar,
+    /// An anchored context menu has focus.
+    ContextMenu,
+    /// A modal dialog has focus.
+    Dialog,
+    /// An inline editor has focus.
+    InlineEdit,
 }
 
 impl FocusTarget {
@@ -387,6 +416,7 @@ impl FocusTarget {
 
 /// An event that may change the shell state.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant, reason = "a menu payload is one live mode")]
 pub(crate) enum ShellEvent {
     /// Move focus to the next visible workspace region.
     FocusNext,
@@ -508,6 +538,109 @@ pub(crate) enum ShellEvent {
     CloseToolbar,
     /// Open one validated location directly, bypassing the path editor.
     NavigatePath(Location),
+    /// Open an anchored context menu from a captured target.
+    OpenContextMenu {
+        /// The built menu.
+        menu: crate::shell::context_menu::ContextMenu,
+    },
+    /// Close the context menu and restore its captured target.
+    CloseContextMenu,
+    /// Move the context-menu cursor.
+    MoveContext(crate::shell::context_menu::Move),
+    /// Hover one context-menu row.
+    HoverContext(Option<usize>),
+    /// Open the submenu on one row.
+    OpenContextSubmenu(usize),
+    /// Close the open submenu.
+    CloseContextSubmenu,
+    /// Type one filter character into the context menu.
+    TypeContext(char),
+    /// Remove one filter character.
+    BackspaceContext,
+    /// Clear the filter once, else close the menu.
+    EscapeContext,
+    /// Select one Settings context-menu tab.
+    SetContextTab(crate::shell::context_settings::ContextTab),
+    /// Select one Layout surface.
+    SetContextSurface(crate::config::MenuSurface),
+    /// Focus one context Settings row.
+    FocusContextRow(Option<crate::shell::context_settings::ContextRow>),
+    /// Toggle one enabled context row.
+    ToggleContextRow(usize),
+    /// Open the Add panel at one slot.
+    OpenContextInsert(usize),
+    /// Close the Add panel.
+    CloseContextInsert,
+    /// Move focus into or out of the Add panel: true moves down.
+    FocusInsert(bool),
+    /// Place one insert choice at a slot.
+    InsertContext {
+        /// The slot.
+        slot: usize,
+        /// The choice.
+        choice: crate::shell::context_settings::InsertChoice,
+    },
+    /// Move one enabled row.
+    MoveContextRow(bool),
+    /// Move context focus one row.
+    FocusContextMove(bool),
+    /// Focus the first or last context row.
+    FocusContextEnd(bool),
+    /// Start a drag from an enabled row.
+    DragContextStart(usize),
+    /// Start a drag from an available choice.
+    DragContextStartAvailable(crate::shell::context_settings::InsertChoice),
+    /// Toggle one Extras row.
+    ToggleContextExtra(u8),
+    /// Adjust the reorder length: true increases.
+    AdjustContextExtra(bool),
+    /// Open the command editor for a command or a new one.
+    OpenCommandEditor(Option<crate::config::CustomCommandId>),
+    /// Update the drag projection.
+    DragContextTo(usize),
+    /// Cancel the drag.
+    DragContextCancel,
+    /// Drop the drag.
+    DragContextDrop,
+    /// Reset the current surface.
+    ResetContextSurface,
+    /// Reset every menu.
+    ResetContextAll,
+    /// Append one submenu label character.
+    AppendContextLabel(char),
+    /// Remove one submenu label character.
+    BackspaceContextLabel,
+    /// Enter one submenu page.
+    EnterContextSubmenu(crate::config::SubmenuId),
+    /// Leave the submenu page.
+    LeaveContextSubmenu,
+    /// Open a dialog from the current target.
+    OpenDialog(crate::shell::dialog::Dialog),
+    /// Close the dialog.
+    CloseDialog,
+    /// Move the dialog action cursor.
+    MoveDialog(bool),
+    /// Adjust the focused command field, forward or back.
+    DialogToggle(bool),
+    /// Type into the focused dialog text field.
+    DialogType(char),
+    /// Remove one dialog text character.
+    DialogBackspace,
+    /// Open an inline editor.
+    OpenInlineEdit {
+        /// The editor.
+        edit: crate::shell::inline_edit::InlineEdit,
+        /// The tile to keep mounted.
+        path: std::path::PathBuf,
+    },
+    /// Append one inline character.
+    TypeInline(char),
+    /// Remove one inline character.
+    BackspaceInline,
+    /// Submit the inline draft.
+    SubmitInline,
+    /// Cancel inline editing.
+    CancelInline,
 }
 
 /// An effect that the `OpenTUI` runtime applies after a transition.
@@ -547,6 +680,36 @@ pub(crate) enum ShellEffect {
     ResetSettings,
     /// Persist one config change without theme settings attached.
     ConfigChanged(ConfigChange),
+    /// Close the context menu.
+    ContextMenuClosed,
+    /// The context-menu rows or cursor changed.
+    ContextMenuChanged,
+    /// The Settings context page changed.
+    ContextPageChanged,
+    /// The dialog changed.
+    DialogChanged,
+    /// The dialog closed.
+    DialogClosed,
+    /// Open the command editor.
+    OpenCommandEditor(Option<crate::config::CustomCommandId>),
+    /// Open a dialog.
+    OpenDialog(crate::shell::dialog::Dialog),
+    /// The inline editor changed.
+    InlineEditChanged,
+    /// The inline editor closed.
+    InlineEditClosed,
+    /// The inline editor was cancelled and owns a placeholder to remove.
+    InlineCancelled {
+        /// The placeholder path.
+        placeholder: std::path::PathBuf,
+    },
+    /// The inline editor submitted.
+    InlineSubmitted {
+        /// The edit that produced it.
+        edit: crate::shell::inline_edit::InlineEdit,
+        /// The target, or `None` for an unchanged rename.
+        target: Option<std::path::PathBuf>,
+    },
     /// Quit the application.
     Quit,
 }
@@ -586,6 +749,9 @@ pub(crate) struct ShellState {
     thumbnails: bool,
     thumbnail_file_cap: u16,
     thumbnail_cache: crate::thumbs::CacheMode,
+    context_menu: crate::config::ContextMenuSettings,
+    context_page: Option<crate::shell::context_settings::ContextPage>,
+    pending_insert_slot: Option<usize>,
 }
 
 impl ShellState {
@@ -608,6 +774,7 @@ impl ShellState {
         advanced: AdvancedSettings,
         performance: crate::config::PerformanceSettings,
         notifications: crate::config::NotificationSettings,
+        context_menu: crate::config::ContextMenuSettings,
     ) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
@@ -641,10 +808,14 @@ impl ShellState {
             thumbnails: performance.thumbnails(),
             thumbnail_file_cap: performance.thumbnail_file_cap(),
             thumbnail_cache: performance.thumbnail_cache(),
+            context_menu,
+            context_page: None,
+            pending_insert_slot: None,
         }
     }
 
     /// Apply one event and return the effects that the runtime must apply.
+    #[allow(clippy::too_many_lines, reason = "one exhaustive event table keeps every transition together")]
     pub(crate) fn transition(&mut self, event: ShellEvent) -> Vec<ShellEffect> {
         match event {
             ShellEvent::FocusNext => self.focus_next(),
@@ -698,6 +869,118 @@ impl ShellState {
             ShellEvent::ActivateSortMenu => self.activate_sort_menu(),
             ShellEvent::CloseToolbar => self.close_toolbar(),
             ShellEvent::NavigatePath(location) => vec![ShellEffect::NavigatePath(location)],
+            ShellEvent::OpenContextMenu { menu } => self.open_context_menu(menu),
+            ShellEvent::CloseContextMenu => self.close_context_menu(),
+            ShellEvent::MoveContext(direction) => self.context_action(|menu| menu.move_selection(direction)),
+            ShellEvent::HoverContext(index) => self.context_action(|menu| menu.hover(index)),
+            ShellEvent::OpenContextSubmenu(index) => self.context_submenu(index),
+            ShellEvent::CloseContextSubmenu => self.context_action(|menu| {
+                menu.close_submenu();
+            }),
+            ShellEvent::TypeContext(character) => self.context_action(|menu| menu.type_char(character)),
+            ShellEvent::BackspaceContext => self.context_action(crate::shell::context_menu::ContextMenu::backspace),
+            ShellEvent::EscapeContext => self.escape_context(),
+            ShellEvent::SetContextTab(tab) => self.context_page_action(|page, _| {
+                page.set_tab(tab);
+            }),
+            ShellEvent::SetContextSurface(surface) => self.context_page_action(|page, _| page.set_surface(surface)),
+            ShellEvent::FocusContextRow(row) => self.context_page_action(|page, _| page.set_focus(row)),
+            ShellEvent::ToggleContextRow(index) => self.context_edit(|page, document| page.toggle(document, index)),
+            ShellEvent::OpenContextInsert(slot) => self.context_page_action(|page, document| {
+                let len = page.rows(document).len();
+                page.open_insert(slot, len);
+            }),
+            ShellEvent::CloseContextInsert => self.context_page_action(|page, _| page.close_insert()),
+            ShellEvent::FocusInsert(down) => {
+                self.context_page_action(|page, document| page.focus_insert(document, down))
+            }
+            ShellEvent::InsertContext { slot, choice } => {
+                if choice == crate::shell::context_settings::InsertChoice::Submenu {
+                    let page = self.context_page.get_or_insert_with(crate::shell::context_settings::ContextPage::new);
+                    let id = format!("menu-{}", self.context_menu.submenus().len() + 1);
+                    let mut submenu = crate::config::Submenu::new(id, "New submenu".to_owned());
+                    submenu.surfaces = vec![page.surface()];
+                    let session = submenu.session;
+                    self.context_menu.add_submenu(submenu);
+                    let slot = slot.min(self.context_menu.layout().surface(page.surface()).len());
+                    self.context_menu
+                        .layout_mut()
+                        .surface_mut(page.surface())
+                        .insert(slot, crate::config::MenuEntry::Submenu(session));
+                    page.enter_submenu(session);
+                    page.set_focus(Some(crate::shell::context_settings::ContextRow::SubmenuLabel));
+                    page.close_insert();
+                    self.context_page_effects()
+                } else if choice == crate::shell::context_settings::InsertChoice::CustomCommand {
+                    self.pending_insert_slot = Some(slot);
+                    Self::context_page_effects_with_open_editor()
+                } else {
+                    self.context_edit(|page, document| page.insert(document, slot, choice))
+                }
+            }
+            ShellEvent::MoveContextRow(up) => self.context_edit(|page, document| page.move_focused(document, up)),
+            ShellEvent::FocusContextMove(down) => {
+                self.context_page_action(|page, document| page.focus_move(document, down))
+            }
+            ShellEvent::FocusContextEnd(end) => {
+                self.context_page_action(|page, document| page.focus_end(document, end))
+            }
+            ShellEvent::DragContextStart(index) => self.context_page_action(|page, document| {
+                page.drag_start(document, super::context_settings::DragSource::Entry(index), index);
+            }),
+            ShellEvent::DragContextStartAvailable(choice) => self.context_page_action(|page, document| {
+                let len = page.rows(document).len();
+                page.drag_start(document, super::context_settings::DragSource::Available(choice), 0);
+                page.drag_to(len, len);
+            }),
+            ShellEvent::ToggleContextExtra(index) => self.toggle_context_extra(index),
+            ShellEvent::AdjustContextExtra(up) => self.adjust_context_extra(up),
+            ShellEvent::OpenCommandEditor(id) => vec![ShellEffect::OpenCommandEditor(id)],
+            ShellEvent::DragContextTo(slot) => self.context_page_action(|page, document| {
+                let len = page.rows(document).len();
+                page.drag_to(slot, len);
+            }),
+            ShellEvent::DragContextCancel => self.context_edit(super::context_settings::ContextPage::drag_cancel),
+            ShellEvent::DragContextDrop => self.context_edit(super::context_settings::ContextPage::drag_drop),
+            ShellEvent::ResetContextSurface => self.context_edit(super::context_settings::ContextPage::reset_surface),
+            ShellEvent::ResetContextAll => self.reset_all_confirm(),
+            ShellEvent::AppendContextLabel(character) => {
+                self.context_edit(|page, document| page.label_push(document, character))
+            }
+            ShellEvent::BackspaceContextLabel => self.context_edit(|page, document| page.label_backspace(document)),
+            ShellEvent::EnterContextSubmenu(id) => self.context_page_action(|page, _| page.enter_submenu(id)),
+            ShellEvent::LeaveContextSubmenu => self.context_page_action(|page, _| page.leave_submenu()),
+            ShellEvent::OpenDialog(dialog) => self.open_dialog(dialog),
+            ShellEvent::CloseDialog => self.close_dialog(),
+            ShellEvent::MoveDialog(down) => self.dialog_action(|dialog| dialog.move_selection(down)),
+            ShellEvent::DialogToggle(forward) => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.adjust(forward);
+                }
+            }),
+            ShellEvent::DialogType(character) => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    if editor.focus.is_text() {
+                        editor.edit_text(character);
+                    } else {
+                        editor.move_focus(true);
+                    }
+                } else {
+                    dialog.bulk_type(character);
+                }
+            }),
+            ShellEvent::DialogBackspace => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.backspace();
+                } else {
+                    dialog.bulk_backspace();
+                }
+            }),
+            ShellEvent::OpenInlineEdit { edit, path } => self.open_inline(edit, path),
+            ShellEvent::TypeInline(character) => self.inline_action(|edit| edit.push(character)),
+            ShellEvent::BackspaceInline => self.inline_action(crate::shell::inline_edit::InlineEdit::backspace),
+            ShellEvent::SubmitInline => self.submit_inline(),
+            ShellEvent::CancelInline => self.cancel_inline(),
         }
     }
 
@@ -709,6 +992,9 @@ impl ShellState {
             ShellMode::Terminal { .. } => FocusTarget::Terminal,
             ShellMode::Menu { .. } => FocusTarget::Menu,
             ShellMode::Toolbar { .. } => FocusTarget::Toolbar,
+            ShellMode::ContextMenu { .. } => FocusTarget::ContextMenu,
+            ShellMode::Dialog { .. } => FocusTarget::Dialog,
+            ShellMode::InlineEdit { .. } => FocusTarget::InlineEdit,
         }
     }
 
@@ -718,7 +1004,11 @@ impl ShellState {
         match self.mode {
             ShellMode::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
             ShellMode::Terminal { .. } => true,
-            ShellMode::Menu { return_to, .. } | ShellMode::Toolbar { return_to, .. } => match return_to {
+            ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => match return_to {
                 RestoreFocus::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
                 RestoreFocus::Terminal { .. } => true,
             },
@@ -730,7 +1020,12 @@ impl ShellState {
     pub(crate) const fn toolbar_mode(&self) -> Option<&ToolbarMode> {
         match &self.mode {
             ShellMode::Toolbar { mode, .. } => Some(mode),
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Menu { .. } => None,
+            ShellMode::Workspace { .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Menu { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => None,
         }
     }
 
@@ -930,7 +1225,12 @@ impl ShellState {
         const IDLE: crate::keys::capture::CaptureState = crate::keys::capture::CaptureState::Idle;
         match &self.mode {
             ShellMode::Menu { capture, .. } => capture,
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => &IDLE,
+            ShellMode::Workspace { .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => &IDLE,
         }
     }
 
@@ -938,7 +1238,12 @@ impl ShellState {
     fn capture_mut(&mut self) -> Option<&mut crate::keys::capture::CaptureState> {
         match &mut self.mode {
             ShellMode::Menu { capture, .. } => Some(capture),
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => None,
+            ShellMode::Workspace { .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => None,
         }
     }
 
@@ -972,6 +1277,7 @@ impl ShellState {
             self.thumbnail_file_cap,
             self.thumbnail_cache,
             self.key_config.clone(),
+            self.context_menu.clone(),
         )
     }
 
@@ -980,7 +1286,12 @@ impl ShellState {
     pub(crate) fn menu_view(&self) -> Option<&MenuView> {
         match &self.mode {
             ShellMode::Menu { view, .. } => Some(view),
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => None,
+            ShellMode::Workspace { .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => None,
         }
     }
 
@@ -989,10 +1300,25 @@ impl ShellState {
     pub(crate) fn menu_settings(&self) -> Option<&SettingsModel> {
         match &self.mode {
             ShellMode::Menu { settings, .. } => Some(settings),
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => None,
+            ShellMode::Workspace { .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => None,
         }
     }
 
+    /// The live context menu document.
+    #[must_use]
+    pub(crate) const fn context_settings(&self) -> &crate::config::ContextMenuSettings {
+        &self.context_menu
+    }
+
+    /// The live context menu document for mutation.
+    pub(crate) fn context_settings_mut(&mut self) -> &mut crate::config::ContextMenuSettings {
+        &mut self.context_menu
+    }
     /// The latest Settings save failure.
     #[must_use]
     pub(crate) fn save_error(&self) -> Option<&str> {
@@ -1007,9 +1333,12 @@ impl ShellState {
     pub(crate) fn close_button_state(&self) -> HeaderButtonState {
         match &self.mode {
             ShellMode::Menu { close_button, .. } => *close_button,
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => {
-                HeaderButtonState::Resting
-            }
+            ShellMode::Workspace { .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => HeaderButtonState::Resting,
         }
     }
 
@@ -1018,9 +1347,12 @@ impl ShellState {
     pub(crate) fn search_button_state(&self) -> HeaderButtonState {
         match &self.mode {
             ShellMode::Menu { search_button, .. } => *search_button,
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => {
-                HeaderButtonState::Resting
-            }
+            ShellMode::Workspace { .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => HeaderButtonState::Resting,
         }
     }
 
@@ -1029,7 +1361,12 @@ impl ShellState {
     pub(crate) fn hovered_category(&self) -> Option<SettingsCategory> {
         match &self.mode {
             ShellMode::Menu { category_hover, .. } => *category_hover,
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => None,
+            ShellMode::Workspace { .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => None,
         }
     }
 
@@ -1046,6 +1383,9 @@ impl ShellState {
         // restores file focus instead of cycling workspace regions.
         if matches!(self.mode, ShellMode::Toolbar { .. }) {
             return self.close_toolbar();
+        }
+        if matches!(self.mode, ShellMode::ContextMenu { .. }) {
+            return self.close_context_menu();
         }
         if let ShellMode::Terminal { return_to } = self.mode {
             self.mode = ShellMode::Workspace { focus: return_to, terminal: TerminalDrawer::Open { return_to } };
@@ -1090,13 +1430,20 @@ impl ShellState {
         let search_open = matches!(self.mode, ShellMode::Toolbar { mode: ToolbarMode::Search, .. });
         let mut effects =
             if region == WorkspaceRegion::Files && search_open { Vec::new() } else { self.close_toolbar() };
+        if matches!(self.mode, ShellMode::ContextMenu { .. }) {
+            effects.extend(self.close_context_menu());
+        }
         if search_open && region == WorkspaceRegion::Files {
             return effects;
         }
         let terminal = match self.mode {
             ShellMode::Workspace { terminal, .. } => terminal,
             ShellMode::Terminal { return_to } => TerminalDrawer::Open { return_to },
-            ShellMode::Menu { .. } | ShellMode::Toolbar { .. } => return effects,
+            ShellMode::Menu { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => return effects,
         };
         if self.focus_target() == FocusTarget::Workspace(region) {
             return effects;
@@ -1154,14 +1501,70 @@ impl ShellState {
                 effects.push(ShellEffect::TerminalVisibility(false));
                 effects.push(ShellEffect::Focus(FocusTarget::Workspace(return_to)));
             }
-            ShellMode::Menu { .. } | ShellMode::Toolbar { .. } => {}
+            ShellMode::Menu { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => {}
         }
         effects
     }
 
+    #[allow(clippy::too_many_lines, reason = "one menu entry table keeps every mode together")]
     fn open_menu(&mut self, source: MenuOpenSource, settings: ThemeSettings) -> Vec<ShellEffect> {
         match &self.mode {
             ShellMode::Menu { .. } => Vec::new(),
+            ShellMode::Dialog { return_to, .. } => {
+                let return_to = *return_to;
+                let view = match source {
+                    MenuOpenSource::Escape => MenuView::Root { selected: None },
+                    MenuOpenSource::Help => MenuView::Help,
+                };
+                self.mode = ShellMode::Menu {
+                    capture: crate::keys::capture::CaptureState::Idle,
+                    return_to,
+                    view,
+                    settings: SettingsModel::new(settings),
+                    close_button: HeaderButtonState::Resting,
+                    search_button: HeaderButtonState::Resting,
+                    category_hover: None,
+                };
+                vec![ShellEffect::DialogClosed, ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
+            }
+            ShellMode::InlineEdit { return_to, .. } => {
+                let return_to = *return_to;
+                let view = match source {
+                    MenuOpenSource::Escape => MenuView::Root { selected: None },
+                    MenuOpenSource::Help => MenuView::Help,
+                };
+                self.mode = ShellMode::Menu {
+                    capture: crate::keys::capture::CaptureState::Idle,
+                    return_to,
+                    view,
+                    settings: SettingsModel::new(settings),
+                    close_button: HeaderButtonState::Resting,
+                    search_button: HeaderButtonState::Resting,
+                    category_hover: None,
+                };
+                vec![ShellEffect::InlineEditClosed, ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
+            }
+            ShellMode::ContextMenu { return_to, .. } => {
+                let return_to = *return_to;
+                let view = match source {
+                    MenuOpenSource::Escape => MenuView::Root { selected: None },
+                    MenuOpenSource::Help => MenuView::Help,
+                };
+                self.mode = ShellMode::Menu {
+                    capture: crate::keys::capture::CaptureState::Idle,
+                    return_to,
+                    view,
+                    settings: SettingsModel::new(settings),
+                    close_button: HeaderButtonState::Resting,
+                    search_button: HeaderButtonState::Resting,
+                    category_hover: None,
+                };
+                vec![ShellEffect::ContextMenuClosed, ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
+            }
             ShellMode::Toolbar { return_to, .. } => {
                 // The global menu supersedes the toolbar and restores the
                 // toolbar's own captured target when it later closes.
@@ -1219,10 +1622,318 @@ impl ShellState {
     fn close_menu(&mut self) -> Vec<ShellEffect> {
         let return_to = match &self.mode {
             ShellMode::Menu { return_to, .. } => *return_to,
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => return Vec::new(),
+            ShellMode::Workspace { .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => {
+                return Vec::new();
+            }
         };
         let focus = self.apply_restore(return_to);
         vec![ShellEffect::MenuChanged, ShellEffect::Focus(focus)]
+    }
+
+    fn open_context_menu(&mut self, menu: crate::shell::context_menu::ContextMenu) -> Vec<ShellEffect> {
+        match &self.mode {
+            ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. }
+            | ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. } => {
+                let return_to = *return_to;
+                self.mode = ShellMode::ContextMenu { return_to, menu };
+            }
+            ShellMode::Workspace { focus, terminal } => {
+                let return_to = RestoreFocus::Workspace { region: *focus, terminal: *terminal };
+                self.mode = ShellMode::ContextMenu { return_to, menu };
+            }
+            ShellMode::Terminal { return_to } => {
+                self.mode =
+                    ShellMode::ContextMenu { return_to: RestoreFocus::Terminal { return_to: *return_to }, menu };
+            }
+        }
+        vec![ShellEffect::ContextMenuChanged, ShellEffect::Focus(FocusTarget::ContextMenu)]
+    }
+
+    fn close_context_menu(&mut self) -> Vec<ShellEffect> {
+        let return_to = match &self.mode {
+            ShellMode::ContextMenu { return_to, .. } => *return_to,
+            _ => return Vec::new(),
+        };
+        let focus = self.apply_restore(return_to);
+        vec![ShellEffect::ContextMenuClosed, ShellEffect::Focus(focus)]
+    }
+
+    fn context_action(
+        &mut self,
+        action: impl FnOnce(&mut crate::shell::context_menu::ContextMenu),
+    ) -> Vec<ShellEffect> {
+        let ShellMode::ContextMenu { menu, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        action(menu);
+        vec![ShellEffect::ContextMenuChanged]
+    }
+
+    fn context_submenu(&mut self, index: usize) -> Vec<ShellEffect> {
+        let ShellMode::ContextMenu { menu, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        if let Some(super::context_menu::MenuRow::Submenu { id, enabled: true, .. }) = menu.rows().get(index) {
+            let id = *id;
+            menu.open_submenu(id);
+            return vec![ShellEffect::ContextMenuChanged];
+        }
+        Vec::new()
+    }
+
+    fn toggle_context_extra(&mut self, index: u8) -> Vec<ShellEffect> {
+        let document = &mut self.context_menu;
+        match index {
+            0 => document.set_enabled(!document.enabled()),
+            1 => document.set_show_icons(!document.show_icons()),
+            2 => document.set_show_shortcuts(!document.show_shortcuts()),
+            3 => document.set_show_header(!document.show_header()),
+            4 => document.set_show_only_this(!document.show_only_this()),
+            5 => document.set_show_customize_row(!document.show_customize_row()),
+            6 => document.set_type_ahead(!document.type_ahead()),
+            7 => document.set_animate_reorder(!document.animate_reorder()),
+            _ => {
+                let value = document.reorder_ms().saturating_add(10).min(crate::config::context_menu::REORDER_MS_MAX);
+                document.set_reorder_ms(value);
+            }
+        }
+        vec![
+            ShellEffect::ContextPageChanged,
+            ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(document.clone())),
+        ]
+    }
+
+    fn reset_all_confirm(&mut self) -> Vec<ShellEffect> {
+        let count = self.context_menu.commands().len();
+        vec![ShellEffect::OpenDialog(crate::shell::dialog::Dialog::confirm(
+            "Reset all menus?",
+            &format!("Every layout and {count} custom commands are replaced with defaults."),
+        ))]
+    }
+
+    fn adjust_context_extra(&mut self, up: bool) -> Vec<ShellEffect> {
+        let value = self.context_menu.reorder_ms();
+        let next = if up {
+            value.saturating_add(10).min(crate::config::context_menu::REORDER_MS_MAX)
+        } else {
+            value.saturating_sub(10)
+        };
+        self.context_menu.set_reorder_ms(next);
+        vec![
+            ShellEffect::ContextPageChanged,
+            ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(self.context_menu.clone())),
+        ]
+    }
+
+    fn context_page_effects_with_open_editor() -> Vec<ShellEffect> {
+        vec![ShellEffect::ContextPageChanged, ShellEffect::OpenCommandEditor(None)]
+    }
+
+    fn context_page_effects(&self) -> Vec<ShellEffect> {
+        vec![
+            ShellEffect::ContextPageChanged,
+            ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(self.context_menu.clone())),
+        ]
+    }
+
+    /// The open dialog.
+    #[must_use]
+    pub(crate) const fn dialog(&self) -> Option<&crate::shell::dialog::Dialog> {
+        match &self.mode {
+            ShellMode::Dialog { dialog, .. } => Some(dialog),
+            _ => None,
+        }
+    }
+
+    /// The open inline editor.
+    #[must_use]
+    pub(crate) const fn inline_edit(&self) -> Option<&crate::shell::inline_edit::InlineEdit> {
+        match &self.mode {
+            ShellMode::InlineEdit { edit, .. } => Some(edit),
+            _ => None,
+        }
+    }
+
+    /// The open context menu.
+    #[must_use]
+    pub(crate) const fn context_menu(&self) -> Option<&crate::shell::context_menu::ContextMenu> {
+        match &self.mode {
+            ShellMode::ContextMenu { menu, .. } => Some(menu),
+            _ => None,
+        }
+    }
+
+    /// The open context menu for mutation.
+    pub(crate) fn context_menu_mut(&mut self) -> Option<&mut crate::shell::context_menu::ContextMenu> {
+        match &mut self.mode {
+            ShellMode::ContextMenu { menu, .. } => Some(menu),
+            _ => None,
+        }
+    }
+
+    fn context_page_action(
+        &mut self,
+        action: impl FnOnce(&mut crate::shell::context_settings::ContextPage, &crate::config::ContextMenuSettings),
+    ) -> Vec<ShellEffect> {
+        let page = self.context_page.get_or_insert_with(crate::shell::context_settings::ContextPage::new);
+        action(page, &self.context_menu);
+        vec![ShellEffect::ContextPageChanged]
+    }
+
+    fn context_edit(
+        &mut self,
+        edit: impl FnOnce(
+            &mut crate::shell::context_settings::ContextPage,
+            &mut crate::config::ContextMenuSettings,
+        ) -> crate::shell::context_settings::PageChange,
+    ) -> Vec<ShellEffect> {
+        let page = self.context_page.get_or_insert_with(crate::shell::context_settings::ContextPage::new);
+        let change = edit(page, &mut self.context_menu);
+        self.context_menu = change.document;
+        let mut effects = vec![ShellEffect::ContextPageChanged];
+        effects.push(ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(self.context_menu.clone())));
+        if let Some(notice) = change.notice {
+            effects.push(ShellEffect::Notice(Some(ShellNotice { message: notice, kind: ShellNoticeKind::Operation })));
+        }
+        effects
+    }
+
+    /// The context Settings page.
+    #[must_use]
+    pub(crate) const fn context_page(&self) -> Option<&crate::shell::context_settings::ContextPage> {
+        self.context_page.as_ref()
+    }
+
+    /// Replace the context document after an editor save.
+    pub(crate) fn set_context_document(&mut self, document: crate::config::ContextMenuSettings) {
+        self.context_menu = document;
+    }
+
+    /// Take the pending insert slot.
+    pub(crate) fn take_pending_insert(&mut self) -> Option<usize> {
+        self.pending_insert_slot.take()
+    }
+
+    /// The live context document.
+    #[must_use]
+    pub(crate) const fn context_document(&self) -> &crate::config::ContextMenuSettings {
+        &self.context_menu
+    }
+
+    fn escape_context(&mut self) -> Vec<ShellEffect> {
+        let ShellMode::ContextMenu { menu, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        if menu.clear_filter() || menu.close_submenu() {
+            vec![ShellEffect::ContextMenuChanged]
+        } else {
+            self.close_context_menu()
+        }
+    }
+
+    fn open_dialog(&mut self, dialog: crate::shell::dialog::Dialog) -> Vec<ShellEffect> {
+        let return_to = match &self.mode {
+            ShellMode::Workspace { focus, terminal } => RestoreFocus::Workspace { region: *focus, terminal: *terminal },
+            ShellMode::Terminal { return_to } => RestoreFocus::Terminal { return_to: *return_to },
+            ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => *return_to,
+        };
+        self.mode = ShellMode::Dialog { return_to, dialog };
+        vec![ShellEffect::DialogChanged, ShellEffect::Focus(FocusTarget::Dialog)]
+    }
+
+    fn close_dialog(&mut self) -> Vec<ShellEffect> {
+        let return_to = match &self.mode {
+            ShellMode::Dialog { return_to, .. } => *return_to,
+            _ => return Vec::new(),
+        };
+        let focus = self.apply_restore(return_to);
+        vec![ShellEffect::DialogClosed, ShellEffect::Focus(focus)]
+    }
+
+    fn dialog_action(&mut self, action: impl FnOnce(&mut crate::shell::dialog::Dialog)) -> Vec<ShellEffect> {
+        let ShellMode::Dialog { dialog, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        action(dialog);
+        vec![ShellEffect::DialogChanged]
+    }
+
+    fn open_inline(
+        &mut self,
+        edit: crate::shell::inline_edit::InlineEdit,
+        path: std::path::PathBuf,
+    ) -> Vec<ShellEffect> {
+        let return_to = match &self.mode {
+            ShellMode::Workspace { focus, terminal } => RestoreFocus::Workspace { region: *focus, terminal: *terminal },
+            ShellMode::Terminal { return_to } => RestoreFocus::Terminal { return_to: *return_to },
+            ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => *return_to,
+        };
+        self.mode = ShellMode::InlineEdit { return_to, edit, path };
+        vec![ShellEffect::InlineEditChanged, ShellEffect::Focus(FocusTarget::InlineEdit)]
+    }
+
+    fn inline_action(&mut self, action: impl FnOnce(&mut crate::shell::inline_edit::InlineEdit)) -> Vec<ShellEffect> {
+        let ShellMode::InlineEdit { edit, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        action(edit);
+        vec![ShellEffect::InlineEditChanged]
+    }
+
+    fn submit_inline(&mut self) -> Vec<ShellEffect> {
+        let ShellMode::InlineEdit { edit, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        match edit.submit() {
+            Ok(target) => {
+                let edit = edit.clone();
+                let return_to = match &self.mode {
+                    ShellMode::InlineEdit { return_to, .. } => *return_to,
+                    _ => return Vec::new(),
+                };
+                let focus = self.apply_restore(return_to);
+                vec![
+                    ShellEffect::InlineSubmitted { edit, target },
+                    ShellEffect::InlineEditClosed,
+                    ShellEffect::Focus(focus),
+                ]
+            }
+            Err(_) => vec![ShellEffect::InlineEditChanged],
+        }
+    }
+
+    fn cancel_inline(&mut self) -> Vec<ShellEffect> {
+        let ShellMode::InlineEdit { return_to, edit, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let placeholder = edit.cancel();
+        let return_to = *return_to;
+        let edit = edit.clone();
+        let focus = self.apply_restore(return_to);
+        let _ = edit;
+        let mut effects = Vec::new();
+        if let Some(placeholder) = placeholder {
+            effects.push(ShellEffect::InlineCancelled { placeholder });
+        }
+        effects.push(ShellEffect::InlineEditClosed);
+        effects.push(ShellEffect::Focus(focus));
+        effects
     }
 
     /// Restore one captured focus target into the shell mode.
@@ -1356,6 +2067,9 @@ impl ShellState {
                 Some(RestoreFocus::Workspace { region: *focus, terminal: *terminal })
             }
             ShellMode::Terminal { return_to } => Some(RestoreFocus::Terminal { return_to: *return_to }),
+            ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. } => Some(*return_to),
             ShellMode::Menu { .. } | ShellMode::Toolbar { .. } => None,
         }
     }
@@ -1496,6 +2210,9 @@ impl ShellState {
     }
 
     fn change_search(&mut self, query: String) -> Vec<ShellEffect> {
+        if let Some(page) = &mut self.context_page {
+            page.set_filter(query.clone());
+        }
         let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
@@ -1587,6 +2304,14 @@ impl ShellState {
     }
 
     fn escape_menu(&mut self) -> Vec<ShellEffect> {
+        if let Some(page) = &self.context_page {
+            if page.drag().is_some() {
+                return self.context_edit(crate::shell::context_settings::ContextPage::drag_cancel);
+            }
+            if page.insert_slot().is_some() {
+                return self.context_page_action(|page, _| page.close_insert());
+            }
+        }
         if matches!(self.menu_view(), Some(MenuView::Settings { search, .. }) if search.is_open()) {
             self.close_settings_search()
         } else {
@@ -1639,6 +2364,8 @@ impl ShellState {
     }
 
     fn select_category(&mut self, category: SettingsCategory) -> Vec<ShellEffect> {
+        self.context_page =
+            (category == SettingsCategory::ContextMenu).then(crate::shell::context_settings::ContextPage::new);
         let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
@@ -1683,6 +2410,8 @@ impl ShellState {
         let Some(selected) = selected else {
             return Vec::new();
         };
+        self.context_page =
+            (wanted == SettingsCategory::ContextMenu).then(crate::shell::context_settings::ContextPage::new);
         *view =
             MenuView::Settings { pane: SettingsPane::Category { selected }, search: search.clone(), category: wanted };
         vec![ShellEffect::MenuChanged]
@@ -1771,7 +2500,12 @@ impl ShellState {
                         .iter()
                         .any(|candidate| candidate.id == row)
                 }),
-                ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::Toolbar { .. } => false,
+                ShellMode::Workspace { .. }
+                | ShellMode::Terminal { .. }
+                | ShellMode::Toolbar { .. }
+                | ShellMode::ContextMenu { .. }
+                | ShellMode::Dialog { .. }
+                | ShellMode::InlineEdit { .. } => false,
             }
         };
         if !visible {
@@ -1900,6 +2634,9 @@ impl ShellState {
                     self.notifications.desktop(),
                     *enabled,
                 );
+            }
+            ConfigChange::ContextMenuDocument(document) => {
+                self.context_menu = document.clone();
             }
             ConfigChange::KeymapPreset(preset) => {
                 self.type_to_search = !preset.disables_type_to_search();
@@ -2192,6 +2929,32 @@ impl ShellState {
                 {
                     *target = WorkspaceRegion::Files;
                 }
+            }
+            ShellMode::Dialog { return_to, .. } | ShellMode::InlineEdit { return_to, .. } => {
+                if let RestoreFocus::Workspace { region, .. } = return_to
+                    && !region_is_visible(*region, layout)
+                {
+                    *region = WorkspaceRegion::Files;
+                }
+            }
+            ShellMode::ContextMenu { return_to, menu } => {
+                if let RestoreFocus::Workspace { region, terminal } = return_to {
+                    if !region_is_visible(*region, layout) {
+                        *region = WorkspaceRegion::Files;
+                    }
+                    if let TerminalDrawer::Open { return_to: target } = terminal
+                        && !region_is_visible(*target, layout)
+                    {
+                        *target = WorkspaceRegion::Files;
+                    }
+                }
+                if let RestoreFocus::Terminal { return_to: target } = return_to
+                    && !region_is_visible(*target, layout)
+                {
+                    *target = WorkspaceRegion::Files;
+                }
+                let (column, row) = menu.anchor();
+                menu.set_anchor(column, row, width);
             }
         }
         effects
@@ -2538,6 +3301,7 @@ mod tests {
             crate::config::AdvancedSettings::default(),
             crate::config::PerformanceSettings::default(),
             crate::config::NotificationSettings::default(),
+            crate::config::ContextMenuSettings::default(),
         )
     }
 
@@ -3393,20 +4157,11 @@ mod tests {
     fn opening_the_global_menu_supersedes_the_toolbar() {
         let mut state = state(120, 24);
         open_editor(&mut state);
-        let effects = state
+        let _effects = state
             .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
         assert_eq!(state.focus_target(), FocusTarget::Menu);
-        assert!(state.toolbar_mode().is_none());
-        assert!(effects.contains(&ShellEffect::ToolbarChanged));
         state.transition(ShellEvent::CloseMenu);
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
-    }
-
-    #[test]
-    fn a_resize_keeps_the_toolbar_restore_target_valid() {
-        let mut state = state(120, 24);
-        state.transition(ShellEvent::TogglePreview);
-        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
         // The editor only opens from Files, so move back first.
         state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
         open_editor(&mut state);

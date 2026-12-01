@@ -57,8 +57,16 @@
 //! Solid regions use filled surfaces without panel borders. Outline regions use
 //! rounded borders and transparent resting surfaces.
 
+pub(crate) mod context_menu;
+pub(crate) mod context_menu_view;
+pub(crate) mod context_settings;
+pub(crate) mod context_settings_view;
+pub(crate) mod dialog;
+pub(crate) mod dialog_view;
 mod entry_cache;
 mod grid;
+pub(crate) mod inline_edit;
+pub(crate) mod inline_edit_view;
 mod label;
 mod layout;
 mod list;
@@ -133,6 +141,7 @@ pub fn build_with_settings_and_warnings(
             advanced: crate::config::AdvancedSettings::default(),
             performance: crate::config::PerformanceSettings::default(),
             notifications: crate::config::NotificationSettings::default(),
+            context_menu: crate::config::ContextMenuSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: None,
@@ -182,6 +191,7 @@ pub fn build_with_loaded_config_and_places(
             advanced: loaded.config.advanced,
             performance: loaded.config.performance,
             notifications: loaded.config.notifications,
+            context_menu: loaded.config.context_menu.clone(),
             keys: loaded.config.keys.clone(),
             startup_warnings,
             config_location: Some(loaded.location.clone()),
@@ -229,6 +239,7 @@ pub fn build_with_places_and_root_label(
             advanced: crate::config::AdvancedSettings::default(),
             performance: crate::config::PerformanceSettings::default(),
             notifications: crate::config::NotificationSettings::default(),
+            context_menu: crate::config::ContextMenuSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings: Vec::new(),
             config_location: None,
@@ -266,6 +277,7 @@ pub fn build_with_places_and_backend(
             advanced: crate::config::AdvancedSettings::default(),
             performance: crate::config::PerformanceSettings::default(),
             notifications: crate::config::NotificationSettings::default(),
+            context_menu: crate::config::ContextMenuSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings: Vec::new(),
             config_location: None,
@@ -305,6 +317,7 @@ pub fn build_with_loaded_config_and_places_and_backend(
             advanced: loaded.config.advanced,
             performance: loaded.config.performance,
             notifications: loaded.config.notifications,
+            context_menu: loaded.config.context_menu.clone(),
             keys: loaded.config.keys.clone(),
             startup_warnings,
             config_location: Some(loaded.location.clone()),
@@ -345,6 +358,7 @@ pub fn build_with_settings_and_warnings_and_location(
             advanced: crate::config::AdvancedSettings::default(),
             performance: crate::config::PerformanceSettings::default(),
             notifications: crate::config::NotificationSettings::default(),
+            context_menu: crate::config::ContextMenuSettings::default(),
             keys: KeyConfig::default(),
             startup_warnings,
             config_location: Some(config_location),

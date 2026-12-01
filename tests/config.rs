@@ -12,6 +12,8 @@ use tfm::config::{ConfigEnvironment, UiStyle, load_with_environment};
 use tfm::launch::Target;
 use tfm::theme::{Color, TerminalThemeInput, ThemeSettings, resolve};
 
+mod support;
+
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
 struct TempFile {
@@ -120,8 +122,10 @@ fn a_loaded_config_recolors_the_running_shell() -> Result<(), Box<dyn std::error
     file.write("[appearance]\nname = \"github\"\n")?;
     let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
 
+    support::no_open();
     let app = TestApp::new(80, 20);
     let places = TempPlaces::new("shell-theme")?;
+    support::no_open();
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
     settle_listing(&app, &shell);
     let frame = app.render();
@@ -138,8 +142,10 @@ fn a_loaded_ui_style_selects_the_outlined_workspace() -> Result<(), Box<dyn std:
 
     assert_eq!(loaded.config.ui.style(), UiStyle::Outline);
 
+    support::no_open();
     let app = TestApp::new(120, 24);
     let places = TempPlaces::new("shell-ui-style")?;
+    support::no_open();
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
     settle_listing(&app, &shell);
     let frame = app.render();
@@ -154,6 +160,7 @@ fn the_shell_keeps_all_warnings_and_shows_the_first() -> Result<(), Box<dyn std:
     let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
     let warnings: Vec<_> = loaded.warnings.iter().map(ToString::to_string).collect();
 
+    support::no_open();
     let app = TestApp::new(120, 24);
     let places = TempPlaces::new("shell-warnings")?;
     let shell = tfm::shell::build_with_settings_and_warnings_and_location(
@@ -294,7 +301,9 @@ fn build_loaded(
     file: &TempFile,
     tree: &TempTree,
 ) -> Result<tfm::shell::ShellHandle, Box<dyn std::error::Error>> {
+    support::no_open();
     let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
+    support::no_open();
     let shell = tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(app, &shell);
     Ok(shell)
@@ -620,7 +629,7 @@ fn reset_restores_the_opaque_solid_workspace_live() -> Result<(), Box<dyn std::e
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");

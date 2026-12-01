@@ -157,6 +157,24 @@ pub(crate) enum SettingsRowId {
     ThumbnailFileCap,
     /// The thumbnail cache mode.
     ThumbnailCache,
+    /// Whether right-click menus open.
+    ContextEnabled,
+    /// Whether menu rows show icons.
+    ContextShowIcons,
+    /// Whether menu rows show shortcut hints.
+    ContextShowShortcuts,
+    /// Whether menus show a target header.
+    ContextShowHeader,
+    /// Whether menus offer Only this item.
+    ContextShowOnlyThis,
+    /// Whether menus offer Customize this menu.
+    ContextShowCustomizeRow,
+    /// Whether type-ahead filters rows.
+    ContextTypeAhead,
+    /// Whether reordering animates.
+    ContextAnimateReorder,
+    /// The reorder animation length.
+    ContextReorderMs,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The keymap preset row.
@@ -214,6 +232,7 @@ pub(crate) struct SettingsContext {
     thumbnail_file_cap: u16,
     thumbnail_cache: crate::thumbs::CacheMode,
     keys: KeyConfig,
+    context_menu: super::context_menu::ContextMenuSettings,
 }
 
 impl SettingsContext {
@@ -253,6 +272,7 @@ impl SettingsContext {
         thumbnail_file_cap: u16,
         thumbnail_cache: crate::thumbs::CacheMode,
         keys: KeyConfig,
+        context_menu: super::context_menu::ContextMenuSettings,
     ) -> Self {
         Self {
             ui_style,
@@ -283,12 +303,18 @@ impl SettingsContext {
             thumbnail_file_cap,
             thumbnail_cache,
             keys,
+            context_menu,
         }
     }
 
     /// The running keybinding configuration.
     pub(crate) fn keys(&self) -> &KeyConfig {
         &self.keys
+    }
+
+    /// The live context menu document.
+    pub(crate) fn context_menu(&self) -> &super::context_menu::ContextMenuSettings {
+        &self.context_menu
     }
 
     /// The running thumbnail fit.
@@ -741,6 +767,49 @@ impl SettingsModel {
                 let mode = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::ThumbnailCache(mode) })
             }
+            SettingsRowId::ContextEnabled
+            | SettingsRowId::ContextShowIcons
+            | SettingsRowId::ContextShowShortcuts
+            | SettingsRowId::ContextShowHeader
+            | SettingsRowId::ContextShowOnlyThis
+            | SettingsRowId::ContextShowCustomizeRow
+            | SettingsRowId::ContextTypeAhead
+            | SettingsRowId::ContextAnimateReorder => {
+                let mut document = context.context_menu().clone();
+                let next = !boolean_row(id, &document);
+                match id {
+                    SettingsRowId::ContextEnabled => document.set_enabled(next),
+                    SettingsRowId::ContextShowIcons => document.set_show_icons(next),
+                    SettingsRowId::ContextShowShortcuts => document.set_show_shortcuts(next),
+                    SettingsRowId::ContextShowHeader => document.set_show_header(next),
+                    SettingsRowId::ContextShowOnlyThis => document.set_show_only_this(next),
+                    SettingsRowId::ContextShowCustomizeRow => document.set_show_customize_row(next),
+                    SettingsRowId::ContextTypeAhead => document.set_type_ahead(next),
+                    _ => document.set_animate_reorder(next),
+                }
+                Some(SettingsAdjustment {
+                    settings: self.settings.clone(),
+                    change: ConfigChange::ContextMenuDocument(document),
+                })
+            }
+            SettingsRowId::ContextReorderMs => {
+                let step = match direction {
+                    SettingDirection::Previous => -10,
+                    SettingDirection::Next => 10,
+                };
+                let value = context.context_menu().reorder_ms();
+                let next = if step < 0 {
+                    value.saturating_sub(10)
+                } else {
+                    value.saturating_add(10).min(crate::config::context_menu::REORDER_MS_MAX)
+                };
+                let mut document = context.context_menu().clone();
+                document.set_reorder_ms(next);
+                Some(SettingsAdjustment {
+                    settings: self.settings.clone(),
+                    change: ConfigChange::ContextMenuDocument(document),
+                })
+            }
             SettingsRowId::KeymapPreset => {
                 let choices = [KeymapPreset::Tfm, KeymapPreset::Yazi];
                 let current_index = choices.iter().position(|choice| *choice == context.keys().preset())?;
@@ -1011,6 +1080,7 @@ impl SettingsModel {
         Some(SettingsAdjustment { settings: self.settings.clone(), change: change(!current) })
     }
 
+    #[allow(clippy::too_many_lines, reason = "one exhaustive row map keeps every key in one place")]
     fn row_for(&self, spec: SettingSpec, context: &SettingsContext) -> Option<SettingsRow> {
         let id = match spec.key {
             ConfigKey::ThemeName => SettingsRowId::ThemeName,
@@ -1018,7 +1088,9 @@ impl SettingsModel {
             ConfigKey::UiStyle => SettingsRowId::UiStyle,
             ConfigKey::TransparentBg => SettingsRowId::TransparentBg,
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
-            ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => return None,
+            ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => {
+                return None;
+            }
             ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
             ConfigKey::ThumbnailFit => SettingsRowId::ThumbnailFit,
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
@@ -1096,6 +1168,17 @@ impl SettingsModel {
                 PerformanceKey::Thumbnails => SettingsRowId::Thumbnails,
                 PerformanceKey::ThumbnailFileCap => SettingsRowId::ThumbnailFileCap,
                 PerformanceKey::ThumbnailCache => SettingsRowId::ThumbnailCache,
+            },
+            ConfigKey::ContextMenu(context_key) => match context_key {
+                super::schema::ContextMenuKey::Enabled => SettingsRowId::ContextEnabled,
+                super::schema::ContextMenuKey::ShowIcons => SettingsRowId::ContextShowIcons,
+                super::schema::ContextMenuKey::ShowShortcuts => SettingsRowId::ContextShowShortcuts,
+                super::schema::ContextMenuKey::ShowHeader => SettingsRowId::ContextShowHeader,
+                super::schema::ContextMenuKey::ShowOnlyThis => SettingsRowId::ContextShowOnlyThis,
+                super::schema::ContextMenuKey::ShowCustomizeRow => SettingsRowId::ContextShowCustomizeRow,
+                super::schema::ContextMenuKey::TypeAhead => SettingsRowId::ContextTypeAhead,
+                super::schema::ContextMenuKey::AnimateReorder => SettingsRowId::ContextAnimateReorder,
+                super::schema::ContextMenuKey::ReorderMs => SettingsRowId::ContextReorderMs,
             },
         };
         let value = self.row_value(id, context);
@@ -1182,6 +1265,15 @@ impl SettingsModel {
             SettingsRowId::Thumbnails => on_off(context.thumbnails()),
             SettingsRowId::ThumbnailFileCap => format!("{} MiB", context.thumbnail_file_cap()),
             SettingsRowId::ThumbnailCache => context.thumbnail_cache().label().to_owned(),
+            SettingsRowId::ContextEnabled => on_off(context.context_menu().enabled()),
+            SettingsRowId::ContextShowIcons => on_off(context.context_menu().show_icons()),
+            SettingsRowId::ContextShowShortcuts => on_off(context.context_menu().show_shortcuts()),
+            SettingsRowId::ContextShowHeader => on_off(context.context_menu().show_header()),
+            SettingsRowId::ContextShowOnlyThis => on_off(context.context_menu().show_only_this()),
+            SettingsRowId::ContextShowCustomizeRow => on_off(context.context_menu().show_customize_row()),
+            SettingsRowId::ContextTypeAhead => on_off(context.context_menu().type_ahead()),
+            SettingsRowId::ContextAnimateReorder => on_off(context.context_menu().animate_reorder()),
+            SettingsRowId::ContextReorderMs => format!("{} ms", context.context_menu().reorder_ms()),
             // Reset and binding rows are built inline in rows(); this arm
             // only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
@@ -1208,6 +1300,9 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
         ConfigKey::Advanced(AdvancedKey::DebugOverlay) => context.overlay_visible() == (gate.equals == "true"),
         ConfigKey::Performance(PerformanceKey::Thumbnails) => context.thumbnails() == (gate.equals == "true"),
         ConfigKey::Behavior(BehaviorKey::SmoothScrolling) => context.smooth_scrolling() == (gate.equals == "true"),
+        ConfigKey::ContextMenu(super::schema::ContextMenuKey::AnimateReorder) => {
+            context.context_menu().animate_reorder() == (gate.equals == "true")
+        }
         // An unknown gate key stays closed so a new gate cannot be forgotten.
         _ => false,
     }
@@ -1258,6 +1353,20 @@ fn size_adjustment(
 /// The On/Off label for one boolean row.
 fn on_off(enabled: bool) -> String {
     if enabled { "On".to_owned() } else { "Off".to_owned() }
+}
+
+fn boolean_row(id: SettingsRowId, document: &super::context_menu::ContextMenuSettings) -> bool {
+    match id {
+        SettingsRowId::ContextEnabled => document.enabled(),
+        SettingsRowId::ContextShowIcons => document.show_icons(),
+        SettingsRowId::ContextShowShortcuts => document.show_shortcuts(),
+        SettingsRowId::ContextShowHeader => document.show_header(),
+        SettingsRowId::ContextShowOnlyThis => document.show_only_this(),
+        SettingsRowId::ContextShowCustomizeRow => document.show_customize_row(),
+        SettingsRowId::ContextTypeAhead => document.type_ahead(),
+        SettingsRowId::ContextAnimateReorder => document.animate_reorder(),
+        _ => false,
+    }
 }
 
 fn row_matches(row: &SettingsRow, query: &str) -> bool {
@@ -1392,6 +1501,7 @@ mod tests {
             25,
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
+            crate::config::ContextMenuSettings::default(),
         )
     }
 
@@ -1399,7 +1509,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 128);
+        assert_eq!(rows.len(), 138);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1454,16 +1564,25 @@ mod tests {
         assert_eq!(rows[51].id, SettingsRowId::NotificationDesktop);
         assert_eq!(rows[52].id, SettingsRowId::NotificationAnimation);
         assert_eq!(rows[53].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[54].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[55].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[56].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[57].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[58].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[59].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[127].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[54].id, SettingsRowId::ContextEnabled);
+        assert_eq!(rows[55].id, SettingsRowId::ContextShowIcons);
+        assert_eq!(rows[56].id, SettingsRowId::ContextShowShortcuts);
+        assert_eq!(rows[57].id, SettingsRowId::ContextShowHeader);
+        assert_eq!(rows[58].id, SettingsRowId::ContextShowOnlyThis);
+        assert_eq!(rows[59].id, SettingsRowId::ContextShowCustomizeRow);
+        assert_eq!(rows[60].id, SettingsRowId::ContextTypeAhead);
+        assert_eq!(rows[61].id, SettingsRowId::ContextAnimateReorder);
+        assert_eq!(rows[62].id, SettingsRowId::ContextReorderMs);
+        assert_eq!(rows[63].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[64].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[65].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[66].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[67].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[68].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[137].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
-        assert_eq!(keys.len(), 69);
+        assert_eq!(keys.len(), 70);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
     }
 
@@ -1626,6 +1745,7 @@ mod tests {
             25,
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
+            crate::config::ContextMenuSettings::default(),
         );
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::TileWidth));
@@ -1663,6 +1783,7 @@ mod tests {
             25,
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
+            crate::config::ContextMenuSettings::default(),
         );
         let rows = model().rows("", &wrapped, None);
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::TruncatePosition));
@@ -1708,6 +1829,7 @@ mod tests {
             25,
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
+            crate::config::ContextMenuSettings::default(),
         );
         let adjustment =
             model.adjust(SettingsRowId::TileWidth, SettingDirection::Next, &max).expect("the tile width should wrap");
@@ -1794,6 +1916,7 @@ mod tests {
             25,
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
+            crate::config::ContextMenuSettings::default(),
         );
         let rows = model.rows("", &off, Some(super::SettingsCategory::StatusBar));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusShowBreakdown));
@@ -1860,6 +1983,7 @@ mod tests {
             25,
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
+            crate::config::ContextMenuSettings::default(),
         );
         let rows = model.rows("", &on, Some(super::SettingsCategory::Sidebar));
         let row = rows.iter().find(|row| row.id == SettingsRowId::TitlePosition).expect("the row shows with titles on");
@@ -2146,6 +2270,7 @@ mod tests {
             25,
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
+            crate::config::ContextMenuSettings::default(),
         );
         let adjustment = model
             .adjust(SettingsRowId::ForcedGlyphs, SettingDirection::Next, &forced)

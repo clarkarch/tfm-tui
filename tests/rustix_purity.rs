@@ -10,8 +10,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The two allowed `std::fs` and `std::thread` uses, each on one file.
-const ALLOWED: [(&str, &str); 2] =
-    [("src/sys/path.rs", "std::fs::canonicalize"), ("src/work/mod.rs", "std::thread::Builder")];
+const ALLOWED: [(&str, &str); 3] = [
+    ("src/sys/path.rs", "std::fs::canonicalize"),
+    ("src/work/mod.rs", "std::thread::Builder"),
+    ("src/sys/file.rs", "std::fs::File"),
+];
 
 fn sources(root: &Path, found: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(root) else {

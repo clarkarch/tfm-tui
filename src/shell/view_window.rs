@@ -173,7 +173,7 @@ impl RowWindow {
     }
 
     /// Rebuild after an entry was renamed.
-    #[allow(dead_code, reason = "inline rename lands later")]
+    #[cfg(test)]
     pub(crate) fn renamed(&mut self, top: u32, viewport_rows: u32, total_rows: u32) -> WindowEffect {
         self.rebuild(top, viewport_rows, total_rows)
     }

@@ -525,10 +525,16 @@ impl TopBarView {
 
     /// Give native focus to the active toolbar control.
     pub(crate) fn focus_toolbar(&self, mode: Option<&ToolbarMode>) {
+        self.input_adapter.set(match mode {
+            Some(ToolbarMode::PathEditor { .. }) => ToolbarPhase::PathEditor,
+            Some(ToolbarMode::Search) => ToolbarPhase::Search,
+            Some(ToolbarMode::SortMenu { .. }) => ToolbarPhase::SortMenu,
+            None => ToolbarPhase::Off,
+        });
         match mode {
             Some(ToolbarMode::PathEditor { .. }) => {
                 self.path_input.focus();
-                // Select the prefilled path after focus settles so the first
+                // Select the prefilled path when the editor opens so the first
                 // keystroke replaces it, as a browser's location bar does.
                 self.path_input.perform(opentui::prelude::EditorAction::SelectAll);
             }

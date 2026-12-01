@@ -1,7 +1,7 @@
 [font]
 name = "Meslo LGS Nerd Font Mono Regular"
 version = "Nerd Fonts v3.5.1, Meslo LG 1.21"
-sha256 = "1882c615aee3b5021bd84506694d94f7cf073fe2405a5ab134b14260dfa68d10" # the bundled subset digest
+sha256 = "6a0d5120668cfaf4741b4f9062587feb2c53e68b00e6a115509b40352940ccce" # the bundled subset digest
 source_sha256 = "d14fdc035e41392917b9d665f91af5570b717191b63875532b5bb1b5d5aafcf8" # the full source font digest
 
 [glyphs.generic-file]
@@ -73,6 +73,9 @@ filled = "F04E4" # md-speedometer
 filled = "F05B7" # md-wrench
 outline = "F0BE0" # md-wrench_outline
 
+[glyphs.category-context-menu]
+filled = "F01C0" # md-cursor_default
+
 [glyphs.chevron-left]
 filled = "F0141" # md-chevron_left
 
@@ -84,6 +87,59 @@ filled = "F04BA" # md-sort
 
 [glyphs.search]
 filled = "F0349" # md-magnify
+
+[glyphs.mouse-pointer]
+filled = "F01C0" # md-cursor_default
+
+[glyphs.grip]
+filled = "F01DB" # md-drag
+
+[glyphs.content-copy]
+filled = "F018F" # md-content_copy
+
+[glyphs.content-cut]
+filled = "F0190" # md-content_cut
+
+[glyphs.content-duplicate]
+filled = "F0191" # md-content_duplicate
+
+[glyphs.content-paste]
+filled = "F0192" # md-content_paste
+
+[glyphs.pencil]
+filled = "F03EB" # md-pencil
+outline = "F0CB6" # md-pencil_outline
+
+[glyphs.select-all]
+filled = "F0486" # md-select_all
+
+[glyphs.eye]
+filled = "F0208" # md-eye
+outline = "F06D0" # md-eye_outline
+
+[glyphs.play]
+filled = "F040A" # md-play
+outline = "F0F1B" # md-play_outline
+
+[glyphs.terminal]
+filled = "F018D" # md-console
+outline = "F07B7" # md-console_line
+
+[glyphs.plus]
+filled = "F0415" # md-plus
+outline = "F0705" # md-plus_outline
+
+[glyphs.folder-plus]
+filled = "F0257" # md-folder_plus
+outline = "F0B9D" # md-folder_plus_outline
+
+[glyphs.cog]
+filled = "F0493" # md-cog
+outline = "F08BB" # md-cog_outline
+
+[glyphs.rotate-left]
+filled = "F0465" # md-rotate_left
+outline = "F0466" # md-rotate_left_variant
 
 [glyphs.sort-name]
 filled = "F002C" # md-alphabetical

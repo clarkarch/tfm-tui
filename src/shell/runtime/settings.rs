@@ -35,6 +35,8 @@ impl ShellRuntime {
         self.view.apply_ui_style(self.state.ui_style());
         self.view.apply_transparent_bg(self.state.transparent_bg());
         self.menu.apply_ui_style(self.state.ui_style());
+        self.context_view.apply_ui_style(self.state.ui_style());
+        self.dialog_view.apply_ui_style(self.state.ui_style());
         self.icon_runtime.set_transparent_bg(self.state.transparent_bg());
         for effect in self.theme.transition_and_resolve(ThemeEvent::SettingsChanged(defaults.clone())) {
             if let ThemeEffect::Publish { resolution } = effect {
@@ -102,11 +104,14 @@ impl ShellRuntime {
             ConfigChange::UiStyle(style) => {
                 self.view.apply_ui_style(*style);
                 self.menu.apply_ui_style(*style);
+                self.context_view.apply_ui_style(*style);
+                self.dialog_view.apply_ui_style(*style);
                 // The file-area resting icon backdrop and the file geometry
                 // both depend on the style. sync_file_area also resyncs the
                 // sidebar, so one call covers every style-dependent surface.
                 self.sync_file_area(cx.app());
                 self.sync_menu();
+                self.sync_dialog(cx.app());
             }
             ConfigChange::TransparentBg(mode) => {
                 self.view.apply_transparent_bg(*mode);
@@ -249,6 +254,7 @@ impl ShellRuntime {
                 self.sync_toasts(cx.app());
                 self.sync_menu();
             }
+            ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
         }
 
         self.save_config(change);

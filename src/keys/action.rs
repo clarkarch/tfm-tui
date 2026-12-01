@@ -81,6 +81,7 @@ define_actions! {
     (Paste, "Paste the clipboard.", "file.paste", "Paste", "Paste pending files.", &["ctrl+v"]),
     (Duplicate, "Duplicate the selection.", "file.duplicate", "Duplicate", "Copy files beside their originals.", &["ctrl+d"]),
     (Trash, "Trash the selection.", "file.trash", "Trash", "Move files to Trash.", &["delete"]),
+    (DeleteForever, "Delete permanently.", "file.delete-forever", "Delete forever", "Remove items permanently.", &["shift+delete"]),
     (Rename, "Rename the focused item.", "file.rename", "Rename", "Rename one item inline.", &["f2"]),
     (Undo, "Undo the latest operation.", "file.undo", "Undo", "Undo the last file operation.", &["ctrl+z"]),
     (Redo, "Redo the undone operation.", "file.redo", "Redo", "Reapply an undone operation.", &["ctrl+y"]),
@@ -147,7 +148,7 @@ mod tests {
     #[test]
     fn every_action_has_a_stable_unique_name() {
         let names: Vec<_> = Action::all().map(Action::command_name).collect();
-        assert_eq!(names.len(), 68);
+        assert_eq!(names.len(), 69);
         for name in &names {
             assert_eq!(names.iter().filter(|candidate| **candidate == *name).count(), 1);
             assert_eq!(Action::from_name(name).map(Action::command_name), Some(*name));

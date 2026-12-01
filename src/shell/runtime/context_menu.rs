@@ -1,0 +1,460 @@
+//! Right-click menu opening, activation, and painting.
+//!
+//! The browser or sidebar freezes the targets, the pure model builds the rows,
+//! and this module only wires the layers. Activation closes first, then runs.
+//!
+//! ## Invariants
+//!
+//! - A right click on an unselected item replaces the selection; a selected
+//!   item keeps it.
+//! - A background right click clears selection and focus.
+//! - Only one frozen target set exists.
+//! - Activation closes the menu before any command runs.
+//! - A built-in action runs against the frozen target set.
+
+#![allow(clippy::single_match_else, clippy::indexing_slicing, reason = "one activation table reads top to bottom")]
+
+use super::{RuntimeEvent, ShellRuntime};
+use crate::config::context_menu::{BuiltinCommand, MenuCommand, MenuSurface};
+use crate::fs::listing::EntryKind;
+use crate::fs::location::Location;
+use crate::places::PlaceTarget;
+use crate::shell::context_menu::{Activation, Build, ContextMenu, MenuTargets};
+use crate::shell::state::ShellEvent;
+use opentui::prelude::{App, Cx};
+
+impl ShellRuntime {
+    /// Handles one right click while a menu is open.
+    pub(super) fn handle_context_retarget(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        let inside = self.state.context_menu().is_some_and(|menu| {
+            let (left, top) = menu.anchor();
+            let height = u16::try_from(menu.rows().len()).unwrap_or(0).saturating_add(2);
+            column >= left
+                && column < left.saturating_add(menu.width())
+                && row >= top
+                && row < top.saturating_add(height)
+        });
+        if inside {
+            for effect in self.state.transition(ShellEvent::CloseContextMenu) {
+                self.apply_effect(cx.app(), effect);
+            }
+            return;
+        }
+        for effect in self.state.transition(ShellEvent::CloseContextMenu) {
+            self.apply_effect(cx.app(), effect);
+        }
+        let Some(widget) = self.context_view.hit_below(cx.app(), column, row) else {
+            return;
+        };
+        if let Some(index) = self.grid.index_for_widget(&widget) {
+            self.handle_context_click(cx, index, column, row);
+        } else if let Some(index) = self.list.index_for_widget(&widget) {
+            self.handle_context_click(cx, index, column, row);
+        } else if let Some(index) = self.sidebar.place_for_widget(&widget) {
+            self.handle_context_place(cx, index, column, row);
+        } else if self.grid.owns_widget(&widget) || self.list.owns_widget(&widget) {
+            self.handle_context_empty(cx, column, row);
+        }
+    }
+
+    /// Handles one right click on a file tile or row.
+    pub(super) fn handle_context_click(&mut self, cx: &mut Cx<'_>, index: usize, column: u16, row: u16) {
+        let Some(entry) = self.browser.visible_entries().get(index).map(|entry| (*entry).clone()) else {
+            self.open_empty_context(cx, column, row);
+            return;
+        };
+        self.apply_browser_event(cx.app(), crate::browser::Event::ContextClick { path: entry.path.clone() });
+        let trash = self.current_directory_is_trash();
+        let surface = if trash { MenuSurface::Trash } else { MenuSurface::Files };
+        let mut items: Vec<_> = self.browser.selection().iter().cloned().collect();
+        if items.is_empty() {
+            items.push(entry.path.clone());
+        }
+        let clicked_dir =
+            matches!(entry.kind, EntryKind::Directory | EntryKind::Symlink(crate::fs::listing::SymlinkKind::Directory));
+        let title = title_for(&items);
+        self.open_context(cx, surface, MenuTargets::Items(items), Some(entry.path), clicked_dir, title, (column, row));
+    }
+
+    /// Handles one right click on the empty file-area background.
+    pub(super) fn handle_context_empty(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        self.open_empty_context(cx, column, row);
+    }
+
+    fn open_empty_context(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        self.apply_state_event(cx, ShellEvent::FocusRegion(super::WorkspaceRegion::Files));
+        self.apply_browser_event(cx.app(), crate::browser::Event::EmptyAreaClick);
+        let (surface, directory, title) = match self.browser.location() {
+            Location::Directory(path) => {
+                if self.current_directory_is_trash() {
+                    (MenuSurface::Trash, Some(path.clone()), "Trash".to_owned())
+                } else {
+                    (MenuSurface::Background, Some(path.clone()), path.display().to_string())
+                }
+            }
+            Location::Recent => (MenuSurface::Background, None, "Recent".to_owned()),
+            Location::Starred => (MenuSurface::Background, None, "Starred".to_owned()),
+        };
+        self.open_context(cx, surface, MenuTargets::EmptyArea { directory }, None, false, title, (column, row));
+    }
+
+    /// Handles one right click on a sidebar place.
+    pub(super) fn handle_context_place(&mut self, cx: &mut Cx<'_>, index: usize, column: u16, row: u16) {
+        let Some(place) = self.places.place_at(index) else {
+            return;
+        };
+        self.apply_state_event(cx, ShellEvent::FocusRegion(super::WorkspaceRegion::Sidebar));
+        let (open, destination, trash, device) = match &place.target {
+            PlaceTarget::Unmounted { device } => (None, None, false, Some(device.clone())),
+            PlaceTarget::Openable(location) => {
+                let destination = match location {
+                    Location::Directory(path) if crate::sys::stat::writable(path).unwrap_or(false) => {
+                        Some(path.clone())
+                    }
+                    _ => None,
+                };
+                let trash = matches!(location, Location::Directory(path) if self.is_trash_path(path));
+                (Some(location.clone()), destination, trash, None)
+            }
+        };
+        let title = place.label.clone();
+        self.open_context(
+            cx,
+            MenuSurface::Sidebar,
+            MenuTargets::Place { open, destination, trash, device },
+            None,
+            false,
+            title,
+            (column, row),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one surface, target, click, and anchor describe the menu")]
+    fn open_context(
+        &mut self,
+        cx: &mut Cx<'_>,
+        surface: MenuSurface,
+        targets: MenuTargets,
+        clicked: Option<std::path::PathBuf>,
+        clicked_dir: bool,
+        title: String,
+        anchor: (u16, u16),
+    ) {
+        if !self.state.context_settings().enabled() {
+            return;
+        }
+        let viewport = cx.app().size();
+        let built = ContextMenu::build(Build {
+            document: self.state.context_settings(),
+            bindings: self.state.key_config(),
+            surface,
+            targets,
+            clicked,
+            clicked_dir,
+            title,
+            anchor,
+            viewport,
+            clipboard_len: self.clipboard.as_ref().map_or(0, crate::shell::runtime::notify_ops::Clipboard::len),
+        });
+        let mut menu = built.menu;
+        menu.set_anchor(anchor.0, anchor.1, viewport.0);
+        for effect in self.state.transition(ShellEvent::OpenContextMenu { menu }) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    /// Paints the open menu.
+    pub(super) fn sync_context_menu(&mut self, app: &App) {
+        let Some(menu) = self.state.context_menu().cloned() else {
+            self.context_view.hide();
+            self.context_gate.set(false);
+            return;
+        };
+        self.context_gate.set(true);
+        let document = self.state.context_settings().clone();
+        let resolved = self.published_theme;
+        let settings = self.state.icons();
+        let viewport = app.size();
+        // Split the borrows the view needs: the icon engine and the view are
+        // independent fields.
+        let icons = &mut self.icon_runtime;
+        self.context_view.sync(app, &menu, &document, &resolved, icons, settings, &self.proxy, viewport);
+    }
+
+    /// Hides the menu layer.
+    pub(super) fn hide_context_menu(&mut self) {
+        self.context_view.hide();
+        self.context_gate.set(false);
+    }
+
+    /// Moves, hovers, or selects the context menu cursor.
+    pub(super) fn context_state(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {
+        for effect in self.state.transition(event) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    /// Activates a row: close first, then run.
+    pub(super) fn activate_context(&mut self, cx: &mut Cx<'_>, index: Option<usize>) {
+        let Some(menu) = self.state.context_menu_mut() else {
+            return;
+        };
+        let activation = menu.activate(index);
+        let Some(activation) = activation else {
+            self.sync_context_menu(cx.app());
+            return;
+        };
+        if let Activation::Submenu(_) = activation {
+            self.sync_context_menu(cx.app());
+            return;
+        }
+        for effect in self.state.transition(ShellEvent::CloseContextMenu) {
+            self.apply_effect(cx.app(), effect);
+        }
+        self.run_activation(cx, activation);
+    }
+
+    fn run_activation(&mut self, cx: &mut Cx<'_>, activation: Activation) {
+        match activation {
+            Activation::Builtin(command, targets) => self.run_builtin(cx, command, &targets),
+            Activation::Custom(id, targets) => self.run_custom_command(cx, id, &targets),
+            Activation::Submenu(_) => {}
+            Activation::OnlyThis(path, targets, clicked_dir, anchor) => {
+                let mut only = MenuTargets::Items(vec![path.clone()]);
+                let _ = &targets;
+                let title = title_for(std::slice::from_ref(&path));
+                self.open_context(
+                    cx,
+                    MenuSurface::Files,
+                    std::mem::replace(&mut only, MenuTargets::Items(Vec::new())),
+                    Some(path),
+                    clicked_dir,
+                    title,
+                    anchor,
+                );
+            }
+            Activation::Customize(surface) => self.open_menu_editor(cx, surface),
+        }
+    }
+
+    /// Runs one built-in against frozen menu targets.
+    pub(super) fn run_context_builtin(&mut self, cx: &mut Cx<'_>, command: BuiltinCommand, targets: &MenuTargets) {
+        self.run_builtin(cx, command, targets);
+    }
+
+    fn open_menu_editor(&mut self, cx: &mut Cx<'_>, surface: MenuSurface) {
+        let settings = self.theme.request().settings();
+        for effect in self.state.transition(ShellEvent::OpenMenu { source: super::MenuOpenSource::Help, settings }) {
+            self.apply_effect(cx.app(), effect);
+        }
+        for effect in self.state.transition(ShellEvent::ActivateRoot(crate::shell::state::RootMenuItem::Settings)) {
+            self.apply_effect(cx.app(), effect);
+        }
+        for effect in
+            self.state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::ContextMenu))
+        {
+            self.apply_effect(cx.app(), effect);
+        }
+        for effect in self.state.transition(ShellEvent::SetContextSurface(surface)) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    fn run_builtin(&mut self, cx: &mut Cx<'_>, command: BuiltinCommand, targets: &MenuTargets) {
+        let app = cx.app();
+        match command {
+            BuiltinCommand::Open => {
+                if let MenuTargets::Place { open: Some(location), .. } = targets {
+                    self.navigate_fresh(app, location.clone(), None);
+                } else if let Some(path) = click_target(targets) {
+                    self.apply_browser_event(app, crate::browser::Event::Click { path });
+                    self.apply_browser_event(app, crate::browser::Event::OpenFocused);
+                }
+            }
+            BuiltinCommand::Copy => {
+                self.apply_targets(app, targets);
+                self.mark_clipboard(app, false);
+            }
+            BuiltinCommand::Cut => {
+                self.apply_targets(app, targets);
+                self.mark_clipboard(app, true);
+            }
+            BuiltinCommand::Paste => {
+                if let MenuTargets::Place { destination: Some(path), .. } = targets {
+                    self.navigate_fresh(app, Location::Directory(path.clone()), None);
+                }
+                self.paste_clipboard(app);
+            }
+            BuiltinCommand::Duplicate => {
+                self.apply_targets(app, targets);
+                self.duplicate_selection(app);
+            }
+            BuiltinCommand::Trash => {
+                self.apply_targets(app, targets);
+                self.trash_or_delete(cx);
+            }
+            BuiltinCommand::NewFile | BuiltinCommand::NewFolder => {
+                self.create_inline(
+                    cx,
+                    if command == BuiltinCommand::NewFile {
+                        crate::shell::inline_edit::CreateKind::File
+                    } else {
+                        crate::shell::inline_edit::CreateKind::Folder
+                    },
+                );
+            }
+            BuiltinCommand::SelectAll => self.apply_browser_event(app, crate::browser::Event::SelectAll),
+            BuiltinCommand::Restore => self.restore_selection(cx),
+            BuiltinCommand::DeleteForever => {
+                self.apply_targets(app, targets);
+                self.delete_forever_selection(cx);
+            }
+            BuiltinCommand::EmptyTrash => self.empty_trash_confirm(cx),
+            BuiltinCommand::Rename => {
+                self.apply_targets(app, targets);
+                self.rename_selection(cx);
+            }
+            BuiltinCommand::Mount => {
+                let effects = self.places.transition(crate::places::Event::Activate);
+                self.apply_places_effects(app, effects);
+            }
+            BuiltinCommand::OnlyThis
+            | BuiltinCommand::Header
+            | BuiltinCommand::NoActions
+            | BuiltinCommand::Customize => {}
+            _ => self.push_info(app, command.label(), "Not available yet."),
+        }
+    }
+
+    fn run_custom_command(&mut self, cx: &mut Cx<'_>, id: crate::config::CustomCommandId, targets: &MenuTargets) {
+        let Some(command) = self.state.context_settings().command(id).cloned() else {
+            self.push_error(cx.app(), "Command missing", "The custom command no longer exists.");
+            return;
+        };
+        let Some(environment) = self.places_environment.as_ref() else {
+            self.push_error(cx.app(), "Command failed", "The home directory is not set.");
+            return;
+        };
+        let cwd = match self.browser.location() {
+            Location::Directory(path) => path.clone(),
+            Location::Recent | Location::Starred => environment.home().to_owned(),
+        };
+        let home = environment.home().to_owned();
+        let all: Vec<std::path::PathBuf> = match command.targets {
+            crate::config::CommandTargets::None => vec![cwd.clone()],
+            crate::config::CommandTargets::Folder => vec![
+                click_target(targets)
+                    .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+                    .unwrap_or_else(|| cwd.clone()),
+            ],
+            crate::config::CommandTargets::Each | crate::config::CommandTargets::All => targets.items().to_vec(),
+        };
+        if all.is_empty() {
+            self.push_info(cx.app(), "Command skipped", "The command needs a target.");
+            return;
+        }
+        let runs: Vec<std::path::PathBuf> =
+            if command.targets == crate::config::CommandTargets::All { vec![all[0].clone()] } else { all.clone() };
+        let mut specs = Vec::new();
+        for path in runs {
+            let expand = crate::config::context_menu::ExpandTarget {
+                path,
+                cwd: cwd.clone(),
+                home: home.clone(),
+                paths: all.clone(),
+            };
+            let expanded = if command.shell {
+                crate::config::context_menu::expand_shell(&command, &expand)
+            } else {
+                crate::config::context_menu::expand_argv(&command, &expand)
+            };
+            let Ok(expanded) = expanded else {
+                self.push_error(cx.app(), "Command failed", "The command has an unknown placeholder.");
+                return;
+            };
+            specs.push(crate::ops::CommandSpec::new(
+                expanded.argv,
+                expanded.directory,
+                match command.mode {
+                    crate::config::CommandMode::Background => crate::ops::CommandMode::Background,
+                    crate::config::CommandMode::Capture => crate::ops::CommandMode::Capture,
+                    crate::config::CommandMode::Detached => crate::ops::CommandMode::Detached,
+                },
+                std::time::Duration::from_millis(u64::from(command.timeout_ms)),
+            ));
+        }
+        if command.confirm {
+            let text = specs.first().map_or_else(String::new, |spec| {
+                if command.shell {
+                    spec.argv.get(2).map_or_else(String::new, |line| line.to_string_lossy().into_owned())
+                } else {
+                    spec.argv.iter().map(|word| word.to_string_lossy()).collect::<Vec<_>>().join(" ")
+                }
+            });
+            self.pending_commands = Some(specs);
+            self.open_confirm(cx, "Run this command?", &text, super::dialogs::DialogFollowup::Command);
+            return;
+        }
+        self.submit_command_specs(cx.app(), specs, &command.label);
+    }
+
+    pub(super) fn submit_command_specs(&mut self, app: &App, specs: Vec<crate::ops::CommandSpec>, label: &str) {
+        for spec in specs {
+            let handle = self
+                .ops
+                .submit(crate::ops::Job::Command(crate::ops::CommandJob::new(spec)), crate::work::Priority::Visible(0));
+            self.command_jobs.insert(handle.id(), label.to_owned());
+        }
+        self.push_info(app, label, "Queued on the operation queue.");
+    }
+
+    fn apply_targets(&mut self, app: &App, targets: &MenuTargets) {
+        let MenuTargets::Items(paths) = targets else {
+            return;
+        };
+        self.apply_browser_event(app, crate::browser::Event::SetSelection(paths.clone()));
+    }
+
+    fn current_directory_is_trash(&self) -> bool {
+        matches!(self.browser.location(), Location::Directory(path) if self.is_trash_path(path))
+    }
+
+    pub(super) fn is_trash_path(&self, path: &std::path::Path) -> bool {
+        let Some(environment) = self.places_environment.as_ref() else {
+            return false;
+        };
+        let home = environment.home();
+        let data_home = environment.data_home();
+        let Ok(table) = crate::sys::mounts::MountTable::read() else {
+            return path == crate::fs::trash::TrashRoot::home(data_home).files;
+        };
+        crate::fs::trash::all_roots(home, data_home, &table)
+            .iter()
+            .any(|root| crate::fs::trash::is_root_path(root, path))
+    }
+}
+
+fn click_target(targets: &MenuTargets) -> Option<std::path::PathBuf> {
+    match targets {
+        MenuTargets::Items(paths) => paths.first().cloned(),
+        MenuTargets::EmptyArea { .. } | MenuTargets::Place { .. } => None,
+    }
+}
+
+fn title_for(paths: &[std::path::PathBuf]) -> String {
+    match paths {
+        [] => String::new(),
+        [one] => one.file_name().map_or_else(|| one.display().to_string(), |name| name.to_string_lossy().into_owned()),
+        many => format!("{} items", many.len()),
+    }
+}
+
+/// Whether a menu command maps to a key action.
+pub(super) const fn _command_is_builtin(command: MenuCommand) -> bool {
+    matches!(command, MenuCommand::Builtin(_))
+}
+
+/// One `RuntimeEvent` helper for the view.
+pub(super) const fn _activation_event(index: usize) -> RuntimeEvent {
+    RuntimeEvent::ContextMenuActivate(Some(index))
+}

@@ -80,6 +80,73 @@ pub enum ReadState {
     WouldBlock,
 }
 
+/// Creates an anonymous in-memory file.
+///
+/// # Errors
+///
+/// The error of the failing `memfd_create`.
+pub fn memfd(name: &str) -> Result<rustix::fd::OwnedFd, Errno> {
+    rustix::fs::memfd_create(name, rustix::fs::MemfdFlags::CLOEXEC)
+}
+
+/// Allocates a memfd and a matching [`Stdio`] for a spawned child.
+///
+/// The returned descriptor stays open in the parent for a capped read after the
+/// child exits, so a full pipe buffer can never wedge the child.
+///
+/// # Errors
+///
+/// The error of the failing create or duplicate.
+pub fn memfd_stdio(name: &str) -> Result<(rustix::fd::OwnedFd, Stdio), Errno> {
+    let fd = memfd(name)?;
+    let child = rustix::io::dup(&fd)?;
+    Ok((fd, Stdio::from(child)))
+}
+
+/// Duplicates `fd`.
+///
+/// # Errors
+///
+/// The error of the failing `dup`.
+pub fn dup<Fd: AsFd>(fd: Fd) -> Result<rustix::fd::OwnedFd, Errno> {
+    rustix::io::dup(fd)
+}
+
+/// Kills a whole process group with `SIGKILL`.
+///
+/// A group that already ended is not an error.
+///
+/// # Errors
+///
+/// [`Errno::INVAL`] when the id does not fit a pid, or the error of a kill other
+/// than [`Errno::SRCH`].
+pub fn kill_group(id: u32) -> Result<(), Errno> {
+    let pid = i32::try_from(id).ok().and_then(Pid::from_raw).ok_or(Errno::INVAL)?;
+    match rustix::process::kill_process_group(pid, Signal::KILL) {
+        Ok(()) | Err(Errno::SRCH) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Waits for one child after a group kill.
+///
+/// # Errors
+///
+/// The error of the failing wait.
+pub fn wait_child(child: &mut Child) -> Result<ExitStatus, ProcError> {
+    child.wait().map_err(ProcError::Io)
+}
+
+/// The real user id of the process.
+///
+/// # Errors
+///
+/// This helper is infallible; it returns the raw numeric id.
+#[must_use]
+pub fn uid() -> u32 {
+    rustix::process::getuid().as_raw()
+}
+
 /// Reads `/proc/self/status`, capped at [`STATUS_READ_MAX`].
 ///
 /// # Errors

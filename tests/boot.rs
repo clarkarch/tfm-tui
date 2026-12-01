@@ -8,7 +8,29 @@ use std::time::Duration;
 use tfm::launch::Target;
 use tfm::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
+mod support;
+
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_places(
+    app: &TestApp,
+    target: &Target,
+    places: tfm::places::PlacesEnvironment,
+) -> tfm::shell::ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_places(app, target, places)
+}
+
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_loaded(
+    app: &TestApp,
+    target: &Target,
+    loaded: &tfm::config::LoadedConfig,
+    places: Option<tfm::places::PlacesEnvironment>,
+) -> tfm::shell::ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_loaded_config_and_places(app, target, loaded, places)
+}
 
 /// An injected empty directory, so tests never browse the machine's real paths.
 struct TempTree {
@@ -90,7 +112,7 @@ fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
 fn the_wide_shell_renders_its_regions_and_launch_path() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     app.press("f3");
 
@@ -118,7 +140,7 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
 fn the_brand_and_browser_bars_live_in_their_regions() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -142,7 +164,7 @@ fn the_brand_and_browser_bars_live_in_their_regions() {
 fn a_narrow_shell_hides_the_sidebar_and_preview() {
     let app = TestApp::new(50, 20);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     let text = app.render().text();
@@ -155,7 +177,7 @@ fn a_narrow_shell_hides_the_sidebar_and_preview() {
 fn a_resize_updates_the_visible_regions() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     app.press("f3");
     assert!(app.render().text().contains("Preview"));
@@ -171,7 +193,7 @@ fn a_resize_updates_the_visible_regions() {
 fn f4_opens_and_closes_the_terminal_drawer() {
     let app = TestApp::new(80, 20);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     app.press("f4");
@@ -188,7 +210,7 @@ fn f4_opens_and_closes_the_terminal_drawer() {
 fn ctrl_q_quits_but_a_bare_q_does_not() {
     let app = TestApp::new(80, 20);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     app.press("q");
@@ -202,7 +224,7 @@ fn ctrl_q_quits_but_a_bare_q_does_not() {
 fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     app.press("f3");
@@ -280,7 +302,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
 fn changing_the_mode_recolors_existing_widgets() {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     app.press("f3");
 
@@ -314,7 +336,7 @@ fn changing_the_mode_recolors_existing_widgets() {
 fn a_startup_notice_appears_without_blocking_input() {
     let app = TestApp::new(80, 20);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     shell.set_notice("config warning: theme.bg was ignored").expect("the notice event is accepted");

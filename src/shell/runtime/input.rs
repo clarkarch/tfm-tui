@@ -7,6 +7,7 @@
 
 use super::ShellRuntime;
 use super::files::MoveDirection;
+use super::notify_ops::OperationPlace;
 use super::{MenuKey, RuntimeEvent};
 use crate::browser::{Event as BrowserEvent, FocusMove};
 use crate::fs::location::Location;
@@ -151,6 +152,20 @@ impl ShellRuntime {
     }
 
     pub(super) fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
+        if let Some(menu) = self.state.context_menu().cloned() {
+            if let Some(command) = builtin_for_action(action) {
+                let targets = menu.targets().clone();
+                for effect in self.state.transition(ShellEvent::CloseContextMenu) {
+                    self.apply_effect(cx.app(), effect);
+                }
+                self.run_context_builtin(cx, command, &targets);
+                return;
+            }
+            if action == Action::Quit {
+                cx.quit();
+                return;
+            }
+        }
         let focus = self.state.focus_target();
         if self.dispatch_contextual(cx, action, focus) {
             return;
@@ -279,7 +294,33 @@ impl ShellRuntime {
             Action::Cut => self.mark_clipboard(app, true),
             Action::Paste => self.paste_clipboard(app),
             Action::Duplicate => self.duplicate_selection(app),
-            Action::Trash => self.trash_selection(app),
+            Action::Trash => self.trash_or_delete(cx),
+            Action::DeleteForever => {
+                if self.operation_place() == OperationPlace::Trash {
+                    self.delete_forever_selection(cx);
+                } else {
+                    self.push_info(app, "Already in Trash", "This item is not in the Trash.");
+                }
+            }
+            Action::EmptyTrash => self.empty_trash_confirm(cx),
+            Action::Restore => {
+                if self.operation_place() == OperationPlace::Trash {
+                    self.restore_selection(cx);
+                } else {
+                    self.push_info(app, "Nothing to restore", "Open the Trash first.");
+                }
+            }
+            Action::Rename => {
+                if self.operation_place() == OperationPlace::Trash {
+                    self.restore_selection(cx);
+                } else {
+                    self.rename_selection(cx);
+                }
+            }
+            Action::NewFile => self.create_inline(cx, crate::shell::inline_edit::CreateKind::File),
+            Action::NewFolder => self.create_inline(cx, crate::shell::inline_edit::CreateKind::Folder),
+            Action::Undo => self.undo_batch(cx),
+            Action::Redo => self.redo_batch(cx),
             Action::ToggleSelection => self.apply_browser_event(app, BrowserEvent::ToggleSelection),
             Action::SelectAll => self.apply_browser_event(app, BrowserEvent::SelectAll),
             Action::InvertSelection => self.apply_browser_event(app, BrowserEvent::InvertSelection),
@@ -352,10 +393,14 @@ pub(super) fn install_input_handlers(
     repeat: RepeatGate,
     type_search: TypeSearchGate,
     toast_gate: ToastGate,
+    context_gate: super::super::context_menu_view::ContextMenuGate,
+    dialog_gate: super::super::dialog_view::DialogGate,
 ) {
     let key_proxy = proxy.clone();
     let key_menu_input = menu_input.clone();
     let key_toolbar = toolbar_input.clone();
+    let key_context = context_gate;
+    let key_dialog = dialog_gate;
     app.on_key_capture(move |cx, key| {
         // Releases exist only because repeat reporting is on. The workspace
         // routes presses itself, so a release would otherwise fire twice.
@@ -410,6 +455,83 @@ pub(super) fn install_input_handlers(
             }
             CaptureMode::Off => {}
         }
+        if focus.target() == FocusTarget::InlineEdit {
+            cx.prevent_default();
+            if key.matches("escape") {
+                let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::CancelInline));
+            } else if key.matches("enter") {
+                let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::SubmitInline));
+            } else if key.matches("backspace") {
+                let _ = key_proxy.send(RuntimeEvent::InlineBackspace);
+            } else if !key.modifiers.contains(Modifiers::CTRL)
+                && !key.modifiers.contains(Modifiers::ALT)
+                && let KeyCode::Char(character) = key.code
+                && !character.is_control()
+            {
+                let _ = key_proxy.send(RuntimeEvent::InlineType(character));
+            }
+            return;
+        }
+        if key_dialog.open() {
+            cx.prevent_default();
+            if key.matches("escape") {
+                let _ = key_proxy.send(RuntimeEvent::DialogEscape);
+            } else if key.matches("up") {
+                let _ = key_proxy.send(RuntimeEvent::DialogMove(false));
+            } else if key.matches("down") || key.matches("tab") {
+                let _ = key_proxy.send(RuntimeEvent::DialogMove(true));
+            } else if key.matches("backtab") {
+                let _ = key_proxy.send(RuntimeEvent::DialogMove(false));
+            } else if key.matches("enter") {
+                let _ = key_proxy.send(RuntimeEvent::DialogActivate(usize::MAX));
+            } else if key.matches("backspace") {
+                let _ = key_proxy.send(RuntimeEvent::DialogBackspace);
+            } else if key.matches("left") {
+                let _ = key_proxy.send(RuntimeEvent::DialogToggle(false));
+            } else if key.matches("space") || key.matches("right") {
+                let _ = key_proxy.send(RuntimeEvent::DialogToggle(true));
+            } else if !key.modifiers.contains(Modifiers::CTRL)
+                && !key.modifiers.contains(Modifiers::ALT)
+                && let KeyCode::Char(character) = key.code
+                && !character.is_control()
+            {
+                let _ = key_proxy.send(RuntimeEvent::DialogType(character));
+            }
+            return;
+        }
+        if key_context.open() {
+            cx.prevent_default();
+            if key.matches("escape") {
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuEscape);
+            } else if key.matches("up") {
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuMove(crate::shell::context_menu::Move::Up));
+            } else if key.matches("down") {
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuMove(crate::shell::context_menu::Move::Down));
+            } else if key.matches("home") {
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuMove(crate::shell::context_menu::Move::First));
+            } else if key.matches("end") {
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuMove(crate::shell::context_menu::Move::Last));
+            } else if key.matches("right") {
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuOpenSelected);
+            } else if key.matches("left") {
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuCloseSubmenu);
+            } else if key.matches("enter") {
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuActivate(None));
+            } else if key.matches("backspace") {
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuBackspace);
+            } else if let Some(action) =
+                key_menu_input.app_action(&opentui::keymap::Stroke::from_event(key).to_string())
+            {
+                let _ = key_proxy.send(RuntimeEvent::Action(action));
+            } else if !key.modifiers.contains(Modifiers::CTRL)
+                && !key.modifiers.contains(Modifiers::ALT)
+                && let KeyCode::Char(character) = key.code
+                && !character.is_control()
+            {
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuType(character));
+            }
+            return;
+        }
         // The active toolbar mode owns input before the global menu and the
         // workspace routing.
         if handle_toolbar_key(cx, key, &key_toolbar, &key_menu_input, &key_proxy) {
@@ -419,6 +541,8 @@ pub(super) fn install_input_handlers(
             if key.matches("escape") {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::EscapeMenu));
+            } else if key.matches("backspace") && key_menu_input.search_focused() {
+                // The focused search Input owns its own deletion.
             } else if let Some(menu_key) = menu_key(key) {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::MenuKey(menu_key));
@@ -557,8 +681,32 @@ fn handle_toolbar_key(
     true
 }
 
+fn builtin_for_action(action: Action) -> Option<crate::config::BuiltinCommand> {
+    use crate::config::BuiltinCommand;
+    Some(match action {
+        Action::Open => BuiltinCommand::Open,
+        Action::Copy => BuiltinCommand::Copy,
+        Action::Cut => BuiltinCommand::Cut,
+        Action::Paste => BuiltinCommand::Paste,
+        Action::Duplicate => BuiltinCommand::Duplicate,
+        Action::Rename => BuiltinCommand::Rename,
+        Action::Trash => BuiltinCommand::Trash,
+        Action::Restore => BuiltinCommand::Restore,
+        Action::DeleteForever => BuiltinCommand::DeleteForever,
+        Action::EmptyTrash => BuiltinCommand::EmptyTrash,
+        Action::NewFile => BuiltinCommand::NewFile,
+        Action::NewFolder => BuiltinCommand::NewFolder,
+        Action::SelectAll => BuiltinCommand::SelectAll,
+        _ => return None,
+    })
+}
+
 fn menu_key(key: &KeyEvent) -> Option<MenuKey> {
-    if key.matches("up") {
+    if key.matches("shift+up") {
+        Some(MenuKey::ShiftUp)
+    } else if key.matches("shift+down") {
+        Some(MenuKey::ShiftDown)
+    } else if key.matches("up") {
         Some(MenuKey::Up)
     } else if key.matches("down") {
         Some(MenuKey::Down)
@@ -568,6 +716,16 @@ fn menu_key(key: &KeyEvent) -> Option<MenuKey> {
         Some(MenuKey::Right)
     } else if key.matches("enter") {
         Some(MenuKey::Enter)
+    } else if key.matches("home") {
+        Some(MenuKey::Home)
+    } else if key.matches("end") {
+        Some(MenuKey::End)
+    } else if key.matches("insert") {
+        Some(MenuKey::Insert)
+    } else if key.matches("backspace") {
+        Some(MenuKey::Backspace)
+    } else if key.matches("delete") {
+        Some(MenuKey::Delete)
     } else if key.matches("shift+tab") {
         Some(MenuKey::BackTab)
     } else if key.matches("tab") {

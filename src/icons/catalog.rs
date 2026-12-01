@@ -116,6 +116,38 @@ pub const CATEGORY_KEYS_ROLE: &str = "category-keys";
 pub const CATEGORY_OPTIMIZATION_ROLE: &str = "category-optimization";
 /// The stable semantic role for the Settings Advanced category.
 pub const CATEGORY_ADVANCED_ROLE: &str = "category-advanced";
+/// The stable semantic role for the Settings Right-click menu category.
+pub const CATEGORY_CONTEXT_MENU_ROLE: &str = "category-context-menu";
+/// The stable role for the context-menu pointer.
+pub const MOUSE_POINTER_ROLE: &str = "mouse-pointer";
+/// The drag grip.
+pub const GRIP_ROLE: &str = "grip";
+/// Copy.
+pub const CONTENT_COPY_ROLE: &str = "content-copy";
+/// Cut.
+pub const CONTENT_CUT_ROLE: &str = "content-cut";
+/// Duplicate.
+pub const CONTENT_DUPLICATE_ROLE: &str = "content-duplicate";
+/// Paste.
+pub const CONTENT_PASTE_ROLE: &str = "content-paste";
+/// Rename.
+pub const PENCIL_ROLE: &str = "pencil";
+/// Select all.
+pub const SELECT_ALL_ROLE: &str = "select-all";
+/// An eye.
+pub const EYE_ROLE: &str = "eye";
+/// Play.
+pub const PLAY_ROLE: &str = "play";
+/// A terminal.
+pub const TERMINAL_ROLE: &str = "terminal";
+/// A plus.
+pub const PLUS_ROLE: &str = "plus";
+/// A folder plus.
+pub const FOLDER_PLUS_ROLE: &str = "folder-plus";
+/// A cog.
+pub const COG_ROLE: &str = "cog";
+/// A left rotate arrow.
+pub const ROTATE_LEFT_ROLE: &str = "rotate-left";
 /// The stable semantic role for the top-bar Back button.
 pub const CHEVRON_LEFT_ROLE: &str = "chevron-left";
 /// The stable semantic role for the top-bar Forward button.

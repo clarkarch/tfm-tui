@@ -141,6 +141,7 @@ struct Mounted {
 
 /// One mounted place row.
 struct PlaceRow {
+    index: usize,
     root: View,
     icon: IconView,
     label: Text,
@@ -169,6 +170,10 @@ pub(crate) struct SidebarView {
 }
 
 impl SidebarView {
+    pub(crate) fn place_for_widget(&self, widget: &opentui::widget::AnyWidget) -> Option<usize> {
+        self.place_rows.iter().find(|row| widget.is(&row.root)).map(|row| row.index)
+    }
+
     /// Build the scrollable sidebar body.
     pub(crate) fn new(app: &App, proxy: &AppProxy) -> Self {
         let scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false);
@@ -380,6 +385,13 @@ impl SidebarView {
             cx.stop_propagation();
             let _ = proxy.send(RuntimeEvent::PlaceClick { index });
         });
+        let right_proxy = self.proxy.clone();
+        root.on_mouse(move |cx, event| {
+            if matches!(event.kind, opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Right)) {
+                cx.stop_propagation();
+                let _ = right_proxy.send(RuntimeEvent::ContextPlaceClick { index, column: event.x, row: event.y });
+            }
+        });
         let hover_proxy = self.proxy.clone();
         let key = flat.get(index).map(Place::key);
         root.on_hover(move |_, hovered| {
@@ -388,7 +400,7 @@ impl SidebarView {
         });
 
         self.scroll.add(&root);
-        self.place_rows.push(PlaceRow { root, icon, label, mounted: None });
+        self.place_rows.push(PlaceRow { index, root, icon, label, mounted: None });
     }
 
     /// Diff one place row against its mounted descriptor.

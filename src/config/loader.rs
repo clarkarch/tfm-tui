@@ -44,6 +44,8 @@ pub struct Config {
     pub keys: crate::keys::config::KeyConfig,
     /// The validated notification settings.
     pub notifications: super::notification::NotificationSettings,
+    /// The validated right-click menu document.
+    pub context_menu: super::context_menu::ContextMenuSettings,
 }
 
 /// The loaded config, its source, and any non-fatal warnings.
@@ -231,6 +233,8 @@ struct EntryBuckets {
     performance: Vec<(ConfigKey, String, Value)>,
     notifications: Vec<(ConfigKey, String, Value)>,
     keys: Vec<(ConfigKey, String, Value)>,
+    context_menu: Vec<(ConfigKey, String, Value)>,
+    context_document: Option<super::context_menu::ContextMenuSettings>,
 }
 
 /// The bucket one config key routes into.
@@ -251,6 +255,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::Advanced(_) => &mut buckets.advanced,
         ConfigKey::Performance(_) => &mut buckets.performance,
         ConfigKey::Notification(_) => &mut buckets.notifications,
+        ConfigKey::ContextMenu(_) => &mut buckets.context_menu,
         ConfigKey::KeymapPreset | ConfigKey::Binding(_) => &mut buckets.keys,
     }
 }
@@ -275,6 +280,7 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
             | "performance"
             | "notifications"
             | "keys"
+            | "context-menu"
     );
     if !legacy && !current {
         if value.is_table() {
@@ -295,7 +301,33 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
     };
     let mut entries: Vec<_> = entries.iter().collect();
     entries.sort_by(|first, second| first.0.cmp(second.0));
+    if section == "context-menu" {
+        buckets.context_document = Some(super::context_menu::ContextMenuSettings::from_toml(value));
+    }
     for (toml_key, value) in entries {
+        if section == "context-menu"
+            && matches!(
+                toml_key.as_str(),
+                "layout"
+                    | "submenu"
+                    | "command"
+                    | "enabled"
+                    | "show-icons"
+                    | "show-shortcuts"
+                    | "show-header"
+                    | "show-only-this"
+                    | "show-customize-row"
+                    | "type-ahead"
+                    | "animate-reorder"
+                    | "reorder-ms"
+            )
+        {
+            // The document parser owns the tables; behavior keys still route
+            // through the schema below.
+            if matches!(toml_key.as_str(), "layout" | "submenu" | "command") {
+                continue;
+            }
+        }
         let config_key = if legacy {
             let Some(config_key) = super::schema::legacy_key(section, toml_key) else {
                 warnings.push(ConfigWarning::UnknownSetting { setting: format!("{section}.{toml_key}") });
@@ -342,6 +374,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut advanced = AdvancedLoading::default();
     let mut performance = PerformanceLoading::default();
     let mut notifications = NotificationLoading::default();
+    let mut context_menu = ContextMenuLoading::default();
     let mut key_preset = None;
     let mut key_overrides = Vec::new();
     let mut warnings = Vec::new();
@@ -380,6 +413,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     apply_advanced(&buckets.advanced, &mut advanced, &mut warnings);
     apply_performance(&buckets.performance, &mut performance, &mut warnings);
     apply_notification(&buckets.notifications, &mut notifications, &mut warnings);
+    apply_context_menu(&buckets.context_menu, &mut context_menu, &mut warnings);
     apply_keys(&buckets.keys, &mut key_preset, &mut key_overrides, &mut warnings);
 
     let preset = key_preset.unwrap_or_default();
@@ -470,6 +504,40 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 notifications.desktop.unwrap_or_default(),
                 notifications.animation.unwrap_or(crate::config::NOTIFICATION_ANIMATION_DEFAULT),
             ),
+            context_menu: {
+                let mut document = buckets.context_document.clone().unwrap_or_default();
+                if let Some(value) = context_menu.enabled {
+                    document.set_enabled(value);
+                }
+                if let Some(value) = context_menu.show_icons {
+                    document.set_show_icons(value);
+                }
+                if let Some(value) = context_menu.show_shortcuts {
+                    document.set_show_shortcuts(value);
+                }
+                if let Some(value) = context_menu.show_header {
+                    document.set_show_header(value);
+                }
+                if let Some(value) = context_menu.show_only_this {
+                    document.set_show_only_this(value);
+                }
+                if let Some(value) = context_menu.show_customize_row {
+                    document.set_show_customize_row(value);
+                }
+                if let Some(value) = context_menu.type_ahead {
+                    document.set_type_ahead(value);
+                }
+                if let Some(value) = context_menu.animate_reorder {
+                    document.set_animate_reorder(value);
+                }
+                if let Some(value) = context_menu.reorder_ms {
+                    document.set_reorder_ms(value);
+                }
+                for warning in document.warnings() {
+                    warnings.push(ConfigWarning::UnknownSetting { setting: warning.clone() });
+                }
+                document
+            },
         },
         warnings,
     )
@@ -537,6 +605,20 @@ struct NotificationLoading {
     animation: Option<bool>,
 }
 
+/// The context-menu behavior still being loaded from `[context-menu]`.
+#[derive(Default)]
+struct ContextMenuLoading {
+    enabled: Option<bool>,
+    show_icons: Option<bool>,
+    show_shortcuts: Option<bool>,
+    show_header: Option<bool>,
+    show_only_this: Option<bool>,
+    show_customize_row: Option<bool>,
+    type_ahead: Option<bool>,
+    animate_reorder: Option<bool>,
+    reorder_ms: Option<u16>,
+}
+
 fn apply_theme(
     entries: &[(ConfigKey, String, Value)],
     name: &mut Option<ThemeName>,
@@ -584,6 +666,7 @@ fn apply_theme(
                     | ConfigKey::Advanced(_)
                     | ConfigKey::Performance(_)
                     | ConfigKey::Notification(_)
+                    | ConfigKey::ContextMenu(_)
                     | ConfigKey::KeymapPreset
                     | ConfigKey::Binding(_) => {}
                 }
@@ -655,6 +738,7 @@ fn apply_ui(
                     | ConfigKey::Advanced(_)
                     | ConfigKey::Performance(_)
                     | ConfigKey::Notification(_)
+                    | ConfigKey::ContextMenu(_)
                     | ConfigKey::KeymapPreset
                     | ConfigKey::Binding(_) => {}
                 }
@@ -1009,6 +1093,44 @@ fn apply_notification(
                     _ => {}
                 }
             }
+        }
+    }
+}
+
+fn apply_context_menu(
+    entries: &[(ConfigKey, String, Value)],
+    context: &mut ContextMenuLoading,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
+        let ConfigKey::ContextMenu(key) = config_key else {
+            continue;
+        };
+        match validate(*config_key, value) {
+            Ok(SettingValue::Boolean(enabled)) => match key {
+                super::schema::ContextMenuKey::Enabled => context.enabled = Some(enabled),
+                super::schema::ContextMenuKey::ShowIcons => context.show_icons = Some(enabled),
+                super::schema::ContextMenuKey::ShowShortcuts => context.show_shortcuts = Some(enabled),
+                super::schema::ContextMenuKey::ShowHeader => context.show_header = Some(enabled),
+                super::schema::ContextMenuKey::ShowOnlyThis => context.show_only_this = Some(enabled),
+                super::schema::ContextMenuKey::ShowCustomizeRow => context.show_customize_row = Some(enabled),
+                super::schema::ContextMenuKey::TypeAhead => context.type_ahead = Some(enabled),
+                super::schema::ContextMenuKey::AnimateReorder => context.animate_reorder = Some(enabled),
+                super::schema::ContextMenuKey::ReorderMs => {}
+            },
+            Ok(SettingValue::Integer(number)) => {
+                if let Ok(size) = u16::try_from(number) {
+                    context.reorder_ms = Some(size);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => warnings.push(ConfigWarning::InvalidValue {
+                setting,
+                value: display_value(value),
+                expected: error.expected.to_owned(),
+                fallback: error.fallback.to_owned(),
+            }),
         }
     }
 }

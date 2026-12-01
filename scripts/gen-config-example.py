@@ -58,8 +58,9 @@ headers = {"appearance": "Palette and interface appearance settings.", "file-vie
            "behavior": "Interaction threshold settings.",
            "performance": "Rendering and memory settings.",
            "notifications": "Notification settings.",
+           "context-menu": "Right-click menu behavior, layout, and custom commands.",
            "advanced": "Diagnostics and maintenance settings.", "keys": "Keybinding settings."}
-for sec in ["appearance", "file-view", "sidebar", "preview", "status-bar", "behavior", "performance", "notifications", "advanced", "keys"]:
+for sec in ["appearance", "file-view", "sidebar", "preview", "status-bar", "behavior", "context-menu", "performance", "notifications", "advanced", "keys"]:
     lines.append((f"[{sec}]", None))
     lines.append((None, headers[sec]))
     for sp in specs:
@@ -75,6 +76,12 @@ for sec in ["appearance", "file-view", "sidebar", "preview", "status-bar", "beha
         for key, fieldname in overrides:
             hexv = rgb(fieldname) if fieldname else ansi[int(key[4:])]
             lines.append((f'# {key} = "{hexv}"', None))
+    if sec == "context-menu":
+        lines.append((None, "Each layout is an ordered token list. A token is a built-in name,"))
+        lines.append((None, "cmd:ID, menu:ID, sep, or blank. Missing surfaces use their defaults."))
+        lines.append((None, "Custom commands run on the serial operation queue."))
+        lines.append((None, "Placeholders: {path} {name} {stem} {ext} {parent} {paths} {cwd}."))
+        lines.append((None, "Shell mode single-quotes every path; argv mode splits on quotes."))
     if sec == "keys":
         lines.append((None, "One list per action. An empty list unbinds the action."))
         lines.append((None, "Aliases like enter/return and ctrl/control mean the same key."))

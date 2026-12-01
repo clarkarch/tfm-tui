@@ -14,9 +14,31 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tfm::launch::Target;
 
+mod support;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 type TestResult = Result<(), Box<dyn Error>>;
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_places(
+    app: &TestApp,
+    target: &Target,
+    places: tfm::places::PlacesEnvironment,
+) -> tfm::shell::ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_places(app, target, places)
+}
+
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_loaded(
+    app: &TestApp,
+    target: &Target,
+    loaded: &tfm::config::LoadedConfig,
+    places: Option<tfm::places::PlacesEnvironment>,
+) -> tfm::shell::ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_loaded_config_and_places(app, target, loaded, places)
+}
 
 /// A browsed tree plus an injected places home with real source files.
 struct TempTree {
@@ -148,7 +170,7 @@ fn sidebar_background(frame: &Capture, needle: &str) -> io::Result<OpenColor> {
 }
 
 fn build(app: &TestApp, tree: &TempTree) -> tfm::shell::ShellHandle {
-    let shell = tfm::shell::build_with_places(app, &tree.target(), tree.places());
+    let shell = shell_with_places(app, &tree.target(), tree.places());
     settle_listing(app, &shell);
     shell
 }
@@ -159,7 +181,7 @@ fn build_config(
     config: &std::path::Path,
 ) -> Result<tfm::shell::ShellHandle, Box<dyn Error>> {
     let loaded = tfm::config::load_startup(Some(config))?;
-    Ok(tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places())))
+    Ok(shell_with_loaded(app, &tree.target(), &loaded, Some(tree.places())))
 }
 
 /// Wait for the asynchronous first listing, then paint it.
@@ -280,7 +302,7 @@ fn the_current_directory_place_is_highlighted() -> TestResult {
     let tree = TempTree::new("highlight")?;
     tree.write_sources()?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.home_target(), tree.places());
+    let shell = shell_with_places(&app, &tree.home_target(), tree.places());
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -716,7 +738,7 @@ fn reset_restores_the_sidebar_keys() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");

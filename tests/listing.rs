@@ -18,9 +18,40 @@ use tfm::launch::Target;
 use tfm::places::PlacesEnvironment;
 use tfm::shell::{ListingBackend, ShellHandle};
 
+mod support;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 type TestResult = Result<(), Box<dyn Error>>;
+
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_places(app: &TestApp, target: &Target, places: PlacesEnvironment) -> ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_places(app, target, places)
+}
+
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_loaded(
+    app: &TestApp,
+    target: &Target,
+    loaded: &tfm::config::LoadedConfig,
+    places: Option<PlacesEnvironment>,
+) -> ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_loaded_config_and_places(app, target, loaded, places)
+}
+
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_backend(
+    app: &TestApp,
+    target: &Target,
+    loaded: &tfm::config::LoadedConfig,
+    places: PlacesEnvironment,
+    backend: Arc<dyn ListingBackend>,
+) -> ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_loaded_config_and_places_and_backend(app, target, loaded, places, backend)
+}
 
 struct TempTree {
     root: PathBuf,
@@ -173,13 +204,7 @@ fn escape_opens_the_menu_while_a_scan_is_held() -> TestResult {
     let loaded = tfm::config::load_startup(Some(&config))?;
     let (backend, release) = HoldBackend::new(true);
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
-        &app,
-        &tree.target(),
-        &loaded,
-        tree.places(),
-        backend.clone(),
-    );
+    let shell = shell_with_backend(&app, &tree.target(), &loaded, tree.places(), backend.clone());
 
     let text = app.render().text();
     assert!(text.contains("loading "), "the placeholder paints at once:\n{text}");
@@ -203,13 +228,7 @@ fn navigating_away_drops_a_held_old_scan() -> TestResult {
     let loaded = tfm::config::load_startup(Some(&config))?;
     let (backend, release) = HoldBackend::new(false);
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
-        &app,
-        &tree.target(),
-        &loaded,
-        tree.places(),
-        backend.clone(),
-    );
+    let shell = shell_with_backend(&app, &tree.target(), &loaded, tree.places(), backend.clone());
     assert!(app.wait_until(Duration::from_secs(5), || backend.calls() == 1), "the first scan is in flight");
 
     shell.navigate(Location::Directory(sub))?;
@@ -231,13 +250,7 @@ fn a_zero_delay_paints_the_placeholder_at_once() -> TestResult {
     let loaded = tfm::config::load_startup(Some(&config))?;
     let (backend, release) = HoldBackend::new(true);
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
-        &app,
-        &tree.target(),
-        &loaded,
-        tree.places(),
-        backend,
-    );
+    let _shell = shell_with_backend(&app, &tree.target(), &loaded, tree.places(), backend);
 
     let text = app.render().text();
     let name = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
@@ -254,13 +267,7 @@ fn a_delay_holds_the_placeholder_until_it_elapses() -> TestResult {
     let loaded = tfm::config::load_startup(Some(&config))?;
     let (backend, release) = HoldBackend::new(true);
     let app = TestApp::new(120, 24);
-    let _shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
-        &app,
-        &tree.target(),
-        &loaded,
-        tree.places(),
-        backend,
-    );
+    let _shell = shell_with_backend(&app, &tree.target(), &loaded, tree.places(), backend);
 
     assert!(!app.render().text().contains("loading "), "the placeholder waits out the delay");
     app.advance(Duration::from_millis(500));
@@ -278,7 +285,7 @@ fn the_list_view_shows_size_and_time_only_after_stats_settle() -> TestResult {
     let (_cfg, config) = config_file("stats-cfg", "[file-view]\nview = \"list\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle(&app, &shell);
 
     let before = app.render().text();
@@ -306,7 +313,7 @@ fn a_list_view_queues_one_window_stat_pass() -> TestResult {
     let (_cfg, config) = config_file("onepass-cfg", "[file-view]\nview = \"list\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle(&app, &shell);
 
     app.advance(Duration::from_millis(150));
@@ -327,7 +334,7 @@ fn a_selected_grid_path_fetches_its_stats() -> TestResult {
     let tree = TempTree::new("selectstats")?;
     tree.file("a.txt", b"abc")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle(&app, &shell);
 
     let frame = app.render();
@@ -352,13 +359,7 @@ fn a_size_sort_loads_metadata_before_the_order_is_shown() -> TestResult {
     let loaded = tfm::config::load_startup(Some(&config))?;
     let (backend, release) = HoldBackend::new(false);
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
-        &app,
-        &tree.target(),
-        &loaded,
-        tree.places(),
-        backend.clone(),
-    );
+    let shell = shell_with_backend(&app, &tree.target(), &loaded, tree.places(), backend.clone());
     assert!(app.wait_until(Duration::from_secs(5), || backend.calls() == 1), "the scan starts");
     release.send(())?;
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settles");
@@ -384,13 +385,7 @@ fn repeated_syncs_keep_one_window_stat_job_in_flight() -> TestResult {
     let loaded = tfm::config::load_startup(Some(&config))?;
     let (backend, scan_release, stats_release) = HoldBackend::new_holding_stats();
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places_and_backend(
-        &app,
-        &tree.target(),
-        &loaded,
-        tree.places(),
-        backend.clone(),
-    );
+    let shell = shell_with_backend(&app, &tree.target(), &loaded, tree.places(), backend.clone());
     assert!(app.wait_until(Duration::from_secs(5), || backend.calls() == 1), "the scan starts");
     scan_release.send(())?;
     settle(&app, &shell);

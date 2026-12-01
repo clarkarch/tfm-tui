@@ -45,18 +45,44 @@
 //! - `copy_file_range` is skipped across devices, and a rejection is cached per
 //!   device pair so the pair only pays the failed syscall once.
 //! - Copy decisions follow `follow` for the source only: a symlink is copied as
-//!   a link unless `follow`, and `force` alone selects overwrite.
+//!   a link unless `follow`, and `Landing::Exact` alone selects no-clobber.
 //! - A move renames on one device and copies before deleting on two, keeping
 //!   the source when the copy fails or is cancelled.
+//! - A file streams into an exact temporary sibling and is renamed into place
+//!   only when complete; a failed or cancelled copy removes its temp.
+//! - An ancestor copy or move into the source's own subtree fails before any
+//!   byte moves.
+//! - A destructive or moving job checks its [`Guard`] immediately before the
+//!   mutation; a mismatch settles `Skipped`.
 
+#![allow(
+    clippy::too_many_arguments,
+    clippy::single_match_else,
+    clippy::match_same_arms,
+    reason = "the engine helpers carry one guard, sink, and control set"
+)]
+
+mod command;
 mod copy;
+mod create;
 mod delete;
+mod empty_trash;
 mod r#move;
+mod restore;
+mod sweep;
+mod trash;
+mod undo;
 
+pub use command::{CommandMode, CommandOutcome, CommandSpec, run_once, shell_quote};
+pub use undo::{HISTORY_CAP, History, UndoBatch, UndoStep};
+
+use crate::fs::identity::FileId;
+use crate::fs::trash::{TrashInfo, TrashRoot};
 use crate::notify::model::ProgressControl;
 use crate::work::{Priority, WorkPool};
 use std::collections::HashMap;
 use std::fmt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -76,8 +102,39 @@ impl OpId {
     /// The raw counter value.
     #[must_use]
     pub const fn get(self) -> u64 {
+        self.raw()
+    }
+
+    const fn raw(self) -> u64 {
         self.0
     }
+}
+
+/// Where an operation may land its result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// The exact destination. An existing target is a conflict.
+    Exact,
+    /// A unique sibling, bumping the name when it is taken.
+    Unique,
+}
+
+/// What to do with an existing destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conflict {
+    /// Fail with `EEXIST`.
+    Fail,
+    /// Stash the victim in Trash first, then land.
+    Replace,
+}
+
+/// Proof that a path still names the object an operation touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guard {
+    /// No identity check.
+    None,
+    /// The name must still carry this identity.
+    Same(FileId),
 }
 
 /// Where an event sink is called from.
@@ -85,7 +142,6 @@ pub type EventSink = Arc<dyn Fn(OpEvent) + Send + Sync>;
 
 /// A copy job.
 #[derive(Clone, Debug)]
-#[allow(clippy::struct_excessive_bools, reason = "follow and force are independent flags")]
 pub struct CopyJob {
     /// The id stamped by [`Engine::submit`].
     pub id: OpId,
@@ -95,16 +151,21 @@ pub struct CopyJob {
     pub to: PathBuf,
     /// Follow a source symlink instead of copying it as a link.
     pub follow: bool,
-    /// Overwrite an existing destination instead of failing with `EEXIST`.
-    pub force: bool,
+    /// How the result may land.
+    pub landing: Landing,
+    /// What to do with a taken destination.
+    pub conflict: Conflict,
+    /// The identity guard.
+    pub guard: Guard,
+    /// Where a replaced victim is stashed.
+    pub trash_root: Option<TrashRoot>,
 }
 
 impl CopyJob {
     /// Builds a copy job. [`Engine::submit`] replaces the placeholder id.
     #[must_use]
-    #[allow(clippy::fn_params_excessive_bools, reason = "follow and force are independent flags")]
-    pub fn new(from: PathBuf, to: PathBuf, follow: bool, force: bool) -> Self {
-        Self { id: OpId::new(0), from, to, follow, force }
+    pub fn new(from: PathBuf, to: PathBuf, follow: bool, landing: Landing, conflict: Conflict) -> Self {
+        Self { id: OpId::new(0), from, to, follow, landing, conflict, guard: Guard::None, trash_root: None }
     }
 }
 
@@ -115,19 +176,20 @@ pub struct DeleteJob {
     pub id: OpId,
     /// The path to remove.
     pub path: PathBuf,
+    /// The identity guard.
+    pub guard: Guard,
 }
 
 impl DeleteJob {
     /// Builds a delete job. [`Engine::submit`] replaces the placeholder id.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
-        Self { id: OpId::new(0), path }
+        Self { id: OpId::new(0), path, guard: Guard::None }
     }
 }
 
 /// A move job.
 #[derive(Clone, Debug)]
-#[allow(clippy::struct_excessive_bools, reason = "follow and force are independent flags")]
 pub struct MoveJob {
     /// The id stamped by [`Engine::submit`].
     pub id: OpId,
@@ -137,16 +199,175 @@ pub struct MoveJob {
     pub to: PathBuf,
     /// Follow a source symlink when the move falls back to a copy.
     pub follow: bool,
-    /// Overwrite an existing destination instead of failing with `EEXIST`.
-    pub force: bool,
+    /// How the result may land.
+    pub landing: Landing,
+    /// What to do with a taken destination.
+    pub conflict: Conflict,
+    /// The identity guard.
+    pub guard: Guard,
+    /// Where a replaced victim is stashed.
+    pub trash_root: Option<TrashRoot>,
+    /// The trash info a restored entry carried, rewritten after a move.
+    pub source_info: Option<TrashInfo>,
 }
 
 impl MoveJob {
     /// Builds a move job. [`Engine::submit`] replaces the placeholder id.
     #[must_use]
-    #[allow(clippy::fn_params_excessive_bools, reason = "follow and force are independent flags")]
-    pub fn new(from: PathBuf, to: PathBuf, follow: bool, force: bool) -> Self {
-        Self { id: OpId::new(0), from, to, follow, force }
+    pub fn new(from: PathBuf, to: PathBuf, follow: bool, landing: Landing, conflict: Conflict) -> Self {
+        Self {
+            id: OpId::new(0),
+            from,
+            to,
+            follow,
+            landing,
+            conflict,
+            guard: Guard::None,
+            trash_root: None,
+            source_info: None,
+        }
+    }
+}
+
+/// A move into the Trash.
+#[derive(Clone, Debug)]
+pub struct TrashJob {
+    /// The id stamped by [`Engine::submit`].
+    pub id: OpId,
+    /// The source path.
+    pub path: PathBuf,
+    /// The resolved trash root.
+    pub root: TrashRoot,
+    /// The identity guard.
+    pub guard: Guard,
+}
+
+impl TrashJob {
+    /// Builds a trash job.
+    #[must_use]
+    pub fn new(path: PathBuf, root: TrashRoot) -> Self {
+        Self { id: OpId::new(0), path, root, guard: Guard::None }
+    }
+}
+
+/// A move back out of the Trash.
+#[derive(Clone, Debug)]
+pub struct RestoreJob {
+    /// The id stamped by [`Engine::submit`].
+    pub id: OpId,
+    /// The trash root.
+    pub root: TrashRoot,
+    /// The entry name inside the trash `files` directory.
+    pub files_name: PathBuf,
+    /// The identity guard.
+    pub guard: Guard,
+}
+
+impl RestoreJob {
+    /// Builds a restore job.
+    #[must_use]
+    pub fn new(root: TrashRoot, files_name: PathBuf) -> Self {
+        Self { id: OpId::new(0), root, files_name, guard: Guard::None }
+    }
+}
+
+/// What a create produces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreateKind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Folder,
+}
+
+/// A create job.
+#[derive(Clone, Debug)]
+pub struct CreateJob {
+    /// The id stamped by [`Engine::submit`].
+    pub id: OpId,
+    /// The path to create.
+    pub path: PathBuf,
+    /// Whether the path is a file or a folder.
+    pub kind: CreateKind,
+}
+
+impl CreateJob {
+    /// Builds a create job.
+    #[must_use]
+    pub fn new(path: PathBuf, kind: CreateKind) -> Self {
+        Self { id: OpId::new(0), path, kind }
+    }
+}
+
+/// A permanent delete job.
+#[derive(Clone, Debug)]
+pub struct DeleteForeverJob {
+    /// The id stamped by [`Engine::submit`].
+    pub id: OpId,
+    /// The path to remove.
+    pub path: PathBuf,
+    /// The sibling info file to remove after the entry.
+    pub info: Option<PathBuf>,
+    /// The identity guard.
+    pub guard: Guard,
+}
+
+impl DeleteForeverJob {
+    /// Builds a permanent delete job.
+    #[must_use]
+    pub fn new(path: PathBuf, info: Option<PathBuf>) -> Self {
+        Self { id: OpId::new(0), path, info, guard: Guard::None }
+    }
+}
+
+/// An empty every given trash root.
+#[derive(Clone, Debug)]
+pub struct EmptyTrashJob {
+    /// The id stamped by [`Engine::submit`].
+    pub id: OpId,
+    /// The roots to empty.
+    pub roots: Vec<TrashRoot>,
+}
+
+impl EmptyTrashJob {
+    /// Builds an empty-trash job.
+    #[must_use]
+    pub fn new(roots: Vec<TrashRoot>) -> Self {
+        Self { id: OpId::new(0), roots }
+    }
+}
+
+/// A sweep of crash-orphaned temp names.
+#[derive(Clone, Debug)]
+pub struct SweepTempsJob {
+    /// The id stamped by [`Engine::submit`].
+    pub id: OpId,
+    /// The directories to scan.
+    pub directories: Vec<PathBuf>,
+}
+
+impl SweepTempsJob {
+    /// Builds a sweep job.
+    #[must_use]
+    pub fn new(directories: Vec<PathBuf>) -> Self {
+        Self { id: OpId::new(0), directories }
+    }
+}
+
+/// A custom command job.
+#[derive(Clone, Debug)]
+pub struct CommandJob {
+    /// The id stamped by [`Engine::submit`].
+    pub id: OpId,
+    /// The expanded command.
+    pub spec: CommandSpec,
+}
+
+impl CommandJob {
+    /// Builds a command job.
+    #[must_use]
+    pub fn new(spec: CommandSpec) -> Self {
+        Self { id: OpId::new(0), spec }
     }
 }
 
@@ -159,6 +380,20 @@ pub enum Job {
     Delete(DeleteJob),
     /// Move or rename one path.
     Move(MoveJob),
+    /// Move one path into the Trash.
+    Trash(TrashJob),
+    /// Move one path back out of the Trash.
+    Restore(RestoreJob),
+    /// Create a file or folder.
+    Create(CreateJob),
+    /// Remove a path permanently.
+    DeleteForever(DeleteForeverJob),
+    /// Empty every trash root.
+    EmptyTrash(EmptyTrashJob),
+    /// Remove temp leftovers.
+    SweepTemps(SweepTempsJob),
+    /// Run one custom command.
+    Command(CommandJob),
 }
 
 impl Job {
@@ -167,6 +402,13 @@ impl Job {
             Self::Copy(job) => job.id,
             Self::Delete(job) => job.id,
             Self::Move(job) => job.id,
+            Self::Trash(job) => job.id,
+            Self::Restore(job) => job.id,
+            Self::Create(job) => job.id,
+            Self::DeleteForever(job) => job.id,
+            Self::EmptyTrash(job) => job.id,
+            Self::SweepTemps(job) => job.id,
+            Self::Command(job) => job.id,
         }
     }
 
@@ -175,6 +417,13 @@ impl Job {
             Self::Copy(job) => job.id = id,
             Self::Delete(job) => job.id = id,
             Self::Move(job) => job.id = id,
+            Self::Trash(job) => job.id = id,
+            Self::Restore(job) => job.id = id,
+            Self::Create(job) => job.id = id,
+            Self::DeleteForever(job) => job.id = id,
+            Self::EmptyTrash(job) => job.id = id,
+            Self::SweepTemps(job) => job.id = id,
+            Self::Command(job) => job.id = id,
         }
     }
 }
@@ -184,6 +433,12 @@ impl Job {
 pub enum Outcome {
     /// The work finished.
     Done,
+    /// Some work landed and some did not; the report names it.
+    Partial(String),
+    /// The identity guard no longer matched, so nothing changed.
+    Skipped,
+    /// A deadline expired.
+    TimedOut,
     /// Cancellation stopped the work; a partial result may remain.
     Cancelled,
     /// The work stopped on an error; a partial result may remain.
@@ -217,6 +472,33 @@ pub enum OpEvent {
         total: u64,
         /// What the counts measure.
         unit: ProgressUnit,
+    },
+    /// A replaced victim landed in the Trash.
+    VictimStashed {
+        /// The job.
+        id: OpId,
+        /// The path the victim held.
+        original: PathBuf,
+        /// The trash entry name.
+        trashed: PathBuf,
+    },
+    /// One destination landed with its identity.
+    Landed {
+        /// The job.
+        id: OpId,
+        /// The path that now holds the landed entry.
+        path: PathBuf,
+        /// The identity now at the destination.
+        identity: FileId,
+    },
+    /// A command child produced output.
+    CommandOutput {
+        /// The job.
+        id: OpId,
+        /// Captured stdout.
+        stdout: String,
+        /// Captured stderr.
+        stderr: String,
     },
     /// The job ended. Exactly one follows every submit.
     Settled {
@@ -377,8 +659,16 @@ impl fmt::Debug for Engine {
 
 /// A worker-side fault: cooperative cancellation or a real error.
 #[derive(Debug)]
-enum Fault {
+pub enum Fault {
+    /// The job was cancelled.
     Cancelled,
+    /// The identity guard no longer matched.
+    Skipped,
+    /// A deadline expired.
+    TimedOut,
+    /// Some work landed and some did not.
+    Partial(String),
+    /// The job failed with a message.
     Failed(String),
 }
 
@@ -553,11 +843,21 @@ fn process(shared: &Arc<Shared>, job: Job) {
         Job::Copy(job) => copy::run(&shared.sink, &shared.devices, &controls, &job),
         Job::Delete(job) => delete::run(&shared.sink, &controls, &job),
         Job::Move(job) => r#move::run(&shared.sink, &shared.devices, &controls, &job),
+        Job::Trash(job) => trash::run(&shared.sink, &shared.devices, &controls, &job),
+        Job::Restore(job) => restore::run(&shared.sink, &shared.devices, &controls, &job),
+        Job::Create(job) => create::run(&shared.sink, &controls, &job),
+        Job::DeleteForever(job) => delete::run_forever(&shared.sink, &controls, &job),
+        Job::EmptyTrash(job) => empty_trash::run(&shared.sink, &controls, &job),
+        Job::SweepTemps(job) => sweep::run(&shared.sink, &controls, &job),
+        Job::Command(job) => command::run(&shared.sink, &controls, job.id, &job.spec),
     };
     let outcome = match result {
         Ok(()) if controls.cancelled() => Outcome::Cancelled,
         Ok(()) => Outcome::Done,
         Err(Fault::Cancelled) => Outcome::Cancelled,
+        Err(Fault::Skipped) => Outcome::Skipped,
+        Err(Fault::TimedOut) => Outcome::TimedOut,
+        Err(Fault::Partial(message)) => Outcome::Partial(message),
         Err(Fault::Failed(message)) => Outcome::Failed(message),
     };
     settle(shared, id, outcome);
@@ -581,6 +881,239 @@ fn split(path: &std::path::Path) -> Result<(PathBuf, PathBuf), Fault> {
         return Err(Fault::Failed(format!("no name in {}", path.display())));
     };
     Ok((parent, PathBuf::from(name)))
+}
+
+/// The absolute form of `path`, lexical when canonicalize fails.
+fn absolute(path: &std::path::Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Refuses a copy or move of a directory into its own subtree.
+pub(super) fn refuse_descendant(from: &std::path::Path, to: &std::path::Path) -> Result<(), Fault> {
+    let source = crate::sys::path::canonicalize(from).unwrap_or_else(|_| absolute(from));
+    let target = match crate::sys::path::canonicalize(to) {
+        Ok(target) => target,
+        Err(_) => {
+            let parent = to
+                .parent()
+                .map(crate::sys::path::canonicalize)
+                .and_then(Result::ok)
+                .unwrap_or_else(|| to.parent().map_or_else(|| absolute(to), absolute));
+            match to.file_name() {
+                Some(name) => parent.join(name),
+                None => parent,
+            }
+        }
+    };
+    if target == source || target.starts_with(&source) {
+        return Err(Fault::Failed(format!("{} is inside {}", target.display(), source.display())));
+    }
+    Ok(())
+}
+
+/// The identity of `name` below `dirfd`, without following a link.
+pub(super) fn identity_at(dirfd: &rustix::fd::OwnedFd, name: &std::path::Path) -> Result<FileId, Fault> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::sys::stat::identity_at(dirfd, name).map_err(Fault::from)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        crate::sys::stat::stat_at(dirfd, name).map(|metadata| FileId::from_stat(&metadata)).map_err(Fault::from)
+    }
+}
+
+/// Captures a guard when the job carries none, and checks one when it does.
+pub(super) fn check_guard(dirfd: &rustix::fd::OwnedFd, name: &std::path::Path, guard: Guard) -> Result<(), Fault> {
+    match guard {
+        Guard::None => Ok(()),
+        Guard::Same(identity) => {
+            if identity.still_matches_at(dirfd, name) {
+                Ok(())
+            } else {
+                Err(Fault::Skipped)
+            }
+        }
+    }
+}
+
+/// Picks the first untaken `(copy)` sibling.
+pub(super) fn unique_name(dirfd: &rustix::fd::OwnedFd, name: &std::ffi::OsStr) -> Result<std::ffi::OsString, Fault> {
+    if crate::sys::stat::stat_at(dirfd, std::path::Path::new(name)).is_err() {
+        return Ok(name.to_os_string());
+    }
+    for attempt in 1..=10_000_u32 {
+        let candidate = crate::fs::name::copy_name(name, attempt);
+        if crate::sys::stat::stat_at(dirfd, std::path::Path::new(&candidate)).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(Fault::Failed(format!("no free name for {}", name.to_string_lossy())))
+}
+
+/// Stashes an existing destination in the Trash before a replace landing.
+///
+/// A failed stash aborts the caller.
+pub(super) fn stash_victim(
+    dirfd: &rustix::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+    original: &std::path::Path,
+    root: &TrashRoot,
+    sink: &EventSink,
+    id: OpId,
+    controls: &OpControls,
+) -> Result<(), Fault> {
+    controls.checkpoint()?;
+    root.ensure()?;
+    let files = crate::sys::dir::open_dir(&root.files)?;
+    let claim = crate::fs::trash::claim(root, original, name)?;
+    let claimed = std::path::Path::new(&claim.files_name);
+    match crate::sys::dir::rename_noreplace_at(dirfd, std::path::Path::new(name), &files, claimed) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::XDEV) => {
+            let mut copy = CopyJob::new(
+                original.to_path_buf(),
+                root.files.join(&claim.files_name),
+                false,
+                Landing::Exact,
+                Conflict::Fail,
+            );
+            copy.id = id;
+            let devices = Mutex::new(HashMap::new());
+            copy::run(sink, &devices, controls, &copy)?;
+            let _ = delete::run(sink, controls, &DeleteJob::new(original.to_path_buf()));
+        }
+        Err(error) => return Err(Fault::from(error)),
+    }
+    crate::sys::file::fsync_dir(&files)?;
+    (sink)(OpEvent::VictimStashed {
+        id,
+        original: original.to_path_buf(),
+        trashed: root.files.join(&claim.files_name),
+    });
+    Ok(())
+}
+
+/// Lands a temporary name at its destination.
+///
+/// `replace_root` is required for a `Conflict::Replace` landing.
+pub(super) fn land(
+    dirfd: &rustix::fd::OwnedFd,
+    temp: &std::path::Path,
+    name: &std::path::Path,
+    original: &std::path::Path,
+    landing: Landing,
+    conflict: Conflict,
+    replace_root: Option<&TrashRoot>,
+    sink: &EventSink,
+    id: OpId,
+    controls: &OpControls,
+) -> Result<(), Fault> {
+    match landing {
+        Landing::Unique => {
+            controls.checkpoint()?;
+            match crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, name) {
+                Ok(()) => {}
+                Err(rustix::io::Errno::EXIST) => {
+                    // Another writer took the name after the unique scan.
+                    let base = name.file_name().unwrap_or_else(|| std::ffi::OsStr::new("copy"));
+                    let bumped = unique_name(dirfd, base)?;
+                    crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, std::path::Path::new(&bumped))?;
+                }
+                Err(error) => return Err(Fault::from(error)),
+            }
+        }
+        Landing::Exact => {
+            if crate::sys::stat::stat_at(dirfd, name).is_ok() {
+                match conflict {
+                    Conflict::Fail => return Err(Fault::Failed(format!("{} already exists", name.display()))),
+                    Conflict::Replace => {
+                        let Some(root) = replace_root else {
+                            return Err(Fault::Failed("no trash root for a replace landing".to_owned()));
+                        };
+                        let Some(base) = name.file_name() else {
+                            return Err(Fault::Failed(format!("no name in {}", name.display())));
+                        };
+                        stash_victim(dirfd, base, original, root, sink, id, controls)?;
+                    }
+                }
+            }
+            controls.checkpoint()?;
+            match crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, name) {
+                Ok(()) => {}
+                Err(rustix::io::Errno::EXIST) if conflict == Conflict::Replace => {
+                    let Some(root) = replace_root else {
+                        return Err(Fault::Failed(format!("{} already exists", name.display())));
+                    };
+                    let Some(base) = name.file_name() else {
+                        return Err(Fault::Failed(format!("no name in {}", name.display())));
+                    };
+                    stash_victim(dirfd, base, original, root, sink, id, controls)?;
+                    crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, name)?;
+                }
+                Err(error) => return Err(Fault::from(error)),
+            }
+        }
+    }
+    crate::sys::file::fsync_dir(dirfd)?;
+    Ok(())
+}
+
+/// Renames with `RENAME_NOREPLACE`, falling back to a check-then-rename on a
+/// kernel that rejects the flag.
+pub(super) fn rename_noreplace(
+    from_parent: &rustix::fd::OwnedFd,
+    from: &std::path::Path,
+    to_parent: &rustix::fd::OwnedFd,
+    to: &std::path::Path,
+) -> Result<(), Fault> {
+    match crate::sys::dir::rename_noreplace_at(from_parent, from, to_parent, to) {
+        Ok(()) => Ok(()),
+        Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS) => {
+            if crate::sys::stat::stat_at(to_parent, to).is_ok() {
+                return Err(Fault::Failed(format!("{} already exists", to.display())));
+            }
+            crate::sys::dir::rename_at(from_parent, from, to_parent, to).map_err(Fault::from)
+        }
+        Err(error) => Err(Fault::from(error)),
+    }
+}
+
+/// Removes a temp file, link, or tree below `dirfd`, best effort.
+pub(super) fn remove_temp(dirfd: &rustix::fd::OwnedFd, name: &std::path::Path) {
+    let Ok(metadata) = crate::sys::stat::stat_at(dirfd, name) else {
+        return;
+    };
+    if crate::sys::stat::is_dir(&metadata) {
+        let _ = delete_path_at(dirfd, name);
+    } else {
+        let _ = crate::sys::dir::remove_file_at(dirfd, name);
+    }
+}
+
+fn delete_path_at(dirfd: &rustix::fd::OwnedFd, name: &std::path::Path) -> Result<(), rustix::io::Errno> {
+    let child = crate::sys::dir::open_dir_at(dirfd, name)?;
+    let mut buffer = Vec::new();
+    let mut names = Vec::new();
+    crate::sys::dir::read_names(&child, &mut buffer, &mut names)?;
+    for entry in &names {
+        let entry_name = std::path::Path::new(std::ffi::OsStr::from_bytes(entry.name().to_bytes()));
+        let is_dir = match entry.file_type() {
+            rustix::fs::FileType::Directory => true,
+            rustix::fs::FileType::Unknown => {
+                crate::sys::stat::stat_at(&child, entry_name).is_ok_and(|metadata| crate::sys::stat::is_dir(&metadata))
+            }
+            _ => false,
+        };
+        if is_dir {
+            delete_path_at(&child, entry_name)?;
+            crate::sys::dir::unlink_dir_at(&child, entry_name)?;
+        } else {
+            crate::sys::dir::remove_file_at(&child, entry_name)?;
+        }
+    }
+    drop(child);
+    crate::sys::dir::unlink_dir_at(dirfd, name)
 }
 
 #[cfg(test)]

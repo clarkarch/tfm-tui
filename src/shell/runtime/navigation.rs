@@ -13,10 +13,37 @@ use crate::launch::Target;
 use crate::shell::state::ShellEvent;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::App;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+
+/// Set to suppress the desktop opener. Integration tests set it so pressing
+/// Enter on a file does not open a real browser tab per test process.
+pub(crate) const NO_OPEN_ENV: &str = "TFM_NO_OPEN";
+
+/// Whether an open settled by spawning the desktop handler or was gated off.
+#[derive(Debug)]
+enum OpenOutcome {
+    /// The handler process is running and needs reaping.
+    Spawned(std::process::Child),
+    /// `TFM_NO_OPEN` is set; nothing was started.
+    Suppressed,
+}
+
+/// Start the desktop handler for one path, unless the test gate is on.
+fn open_path_with(program: &str, path: &Path) -> std::io::Result<OpenOutcome> {
+    if std::env::var_os(NO_OPEN_ENV).is_some_and(|value| value != "0") {
+        return Ok(OpenOutcome::Suppressed);
+    }
+    let child = std::process::Command::new(program)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    Ok(OpenOutcome::Spawned(child))
+}
 
 /// Seed the navigation history with the launch location as its first entry.
 pub(super) fn seed_history(target: &Target) -> History {
@@ -385,14 +412,8 @@ impl ShellRuntime {
                 None => self.push_info(app, "Home unavailable", "The home directory is not set."),
             },
             BrowserEffect::Navigate { location, selected } => self.navigate_fresh(app, location, selected),
-            BrowserEffect::OpenFile { path } => match std::process::Command::new("xdg-open")
-                .arg(&path)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
-                Ok(child) => {
+            BrowserEffect::OpenFile { path } => match open_path_with("xdg-open", &path) {
+                Ok(OpenOutcome::Spawned(child)) => {
                     // The desktop handler is the visible outcome. One shared
                     // reaper worker waits children out so none becomes a zombie.
                     let reaper = self.reaper.get_or_insert_with(|| {
@@ -404,6 +425,8 @@ impl ShellRuntime {
                     });
                     reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
                 }
+                // A gated open still settles successfully, so no toast appears.
+                Ok(OpenOutcome::Suppressed) => {}
                 Err(error) => {
                     self.push_error(
                         app,
@@ -494,5 +517,40 @@ impl ShellRuntime {
             self.show_navigation_transient(app, target);
         }
         self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NO_OPEN_ENV, OpenOutcome, open_path_with};
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    static ENV: Mutex<()> = Mutex::new(());
+
+    #[allow(unsafe_code, reason = "edition 2024 makes process environment mutation unsafe")]
+    fn with_gate<T>(value: Option<&str>, run: impl FnOnce() -> T) -> T {
+        let _guard = ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match value {
+            Some(value) => unsafe { std::env::set_var(NO_OPEN_ENV, value) },
+            None => unsafe { std::env::remove_var(NO_OPEN_ENV) },
+        }
+        run()
+    }
+
+    #[test]
+    fn the_gate_suppresses_the_handler_and_still_succeeds() {
+        let outcome = with_gate(Some("1"), || open_path_with("definitely-not-an-opener", Path::new("a.txt")))
+            .expect("the gated open succeeds without a process");
+        assert!(matches!(outcome, OpenOutcome::Suppressed));
+    }
+
+    #[test]
+    fn the_ungated_path_still_spawns_and_reaps() {
+        let outcome = with_gate(None, || open_path_with("true", Path::new("a.txt"))).expect("the probe process starts");
+        let OpenOutcome::Spawned(mut child) = outcome else {
+            panic!("the ungated open must spawn");
+        };
+        assert!(child.wait().is_ok());
     }
 }

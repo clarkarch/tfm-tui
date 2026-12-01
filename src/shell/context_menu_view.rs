@@ -1,0 +1,643 @@
+//! The anchored context-menu panel.
+//!
+//! This module is the framework boundary for the right-click menu. The pure
+//! model in `shell::context_menu` owns rows and cursor; this view only paints
+//! them, forwards clicks, and clamps the panel inside the viewport.
+//!
+//! ## Invariants
+//!
+//! - The root is a full-viewport absolute layer with no scrim.
+//! - The panel is either left-of or right-of the pointer, never clipped.
+//! - A submenu flips left when it would clip and clamps vertically.
+//! - Rows keep one cell height; dividers print a muted rule.
+//! - The close button and every row forward an index, never a widget handle.
+
+#![allow(
+    unreachable_pub,
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::struct_excessive_bools,
+    clippy::indexing_slicing,
+    clippy::match_same_arms,
+    clippy::needless_pass_by_value,
+    reason = "the one absolute paint pass is one cohesive structure"
+)]
+
+use super::context_menu::{ContextMenu, MenuRow};
+use super::runtime::RuntimeEvent;
+use crate::config::{ContextMenuSettings, UiStyle};
+use crate::icons::catalog::CLOSE_ROLE;
+use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
+use crate::icons::view::IconView;
+use crate::theme::{Color as ThemeColor, ResolvedTheme};
+use opentui::prelude::{
+    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, Length, MouseButton,
+    MouseEventKind, MousePointer, Sides, Text, Theme, View, Widget,
+};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// The two-cell icon slot.
+const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
+/// The widest panel.
+pub(crate) const PANEL_MAX_WIDTH: u16 = 60;
+/// The shortcut column.
+const SHORTCUT_WIDTH: u16 = 12;
+/// Clamps a menu anchor inside the viewport with a known panel size.
+#[must_use]
+pub(crate) fn clamp_anchor(column: u16, row: u16, width: u16, height: u16, viewport: (u16, u16)) -> (u16, u16) {
+    let width = width.min(PANEL_MAX_WIDTH);
+    let column = column.min(viewport.0.saturating_sub(width));
+    let row = row.min(viewport.1.saturating_sub(height));
+    (column, row)
+}
+
+/// Places a sibling submenu next to its parent row and flips when needed.
+#[must_use]
+pub(crate) fn submenu_anchor(
+    column: u16,
+    row: u16,
+    parent: usize,
+    width: u16,
+    height: u16,
+    viewport: (u16, u16),
+) -> (u16, u16) {
+    let right = column.saturating_add(width).saturating_add(1);
+    let column =
+        if right.saturating_add(width) > viewport.0 { column.saturating_sub(width.saturating_add(1)) } else { right };
+    let row = row.saturating_add(u16::try_from(parent).unwrap_or(0));
+    (column, row.min(viewport.1.saturating_sub(height)))
+}
+
+/// The mounted context-menu layer.
+pub(crate) struct ContextMenuView {
+    root: View,
+    panel: View,
+    header: View,
+    title: Text,
+    header_gap: View,
+    close_root: View,
+    close_icon: IconView,
+    rows_root: View,
+    row_roots: Vec<View>,
+    row_icons: Vec<Option<IconView>>,
+    submenu_root: View,
+    submenu_rows: Vec<View>,
+    submenu_icons: Vec<Option<IconView>>,
+    panel_width: u16,
+    signature: Vec<String>,
+    submenu_signature: Vec<String>,
+    ui_style: UiStyle,
+}
+
+impl ContextMenuView {
+    /// Builds the hidden layer on the app root.
+    pub(crate) fn new(app: &App, theme: &Theme) -> Self {
+        let root = View::new(app)
+            .absolute()
+            .position(Edge::Left, 0u32)
+            .position(Edge::Top, 0u32)
+            .width(Length::Percent(100.0))
+            .height(Length::Percent(100.0))
+            .z_index(101)
+            .visible(false);
+        let panel = View::new(app)
+            .column()
+            .absolute()
+            .position(Edge::Left, 0u32)
+            .position(Edge::Top, 0u32)
+            .width(20)
+            .height(2)
+            .padding_y(1)
+            .bg(theme.surface)
+            .border(BorderStyle::Rounded)
+            .mouse_pointer(MousePointer::DEFAULT);
+        let header = View::new(app)
+            .row()
+            .width(Length::Percent(100.0))
+            .height(1)
+            .gap(1)
+            .padding_edge(Edge::Right, 1)
+            .bg(theme.surface);
+        let title = Text::new(app, "").height(1).selectable(false).bold();
+        let mut close_icon = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
+        close_icon.exempt_from_dim();
+        let close_root = View::new(app)
+            .row()
+            .width(ICON_SLOT.width())
+            .height(ICON_SLOT.height())
+            .justify(Justify::Center)
+            .mouse_pointer(MousePointer::POINTER)
+            .child(close_icon.slot());
+        header.add(&title);
+        header.add(&View::new(app).grow(1.0));
+        header.add(&close_root);
+        let header_gap = View::new(app).width(Length::Percent(100.0)).height(1);
+        let rows_root = View::new(app).column().width(Length::Percent(100.0));
+        let submenu_root = View::new(app)
+            .column()
+            .absolute()
+            .position(Edge::Left, 0u32)
+            .position(Edge::Top, 0u32)
+            .width(20)
+            .height(2)
+            .padding_y(1)
+            .bg(theme.surface)
+            .border(BorderStyle::Rounded)
+            .visible(false);
+        panel.add(&header);
+        panel.add(&header_gap);
+        panel.add(&rows_root);
+        root.add(&panel);
+        root.add(&submenu_root);
+        app.root().add(&root);
+        Self {
+            root,
+            panel,
+            header,
+            title,
+            header_gap,
+            close_root,
+            close_icon,
+            rows_root,
+            row_roots: Vec::new(),
+            row_icons: Vec::new(),
+            submenu_root,
+            submenu_rows: Vec::new(),
+            submenu_icons: Vec::new(),
+            signature: Vec::new(),
+            submenu_signature: Vec::new(),
+            panel_width: 0,
+            ui_style: UiStyle::Solid,
+        }
+    }
+
+    /// Applies the live interface style.
+    pub(crate) fn apply_ui_style(&mut self, ui_style: UiStyle) {
+        self.ui_style = ui_style;
+    }
+
+    /// Hides the layer.
+    pub(crate) fn hide(&mut self) {
+        self.root.visible(false);
+    }
+
+    /// The layer root, for the outside-click handler.
+    pub(crate) fn root_view(&self) -> View {
+        self.root.clone()
+    }
+
+    /// Hit-tests the widget below the menu layer at one cell.
+    pub(crate) fn hit_below(&mut self, app: &App, column: u16, row: u16) -> Option<opentui::widget::AnyWidget> {
+        self.root.visible(false);
+        let hit = app.widget_at(column, row);
+        self.root.visible(true);
+        hit
+    }
+
+    /// Rebuilds and paints the menu.
+    #[allow(clippy::too_many_arguments, reason = "one paint call carries the menu, theme, settings, and sink")]
+    pub(crate) fn sync(
+        &mut self,
+        app: &App,
+        menu: &ContextMenu,
+        settings: &ContextMenuSettings,
+        resolved: &ResolvedTheme,
+        icons: &mut IconRuntime,
+        icon_settings: crate::icons::IconSettings,
+        proxy: &AppProxy,
+        viewport: (u16, u16),
+    ) {
+        self.root.visible(true);
+        let width = menu.width().min(PANEL_MAX_WIDTH);
+        self.panel_width = width;
+        let border = match self.ui_style {
+            UiStyle::Solid => 0,
+            UiStyle::Outline => 2,
+        };
+        let rows_height = u16::try_from(menu.rows().len()).unwrap_or(u16::MAX).saturating_add(border + 2);
+        let header_rows = if settings.show_header() && !menu.title().is_empty() { 2 } else { 0 };
+        let height = rows_height.saturating_add(header_rows);
+        let (column, row) = clamp_anchor(menu.anchor().0, menu.anchor().1, width, height, viewport);
+        self.panel
+            .position(Edge::Left, u32::from(column))
+            .position(Edge::Top, u32::from(row))
+            .width(width)
+            .height(height);
+        self.root.bg(OpenColor::TRANSPARENT);
+        self.panel.bg(open(resolved.surface_raised)).border_color(open(resolved.border_normal)).border_sides(
+            match self.ui_style {
+                UiStyle::Solid => Sides::NONE,
+                UiStyle::Outline => Sides::ALL,
+            },
+        );
+        let show_header = settings.show_header() && !menu.title().is_empty();
+        self.header.visible(show_header).bg(open(resolved.surface_raised));
+        self.header_gap.visible(show_header);
+        self.title.set_text(format!("  {}", menu.title()));
+        self.title.fg(open(resolved.accent));
+        self.close_root.bg(open(resolved.surface_raised));
+        let _ = icons.present_semantic(
+            &mut self.close_icon,
+            IconSemanticRequest::new(
+                CLOSE_ROLE,
+                ICON_SLOT,
+                icon_settings,
+                resolved.text_muted,
+                resolved.surface_raised,
+                true,
+            ),
+        );
+        let sync_proxy = proxy.clone();
+        self.close_root.on_click(move |cx, _| {
+            cx.stop_propagation();
+            let _ = sync_proxy.send(RuntimeEvent::CloseContextMenu);
+        });
+        let hover_surface = open(resolved.surface_high);
+        let resting_surface = open(resolved.surface_raised);
+        let hover_close = self.close_root.clone();
+        self.close_root.on_hover(move |_, hovered| {
+            hover_close.bg(if hovered { hover_surface } else { resting_surface });
+        });
+        let signature = signature(menu);
+        if signature != self.signature {
+            self.signature = signature;
+            self.mount_rows(app, menu, settings, resolved, icons, icon_settings, proxy);
+        }
+        self.paint_rows(menu, settings, resolved, icons, icon_settings);
+        self.sync_submenu(app, menu, settings, resolved, icons, icon_settings, proxy, viewport, column, width, row);
+    }
+
+    fn mount_rows(
+        &mut self,
+        app: &App,
+        menu: &ContextMenu,
+        settings: &ContextMenuSettings,
+        resolved: &ResolvedTheme,
+        icons: &mut IconRuntime,
+        icon_settings: crate::icons::IconSettings,
+        proxy: &AppProxy,
+    ) {
+        self.rows_root.clear();
+        self.row_roots.clear();
+        self.row_icons.clear();
+        let mut index = 0_usize;
+        for row in menu.rows() {
+            let mut slot = None;
+            let root =
+                self.mount_row(app, row, index, settings, resolved, icons, icon_settings, proxy, menu, &mut slot);
+            self.rows_root.add(&root);
+            self.row_roots.push(root);
+            self.row_icons.push(slot);
+            index = index.saturating_add(1);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one row needs its menu, theme, settings, sink, and submenu owner")]
+    fn mount_row(
+        &mut self,
+        app: &App,
+        row: &MenuRow,
+        index: usize,
+        settings: &ContextMenuSettings,
+        resolved: &ResolvedTheme,
+        icons: &mut IconRuntime,
+        icon_settings: crate::icons::IconSettings,
+        proxy: &AppProxy,
+        _menu: &ContextMenu,
+        icon_slot: &mut Option<IconView>,
+    ) -> View {
+        let root = View::new(app)
+            .row()
+            .width(Length::Percent(100.0))
+            .height(1)
+            .padding_x(1)
+            .gap(1)
+            .align_items(Align::Center)
+            .mouse_pointer(MousePointer::POINTER);
+        let border = match self.ui_style {
+            UiStyle::Solid => 0_u16,
+            UiStyle::Outline => 2,
+        };
+        match row {
+            MenuRow::Divider => {
+                let line = Text::new(app, "─".repeat(usize::from(self.panel_width.saturating_sub(4 + border))))
+                    .height(1)
+                    .selectable(false);
+                line.fg(open(resolved.border_normal));
+                root.add(&line);
+            }
+            MenuRow::Blank => {}
+            MenuRow::Command { label, icon, shortcut, enabled, danger, .. } => {
+                if settings.show_icons() && !icon.is_empty() {
+                    let mut icon_view = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
+                    let role = crate::config::context_menu::catalog_role(icon);
+                    let tint = if *enabled { resolved.text_base } else { resolved.text_muted };
+                    let request =
+                        IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, resolved.surface_raised, true);
+                    let _ = icons.present_semantic(&mut icon_view, request);
+                    root.add(icon_view.slot());
+                    *icon_slot = Some(icon_view);
+                }
+                let name = Text::new(app, label.clone()).height(1).selectable(false);
+                name.grow(1.0);
+                name.fg(if !*enabled {
+                    open(resolved.text_muted)
+                } else if *danger {
+                    open(resolved.feedback_error)
+                } else {
+                    open(resolved.text_base)
+                });
+                root.add(&name);
+                if settings.show_shortcuts()
+                    && let Some(shortcut) = shortcut
+                {
+                    let hint = Text::new(app, shortcut.clone())
+                        .width(SHORTCUT_WIDTH)
+                        .align(Alignment::Right)
+                        .selectable(false);
+                    hint.fg(open(resolved.text_muted));
+                    root.add(&hint);
+                }
+                let hover_proxy = proxy.clone();
+                root.on_hover(move |_, hovered| {
+                    let _ = hover_proxy.send(RuntimeEvent::ContextMenuHover(hovered.then_some(index)));
+                });
+                if *enabled {
+                    let click_proxy = proxy.clone();
+                    root.on_click(move |cx, _| {
+                        cx.stop_propagation();
+                        let _ = click_proxy.send(RuntimeEvent::ContextMenuActivate(Some(index)));
+                    });
+                }
+            }
+            MenuRow::Submenu { label, icon, enabled, .. } => {
+                if settings.show_icons() && !icon.is_empty() {
+                    let mut icon_view = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
+                    let role = crate::config::context_menu::catalog_role(icon);
+                    let tint = if *enabled { resolved.text_base } else { resolved.text_muted };
+                    let request =
+                        IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, resolved.surface_raised, true);
+                    let _ = icons.present_semantic(&mut icon_view, request);
+                    root.add(icon_view.slot());
+                    *icon_slot = Some(icon_view);
+                }
+                let name = Text::new(app, label.clone()).height(1).selectable(false);
+                name.grow(1.0);
+                name.fg(if *enabled { open(resolved.text_base) } else { open(resolved.text_muted) });
+                root.add(&name);
+                let arrow = Text::new(app, "›").height(1).width(2).align(Alignment::Right).selectable(false);
+                arrow.fg(open(resolved.text_muted));
+                root.add(&arrow);
+                let hover_proxy = proxy.clone();
+                root.on_hover(move |_, hovered| {
+                    let _ = hover_proxy.send(RuntimeEvent::ContextMenuHover(hovered.then_some(index)));
+                });
+                if *enabled {
+                    let click_proxy = proxy.clone();
+                    root.on_click(move |cx, _| {
+                        cx.stop_propagation();
+                        let _ = click_proxy.send(RuntimeEvent::ContextMenuActivate(Some(index)));
+                    });
+                }
+            }
+        }
+        root
+    }
+
+    fn paint_rows(
+        &mut self,
+        menu: &ContextMenu,
+        _settings: &ContextMenuSettings,
+        resolved: &ResolvedTheme,
+        icons: &mut IconRuntime,
+        icon_settings: crate::icons::IconSettings,
+    ) {
+        let selected = menu.selected();
+        let hovered = menu.hovered();
+        for (index, root) in self.row_roots.iter().enumerate() {
+            let emphasis = if selected == Some(index) {
+                resolved.surface_selected
+            } else if hovered == Some(index) {
+                resolved.surface_high
+            } else {
+                resolved.surface_raised
+            };
+            root.bg(open(emphasis));
+            let Some(Some(icon)) = self.row_icons.get_mut(index) else {
+                continue;
+            };
+            let Some(row) = menu.rows().get(index) else {
+                continue;
+            };
+            let (role, enabled, danger) = match row {
+                MenuRow::Command { icon, enabled, danger, .. } => {
+                    (crate::config::context_menu::catalog_role(icon), *enabled, *danger)
+                }
+                MenuRow::Submenu { icon, enabled, .. } => {
+                    (crate::config::context_menu::catalog_role(icon), *enabled, false)
+                }
+                MenuRow::Divider | MenuRow::Blank => continue,
+            };
+            let tint = if !enabled {
+                resolved.text_muted
+            } else if danger {
+                resolved.feedback_error
+            } else {
+                resolved.text_base
+            };
+            let _ = icons
+                .present_semantic(icon, IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, emphasis, true));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "the submenu shares every menu paint input")]
+    fn sync_submenu(
+        &mut self,
+        app: &App,
+        menu: &ContextMenu,
+        settings: &ContextMenuSettings,
+        resolved: &ResolvedTheme,
+        icons: &mut IconRuntime,
+        icon_settings: crate::icons::IconSettings,
+        proxy: &AppProxy,
+        viewport: (u16, u16),
+        column: u16,
+        width: u16,
+        row: u16,
+    ) {
+        let Some(submenu) = menu.submenu() else {
+            self.submenu_root.visible(false);
+            self.submenu_rows.clear();
+            self.submenu_icons.clear();
+            return;
+        };
+        let border = match self.ui_style {
+            UiStyle::Solid => 0,
+            UiStyle::Outline => 2,
+        };
+        let height = u16::try_from(submenu.rows().len()).unwrap_or(u16::MAX).saturating_add(border + 2);
+        let (left, top) = submenu_anchor(column, row, submenu.parent(), width, height, viewport);
+        self.submenu_root
+            .visible(true)
+            .position(Edge::Left, u32::from(left))
+            .position(Edge::Top, u32::from(top))
+            .width(width)
+            .height(height)
+            .bg(open(resolved.surface_raised))
+            .border_color(open(resolved.border_normal))
+            .border_sides(match self.ui_style {
+                UiStyle::Solid => Sides::NONE,
+                UiStyle::Outline => Sides::ALL,
+            });
+        let signature = submenu_signature(submenu.rows());
+        if signature != self.submenu_signature {
+            self.submenu_signature = signature;
+            self.submenu_root.clear();
+            self.submenu_rows.clear();
+            self.submenu_icons.clear();
+            let mut index = 0_usize;
+            for row in submenu.rows() {
+                let mut slot = None;
+                let root =
+                    self.mount_row(app, row, index, settings, resolved, icons, icon_settings, proxy, menu, &mut slot);
+                self.submenu_root.add(&root);
+                self.submenu_rows.push(root);
+                self.submenu_icons.push(slot);
+                index = index.saturating_add(1);
+            }
+        }
+        let selected = submenu.selected();
+        let hovered = submenu.hovered();
+        for (index, root) in self.submenu_rows.iter().enumerate() {
+            let emphasis = if selected == Some(index) {
+                resolved.surface_selected
+            } else if hovered == Some(index) {
+                resolved.surface_high
+            } else {
+                resolved.surface_raised
+            };
+            root.bg(open(emphasis));
+            let Some(Some(icon)) = self.submenu_icons.get_mut(index) else {
+                continue;
+            };
+            let Some(row) = submenu.rows().get(index) else {
+                continue;
+            };
+            let (role, enabled, danger) = match row {
+                MenuRow::Command { icon, enabled, danger, .. } => {
+                    (crate::config::context_menu::catalog_role(icon), *enabled, *danger)
+                }
+                MenuRow::Submenu { icon, enabled, .. } => {
+                    (crate::config::context_menu::catalog_role(icon), *enabled, false)
+                }
+                MenuRow::Divider | MenuRow::Blank => continue,
+            };
+            let tint = if !enabled {
+                resolved.text_muted
+            } else if danger {
+                resolved.feedback_error
+            } else {
+                resolved.text_base
+            };
+            let _ = icons
+                .present_semantic(icon, IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, emphasis, true));
+        }
+    }
+}
+
+fn open(color: ThemeColor) -> OpenColor {
+    super::theme_adapter::to_open_color(color)
+}
+
+fn signature(menu: &ContextMenu) -> Vec<String> {
+    menu.rows()
+        .iter()
+        .map(|row| match row {
+            MenuRow::Command { label, enabled, shortcut, .. } => {
+                format!("c:{label}:{enabled}:{}", shortcut.as_deref().unwrap_or(""))
+            }
+            MenuRow::Submenu { label, enabled, .. } => format!("s:{label}:{enabled}"),
+            MenuRow::Divider => "d".to_owned(),
+            MenuRow::Blank => "b".to_owned(),
+        })
+        .collect()
+}
+
+fn submenu_signature(rows: &[MenuRow]) -> Vec<String> {
+    rows.iter()
+        .map(|row| match row {
+            MenuRow::Command { label, enabled, shortcut, .. } => {
+                format!("c:{label}:{enabled}:{}", shortcut.as_deref().unwrap_or(""))
+            }
+            MenuRow::Submenu { label, enabled, .. } => format!("s:{label}:{enabled}"),
+            MenuRow::Divider => "d".to_owned(),
+            MenuRow::Blank => "b".to_owned(),
+        })
+        .collect()
+}
+
+/// A framework-boundary gate so input knows an anchored menu is open.
+#[derive(Debug, Clone)]
+pub(crate) struct ContextMenuGate(Rc<Cell<bool>>);
+
+impl ContextMenuGate {
+    pub(crate) fn new() -> Self {
+        Self(Rc::new(Cell::new(false)))
+    }
+
+    pub(crate) fn set(&self, open: bool) {
+        self.0.set(open);
+    }
+
+    pub(crate) fn open(&self) -> bool {
+        self.0.get()
+    }
+}
+
+/// Installs the outside-click handler on the layer root.
+pub(crate) fn attach_outside(root: &View, proxy: &AppProxy) {
+    let proxy = proxy.clone();
+    let wheel_proxy = proxy.clone();
+    let right_proxy = proxy.clone();
+    root.on_click(move |cx, _| {
+        cx.stop_propagation();
+        let _ = proxy.send(RuntimeEvent::CloseContextMenu);
+    });
+    root.on_mouse(move |cx, event| {
+        if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {
+            cx.stop_propagation();
+            let _ = right_proxy.send(RuntimeEvent::ContextRetarget { column: event.x, row: event.y });
+            return;
+        }
+        let direction = match event.kind {
+            MouseEventKind::ScrollUp => super::context_menu::Move::Up,
+            MouseEventKind::ScrollDown => super::context_menu::Move::Down,
+            _ => return,
+        };
+        cx.stop_propagation();
+        let _ = wheel_proxy.send(RuntimeEvent::ContextMenuMove(direction));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clamp_anchor, submenu_anchor};
+
+    #[test]
+    fn an_anchor_clamps_inside_the_viewport() {
+        assert_eq!(clamp_anchor(200, 40, 20, 10, (80, 30)), (60, 20));
+    }
+
+    #[test]
+    fn a_submenu_flips_left_at_the_right_edge() {
+        let (left, _) = submenu_anchor(60, 4, 1, 20, 10, (80, 30));
+        assert!(left < 60);
+    }
+
+    #[test]
+    fn a_submenu_clamps_vertically() {
+        let (_, top) = submenu_anchor(5, 24, 4, 20, 10, (80, 30));
+        assert_eq!(top, 20);
+    }
+}

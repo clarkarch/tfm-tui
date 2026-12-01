@@ -370,12 +370,20 @@ pub enum Event {
     },
     /// Move the focused entry and select it.
     MoveFocus(FocusMove),
+    /// Replace the selection with these paths and focus the first.
+    SetSelection(Vec<PathBuf>),
     /// Focus the first visible entry without changing the selection.
     FocusFirst,
     /// Move the focused entry and extend the selection from the anchor.
     ExtendFocus(FocusMove),
     /// Focus one entry and select only it.
     Click {
+        /// The clicked entry.
+        path: PathBuf,
+    },
+    /// Right click one entry: keep a selection that already contains it,
+    /// otherwise replace the selection. Focus and anchor it; never navigate.
+    ContextClick {
         /// The clicked entry.
         path: PathBuf,
     },
@@ -597,8 +605,10 @@ impl Browser {
                 self.restore_focus(FocusRequest::None);
                 Effect::None
             }
+            Event::SetSelection(paths) => self.set_selection(paths),
             Event::ExtendFocus(move_) => self.move_focus(move_, true),
             Event::Click { path } => self.click(path),
+            Event::ContextClick { path } => self.context_click(path),
             Event::ToggleAt { path } => self.toggle_at(path),
             Event::RangeTo { path } => self.range_to(path),
             Event::ToggleSelection => self.toggle_selection(),
@@ -903,6 +913,23 @@ impl Browser {
         self.focus = Focus::Entry { path: path.clone(), anchor: Some(path.clone()) };
         self.selection.clear();
         self.selection.insert(path);
+        Effect::None
+    }
+
+    fn context_click(&mut self, path: PathBuf) -> Effect {
+        self.focus = Focus::Entry { path: path.clone(), anchor: Some(path.clone()) };
+        if !self.selection.contains(&path) {
+            self.selection.clear();
+            self.selection.insert(path);
+        }
+        Effect::None
+    }
+
+    fn set_selection(&mut self, paths: Vec<PathBuf>) -> Effect {
+        self.selection = paths.into_iter().collect();
+        if let Some(first) = self.selection.iter().next().cloned() {
+            self.focus = Focus::Entry { path: first.clone(), anchor: Some(first) };
+        }
         Effect::None
     }
 
@@ -1785,6 +1812,47 @@ mod tests {
         assert_eq!(browser.selection().len(), 2, "ctrl-style toggle re-anchors and flips membership");
         assert!(!browser.selection().contains(&PathBuf::from("b")));
         assert_eq!(focused(&browser), PathBuf::from("b"));
+    }
+
+    #[test]
+    fn a_context_click_keeps_a_selection_that_already_contains_the_item() {
+        let mut browser = started(vec![
+            entry("a", EntryKind::File, None),
+            entry("b", EntryKind::File, None),
+            entry("c", EntryKind::File, None),
+        ]);
+        browser.transition(Event::Click { path: PathBuf::from("a") });
+        browser.transition(Event::ToggleAt { path: PathBuf::from("b") });
+
+        browser.transition(Event::ContextClick { path: PathBuf::from("a") });
+
+        assert_eq!(browser.selection().len(), 2, "a member keeps the whole selection");
+        assert_eq!(focused(&browser), PathBuf::from("a"));
+        assert_eq!(browser.selection_anchor(), Some(PathBuf::from("a")));
+    }
+
+    #[test]
+    fn a_context_click_replaces_the_selection_for_an_unselected_item() {
+        let mut browser = started(vec![
+            entry("a", EntryKind::File, None),
+            entry("b", EntryKind::File, None),
+            entry("c", EntryKind::File, None),
+        ]);
+        browser.transition(Event::Click { path: PathBuf::from("a") });
+        browser.transition(Event::ToggleAt { path: PathBuf::from("b") });
+
+        browser.transition(Event::ContextClick { path: PathBuf::from("c") });
+
+        assert_eq!(browser.selection().len(), 1);
+        assert!(browser.selection().contains(&PathBuf::from("c")));
+        assert_eq!(focused(&browser), PathBuf::from("c"));
+    }
+
+    #[test]
+    fn a_context_click_never_navigates() {
+        let mut browser = started(vec![entry("folder", EntryKind::Directory, None)]);
+        let effect = browser.transition(Event::ContextClick { path: PathBuf::from("folder") });
+        assert_eq!(effect, Effect::None);
     }
 
     #[test]

@@ -9,15 +9,20 @@
 //!
 //! ## Invariants
 //!
-//! - A destination that already exists is refused without `force`.
+//! - A destination that already exists is a conflict; `Conflict::Replace`
+//!   stashes it first.
 //! - A cancelled copy keeps the source, even when the last chunk had already
 //!   landed. A duplicate is safer than a lost file.
-//! - A failed copy keeps the source and whatever partial destination landed.
-//! - Only the successful cross-device path deletes the source, through the
-//!   normal depth-first delete.
+//! - A complete destination is kept when the source delete fails; the job
+//!   settles `Partial`.
+//! - A directory move into its own subtree fails before any byte moves.
 
-use super::{CopyJob, DeleteJob, Fault, OpControls, OpEvent, ProgressUnit, delete, fail, split};
+use super::{
+    Conflict, CopyJob, Fault, Landing, MoveJob, OpControls, OpEvent, ProgressUnit, check_guard, delete, fail,
+    identity_at, refuse_descendant, rename_noreplace, split, stash_victim, unique_name,
+};
 use crate::sys::{dir, stat};
+use rustix::fd::OwnedFd;
 use rustix::io::Errno;
 use std::collections::HashMap;
 use std::path::Path;
@@ -41,24 +46,31 @@ pub(super) fn run(
     sink: &super::EventSink,
     devices: &Mutex<HashMap<(u64, u64), bool>>,
     controls: &OpControls,
-    job: &super::MoveJob,
+    job: &MoveJob,
 ) -> Result<(), Fault> {
-    let transfer = decide(&job.from, &job.to)?;
-    if stat::lstat(&job.to).is_ok() && !job.force {
-        return Err(Fault::Failed(format!("{} already exists", job.to.display())));
+    if job.from == job.to {
+        let (parent, name) = split(&job.from)?;
+        let dirfd = dir::open_dir(&parent)?;
+        check_guard(&dirfd, &name, job.guard)?;
+        if let Ok(identity) = identity_at(&dirfd, &name) {
+            (sink)(OpEvent::Landed { id: job.id, path: job.to.clone(), identity });
+        }
+        (sink)(OpEvent::Progress { id: job.id, copied: 1, total: 1, unit: ProgressUnit::Members });
+        return Ok(());
     }
+    let metadata = stat::lstat(&job.from)?;
+    if stat::is_dir(&metadata) {
+        refuse_descendant(&job.from, &job.to)?;
+    }
+    let transfer = decide(&job.from, &job.to)?;
     run_with(sink, devices, controls, job, transfer)
 }
 
-/// Runs a move with an explicit transfer, skipping the device probe.
-///
-/// The decision test and the cancelled-copy test call this directly so they do
-/// not depend on the machine's mount layout.
 pub(super) fn run_with(
     sink: &super::EventSink,
     devices: &Mutex<HashMap<(u64, u64), bool>>,
     controls: &OpControls,
-    job: &super::MoveJob,
+    job: &MoveJob,
     transfer: Transfer,
 ) -> Result<(), Fault> {
     match transfer {
@@ -67,10 +79,6 @@ pub(super) fn run_with(
     }
 }
 
-/// Compares the source device with the destination's device.
-///
-/// A missing destination resolves through its parent directory, since that is
-/// the device the new name would land on.
 fn decide(from: &Path, to: &Path) -> Result<Transfer, Fault> {
     let from_dev = stat::lstat(from)?.st_dev;
     let to_dev = match stat::lstat(to) {
@@ -84,14 +92,46 @@ fn decide(from: &Path, to: &Path) -> Result<Transfer, Fault> {
     Ok(choose(from_dev, to_dev))
 }
 
-fn rename(sink: &super::EventSink, controls: &OpControls, job: &super::MoveJob) -> Result<(), Fault> {
-    controls.checkpoint()?;
+fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Result<(), Fault> {
     let (from_parent_path, from_name) = split(&job.from)?;
     let (to_parent_path, to_name) = split(&job.to)?;
     let from_parent = dir::open_dir(&from_parent_path)?;
     let to_parent = dir::open_dir(&to_parent_path)?;
+    check_guard(&from_parent, &from_name, job.guard)?;
+    let Some(base) = to_name.file_name() else {
+        return Err(Fault::Failed(format!("no name in {}", to_name.display())));
+    };
+    let final_name = match job.landing {
+        Landing::Unique => unique_name(&to_parent, base)?,
+        Landing::Exact => base.to_os_string(),
+    };
+    if stat::stat_at(&to_parent, Path::new(&final_name)).is_ok() {
+        match job.conflict {
+            Conflict::Fail => return Err(Fault::Failed(format!("{} already exists", final_name.to_string_lossy()))),
+            Conflict::Replace => {
+                let Some(root) = job.trash_root.as_ref() else {
+                    return Err(Fault::Failed("no trash root for a replace landing".to_owned()));
+                };
+                stash_victim(&to_parent, &final_name, &job.to, root, sink, job.id, controls)?;
+            }
+        }
+    }
     controls.checkpoint()?;
-    dir::rename_at(&from_parent, &from_name, &to_parent, &to_name)?;
+    match rename_noreplace(&from_parent, &from_name, &to_parent, Path::new(&final_name)) {
+        Ok(()) => {}
+        Err(Fault::Failed(_)) if job.conflict == Conflict::Replace => {
+            let Some(root) = job.trash_root.as_ref() else {
+                return Err(Fault::Failed(format!("{} already exists", final_name.to_string_lossy())));
+            };
+            stash_victim(&to_parent, &final_name, &job.to, root, sink, job.id, controls)?;
+            rename_noreplace(&from_parent, &from_name, &to_parent, Path::new(&final_name))?;
+        }
+        Err(error) => return Err(error),
+    }
+    crate::sys::file::fsync_dir(&to_parent)?;
+    if let Ok(identity) = identity_at(&to_parent, Path::new(&final_name)) {
+        (sink)(OpEvent::Landed { id: job.id, path: job.to.clone(), identity });
+    }
     (sink)(OpEvent::Progress { id: job.id, copied: 1, total: 1, unit: ProgressUnit::Members });
     Ok(())
 }
@@ -100,13 +140,32 @@ fn copy_then_delete(
     sink: &super::EventSink,
     devices: &Mutex<HashMap<(u64, u64), bool>>,
     controls: &OpControls,
-    job: &super::MoveJob,
+    job: &MoveJob,
 ) -> Result<(), Fault> {
-    let mut copy_job = CopyJob::new(job.from.clone(), job.to.clone(), job.follow, job.force);
+    let mut copy_job = CopyJob::new(job.from.clone(), job.to.clone(), job.follow, job.landing, job.conflict);
     copy_job.id = job.id;
+    copy_job.guard = job.guard;
+    copy_job.trash_root.clone_from(&job.trash_root);
     super::copy::run(sink, devices, controls, &copy_job)?;
     if controls.cancelled() {
         return Ok(());
     }
-    delete::run(sink, controls, &DeleteJob::new(job.from.clone()))
+    // The destination is complete; a failed source delete keeps it.
+    let (parent_path, name) = split(&job.from)?;
+    let parent = dir::open_dir(&parent_path)?;
+    check_guard(&parent, &name, job.guard)?;
+    match delete::run(sink, controls, &super::DeleteJob::new(job.from.clone())) {
+        Ok(()) | Err(Fault::Cancelled | Fault::Skipped) => Ok(()),
+        Err(Fault::Failed(message) | Fault::Partial(message)) => {
+            Err(Fault::Partial(format!("{} stays; source removal failed: {message}", job.to.display())))
+        }
+        Err(Fault::TimedOut) => Err(Fault::TimedOut),
+    }
+}
+
+/// The helper a caller uses to open both parents before a rename.
+pub(super) fn _open_pair(from: &Path, to: &Path) -> Result<(OwnedFd, OwnedFd), Fault> {
+    let (from_parent, _) = split(from)?;
+    let (to_parent, _) = split(to)?;
+    Ok((dir::open_dir(&from_parent)?, dir::open_dir(&to_parent)?))
 }

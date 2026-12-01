@@ -15,6 +15,8 @@ use tfm::keys::config::KeyConfig;
 use tfm::launch::Target;
 use tfm::theme::{TerminalThemeInput, ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
+mod support;
+
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -71,6 +73,7 @@ impl Drop for TempTree {
 }
 
 fn build(app: &TestApp, config: &TempConfig) -> io::Result<tfm::shell::ShellHandle> {
+    support::no_open();
     let tree = TempTree::new()?;
     let location = ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default };
     Ok(tfm::shell::build_with_settings_and_warnings_and_location(
@@ -84,6 +87,7 @@ fn build(app: &TestApp, config: &TempConfig) -> io::Result<tfm::shell::ShellHand
 }
 
 fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io::Result<tfm::shell::ShellHandle> {
+    support::no_open();
     let tree = TempTree::new()?;
     let loaded = LoadedConfig {
         config: Config {
@@ -99,6 +103,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
             advanced: tfm::config::AdvancedSettings::default(),
             performance: tfm::config::PerformanceSettings::default(),
             notifications: tfm::config::NotificationSettings::default(),
+            context_menu: tfm::config::ContextMenuSettings::default(),
         },
         location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },
         warnings: Vec::new(),
@@ -1295,6 +1300,7 @@ fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
     let directory = std::env::temp_dir().join(format!("tfm-menu-save-failure-{}-{sequence}", std::process::id()));
     fs::create_dir(&directory)?;
     let location = ConfigLocation { path: directory.clone(), origin: ConfigOrigin::Default };
+    support::no_open();
     let shell = tfm::shell::build_with_settings_and_warnings_and_location(
         &app,
         &tree.target(),
@@ -1331,6 +1337,7 @@ fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestRe
     let directory = std::env::temp_dir().join(format!("tfm-menu-style-failure-{}-{sequence}", std::process::id()));
     fs::create_dir(&directory)?;
     let location = ConfigLocation { path: directory.clone(), origin: ConfigOrigin::Default };
+    support::no_open();
     let shell = tfm::shell::build_with_settings_and_warnings_and_location(
         &app,
         &tree.target(),
@@ -1431,6 +1438,7 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new()?;
     let location = ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default };
+    support::no_open();
     let shell = tfm::shell::build_with_settings_and_warnings_and_location(
         &app,
         &tree.target(),
@@ -1532,6 +1540,7 @@ fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
     fs::write(&config.path, "[keys]\n\"app.quit\" = [\"ctrl+x\"]\n")?;
     let loaded = tfm::config::load_startup(Some(&config.path))?;
     let app = TestApp::new(120, 24);
+    support::no_open();
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
@@ -1546,6 +1555,7 @@ fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
     fs::write(&config2.path, "[keys]\n\"app.quit\" = []\n")?;
     let loaded2 = tfm::config::load_startup(Some(&config2.path))?;
     let app2 = TestApp::new(120, 24);
+    support::no_open();
     let _shell2 =
         tfm::shell::build_with_loaded_config_and_places(&app2, &tree2.target(), &loaded2, Some(tree2.places()));
 
@@ -1602,7 +1612,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
         app.press("down");
     }
     app.press("enter");
-    for _ in 0..68 {
+    for _ in 0..69 {
         app.press("down");
     }
 
@@ -1646,6 +1656,7 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     let app = TestApp::new(120, 13);
     let tree = TempTree::new()?;
     let location = ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default };
+    support::no_open();
     let shell = tfm::shell::build_with_settings_and_warnings_and_location(
         &app,
         &tree.target(),

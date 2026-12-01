@@ -27,6 +27,10 @@ name = "screenshot"
 path = "scripts/screenshot.rs"
 
 [[example]]
+name = "context-shot"
+path = "scripts/context-shot.rs"
+
+[[example]]
 name = "ram-probe"
 path = "scripts/ram-probe.rs"
 
@@ -48,7 +52,7 @@ path = "scripts/ui-budget.rs"
 
 [lints.rust]
 warnings = "deny"
-unsafe_code = "forbid"
+unsafe_code = "deny"
 rust_2018_idioms = { level = "deny", priority = -1 }
 unused_qualifications = "deny"
 unreachable_pub = "deny"

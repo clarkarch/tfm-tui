@@ -1,10 +1,14 @@
 //! Keep filesystem-facing types and services together.
 
 pub mod breadcrumbs;
+pub mod bulk_rename;
 pub mod filetype;
+pub mod identity;
 pub mod listing;
 pub mod location;
+pub mod name;
 pub mod path_display;
 pub mod search;
+pub mod trash;
 pub mod uri;
 pub mod virtual_places;

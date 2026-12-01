@@ -1,0 +1,247 @@
+//! The mount table from `/proc/self/mountinfo`.
+//!
+//! API: [`MountTable::read`], [`MountTable::find`], [`MountTable::deepest`],
+//! [`is_network_type`].
+//!
+//! The parser keeps the mount point, filesystem type, and source for every
+//! mount. The optional fields between the options and the `-` separator are
+//! skipped. Octal escapes (`\040` space, `\011` tab, `\012` newline, `\134`
+//! backslash) are decoded in the mount point and source.
+//!
+//! The table is a probe, not a live subscription: a caller reads a fresh table
+//! for one decision.
+
+use crate::sys::file::{open_read, read_to_string_capped};
+use rustix::io::Errno;
+use std::path::{Component, Path, PathBuf};
+
+/// Cap for `/proc/self/mountinfo`.
+pub const MOUNTINFO_READ_MAX: usize = 4 * 1024 * 1024;
+
+/// Filesystem types whose paths are treated as network locations.
+const NETWORK_TYPES: [&str; 12] =
+    ["nfs", "nfs4", "cifs", "smb3", "sshfs", "fuse.sshfs", "davfs", "9p", "afs", "ceph", "glusterfs", "fuse.rclone"];
+
+/// One mount table row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mount {
+    /// The major device number.
+    pub major: u32,
+    /// The minor device number.
+    pub minor: u32,
+    /// The mount point.
+    pub mount_point: PathBuf,
+    /// The filesystem type.
+    pub filesystem: String,
+    /// The mount source.
+    pub source: String,
+}
+
+/// A parsed mount table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MountTable {
+    mounts: Vec<Mount>,
+}
+
+impl MountTable {
+    /// Reads and parses `/proc/self/mountinfo`.
+    ///
+    /// # Errors
+    ///
+    /// The error of the failing open or read.
+    pub fn read() -> Result<Self, Errno> {
+        let fd = open_read(Path::new("/proc/self/mountinfo"))?;
+        let text = read_to_string_capped(&fd, MOUNTINFO_READ_MAX).map_err(|error| match error {
+            crate::sys::file::ReadTextError::Syscall(error) => error,
+            crate::sys::file::ReadTextError::Utf8(_) => Errno::ILSEQ,
+        })?;
+        Ok(Self::parse(&text.text))
+    }
+
+    /// Parses mountinfo text.
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        let mut mounts = Vec::new();
+        for line in text.lines() {
+            if let Some(mount) = parse_line(line) {
+                mounts.push(mount);
+            }
+        }
+        Self { mounts }
+    }
+
+    /// Every parsed mount.
+    #[must_use]
+    pub fn mounts(&self) -> &[Mount] {
+        &self.mounts
+    }
+
+    /// The mount whose point is the deepest prefix of `path`.
+    ///
+    /// A path equal to a mount point matches it. A relative path matches
+    /// nothing.
+    #[must_use]
+    pub fn deepest(&self, path: &Path) -> Option<&Mount> {
+        if !path.is_absolute() {
+            return None;
+        }
+        self.mounts
+            .iter()
+            .filter(|mount| path_has_prefix(path, &mount.mount_point))
+            .max_by_key(|mount| mount.mount_point.components().count())
+    }
+
+    /// The mount for one device number pair.
+    #[must_use]
+    pub fn find(&self, major: u32, minor: u32) -> Option<&Mount> {
+        self.mounts.iter().find(|mount| mount.major == major && mount.minor == minor)
+    }
+}
+
+/// Reports whether a filesystem type is a network type.
+#[must_use]
+pub fn is_network_type(filesystem: &str) -> bool {
+    NETWORK_TYPES.contains(&filesystem)
+}
+
+fn parse_line(line: &str) -> Option<Mount> {
+    let mut fields = line.split(' ');
+    let _id = fields.next()?;
+    let _parent = fields.next()?;
+    let device = fields.next()?;
+    let (major, minor) = device.split_once(':')?;
+    let major = major.parse().ok()?;
+    let minor = minor.parse().ok()?;
+    let _root = fields.next()?;
+    let mount_point = decode_escapes(fields.next()?);
+    let _options = fields.next()?;
+    for field in fields.by_ref() {
+        if field == "-" {
+            break;
+        }
+    }
+    let filesystem = fields.next()?.to_owned();
+    let source = decode_escapes(fields.next().unwrap_or_default());
+    Some(Mount { major, minor, mount_point: PathBuf::from(mount_point), filesystem, source })
+}
+
+/// Whether `path` has `prefix` as a component-aligned prefix.
+#[must_use]
+pub fn path_has_prefix(path: &Path, prefix: &Path) -> bool {
+    let mut path_components = path.components();
+    for prefix_component in prefix.components() {
+        let Some(component) = path_components.next() else {
+            return false;
+        };
+        if component != prefix_component {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a mount point sits under a user removable-media root.
+#[must_use]
+pub fn is_user_mount_point(path: &Path) -> bool {
+    ["/media", "/run/media", "/mnt"].iter().any(|root| {
+        let root = Path::new(root);
+        path != root && {
+            let mut components = path.components();
+            root.components().zip(components.by_ref()).all(|(left, right)| left == right)
+                && matches!(components.next(), Some(Component::Normal(_)))
+        }
+    })
+}
+
+fn decode_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+        let digits: String = chars.clone().take(3).collect();
+        let decoded = match digits.as_str() {
+            "040" => Some(' '),
+            "011" => Some('\t'),
+            "012" => Some('\n'),
+            "134" => Some('\\'),
+            _ => None,
+        };
+        if let Some(decoded) = decoded {
+            out.push(decoded);
+            for _ in 0..3 {
+                let _ = chars.next();
+            }
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MountTable, Path, decode_escapes, is_network_type, is_user_mount_point, path_has_prefix};
+    use std::path::PathBuf;
+
+    const SAMPLE: &str = concat!(
+        "36 29 0:32 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n",
+        "37 36 8:1 / /media/me/Stick\\040Drive rw,nosuid - vfat /dev/sdb1 rw\n",
+        "38 36 0:50 / /home/me/net rw - nfs server:/export rw\n",
+    );
+
+    #[test]
+    fn parsing_keeps_mount_points_and_decodes_spaces() {
+        let table = MountTable::parse(SAMPLE);
+        assert_eq!(table.mounts().len(), 3);
+        assert_eq!(table.mounts()[1].mount_point, Path::new("/media/me/Stick Drive"));
+        assert_eq!(table.mounts()[1].filesystem, "vfat");
+    }
+
+    #[test]
+    fn the_deepest_mount_wins() {
+        let table = MountTable::parse(SAMPLE);
+        let mount = table.deepest(Path::new("/media/me/Stick Drive/movie")).expect("a mount should match");
+        assert_eq!(mount.mount_point, Path::new("/media/me/Stick Drive"));
+        assert_eq!(
+            table.deepest(Path::new("/media/me/other")).map(|mount| mount.mount_point.clone()),
+            Some(PathBuf::from("/"))
+        );
+        assert_eq!(table.deepest(Path::new("relative")), None);
+    }
+
+    #[test]
+    fn device_lookup_finds_the_number_pair() {
+        let table = MountTable::parse(SAMPLE);
+        assert!(table.find(8, 1).is_some());
+        assert!(table.find(9, 9).is_none());
+    }
+
+    #[test]
+    fn network_types_are_known() {
+        assert!(is_network_type("nfs"));
+        assert!(is_network_type("fuse.sshfs"));
+        assert!(!is_network_type("ext4"));
+    }
+
+    #[test]
+    fn user_mount_points_need_a_child() {
+        assert!(is_user_mount_point(Path::new("/media/me/Stick")));
+        assert!(is_user_mount_point(Path::new("/run/media/me/Stick")));
+        assert!(!is_user_mount_point(Path::new("/media")));
+        assert!(!is_user_mount_point(Path::new("/boot")));
+    }
+
+    #[test]
+    fn prefixes_align_on_components() {
+        assert!(path_has_prefix(Path::new("/a/b/c"), Path::new("/a/b")));
+        assert!(!path_has_prefix(Path::new("/a/bc/c"), Path::new("/a/b")));
+    }
+
+    #[test]
+    fn escapes_decode_or_stay() {
+        assert_eq!(decode_escapes(r"a\040b\134c\999"), r"a b\c\999");
+    }
+}

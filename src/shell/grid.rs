@@ -541,6 +541,15 @@ impl Slots {
             let _ = proxy.send(RuntimeEvent::FileClick { index, modifiers: event.modifiers });
             cx.stop_propagation();
         });
+        let right_proxy = self.proxy.clone();
+        let right_index = index.clone();
+        root.on_mouse(move |cx, event| {
+            if matches!(event.kind, opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Right)) {
+                cx.stop_propagation();
+                let index = usize::try_from(right_index.get()).unwrap_or(usize::MAX);
+                let _ = right_proxy.send(RuntimeEvent::ContextClick { index, column: event.x, row: event.y });
+            }
+        });
         let hover_proxy = self.proxy.clone();
         let hover_index = index.clone();
         root.on_hover(move |_, hovered| {
@@ -906,6 +915,14 @@ pub(crate) struct GridView {
 }
 
 impl GridView {
+    pub(crate) fn index_for_widget(&self, widget: &opentui::widget::AnyWidget) -> Option<usize> {
+        self.slots.borrow().pool.iter().position(|slot| widget.is(&slot.root))
+    }
+
+    pub(crate) fn owns_widget(&self, widget: &opentui::widget::AnyWidget) -> bool {
+        widget.is(&self.scroll) || self.slots.borrow().pool.iter().any(|slot| widget.is(&slot.root))
+    }
+
     /// Build the scrollable grid container.
     pub(crate) fn new(app: &App, proxy: &AppProxy, resolved: ResolvedTheme) -> Self {
         let scroll = ScrollBox::new(app).direction(FlexDirection::Column).gap(0).focusable(false);
@@ -913,6 +930,13 @@ impl GridView {
         let empty_proxy = proxy.clone();
         scroll.on_click(move |_, _| {
             let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
+        });
+        let empty_right = proxy.clone();
+        scroll.on_mouse(move |cx, event| {
+            if matches!(event.kind, opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Right)) {
+                cx.stop_propagation();
+                let _ = empty_right.send(RuntimeEvent::ContextEmptyClick { column: event.x, row: event.y });
+            }
         });
         let canvas = View::new(app).absolute().position(Edge::Left, 0u32).position(Edge::Top, 0u32);
         scroll.add(&canvas);

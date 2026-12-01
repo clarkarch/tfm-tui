@@ -1,0 +1,416 @@
+//! Dialog routing and completion.
+//!
+//! The dialog owns its cursor and validation. This module paints it and turns an
+//! activation into the real action.
+//!
+//! ## Invariants
+//!
+//! - A conflict Escape answers Skip.
+//! - A command Save validates first and keeps the dialog open on failure.
+//! - A bulk Apply lands only a valid plan.
+
+use super::notify_ops::BatchKind;
+use super::{RuntimeEvent, ShellRuntime};
+use crate::shell::dialog::{ConflictChoice, Dialog, DialogKind};
+use crate::shell::state::ShellEvent;
+use opentui::prelude::{App, AppProxy, Cx};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+type TestJob = (u64, AppProxy, Vec<OsString>, PathBuf);
+type TestPool = Mutex<crate::work::WorkPool<TestJob>>;
+
+fn test_pool() -> &'static TestPool {
+    static POOL: OnceLock<TestPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Mutex::new(crate::work::WorkPool::new(
+            1,
+            Arc::new(|job: (u64, AppProxy, Vec<OsString>, PathBuf)| {
+                let (generation, proxy, argv, directory) = job;
+                let outcome = crate::ops::run_once(&argv, &directory);
+                let output = if outcome.stderr.trim().is_empty() {
+                    format!("ok: {}", outcome.stdout.trim())
+                } else {
+                    outcome.stderr
+                };
+                let _ = proxy.send(RuntimeEvent::CommandTested { generation, output });
+            }),
+        ))
+    })
+}
+
+/// The action a confirm dialog will run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DialogFollowup {
+    /// Delete the frozen paths permanently.
+    DeleteForever(Vec<PathBuf>),
+    /// Empty every trash root.
+    EmptyTrash,
+    /// Run the prepared custom command specs.
+    Command,
+    /// Delete one custom command and every reference.
+    DeleteCommand(crate::config::CustomCommandId),
+    /// Reset every menu and remove every custom command.
+    ResetAllMenus,
+}
+
+impl ShellRuntime {
+    pub(super) fn dialog_state(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {
+        for effect in self.state.transition(event) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    pub(super) fn sync_dialog(&mut self, app: &App) {
+        let Some(dialog) = self.state.dialog().cloned() else {
+            self.dialog_view.hide();
+            self.dialog_gate.set(false);
+            return;
+        };
+        self.dialog_gate.set(true);
+        let resolved = self.published_theme;
+        let viewport = app.size();
+        let icon_settings = self.state.settings_context().icons();
+        self.dialog_view.sync(app, &dialog, &resolved, &self.proxy, viewport, &mut self.icon_runtime, icon_settings);
+    }
+
+    pub(super) fn hide_dialog(&mut self) {
+        self.dialog_view.hide();
+        self.dialog_gate.set(false);
+    }
+
+    /// Escape answers Skip on a conflict and closes every other dialog.
+    pub(super) fn escape_dialog(&mut self, cx: &mut Cx<'_>) {
+        if let Some(answer) = self.state.dialog().and_then(Dialog::escape_conflict) {
+            self.answer_conflict(cx, answer);
+            return;
+        }
+        self.close_dialog(cx);
+    }
+
+    pub(super) fn activate_dialog(&mut self, cx: &mut Cx<'_>, index: usize) {
+        let Some(dialog) = self.state.dialog().cloned() else {
+            return;
+        };
+        let index = if index == usize::MAX { dialog.selected() } else { index };
+        match dialog.kind().clone() {
+            DialogKind::Command(_) => self.activate_editor(cx, index, dialog),
+            DialogKind::BulkRename { .. } => {
+                if index == 1
+                    && let Some(plan) = dialog.bulk_plan().cloned()
+                {
+                    for pair in plan.pairs {
+                        let to = pair
+                            .from
+                            .parent()
+                            .map_or_else(|| PathBuf::from(&pair.to), |parent| parent.join(Path::new(&pair.to)));
+                        let job = crate::ops::MoveJob::new(
+                            pair.from,
+                            to,
+                            false,
+                            crate::ops::Landing::Exact,
+                            crate::ops::Conflict::Fail,
+                        );
+                        let _ = self.ops.submit(crate::ops::Job::Move(job), crate::work::Priority::Visible(0));
+                    }
+                    self.close_dialog(cx);
+                    self.push_success(cx.app(), "Bulk rename", "Every pair was queued.");
+                } else if index == 0 {
+                    self.close_dialog(cx);
+                }
+            }
+            DialogKind::Conflict { .. } => {
+                self.conflict_answer(cx, dialog.conflict_choice());
+            }
+            DialogKind::Confirm { .. } => {
+                if index == 1
+                    && let Some(followup) = self.pending_dialog.take()
+                {
+                    self.run_followup(cx, followup);
+                }
+                self.close_dialog(cx);
+            }
+        }
+    }
+
+    fn activate_editor(&mut self, cx: &mut Cx<'_>, index: usize, mut dialog: Dialog) {
+        match index {
+            0 => {
+                let Some(editor) = dialog.editor() else {
+                    return;
+                };
+                self.test_generation = self.test_generation.wrapping_add(1);
+                let generation = self.test_generation;
+                let directory = self.browser.location().as_path().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+                let argv = editor.preview_argv();
+                if let Ok(pool) = test_pool().lock() {
+                    pool.enqueue(
+                        (generation, self.proxy.clone(), argv, directory),
+                        crate::work::Priority::Visible(0),
+                        std::time::Duration::ZERO,
+                    );
+                }
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.test = Some("running...".to_owned());
+                }
+                self.replace_dialog(cx, dialog);
+            }
+            1 => {
+                let Some(editor) = dialog.editor_mut() else {
+                    return;
+                };
+                let existing: Vec<&str> =
+                    self.state.context_settings().commands().iter().map(|command| command.id.as_str()).collect();
+                editor.assign_unique_slug(&existing);
+                match editor.validate() {
+                    Ok(command) => {
+                        let label = command.label.clone();
+                        let session = command.session;
+                        crate::shell::dialog::save_command(self.state.context_settings_mut(), command);
+                        if let Some(slot) = self.state.take_pending_insert() {
+                            if let Some(page) = self.state.context_page().cloned() {
+                                let mut document = self.state.context_settings().clone();
+                                let mut page = page;
+                                let _ = page.insert(
+                                    &mut document,
+                                    slot,
+                                    crate::shell::context_settings::InsertChoice::Custom(session),
+                                );
+                                self.state.set_context_document(document);
+                            }
+                            for effect in self.state.transition(ShellEvent::CloseContextInsert) {
+                                self.apply_effect(cx.app(), effect);
+                            }
+                        }
+                        let document = self.state.context_settings().clone();
+                        self.close_dialog(cx);
+                        for effect in self
+                            .state
+                            .apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document))
+                        {
+                            self.apply_effect(cx.app(), effect);
+                        }
+                        self.push_success(cx.app(), "Command saved", &format!("'{label}' is in the Commands list."));
+                    }
+                    Err(_) => self.replace_dialog(cx, dialog),
+                }
+            }
+            2 if dialog.editor().is_some_and(|editor| editor.existing) => {
+                let Some(id) = dialog.editor().map(|editor| editor.command.session) else {
+                    return;
+                };
+                let label = dialog.editor().map_or_else(String::new, |editor| editor.command.label.clone());
+                self.pending_dialog = Some(DialogFollowup::DeleteCommand(id));
+                for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::confirm(
+                    "Delete command?",
+                    &format!("'{label}' is removed from every menu."),
+                ))) {
+                    self.apply_effect(cx.app(), effect);
+                }
+            }
+            _ => self.close_dialog(cx),
+        }
+    }
+
+    fn replace_dialog(&mut self, cx: &mut Cx<'_>, dialog: Dialog) {
+        for effect in self.state.transition(ShellEvent::CloseDialog) {
+            self.apply_effect(cx.app(), effect);
+        }
+        for effect in self.state.transition(ShellEvent::OpenDialog(dialog)) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    pub(super) fn close_dialog(&mut self, cx: &mut Cx<'_>) {
+        for effect in self.state.transition(ShellEvent::CloseDialog) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    fn conflict_answer(&mut self, cx: &mut Cx<'_>, answer: Option<ConflictChoice>) {
+        let Some(answer) = answer else {
+            return;
+        };
+        self.pending_conflict = Some(answer);
+        self.answer_conflict(cx, answer);
+    }
+
+    fn run_followup(&mut self, cx: &mut Cx<'_>, followup: DialogFollowup) {
+        match followup {
+            DialogFollowup::DeleteForever(paths) => self.delete_forever(cx, paths),
+            DialogFollowup::EmptyTrash => self.empty_trash(cx),
+            DialogFollowup::Command => {
+                if let Some(specs) = self.pending_commands.take() {
+                    let label = specs
+                        .first()
+                        .and_then(|spec| spec.argv.first())
+                        .map_or_else(|| "Command".to_owned(), |word| word.to_string_lossy().into_owned());
+                    self.submit_command_specs(cx.app(), specs, &label);
+                }
+            }
+            DialogFollowup::DeleteCommand(id) => {
+                let _ = self.state.context_settings_mut().delete_command(id);
+                let document = self.state.context_document().clone();
+                self.state.set_context_document(document.clone());
+                for effect in
+                    self.state.apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document))
+                {
+                    self.apply_effect(cx.app(), effect);
+                }
+                self.push_info(cx.app(), "Command deleted", "Every layout reference was removed.");
+            }
+            DialogFollowup::ResetAllMenus => {
+                let count = self.state.context_settings().commands().len();
+                let _ = self
+                    .state
+                    .context_page()
+                    .cloned()
+                    .map(|mut page| page.reset_all(self.state.context_settings_mut()));
+                let document = self.state.context_document().clone();
+                self.state.set_context_document(document.clone());
+                for effect in
+                    self.state.apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document))
+                {
+                    self.apply_effect(cx.app(), effect);
+                }
+                self.push_info(cx.app(), "Menus reset", &format!("{count} commands removed."));
+            }
+        }
+    }
+
+    /// Opens a destructive confirm.
+    pub(super) fn open_confirm(&mut self, cx: &mut Cx<'_>, title: &str, body: &str, followup: DialogFollowup) {
+        self.pending_dialog = Some(followup);
+        for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::confirm(title, body))) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    /// Settles one command test.
+    pub(super) fn command_tested(&mut self, cx: &mut Cx<'_>, generation: u64, output: String) {
+        if generation != self.test_generation {
+            return;
+        }
+        let Some(dialog) = self.state.dialog().cloned() else {
+            return;
+        };
+        let mut dialog = dialog;
+        if let Some(editor) = dialog.editor_mut() {
+            editor.test = Some(output);
+        }
+        self.replace_dialog(cx, dialog);
+    }
+
+    /// Opens the command editor.
+    pub(super) fn open_command_editor(&mut self, app: &App, command: Option<crate::config::CustomCommand>) {
+        let editor =
+            command.map_or_else(crate::shell::dialog::CommandEditor::new, crate::shell::dialog::CommandEditor::edit);
+        for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::command(editor))) {
+            self.apply_effect(app, effect);
+        }
+    }
+
+    /// Opens the bulk rename dialog.
+    pub(super) fn open_bulk_rename(&mut self, cx: &mut Cx<'_>, paths: Vec<PathBuf>) {
+        for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::bulk(paths))) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+}
+
+impl ShellRuntime {
+    pub(super) fn delete_forever(&mut self, cx: &mut Cx<'_>, paths: Vec<PathBuf>) {
+        let mut jobs = Vec::new();
+        for path in paths {
+            let info = path.parent().and_then(|files| files.parent()).map(|root| {
+                root.join("info").join(format!(
+                    "{}.trashinfo",
+                    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+                ))
+            });
+            let identity =
+                crate::sys::stat::lstat(&path).ok().map(|stat| crate::fs::identity::FileId::from_stat(&stat));
+            let mut job = crate::ops::DeleteForeverJob::new(path.clone(), info);
+            if let Some(identity) = identity {
+                job.guard = crate::ops::Guard::Same(identity);
+            }
+            jobs.push((crate::ops::Job::DeleteForever(job), path.clone(), path));
+        }
+        self.start_job_batch(
+            cx.app(),
+            "Delete forever",
+            crate::notify::ProgressUnit::Members,
+            true,
+            jobs,
+            &[],
+            false,
+            true,
+            BatchKind::User,
+            true,
+        );
+    }
+
+    pub(super) fn empty_trash(&mut self, cx: &mut Cx<'_>) {
+        let Some(environment) = self.places_environment.as_ref() else {
+            self.push_error(cx.app(), "Empty Trash failed", "The home directory is not set.");
+            return;
+        };
+        let table = crate::sys::mounts::MountTable::read().unwrap_or_default();
+        let roots = crate::fs::trash::all_roots(environment.home(), environment.data_home(), &table);
+        let job = crate::ops::EmptyTrashJob::new(roots);
+        self.start_job_batch(
+            cx.app(),
+            "Empty Trash",
+            crate::notify::ProgressUnit::Members,
+            true,
+            vec![(crate::ops::Job::EmptyTrash(job), PathBuf::new(), PathBuf::new())],
+            &[],
+            false,
+            true,
+            BatchKind::User,
+            true,
+        );
+    }
+
+    pub(super) fn restore_entries(&mut self, cx: &mut Cx<'_>, entries: Vec<PathBuf>) {
+        let mut jobs = Vec::new();
+        for entry in entries {
+            let Some(files) = entry.parent() else {
+                continue;
+            };
+            let Some(info) = files.parent().map(|root| root.join("info")) else {
+                continue;
+            };
+            let root = crate::fs::trash::TrashRoot { files: files.to_path_buf(), info };
+            let Some(name) = entry.file_name() else {
+                continue;
+            };
+            let Ok(trash_info) = crate::fs::trash::read_info(&root, name) else {
+                continue;
+            };
+            let Ok(original) = trash_info.original() else {
+                continue;
+            };
+            let identity =
+                crate::sys::stat::lstat(&entry).ok().map(|stat| crate::fs::identity::FileId::from_stat(&stat));
+            let mut job = crate::ops::RestoreJob::new(root, PathBuf::from(name));
+            if let Some(identity) = identity {
+                job.guard = crate::ops::Guard::Same(identity);
+            }
+            jobs.push((crate::ops::Job::Restore(job), entry, original));
+        }
+        self.start_job_batch(
+            cx.app(),
+            "Restore",
+            crate::notify::ProgressUnit::Members,
+            true,
+            jobs,
+            &[],
+            true,
+            false,
+            BatchKind::User,
+            true,
+        );
+    }
+}

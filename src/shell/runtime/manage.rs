@@ -31,6 +31,8 @@ impl ShellRuntime {
         let (selected_surface, selected_text) = surfaces::selected_colors(&resolved, selection_base);
         let match_fg = resolved.feedback_warning.readable_on(resolved.surface_raised);
         let selected_match_fg = resolved.feedback_warning.readable_on(selected_surface);
+        let context_page = self.state.context_page().cloned();
+        let context_document = self.state.context_settings().clone();
         let paint = MenuPaint {
             context: &context,
             selected_surface,
@@ -45,8 +47,12 @@ impl ShellRuntime {
             match_fg,
             selected_match_fg,
             capture: &capture,
+            resolved: &resolved,
+            context_page: context_page.as_ref(),
+            context_document: &context_document,
+            settings_focused: matches!(state.as_ref(), Some(MenuState::Settings { .. })),
         };
-        self.menu.sync(state.as_ref(), settings.as_ref(), &paint);
+        self.menu.sync(state.as_ref(), settings.as_ref(), &paint, &mut self.icon_runtime);
 
         let selected = match state.as_ref() {
             Some(MenuState::Root { selected }) => *selected,
@@ -114,10 +120,17 @@ impl ShellRuntime {
         );
     }
 
+    #[allow(clippy::match_same_arms, reason = "the category catch-all sits after its specific keys")]
     pub(super) fn handle_menu_key(&mut self, cx: &mut Cx<'_>, key: super::MenuKey) {
         let Some(view) = self.state.menu_view() else {
             return;
         };
+        if let MenuState::Settings { pane: SettingsPane::Row { .. }, category, .. } = view
+            && *category == crate::config::schema::SettingsCategory::ContextMenu
+        {
+            self.handle_context_settings_key(cx, key);
+            return;
+        }
         let event = match view {
             MenuState::Root { selected } => match key {
                 super::MenuKey::Up => Some(ShellEvent::MoveRoot(MenuDirection::Previous)),
@@ -125,12 +138,20 @@ impl ShellRuntime {
                 super::MenuKey::Enter => selected.map(ShellEvent::ActivateRoot),
                 super::MenuKey::Left
                 | super::MenuKey::Right
+                | super::MenuKey::ShiftUp
+                | super::MenuKey::ShiftDown
+                | super::MenuKey::Home
+                | super::MenuKey::End
+                | super::MenuKey::Insert
+                | super::MenuKey::Delete
+                | super::MenuKey::Backspace
                 | super::MenuKey::Tab
                 | super::MenuKey::BackTab
                 | super::MenuKey::Char(_) => None,
             },
             MenuState::Settings { pane, .. } => match (pane, key) {
                 (_, super::MenuKey::Char(character)) => Some(ShellEvent::TypeSettingsSearch(character)),
+                (_, super::MenuKey::Backspace | super::MenuKey::Insert | super::MenuKey::Delete) => None,
                 (SettingsPane::Category { .. }, super::MenuKey::Up) => {
                     Some(ShellEvent::MoveCategory(SettingDirection::Previous))
                 }
@@ -152,8 +173,12 @@ impl ShellRuntime {
                     _ => ShellEvent::FocusSearch,
                 }),
                 (SettingsPane::Category { .. }, _) => None,
-                (_, super::MenuKey::Up) => Some(ShellEvent::MoveSettingsRow(SettingDirection::Previous)),
-                (_, super::MenuKey::Down) => Some(ShellEvent::MoveSettingsRow(SettingDirection::Next)),
+                (_, super::MenuKey::ShiftUp | super::MenuKey::Home | super::MenuKey::Up) => {
+                    Some(ShellEvent::MoveSettingsRow(SettingDirection::Previous))
+                }
+                (_, super::MenuKey::ShiftDown | super::MenuKey::End | super::MenuKey::Down) => {
+                    Some(ShellEvent::MoveSettingsRow(SettingDirection::Next))
+                }
                 (_, super::MenuKey::Left) => super::selected_settings_row(view)
                     .map(|row| ShellEvent::AdjustSetting { row, direction: SettingDirection::Previous }),
                 (_, super::MenuKey::Right) => super::selected_settings_row(view)
@@ -168,6 +193,133 @@ impl ShellRuntime {
             MenuState::Help | MenuState::About => None,
         };
         if let Some(event) = event {
+            self.apply_state_event(cx, event);
+        }
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        clippy::match_same_arms,
+        reason = "one exhaustive key table keeps every page action together"
+    )]
+    fn handle_context_settings_key(&mut self, cx: &mut Cx<'_>, key: super::MenuKey) {
+        let Some(page) = self.state.context_page().cloned() else {
+            return;
+        };
+        let document = self.state.context_settings().clone();
+        if let Some(slot) = page.insert_slot() {
+            match key {
+                super::MenuKey::Up => {
+                    self.apply_state_event(cx, ShellEvent::FocusInsert(false));
+                    return;
+                }
+                super::MenuKey::Down => {
+                    self.apply_state_event(cx, ShellEvent::FocusInsert(true));
+                    return;
+                }
+                super::MenuKey::Enter | super::MenuKey::Char(' ') => {
+                    if let Some(crate::shell::context_settings::ContextRow::Insert(choice)) = page.focus() {
+                        self.apply_state_event(cx, ShellEvent::InsertContext { slot, choice });
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let mut events = Vec::new();
+        match key {
+            super::MenuKey::ShiftUp => events.push(ShellEvent::MoveContextRow(true)),
+            super::MenuKey::ShiftDown => events.push(ShellEvent::MoveContextRow(false)),
+            super::MenuKey::Up => events.push(ShellEvent::FocusContextMove(false)),
+            super::MenuKey::Down => events.push(ShellEvent::FocusContextMove(true)),
+            super::MenuKey::Home => events.push(ShellEvent::FocusContextEnd(false)),
+            super::MenuKey::End => events.push(ShellEvent::FocusContextEnd(true)),
+            super::MenuKey::Delete => {
+                if let Some(index) = page.focused_entry() {
+                    events.push(ShellEvent::ToggleContextRow(index));
+                }
+            }
+            super::MenuKey::Insert => {
+                let slot = page.focused_entry().unwrap_or_else(|| page.rows(&document).len());
+                events.push(ShellEvent::OpenContextInsert(slot));
+            }
+            super::MenuKey::Tab => events.push(ShellEvent::FocusCategory),
+            super::MenuKey::BackTab => events.push(ShellEvent::FocusSearch),
+            super::MenuKey::Char(character) => {
+                if matches!(page.focus(), Some(crate::shell::context_settings::ContextRow::SubmenuLabel)) {
+                    events.push(ShellEvent::AppendContextLabel(character));
+                } else if character == ' ' {
+                    if let Some(index) = page.focused_entry() {
+                        events.push(ShellEvent::ToggleContextRow(index));
+                    } else if let Some(choice) = page.focused_available() {
+                        events.push(ShellEvent::InsertContext { slot: usize::MAX, choice });
+                    } else if page.focus() == Some(crate::shell::context_settings::ContextRow::Extra(8)) {
+                        events.push(ShellEvent::AdjustContextExtra(true));
+                    } else if let Some(crate::shell::context_settings::ContextRow::Extra(index)) = page.focus() {
+                        events.push(ShellEvent::ToggleContextExtra(index));
+                    }
+                } else {
+                    events.push(ShellEvent::TypeSettingsSearch(character));
+                }
+            }
+            super::MenuKey::Backspace => {
+                if matches!(page.focus(), Some(crate::shell::context_settings::ContextRow::SubmenuLabel)) {
+                    events.push(ShellEvent::BackspaceContextLabel);
+                }
+            }
+            super::MenuKey::Enter => match page.focus() {
+                Some(crate::shell::context_settings::ContextRow::SubmenuLabel) => {
+                    events.push(ShellEvent::FocusContextMove(true));
+                }
+                Some(crate::shell::context_settings::ContextRow::Entry { .. }) => {
+                    if let Some(index) = page.focused_entry() {
+                        events.push(ShellEvent::ToggleContextRow(index));
+                    }
+                }
+                Some(crate::shell::context_settings::ContextRow::Available(choice)) => {
+                    events.push(ShellEvent::InsertContext { slot: usize::MAX, choice });
+                }
+                Some(crate::shell::context_settings::ContextRow::Back) => {
+                    events.push(ShellEvent::LeaveContextSubmenu);
+                }
+                Some(crate::shell::context_settings::ContextRow::Reset) => {
+                    events.push(ShellEvent::ResetContextSurface);
+                }
+                Some(crate::shell::context_settings::ContextRow::ResetAll) => {
+                    events.push(ShellEvent::ResetContextAll);
+                }
+                Some(crate::shell::context_settings::ContextRow::Command(id)) => {
+                    events.push(ShellEvent::OpenCommandEditor(Some(id)));
+                }
+                Some(crate::shell::context_settings::ContextRow::NewCommand) => {
+                    events.push(ShellEvent::OpenCommandEditor(None));
+                }
+                Some(crate::shell::context_settings::ContextRow::Extra(8)) => {
+                    events.push(ShellEvent::AdjustContextExtra(true));
+                }
+                Some(crate::shell::context_settings::ContextRow::Extra(index)) => {
+                    events.push(ShellEvent::ToggleContextExtra(index));
+                }
+                _ => {}
+            },
+            super::MenuKey::Left => {
+                if matches!(page.focus(), Some(crate::shell::context_settings::ContextRow::Extra(8))) {
+                    events.push(ShellEvent::AdjustContextExtra(false));
+                } else if page.submenu().is_some() {
+                    events.push(ShellEvent::LeaveContextSubmenu);
+                }
+            }
+            super::MenuKey::Right => {
+                if matches!(page.focus(), Some(crate::shell::context_settings::ContextRow::Extra(8))) {
+                    events.push(ShellEvent::AdjustContextExtra(true));
+                } else if let Some(crate::shell::context_settings::ContextRow::Entry { entry, .. }) = page.focus()
+                    && let crate::config::MenuEntry::Submenu(id) = entry
+                {
+                    events.push(ShellEvent::EnterContextSubmenu(id));
+                }
+            }
+        }
+        for event in events {
             self.apply_state_event(cx, event);
         }
     }

@@ -18,9 +18,32 @@ use tfm::keys::action::Action;
 use tfm::launch::Target;
 use tfm::shell::mount_counts;
 
+mod support;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 type TestResult = Result<(), Box<dyn Error>>;
+
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_places(
+    app: &TestApp,
+    target: &Target,
+    places: tfm::places::PlacesEnvironment,
+) -> tfm::shell::ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_places(app, target, places)
+}
+
+#[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
+fn shell_with_loaded(
+    app: &TestApp,
+    target: &Target,
+    loaded: &tfm::config::LoadedConfig,
+    places: Option<tfm::places::PlacesEnvironment>,
+) -> tfm::shell::ShellHandle {
+    support::no_open();
+    tfm::shell::build_with_loaded_config_and_places(app, target, loaded, places)
+}
 
 struct TempTree {
     root: PathBuf,
@@ -148,7 +171,7 @@ fn three_entries(label: &str) -> io::Result<TempTree> {
 fn build_smooth(app: &TestApp, tree: &TempTree, extra: &str) -> TestResult {
     let (_cfg, config) = config_file("smooth-cfg", &format!("[behavior]\nsmooth-scrolling = true\n{extra}"))?;
     let loaded = tfm::config::load_startup(Some(&config))?;
-    let shell = tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(app, &shell);
     settle_icons(app, &shell);
     std::mem::forget(shell);
@@ -198,7 +221,7 @@ fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
 fn the_grid_paints_entries_without_a_launch_focus() -> TestResult {
     let tree = three_entries("paint")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -221,7 +244,7 @@ fn the_grid_paints_entries_without_a_launch_focus() -> TestResult {
 fn arrow_keys_move_focus_and_selection_together() -> TestResult {
     let tree = three_entries("arrows")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let resting = background(&frame, "alpha.txt")?;
@@ -255,7 +278,7 @@ fn up_and_down_move_by_grid_rows() -> TestResult {
         tree.file(name, b"x")?;
     }
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let selected = {
         app.press("space");
@@ -283,7 +306,7 @@ fn up_and_down_move_by_grid_rows() -> TestResult {
 fn left_at_the_left_edge_clamps_without_leaving_the_grid() -> TestResult {
     let tree = three_entries("edge")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     seed_focus(&app);
     let frame = app.render();
@@ -302,7 +325,7 @@ fn left_at_the_left_edge_clamps_without_leaving_the_grid() -> TestResult {
 fn shift_arrows_extend_the_range_from_the_anchor() -> TestResult {
     let tree = three_entries("range")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     seed_focus(&app);
 
@@ -317,7 +340,7 @@ fn shift_arrows_extend_the_range_from_the_anchor() -> TestResult {
 fn space_toggles_without_moving() -> TestResult {
     let tree = three_entries("space")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     seed_focus(&app);
     app.press("right");
@@ -342,7 +365,7 @@ fn space_toggles_without_moving() -> TestResult {
 fn the_icon_flatten_background_matches_the_tile_surface() -> TestResult {
     let tree = three_entries("flatten")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     // The first tile starts at (25, 1) and is 20x5; its 6x3 icon slot is
     // centered on the first row, so the slot's top-left corner cell is (32, 1).
@@ -366,7 +389,7 @@ fn the_icon_flatten_background_matches_the_tile_surface() -> TestResult {
 fn the_icon_sits_at_the_tile_top_above_the_label() -> TestResult {
     let tree = three_entries("icontop")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     // The first tile spans rows 1 to 5. Its 6x3 icon slot starts on row 1 and
     // the label follows on row 4, leaving the spare row at the bottom.
@@ -381,7 +404,7 @@ fn the_icon_sits_at_the_tile_top_above_the_label() -> TestResult {
 fn ctrl_a_selects_every_visible_entry() -> TestResult {
     let tree = three_entries("selectall")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     app.press("ctrl+a");
@@ -394,7 +417,7 @@ fn ctrl_a_selects_every_visible_entry() -> TestResult {
 fn a_plain_click_selects_only_the_clicked_entry() -> TestResult {
     let tree = three_entries("click")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     app.press("ctrl+a");
     let frame = app.render();
@@ -413,7 +436,7 @@ fn a_plain_click_selects_only_the_clicked_entry() -> TestResult {
 fn ctrl_click_toggles_membership_and_shift_click_extends() -> TestResult {
     let tree = three_entries("modclick")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let (alpha_x, alpha_y) = find(&frame, "alpha.txt")?;
@@ -436,7 +459,7 @@ fn ctrl_click_toggles_membership_and_shift_click_extends() -> TestResult {
 fn a_double_click_opens_a_directory_and_backspace_returns() -> TestResult {
     let tree = three_entries("double")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let (x, y) = find(&frame, "folder")?;
@@ -466,7 +489,7 @@ fn a_double_click_opens_a_directory_and_backspace_returns() -> TestResult {
 fn modified_clicks_never_arm_a_double_click_open() -> TestResult {
     let tree = three_entries("moddouble")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let (x, y) = find(&frame, "folder")?;
@@ -486,7 +509,7 @@ fn hidden_files_toggle_live() -> TestResult {
     let tree = three_entries("hidden")?;
     tree.file(".hidden", b"h")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     assert!(app.render().text().contains("0 selected"));
 
@@ -509,7 +532,7 @@ fn zoom_rebuilds_the_tile_layout() -> TestResult {
         tree.file(name, b"x")?;
     }
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let row = find(&frame, "a.txt")?.1;
@@ -532,7 +555,7 @@ fn end_scrolls_to_the_last_entry() -> TestResult {
         tree.file(&format!("f{index:03}.txt"), b"x")?;
     }
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     assert!(!app.render().text().contains("f059.txt"), "the last entry starts off screen");
 
@@ -551,7 +574,7 @@ fn page_down_moves_one_geometry_page() -> TestResult {
         tree.file(&format!("f{index:03}.txt"), b"x")?;
     }
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     seed_focus(&app);
 
@@ -579,7 +602,7 @@ fn the_status_bar_reports_the_selection_size() -> TestResult {
     let tree = TempTree::new("size")?;
     tree.file("alpha.txt", &[0; 2048])?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let (x, y) = find(&frame, "alpha.txt")?;
@@ -598,7 +621,7 @@ fn a_symlink_to_a_directory_navigates() -> TestResult {
     tree.dir("folder")?;
     std::os::unix::fs::symlink("folder", tree.root.join("link"))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let (x, y) = find(&frame, "link")?;
@@ -627,7 +650,7 @@ fn an_unreadable_directory_shows_an_error_pane() -> TestResult {
     }
     let app = TestApp::new(120, 24);
     let target = Target { directory: locked.clone(), selected: None, explicit: true };
-    let shell = tfm::shell::build_with_places(&app, &target, tree.places());
+    let shell = shell_with_places(&app, &target, tree.places());
     settle_listing(&app, &shell);
 
     let text = app.render().text();
@@ -641,7 +664,7 @@ fn an_unreadable_directory_shows_an_error_pane() -> TestResult {
 fn ctrl_g_switches_between_grid_and_list() -> TestResult {
     let tree = three_entries("switch")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     assert!(!app.render().text().contains("1 B"), "the grid has no size column");
 
@@ -667,7 +690,7 @@ fn hidden_entries_render_muted_while_the_setting_is_on() -> TestResult {
         config_file("muted-cfg", "[file-view]\nshow-hidden = true\nhidden-muted = true\nview = \"list\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -687,7 +710,7 @@ fn hidden_entries_keep_the_base_color_when_muting_is_off() -> TestResult {
         config_file("unmuted-cfg", "[file-view]\nshow-hidden = true\nhidden-muted = false\nview = \"list\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -703,7 +726,7 @@ fn the_yazi_preset_starts_in_list_and_moves_with_j() -> TestResult {
     let (_cfg, config) = config_file("yazi-cfg", "[keys]\npreset = \"yazi\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     let frame = app.render();
     assert!(frame.text().contains("1 B"), "yazi starts in list view:\n{}", frame.text());
@@ -721,7 +744,7 @@ fn an_explicit_list_view_config_starts_in_list() -> TestResult {
     let (_cfg, config) = config_file("viewlist-cfg", "[file-view]\nview = \"list\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     assert!(app.render().text().contains("1 B"), "the configured view is honored");
@@ -734,7 +757,7 @@ fn a_custom_binding_moves_and_an_empty_list_unbinds() -> TestResult {
     let (_cfg, config) = config_file("custom-cfg", "[keys]\n\"move.down\" = [\"n\"]\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     app.press("down");
@@ -750,7 +773,7 @@ fn an_empty_binding_list_really_unbinds() -> TestResult {
     let (_cfg, config) = config_file("unbind-cfg", "[keys]\n\"move.down\" = []\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     app.press("down");
@@ -763,7 +786,7 @@ fn an_empty_binding_list_really_unbinds() -> TestResult {
 fn a_live_remap_replaces_the_old_binding() -> TestResult {
     let tree = three_entries("remap")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     shell.set_binding(Action::MoveDown, vec!["n".to_owned()])?;
     // Drain the queued remap before the next key, as the event loop would.
@@ -802,10 +825,11 @@ fn open_failure_is_visible() -> TestResult {
 fn open_failure_with_no_path() -> TestResult {
     let tree = three_entries("openfail")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let (x, y) = find(&frame, "alpha.txt")?;
+    support::allow_open();
 
     app.click(x, y);
     app.click(x, y);
@@ -821,7 +845,7 @@ fn open_failure_with_no_path() -> TestResult {
 fn an_empty_area_click_clears_the_selection() -> TestResult {
     let tree = three_entries("emptyclick")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     app.press("ctrl+a");
     assert!(app.render().text().contains("3 selected"));
@@ -841,7 +865,7 @@ fn an_empty_area_click_clears_the_selection() -> TestResult {
 fn an_empty_area_click_from_the_sidebar_leaves_the_listing_unfocused() -> TestResult {
     let tree = three_entries("emptyfromsidebar")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     app.press("tab");
     // The click hit-tests the last frame, so render the new focus first.
@@ -860,7 +884,7 @@ fn an_empty_area_click_from_the_sidebar_leaves_the_listing_unfocused() -> TestRe
 fn a_tile_click_does_not_clear_the_selection() -> TestResult {
     let tree = three_entries("tileclick")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let (x, y) = find(&frame, "alpha.txt")?;
@@ -875,7 +899,7 @@ fn a_tile_click_does_not_clear_the_selection() -> TestResult {
 fn hover_focus_and_selection_use_distinct_surfaces() -> TestResult {
     let tree = three_entries("surfaces")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     seed_focus(&app);
     let frame = app.render();
@@ -909,7 +933,7 @@ fn configured_tile_sizes_drive_the_layout() -> TestResult {
     let (_cfg, config) = config_file("tilesizes-cfg", "[file-view]\ntile-width = 24\ntile-height = 6\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -926,7 +950,7 @@ fn the_truncate_position_config_keeps_the_configured_end() -> TestResult {
     let (_cfg, config) = config_file("truncate-cfg", "[file-view]\ntruncate-position = \"left\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let text = app.render().text();
@@ -943,7 +967,7 @@ fn word_wrap_shows_multiple_label_lines() -> TestResult {
     let (_cfg, config) = config_file("wrap-cfg", "[file-view]\nwrap = \"word\"\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -965,7 +989,7 @@ fn the_list_row_height_config_spreads_the_rows() -> TestResult {
     let (_cfg, config) = config_file("rowheight-cfg", "[file-view]\nview = \"list\"\nlist-row-height = 2\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -982,7 +1006,7 @@ fn a_live_wrap_adjustment_relayouts_and_saves() -> TestResult {
     let (_cfg, config) = config_file("livewrap-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     assert!(app.render().text().contains("…"), "starts truncated");
 
@@ -1008,7 +1032,7 @@ fn a_live_wrap_adjustment_relayouts_and_saves() -> TestResult {
 fn menu_icons_stay_full_strength_under_the_scrim() -> TestResult {
     let tree = three_entries("menudim")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     app.press("escape");
@@ -1034,7 +1058,7 @@ fn the_double_click_window_config_controls_opening() -> TestResult {
     let (_cfg, config) = config_file("dcwindow-cfg", "[behavior]\ndouble-click-ms = 100\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     let frame = app.render();
     let (x, y) = find(&frame, "folder")?;
@@ -1057,7 +1081,7 @@ fn a_double_click_inside_a_wide_window_opens() -> TestResult {
     let (_cfg, config) = config_file("dcwide-cfg", "[behavior]\ndouble-click-ms = 2000\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     let frame = app.render();
     let (x, y) = find(&frame, "folder")?;
@@ -1078,7 +1102,7 @@ fn the_sidebar_width_config_moves_the_file_area() -> TestResult {
     let (_cfg, config) = config_file("sidebarwidth-cfg", "[sidebar]\nsidebar-width = 32\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -1094,7 +1118,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     let (_cfg, config) = config_file("reset-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     // Change the theme, then reset everything from the last Settings row.
@@ -1105,7 +1129,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("right");
     assert!(app.render().text().contains("OpenCode"), "the theme changed first");
     app.press("shift+tab");
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");
@@ -1135,13 +1159,13 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     let (_cfg, config) = config_file("shortreset-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 16);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");
@@ -1165,7 +1189,7 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
 fn enter_opens_the_focused_directory() -> TestResult {
     let tree = three_entries("enteropen")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let _ = app.render();
 
@@ -1185,7 +1209,7 @@ fn one_wheel_notch_scrolls_one_cell() -> TestResult {
         tree.file(&format!("f{index:03}.txt"), b"x")?;
     }
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let before = find(&app.render(), "f000.txt")?.1;
 
@@ -1205,7 +1229,7 @@ fn the_wheel_scrolls_settings_rows() -> TestResult {
     let (_cfg, config) = config_file("wheelsettings-cfg", "[behavior]\nwheel-step = 1\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 16);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     app.press("escape");
     app.press("down");
@@ -1243,7 +1267,7 @@ fn open_keys_rows(app: &TestApp) {
 fn the_keys_category_lists_the_preset_and_every_binding() -> TestResult {
     let tree = three_entries("keyscat")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
@@ -1261,7 +1285,7 @@ fn capturing_a_free_key_rebinds_and_saves() -> TestResult {
     let (_cfg, config) = config_file("capture-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
@@ -1286,7 +1310,7 @@ fn a_capture_conflict_offers_swap_and_keep_both() -> TestResult {
     let (_cfg, config) = config_file("conflict-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
@@ -1313,7 +1337,7 @@ fn cancelling_a_capture_keeps_every_binding() -> TestResult {
     let (_cfg, config) = config_file("cancel-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
@@ -1336,7 +1360,7 @@ fn the_preset_row_switches_to_yazi_live() -> TestResult {
     let (_cfg, config) = config_file("preset-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
@@ -1364,7 +1388,7 @@ fn the_preset_row_switches_to_yazi_live() -> TestResult {
 fn closing_the_menu_mid_capture_releases_workspace_input() -> TestResult {
     let tree = three_entries("captureclose")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
@@ -1385,7 +1409,7 @@ fn closing_the_menu_mid_capture_releases_workspace_input() -> TestResult {
 fn a_no_match_search_stays_editable() -> TestResult {
     let tree = three_entries("noresults")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     app.press("escape");
@@ -1407,7 +1431,7 @@ fn conflict_detection_sees_enter_and_return_aliases() -> TestResult {
     let (_cfg, config) = config_file("alias-cfg", "[keys]\n\"file.copy\" = [\"return\"]\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
@@ -1427,7 +1451,7 @@ fn unbinding_quit_disables_ctrl_q_and_remaps_work_globally() -> TestResult {
     let (_cfg, config) = config_file("unbindquit-cfg", "[keys]\n\"app.quit\" = []\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     app.press("ctrl+q");
@@ -1436,7 +1460,7 @@ fn unbinding_quit_disables_ctrl_q_and_remaps_work_globally() -> TestResult {
     let (_cfg2, config2) = config_file("remapquit-cfg", "[keys]\n\"app.quit\" = [\"ctrl+x\"]\n")?;
     let loaded2 = tfm::config::load_startup(Some(&config2))?;
     let app2 = TestApp::new(120, 24);
-    let shell2 = tfm::shell::build_with_loaded_config_and_places(&app2, &tree.target(), &loaded2, Some(tree.places()));
+    let shell2 = shell_with_loaded(&app2, &tree.target(), &loaded2, Some(tree.places()));
     settle_listing(&app2, &shell2);
     app2.press("ctrl+q");
     assert!(!app2.is_quitting(), "the old quit key is gone");
@@ -1451,7 +1475,7 @@ fn keep_both_binds_the_new_action_and_leaves_the_occupant() -> TestResult {
     let (_cfg, config) = config_file("keepboth-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
@@ -1469,8 +1493,11 @@ fn keep_both_binds_the_new_action_and_leaves_the_occupant() -> TestResult {
     assert!(frame.row(u32::from(copy_row)).contains("ctrl+c"), "Copy kept its key:\n{}", frame.text());
     let (_, paste_row) = find(&frame, "Paste")?;
     assert!(frame.row(u32::from(paste_row)).contains("ctrl+c"), "Paste gained the key:\n{}", frame.text());
-    let saved = fs::read_to_string(&config)?;
-    assert!(saved.contains("file.paste"), "the new binding was saved:\n{saved}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config)
+            .is_ok_and(|saved| saved.contains("file.paste"))),
+        "the new binding was saved"
+    );
     Ok(())
 }
 
@@ -1478,7 +1505,7 @@ fn keep_both_binds_the_new_action_and_leaves_the_occupant() -> TestResult {
 fn alt_click_extends_a_range_like_shift_click() -> TestResult {
     let tree = three_entries("altclick")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let (alpha_x, alpha_y) = find(&frame, "alpha.txt")?;
@@ -1494,7 +1521,7 @@ fn alt_click_extends_a_range_like_shift_click() -> TestResult {
 fn clicking_a_category_row_filters_the_settings_rows() -> TestResult {
     let tree = three_entries("catclick")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     app.press("escape");
@@ -1516,7 +1543,7 @@ fn clicking_the_reset_row_restores_the_live_workspace() -> TestResult {
     let (_cfg, config) = config_file("resetlive-cfg", "[file-view]\ntile-width = 32\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -1552,7 +1579,7 @@ fn the_tile_gap_config_spreads_the_rows() -> TestResult {
         tree.file(name, b"x")?;
     }
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let a = find(&frame, "a.txt")?;
@@ -1562,7 +1589,7 @@ fn the_tile_gap_config_spreads_the_rows() -> TestResult {
     let (_cfg, config) = config_file("tilegap-cfg", "[file-view]\ntile-gap = 2\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app2 = TestApp::new(120, 24);
-    let shell2 = tfm::shell::build_with_loaded_config_and_places(&app2, &tree.target(), &loaded, Some(tree.places()));
+    let shell2 = shell_with_loaded(&app2, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app2, &shell2);
     let frame = app2.render();
     let a = find(&frame, "a.txt")?;
@@ -1580,7 +1607,7 @@ fn the_tile_gap_config_counts_toward_columns() -> TestResult {
     let (_cfg, config) = config_file("tilegapcols-cfg", "[file-view]\ntile-gap = 4\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -1596,7 +1623,7 @@ fn the_tile_gap_row_adjusts_from_settings() -> TestResult {
     let (_cfg, config) = config_file("gaprow-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     app.press("escape");
@@ -1628,7 +1655,7 @@ fn the_wheel_step_config_scrolls_multiple_cells() -> TestResult {
     let (_cfg, config) = config_file("wheelstep-cfg", "[behavior]\nwheel-step = 2\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     let before = find(&app.render(), "f000.txt")?.1;
 
@@ -1646,7 +1673,7 @@ fn the_wheel_step_config_scrolls_multiple_cells() -> TestResult {
 fn switching_to_list_swaps_the_gated_settings_rows() -> TestResult {
     let tree = three_entries("gateswitch")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     app.press("ctrl+g");
@@ -1671,7 +1698,7 @@ fn a_live_wheel_step_adjustment_scrolls_two_cells() -> TestResult {
     let (_cfg, config) = config_file("livewheel-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     app.press("escape");
@@ -1706,7 +1733,7 @@ fn a_live_wheel_step_adjustment_scrolls_two_cells() -> TestResult {
 fn the_preview_starts_closed_and_f3_opens_it() -> TestResult {
     let tree = three_entries("previewtoggle")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     assert!(!app.render().text().contains("No preview."), "the preview starts closed");
 
@@ -1726,7 +1753,7 @@ fn the_preview_width_config_moves_the_pane() -> TestResult {
     let (_cfg, config) = config_file("previewwidth-cfg", "[preview]\npreview-width = 60\npreview-enabled = true\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -1748,7 +1775,7 @@ fn open_performance(app: &TestApp) {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
@@ -1759,7 +1786,7 @@ fn a_thousand_entries_mount_only_the_window_in_both_views() -> TestResult {
     let tree = TempTree::new("windowbound")?;
     many_files(&tree, 1_000)?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -1797,7 +1824,7 @@ fn one_tile_row_of_wheel_steps_slides_the_window_in_one_frame() -> TestResult {
     let (_cfg, config) = config_file("slide-cfg", "[behavior]\nwheel-step = 1\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     let _ = app.render();
     let before = mount_counts();
@@ -1841,7 +1868,7 @@ fn down_past_the_window_keeps_the_focus_painted() -> TestResult {
     let tree = TempTree::new("focusdown")?;
     many_files(&tree, 60)?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     seed_focus(&app);
 
@@ -1863,7 +1890,7 @@ fn end_and_home_jump_rebuild_and_show_the_focus() -> TestResult {
     let tree = TempTree::new("jump")?;
     many_files(&tree, 60)?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     app.press("end");
@@ -1884,7 +1911,7 @@ fn a_click_after_a_slide_reports_the_painted_entry() -> TestResult {
     let (_cfg, config) = config_file("slideclick-cfg", "[behavior]\nwheel-step = 1\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     let _ = app.render();
 
@@ -1909,7 +1936,7 @@ fn sliding_a_hovered_tile_out_clears_the_hover() -> TestResult {
     let tree = TempTree::new("slidehover")?;
     many_files(&tree, 60)?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let frame = app.render();
     let resting = background(&frame, "f010.txt")?;
@@ -1941,7 +1968,7 @@ fn a_selection_survives_a_slide_over_unmounted_entries() -> TestResult {
     let tree = TempTree::new("slideselect")?;
     many_files(&tree, 60)?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     app.press("ctrl+a");
     assert!(app.render().text().contains("60 selected"));
@@ -1967,7 +1994,7 @@ fn live_layout_changes_keep_focus_and_selection() -> TestResult {
     let (_cfg, config) = config_file("shapechange-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     seed_focus(&app);
     app.press("space");
@@ -2006,7 +2033,7 @@ fn live_layout_changes_keep_focus_and_selection() -> TestResult {
 fn an_empty_listing_mounts_nothing_and_shows_the_empty_state() -> TestResult {
     let tree = TempTree::new("emptywindow")?;
     let app = TestApp::new(120, 24);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
 
     let text = app.render().text();
@@ -2023,7 +2050,7 @@ fn a_navigation_reset_returns_to_the_top_row() -> TestResult {
     tree.dir("sub")?;
     many_files(&tree, 60)?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     seed_focus(&app);
     app.press("end");
@@ -2050,7 +2077,7 @@ fn the_list_slides_and_selects_by_entry_index() -> TestResult {
     let (_cfg, config) = config_file("listwindow-cfg", "[behavior]\nwheel-step = 1\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     app.press("ctrl+g");
     settle_stats(&app);
@@ -2080,7 +2107,7 @@ fn a_pool_shrinks_back_to_the_shorter_bound() -> TestResult {
     let tree = TempTree::new("resize")?;
     many_files(&tree, 300)?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let _ = app.render();
     let short = mount_counts().grid_bound;
@@ -2104,7 +2131,7 @@ fn a_queued_grid_scroll_never_moves_the_list() -> TestResult {
     let tree = TempTree::new("queuedscroll")?;
     many_files(&tree, 60)?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     let _ = app.render();
 
@@ -2125,7 +2152,7 @@ fn the_optimization_row_flips_live_and_persists() -> TestResult {
     let (_cfg, config) = config_file("windowtoggle-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     let _ = app.render();
     assert!(mount_counts().grid_mounted < 60, "windowing starts on");
@@ -2153,7 +2180,7 @@ fn windowed_off_mounts_every_entry_and_on_returns_to_the_window() -> TestResult 
     many_files(&tree, 60)?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
     let _ = app.render();
@@ -2178,7 +2205,7 @@ fn startup_with_windowing_off_mounts_everything_and_reset_restores_on() -> TestR
     many_files(&tree, 60)?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 40);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     let _ = app.render();
     assert_eq!(mount_counts().grid_mounted, 60, "startup honors the off flag");
@@ -2188,7 +2215,7 @@ fn startup_with_windowing_off_mounts_everything_and_reset_restores_on() -> TestR
     app.press("enter");
     app.press("tab");
     app.press("shift+tab");
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");
@@ -2211,7 +2238,7 @@ fn a_one_cell_focus_reveal_snaps_and_starts_no_ticker() -> TestResult {
     let tree = TempTree::new("onecell")?;
     many_files(&tree, 60)?;
     let app = TestApp::new(120, 20);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     app.press("ctrl+g");
     let _ = app.render();
@@ -2321,7 +2348,7 @@ fn windowing_off_still_glides() -> TestResult {
     )?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 20);
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     let before = find(&app.render(), "f004.txt")?.1;
 
@@ -2345,8 +2372,7 @@ fn smooth_off_and_a_zero_budget_both_snap() -> TestResult {
         let (_cfg, config) = config_file(&format!("{label}-cfg"), settings)?;
         let loaded = tfm::config::load_startup(Some(&config))?;
         let app = TestApp::new(120, 20);
-        let _shell =
-            tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+        let _shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
         let before = find(&app.render(), "f000.txt")?.1;
 
         app.scroll(40, 10, true);

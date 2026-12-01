@@ -35,6 +35,7 @@
 pub mod advanced;
 pub mod behavior;
 pub mod browser;
+pub mod context_menu;
 mod loader;
 pub mod notification;
 mod path;
@@ -56,6 +57,10 @@ pub use behavior::{
     SMOOTH_SCROLL_MS_DEFAULT, SMOOTH_SCROLL_MS_RANGE, SMOOTH_SCROLLING_DEFAULT, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
 };
 pub use browser::{BrowserSettings, BrowserView};
+pub use context_menu::{
+    BuiltinCommand, CommandFolder, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, CustomCommandId,
+    EntryId, MenuCommand, MenuEntry, MenuSurface, Submenu, SubmenuId,
+};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use notification::{
     DESKTOP_NOTICE_DEFAULT, DesktopNoticePolicy, NOTIFICATION_ANIMATION_DEFAULT, NOTIFICATION_DURATION_DEFAULT,

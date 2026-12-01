@@ -12,6 +12,8 @@ use std::time::Duration;
 use tfm::config::LoadedConfig;
 use tfm::launch::Target;
 
+mod support;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -63,14 +65,18 @@ impl TempTree {
     }
 
     fn build_shell(&self, app: &TestApp) -> Result<tfm::shell::ShellHandle, Box<dyn std::error::Error>> {
+        support::no_open();
         let loaded = self.loaded("")?;
+        support::no_open();
         let shell = tfm::shell::build_with_loaded_config_and_places(app, &self.target(), &loaded, Some(self.places()));
         settle_listing(app, &shell);
         Ok(shell)
     }
 
     fn build(&self, app: &TestApp) -> Result<LoadedConfig, Box<dyn std::error::Error>> {
+        support::no_open();
         let loaded = self.loaded("")?;
+        support::no_open();
         let shell = tfm::shell::build_with_loaded_config_and_places(app, &self.target(), &loaded, Some(self.places()));
         settle_listing(app, &shell);
         Ok(loaded)
@@ -523,6 +529,7 @@ fn the_debounce_waits_and_recursive_search_finds_a_nested_path() -> TestResult {
     tree.file("one/two/needle.txt")?;
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n")?;
     let app = TestApp::new(120, 24);
+    support::no_open();
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
@@ -543,6 +550,7 @@ fn a_recursive_search_filters_hidden_entries_until_the_live_toggle() -> TestResu
     tree.file(".hidden-needle.txt")?;
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n")?;
     let app = TestApp::new(120, 24);
+    support::no_open();
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
@@ -568,6 +576,7 @@ fn recursive_search_keeps_the_best_200_when_more_match() -> TestResult {
     tree.file("needle-first.txt")?;
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n[status-bar]\ncount = \"selected-of-total\"\n")?;
     let app = TestApp::new(120, 24);
+    support::no_open();
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
@@ -585,6 +594,7 @@ fn recent_stays_non_recursive_and_shows_no_matches() -> TestResult {
     tree.file("needle.txt")?;
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n")?;
     let app = TestApp::new(120, 24);
+    support::no_open();
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
     let (x, y) = find(&app.render(), "Recent")?;
@@ -608,6 +618,7 @@ fn the_yazi_preset_leaves_bare_keys_bound_and_slash_still_searches() -> TestResu
     tree.file("cat.txt")?;
     let loaded = tree.loaded("[keys]\npreset = \"yazi\"\n")?;
     let app = TestApp::new(120, 24);
+    support::no_open();
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
@@ -664,6 +675,7 @@ fn the_match_highlight_toggle_paints_the_names_plain() -> TestResult {
     tree.file("aa-cat.txt")?;
     let loaded = tree.loaded("[file-view]\nmatch-highlight = false\n")?;
     let app = TestApp::new(120, 24);
+    support::no_open();
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
