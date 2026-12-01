@@ -516,7 +516,10 @@ pub(super) fn install_input_handlers(
             } else if key.matches("left") {
                 let _ = key_proxy.send(RuntimeEvent::ContextMenuCloseSubmenu);
             } else if key.matches("enter") {
-                let _ = key_proxy.send(RuntimeEvent::ContextMenuActivate(None));
+                let _ = key_proxy.send(RuntimeEvent::ContextMenuActivate {
+                    area: crate::shell::context_menu::MenuArea::Main,
+                    index: None,
+                });
             } else if key.matches("backspace") {
                 let _ = key_proxy.send(RuntimeEvent::ContextMenuBackspace);
             } else if let Some(action) =

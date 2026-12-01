@@ -163,6 +163,15 @@ pub enum Activation {
     Customize(MenuSurface),
 }
 
+/// Which panel a hover or click came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuArea {
+    /// The root panel.
+    Main,
+    /// The open submenu panel.
+    Submenu,
+}
+
 /// One direction over the row list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Move {
@@ -290,11 +299,16 @@ impl ContextMenu {
         self.anchor = super::context_menu_view::clamp_anchor(column, row, self.width(), 1, (viewport_width, u16::MAX));
     }
 
-    /// The panel width in cells.
+    /// The panel width in cells, including icon, shortcut, and reason chrome.
     #[must_use]
     pub fn width(&self) -> u16 {
-        let longest = self.rows.iter().map(|row| row.label().chars().count()).max().unwrap_or(0);
-        u16::try_from(longest.saturating_add(8)).unwrap_or(u16::MAX).max(16)
+        width_for(&self.rows, &self.document, self.title.as_str())
+    }
+
+    /// The open submenu panel width, or the minimum.
+    #[must_use]
+    pub fn submenu_width(&self) -> u16 {
+        self.submenu.as_ref().map_or(16, |submenu| width_for(&submenu.rows, &self.document, ""))
     }
 
     /// Moves the cursor over actionable rows.
@@ -327,11 +341,32 @@ impl ContextMenu {
         }
     }
 
-    /// Hovers a row, opening a submenu when one is hovered.
-    pub fn hover(&mut self, index: Option<usize>) {
-        if let Some(submenu) = &mut self.submenu {
-            submenu.hovered = index;
+    /// Hovers a row from one panel, opening or closing a submenu as needed.
+    pub fn hover(&mut self, area: MenuArea, index: Option<usize>) {
+        if area == MenuArea::Submenu {
+            if let Some(submenu) = &mut self.submenu {
+                submenu.hovered = index;
+            }
             return;
+        }
+        if self.submenu.is_some() {
+            let Some(index) = index else {
+                // Leaving a main row into the gap must keep the submenu alive;
+                // the pointer is on its way there.
+                self.hovered = None;
+                return;
+            };
+            if self.submenu.as_ref().is_some_and(|submenu| submenu.parent == index) {
+                return;
+            }
+            match self.rows.get(index) {
+                Some(MenuRow::Submenu { id, enabled: true, .. }) => {
+                    let id = *id;
+                    self.open_submenu(id);
+                    return;
+                }
+                _ => self.submenu = None,
+            }
         }
         self.hovered = index;
         match index.and_then(|index| self.rows.get(index)) {
@@ -407,9 +442,10 @@ impl ContextMenu {
         true
     }
 
-    /// Activates the selected row, or one clicked row.
-    pub fn activate(&mut self, index: Option<usize>) -> Option<Activation> {
-        if let Some(submenu) = &self.submenu {
+    /// Activates the selected row, or one clicked row from one panel.
+    pub fn activate(&mut self, area: MenuArea, index: Option<usize>) -> Option<Activation> {
+        if area == MenuArea::Submenu {
+            let submenu = self.submenu.as_ref()?;
             let index = index.or(submenu.selected)?;
             let row = submenu.rows.get(index)?;
             return match row {
@@ -749,7 +785,7 @@ impl ContextMenu {
         let mut rows = Vec::new();
         let mut last_divider = false;
         if input.document.show_header() && !input.title.is_empty() {
-            rows.push(MenuRow::Blank);
+            // The view paints the target header itself, above these rows.
         }
         if input.document.show_only_this() && menu.targets.len() > 1 {
             if let Some(clicked) = &menu.clicked {
@@ -797,8 +833,12 @@ impl ContextMenu {
         {
             let _ = rows.pop();
         }
-        rows.push(MenuRow::Divider);
-        rows.push(menu.command_row(BuiltinCommand::Customize, None));
+        if input.document.show_customize_row() {
+            if !rows.is_empty() {
+                rows.push(MenuRow::Divider);
+            }
+            rows.push(menu.command_row(BuiltinCommand::Customize, None));
+        }
         menu.all_rows = Some(rows.clone());
         menu.rows = rows;
         BuiltMenu { all_rows: menu.all_rows.clone().unwrap_or_default(), menu }
@@ -807,6 +847,41 @@ impl ContextMenu {
 
 fn actionable(rows: &[MenuRow]) -> Vec<usize> {
     rows.iter().enumerate().filter(|(_, row)| row.actionable()).map(|(index, _)| index).collect()
+}
+
+fn width_for(rows: &[MenuRow], document: &ContextMenuSettings, title: &str) -> u16 {
+    let mut longest = 0_usize;
+    for row in rows {
+        let width = match row {
+            MenuRow::Command { label, icon, shortcut, reason, .. } => {
+                let mut width = label.chars().count().saturating_add(2);
+                if let Some(reason) = reason {
+                    width = width.saturating_add(3).saturating_add(reason.chars().count());
+                }
+                if document.show_icons() && !icon.is_empty() {
+                    width = width.saturating_add(3);
+                }
+                if document.show_shortcuts() && shortcut.is_some() {
+                    width =
+                        width.saturating_add(usize::from(super::context_menu_view::SHORTCUT_WIDTH)).saturating_add(1);
+                }
+                width
+            }
+            MenuRow::Submenu { label, icon, .. } => {
+                let mut width = label.chars().count().saturating_add(5);
+                if document.show_icons() && !icon.is_empty() {
+                    width = width.saturating_add(3);
+                }
+                width
+            }
+            MenuRow::Divider | MenuRow::Blank => 0,
+        };
+        longest = longest.max(width);
+    }
+    if document.show_header() && !title.is_empty() {
+        longest = longest.max(title.chars().count().saturating_add(4));
+    }
+    u16::try_from(longest).unwrap_or(u16::MAX).max(16)
 }
 
 fn move_cursor(indices: &[usize], selected: &mut Option<usize>, direction: Move) {
@@ -873,7 +948,7 @@ fn action_for(command: BuiltinCommand) -> Option<Action> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Activation, Build, ContextMenu, MenuTargets, Move};
+    use super::{Activation, Build, ContextMenu, MenuArea, MenuTargets, Move};
     use crate::config::context_menu::{
         BuiltinCommand, CommandTargets, ContextMenuSettings, CustomCommand, MenuEntry, MenuSurface,
     };
@@ -1022,6 +1097,22 @@ mod tests {
         .menu;
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
         assert!(labels.contains(&"No actions"));
+        assert!(!labels.contains(&"Customize this menu..."));
+        document.set_show_customize_row(true);
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Background,
+            targets: MenuTargets::EmptyArea { directory: Some(PathBuf::from("/x")) },
+            clicked: None,
+            clicked_dir: false,
+            title: String::new(),
+            anchor: (0, 0),
+            viewport: (80, 24),
+            clipboard_len: 0,
+        })
+        .menu;
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
         assert!(labels.contains(&"Customize this menu..."));
     }
 
@@ -1083,7 +1174,7 @@ mod tests {
         let parent =
             menu.rows().iter().position(|row| matches!(row, super::MenuRow::Submenu { .. })).expect("the submenu row");
         menu.select(parent);
-        assert!(menu.activate(Some(parent)).is_some());
+        assert!(menu.activate(MenuArea::Main, Some(parent)).is_some());
         assert!(menu.submenu().is_some());
         assert!(menu.close_submenu());
         assert!(menu.submenu().is_none());
@@ -1091,11 +1182,61 @@ mod tests {
 
     #[test]
     fn activation_returns_the_targets_and_a_customize_choice_opens_settings() {
-        let document = ContextMenuSettings::default();
+        let mut document = ContextMenuSettings::default();
+        document.set_show_customize_row(true);
         let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
         menu.move_selection(Move::Last);
-        let activation = menu.activate(None).expect("the customize row activates");
+        let activation = menu.activate(MenuArea::Main, None).expect("the customize row activates");
         assert!(matches!(activation, Activation::Customize(MenuSurface::Files)));
+    }
+
+    #[test]
+    fn a_main_click_while_a_submenu_is_open_uses_the_main_row() {
+        let mut document = ContextMenuSettings::default();
+        let mut submenu = crate::config::context_menu::Submenu::new("open-with".to_owned(), "Open with".to_owned());
+        submenu.entries = vec![MenuEntry::builtin(BuiltinCommand::Open)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.push(MenuEntry::Submenu(id));
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let parent =
+            menu.rows().iter().position(|row| matches!(row, super::MenuRow::Submenu { .. })).expect("the submenu row");
+        menu.select(parent);
+        menu.activate(MenuArea::Main, Some(parent));
+        assert!(menu.submenu().is_some());
+        let open = menu.rows().iter().position(|row| row.label() == "Open").expect("the main Open row");
+        let activation = menu.activate(MenuArea::Main, Some(open)).expect("the main row activates");
+        assert!(matches!(activation, Activation::Builtin(BuiltinCommand::Open, _)));
+    }
+
+    #[test]
+    fn hovering_another_main_row_closes_the_submenu() {
+        let mut document = ContextMenuSettings::default();
+        let mut submenu = crate::config::context_menu::Submenu::new("open-with".to_owned(), "Open with".to_owned());
+        submenu.entries = vec![MenuEntry::builtin(BuiltinCommand::Open)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.push(MenuEntry::Submenu(id));
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let parent =
+            menu.rows().iter().position(|row| matches!(row, super::MenuRow::Submenu { .. })).expect("the submenu row");
+        menu.hover(MenuArea::Main, Some(parent));
+        assert!(menu.submenu().is_some());
+        menu.hover(MenuArea::Main, None);
+        assert!(menu.submenu().is_some(), "the gap keeps the submenu open");
+        menu.hover(MenuArea::Submenu, Some(0));
+        assert!(menu.submenu().is_some(), "entering the submenu keeps it open");
+        menu.hover(MenuArea::Main, Some(0));
+        assert!(menu.submenu().is_none());
+    }
+
+    #[test]
+    fn the_width_covers_the_reason_and_chrome() {
+        let document = ContextMenuSettings::default();
+        let menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        let widest = labels.iter().map(|label| label.chars().count()).max().unwrap_or(0);
+        assert!(usize::from(menu.width()) >= widest + 8, "the panel fits {} across: {}", widest, menu.width());
     }
 
     #[test]

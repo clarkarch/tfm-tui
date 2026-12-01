@@ -548,7 +548,12 @@ pub(crate) enum ShellEvent {
     /// Move the context-menu cursor.
     MoveContext(crate::shell::context_menu::Move),
     /// Hover one context-menu row.
-    HoverContext(Option<usize>),
+    HoverContext {
+        /// Which panel the hover came from.
+        area: crate::shell::context_menu::MenuArea,
+        /// The hovered row, or `None` when the pointer left.
+        index: Option<usize>,
+    },
     /// Open the submenu on one row.
     OpenContextSubmenu(usize),
     /// Close the open submenu.
@@ -872,7 +877,7 @@ impl ShellState {
             ShellEvent::OpenContextMenu { menu } => self.open_context_menu(menu),
             ShellEvent::CloseContextMenu => self.close_context_menu(),
             ShellEvent::MoveContext(direction) => self.context_action(|menu| menu.move_selection(direction)),
-            ShellEvent::HoverContext(index) => self.context_action(|menu| menu.hover(index)),
+            ShellEvent::HoverContext { area, index } => self.context_action(|menu| menu.hover(area, index)),
             ShellEvent::OpenContextSubmenu(index) => self.context_submenu(index),
             ShellEvent::CloseContextSubmenu => self.context_action(|menu| {
                 menu.close_submenu();
@@ -1884,8 +1889,19 @@ impl ShellState {
             | ShellMode::Dialog { return_to, .. }
             | ShellMode::InlineEdit { return_to, .. } => *return_to,
         };
+        // The overlay that owned the screen must hide itself; the inline editor
+        // supersedes it and would otherwise leave its panel painted behind.
+        let mut effects = match &self.mode {
+            ShellMode::Menu { .. } => vec![ShellEffect::MenuChanged],
+            ShellMode::ContextMenu { .. } => vec![ShellEffect::ContextMenuClosed],
+            ShellMode::Dialog { .. } => vec![ShellEffect::DialogClosed],
+            ShellMode::Toolbar { .. } => vec![ShellEffect::ToolbarChanged],
+            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::InlineEdit { .. } => Vec::new(),
+        };
         self.mode = ShellMode::InlineEdit { return_to, edit, path };
-        vec![ShellEffect::InlineEditChanged, ShellEffect::Focus(FocusTarget::InlineEdit)]
+        effects.push(ShellEffect::InlineEditChanged);
+        effects.push(ShellEffect::Focus(FocusTarget::InlineEdit));
+        effects
     }
 
     fn inline_action(&mut self, action: impl FnOnce(&mut crate::shell::inline_edit::InlineEdit)) -> Vec<ShellEffect> {

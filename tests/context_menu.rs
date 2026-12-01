@@ -97,10 +97,10 @@ fn right_click_opens_an_anchored_menu_and_escape_closes_it() -> TestResult {
     let x = 30;
     app.mouse(MouseEventKind::Down(MouseButton::Right), x, 3);
     assert!(wait(&app, "Copy"), "the menu opens on the pointer");
-    assert!(app.render().text().contains("Customize this menu..."));
+    assert!(!app.render().text().contains("Customize this menu..."), "the customize row stays off by default");
     app.press("escape");
     app.advance(Duration::from_millis(40));
-    assert!(!app.render().text().contains("Customize this menu..."));
+    assert!(!app.render().text().contains("Move to Trash"));
     Ok(())
 }
 
@@ -114,7 +114,7 @@ fn right_click_on_a_selected_member_keeps_the_selection() -> TestResult {
     app.render();
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
     let _ = wait(&app, "Copy");
-    assert!(wait(&app, "2 items"), "the multi-selection header shows the count");
+    assert!(wait(&app, "Copy 2 items"), "the labels show the count");
     Ok(())
 }
 
@@ -175,10 +175,10 @@ fn a_second_right_click_on_the_same_anchor_toggles_closed() -> TestResult {
     let _shell = build(&app, &tree);
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
-    assert!(wait(&app, "Customize this menu..."), "the menu opens");
+    assert!(wait(&app, "Copy"), "the menu opens");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
     app.advance(Duration::from_millis(40));
-    assert!(!app.render().text().contains("Customize this menu..."));
+    assert!(!app.render().text().contains("Move to Trash"));
     Ok(())
 }
 
@@ -189,8 +189,8 @@ fn a_right_click_elsewhere_retargets_the_menu() -> TestResult {
     let _shell = build(&app, &tree);
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
-    assert!(wait(&app, "Customize this menu..."), "the menu opens");
-    app.mouse(MouseEventKind::Down(MouseButton::Right), 52, 3);
-    assert!(wait(&app, "beta.txt"), "the header retargets to beta");
+    assert!(wait(&app, "Copy"), "the menu opens");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 50, 20);
+    assert!(wait(&app, "New File"), "the menu retargets to the background");
     Ok(())
 }

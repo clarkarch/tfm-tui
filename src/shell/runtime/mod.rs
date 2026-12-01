@@ -231,15 +231,25 @@ pub(crate) enum RuntimeEvent {
     /// Move the context-menu cursor.
     ContextMenuMove(crate::shell::context_menu::Move),
     /// Hover one context-menu row.
-    ContextMenuHover(Option<usize>),
+    ContextMenuHover {
+        /// Which panel the hover came from.
+        area: crate::shell::context_menu::MenuArea,
+        /// The hovered row, or `None` when the pointer left.
+        index: Option<usize>,
+    },
     /// Type one filter character.
     ContextMenuType(char),
     /// Remove one filter character.
     ContextMenuBackspace,
     /// Escape: clear the filter or close.
     ContextMenuEscape,
-    /// Activate one row, or the selected row.
-    ContextMenuActivate(Option<usize>),
+    /// Activate one row, or the selected row, from one panel.
+    ContextMenuActivate {
+        /// Which panel the click came from.
+        area: crate::shell::context_menu::MenuArea,
+        /// The clicked row, or the selected row.
+        index: Option<usize>,
+    },
     /// Open the submenu on the selected row.
     ContextMenuOpenSelected,
     /// Close the open submenu.
@@ -1023,11 +1033,13 @@ impl ShellRuntime {
             RuntimeEvent::ContextMenuMove(direction) => {
                 self.context_state(cx, ShellEvent::MoveContext(*direction));
             }
-            RuntimeEvent::ContextMenuHover(index) => self.context_state(cx, ShellEvent::HoverContext(*index)),
+            RuntimeEvent::ContextMenuHover { area, index } => {
+                self.context_state(cx, ShellEvent::HoverContext { area: *area, index: *index });
+            }
             RuntimeEvent::ContextMenuType(character) => self.context_state(cx, ShellEvent::TypeContext(*character)),
             RuntimeEvent::ContextMenuBackspace => self.context_state(cx, ShellEvent::BackspaceContext),
             RuntimeEvent::ContextMenuEscape => self.context_state(cx, ShellEvent::EscapeContext),
-            RuntimeEvent::ContextMenuActivate(index) => self.activate_context(cx, *index),
+            RuntimeEvent::ContextMenuActivate { area, index } => self.activate_context(cx, *area, *index),
             RuntimeEvent::ContextMenuOpenSelected => {
                 if let Some(index) =
                     self.state.context_menu().and_then(crate::shell::context_menu::ContextMenu::selected)

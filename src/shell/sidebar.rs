@@ -170,8 +170,11 @@ pub(crate) struct SidebarView {
 }
 
 impl SidebarView {
-    pub(crate) fn place_for_widget(&self, widget: &opentui::widget::AnyWidget) -> Option<usize> {
-        self.place_rows.iter().find(|row| widget.is(&row.root)).map(|row| row.index)
+    pub(crate) fn place_for_point(&self, column: u16, row: u16) -> Option<usize> {
+        self.place_rows
+            .iter()
+            .find(|place| super::layout::point_inside(place.root.rect(), column, row))
+            .map(|place| place.index)
     }
 
     /// Build the scrollable sidebar body.

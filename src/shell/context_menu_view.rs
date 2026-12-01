@@ -23,7 +23,7 @@
     reason = "the one absolute paint pass is one cohesive structure"
 )]
 
-use super::context_menu::{ContextMenu, MenuRow};
+use super::context_menu::{ContextMenu, MenuArea, MenuRow};
 use super::runtime::RuntimeEvent;
 use crate::config::{ContextMenuSettings, UiStyle};
 use crate::icons::catalog::CLOSE_ROLE;
@@ -42,7 +42,27 @@ const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// The widest panel.
 pub(crate) const PANEL_MAX_WIDTH: u16 = 60;
 /// The shortcut column.
-const SHORTCUT_WIDTH: u16 = 12;
+pub(crate) const SHORTCUT_WIDTH: u16 = 12;
+/// The panel bounds inside the viewport.
+#[must_use]
+pub(crate) fn panel_bounds(
+    menu: &ContextMenu,
+    settings: &ContextMenuSettings,
+    ui_style: UiStyle,
+    viewport: (u16, u16),
+) -> (u16, u16, u16, u16) {
+    let width = menu.width().min(PANEL_MAX_WIDTH);
+    let border = match ui_style {
+        UiStyle::Solid => 0,
+        UiStyle::Outline => 2,
+    };
+    let rows = u16::try_from(menu.rows().len()).unwrap_or(u16::MAX);
+    let header = if settings.show_header() && !menu.title().is_empty() { 2 } else { 0 };
+    let height = rows.saturating_add(border + 2).saturating_add(header);
+    let (column, row) = clamp_anchor(menu.anchor().0, menu.anchor().1, width, height, viewport);
+    (column, row, width, height)
+}
+
 /// Clamps a menu anchor inside the viewport with a known panel size.
 #[must_use]
 pub(crate) fn clamp_anchor(column: u16, row: u16, width: u16, height: u16, viewport: (u16, u16)) -> (u16, u16) {
@@ -187,14 +207,6 @@ impl ContextMenuView {
         self.root.clone()
     }
 
-    /// Hit-tests the widget below the menu layer at one cell.
-    pub(crate) fn hit_below(&mut self, app: &App, column: u16, row: u16) -> Option<opentui::widget::AnyWidget> {
-        self.root.visible(false);
-        let hit = app.widget_at(column, row);
-        self.root.visible(true);
-        hit
-    }
-
     /// Rebuilds and paints the menu.
     #[allow(clippy::too_many_arguments, reason = "one paint call carries the menu, theme, settings, and sink")]
     pub(crate) fn sync(
@@ -209,16 +221,8 @@ impl ContextMenuView {
         viewport: (u16, u16),
     ) {
         self.root.visible(true);
-        let width = menu.width().min(PANEL_MAX_WIDTH);
+        let (column, row, width, height) = panel_bounds(menu, settings, self.ui_style, viewport);
         self.panel_width = width;
-        let border = match self.ui_style {
-            UiStyle::Solid => 0,
-            UiStyle::Outline => 2,
-        };
-        let rows_height = u16::try_from(menu.rows().len()).unwrap_or(u16::MAX).saturating_add(border + 2);
-        let header_rows = if settings.show_header() && !menu.title().is_empty() { 2 } else { 0 };
-        let height = rows_height.saturating_add(header_rows);
-        let (column, row) = clamp_anchor(menu.anchor().0, menu.anchor().1, width, height, viewport);
         self.panel
             .position(Edge::Left, u32::from(column))
             .position(Edge::Top, u32::from(row))
@@ -284,8 +288,19 @@ impl ContextMenuView {
         let mut index = 0_usize;
         for row in menu.rows() {
             let mut slot = None;
-            let root =
-                self.mount_row(app, row, index, settings, resolved, icons, icon_settings, proxy, menu, &mut slot);
+            let root = self.mount_row(
+                app,
+                row,
+                index,
+                MenuArea::Main,
+                self.panel_width,
+                settings,
+                resolved,
+                icons,
+                icon_settings,
+                proxy,
+                &mut slot,
+            );
             self.rows_root.add(&root);
             self.row_roots.push(root);
             self.row_icons.push(slot);
@@ -293,18 +308,19 @@ impl ContextMenuView {
         }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "one row needs its menu, theme, settings, sink, and submenu owner")]
+    #[allow(clippy::too_many_arguments, reason = "one row needs its menu, theme, settings, sink, and panel area")]
     fn mount_row(
         &mut self,
         app: &App,
         row: &MenuRow,
         index: usize,
+        area: MenuArea,
+        panel_width: u16,
         settings: &ContextMenuSettings,
         resolved: &ResolvedTheme,
         icons: &mut IconRuntime,
         icon_settings: crate::icons::IconSettings,
         proxy: &AppProxy,
-        _menu: &ContextMenu,
         icon_slot: &mut Option<IconView>,
     ) -> View {
         let root = View::new(app)
@@ -321,7 +337,7 @@ impl ContextMenuView {
         };
         match row {
             MenuRow::Divider => {
-                let line = Text::new(app, "─".repeat(usize::from(self.panel_width.saturating_sub(4 + border))))
+                let line = Text::new(app, "─".repeat(usize::from(panel_width.saturating_sub(4 + border))))
                     .height(1)
                     .selectable(false);
                 line.fg(open(resolved.border_normal));
@@ -361,13 +377,13 @@ impl ContextMenuView {
                 }
                 let hover_proxy = proxy.clone();
                 root.on_hover(move |_, hovered| {
-                    let _ = hover_proxy.send(RuntimeEvent::ContextMenuHover(hovered.then_some(index)));
+                    let _ = hover_proxy.send(RuntimeEvent::ContextMenuHover { area, index: hovered.then_some(index) });
                 });
                 if *enabled {
                     let click_proxy = proxy.clone();
                     root.on_click(move |cx, _| {
                         cx.stop_propagation();
-                        let _ = click_proxy.send(RuntimeEvent::ContextMenuActivate(Some(index)));
+                        let _ = click_proxy.send(RuntimeEvent::ContextMenuActivate { area, index: Some(index) });
                     });
                 }
             }
@@ -391,13 +407,13 @@ impl ContextMenuView {
                 root.add(&arrow);
                 let hover_proxy = proxy.clone();
                 root.on_hover(move |_, hovered| {
-                    let _ = hover_proxy.send(RuntimeEvent::ContextMenuHover(hovered.then_some(index)));
+                    let _ = hover_proxy.send(RuntimeEvent::ContextMenuHover { area, index: hovered.then_some(index) });
                 });
                 if *enabled {
                     let click_proxy = proxy.clone();
                     root.on_click(move |cx, _| {
                         cx.stop_propagation();
-                        let _ = click_proxy.send(RuntimeEvent::ContextMenuActivate(Some(index)));
+                        let _ = click_proxy.send(RuntimeEvent::ContextMenuActivate { area, index: Some(index) });
                     });
                 }
             }
@@ -463,7 +479,7 @@ impl ContextMenuView {
         proxy: &AppProxy,
         viewport: (u16, u16),
         column: u16,
-        width: u16,
+        _width: u16,
         row: u16,
     ) {
         let Some(submenu) = menu.submenu() else {
@@ -477,6 +493,7 @@ impl ContextMenuView {
             UiStyle::Outline => 2,
         };
         let height = u16::try_from(submenu.rows().len()).unwrap_or(u16::MAX).saturating_add(border + 2);
+        let width = menu.submenu_width();
         let (left, top) = submenu_anchor(column, row, submenu.parent(), width, height, viewport);
         self.submenu_root
             .visible(true)
@@ -499,8 +516,19 @@ impl ContextMenuView {
             let mut index = 0_usize;
             for row in submenu.rows() {
                 let mut slot = None;
-                let root =
-                    self.mount_row(app, row, index, settings, resolved, icons, icon_settings, proxy, menu, &mut slot);
+                let root = self.mount_row(
+                    app,
+                    row,
+                    index,
+                    MenuArea::Submenu,
+                    width,
+                    settings,
+                    resolved,
+                    icons,
+                    icon_settings,
+                    proxy,
+                    &mut slot,
+                );
                 self.submenu_root.add(&root);
                 self.submenu_rows.push(root);
                 self.submenu_icons.push(slot);

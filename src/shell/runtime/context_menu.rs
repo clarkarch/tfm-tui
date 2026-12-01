@@ -27,12 +27,14 @@ impl ShellRuntime {
     /// Handles one right click while a menu is open.
     pub(super) fn handle_context_retarget(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
         let inside = self.state.context_menu().is_some_and(|menu| {
-            let (left, top) = menu.anchor();
-            let height = u16::try_from(menu.rows().len()).unwrap_or(0).saturating_add(2);
-            column >= left
-                && column < left.saturating_add(menu.width())
-                && row >= top
-                && row < top.saturating_add(height)
+            let viewport = cx.app().size();
+            let (left, top, width, height) = crate::shell::context_menu_view::panel_bounds(
+                menu,
+                self.state.context_settings(),
+                self.state.ui_style(),
+                viewport,
+            );
+            column >= left && column < left.saturating_add(width) && row >= top && row < top.saturating_add(height)
         });
         if inside {
             for effect in self.state.transition(ShellEvent::CloseContextMenu) {
@@ -43,16 +45,13 @@ impl ShellRuntime {
         for effect in self.state.transition(ShellEvent::CloseContextMenu) {
             self.apply_effect(cx.app(), effect);
         }
-        let Some(widget) = self.context_view.hit_below(cx.app(), column, row) else {
-            return;
-        };
-        if let Some(index) = self.grid.index_for_widget(&widget) {
+        if let Some(index) = self.grid.index_for_point(column, row) {
             self.handle_context_click(cx, index, column, row);
-        } else if let Some(index) = self.list.index_for_widget(&widget) {
+        } else if let Some(index) = self.list.index_for_point(column, row) {
             self.handle_context_click(cx, index, column, row);
-        } else if let Some(index) = self.sidebar.place_for_widget(&widget) {
+        } else if let Some(index) = self.sidebar.place_for_point(column, row) {
             self.handle_context_place(cx, index, column, row);
-        } else if self.grid.owns_widget(&widget) || self.list.owns_widget(&widget) {
+        } else if self.grid.contains_point(column, row) || self.list.contains_point(column, row) {
             self.handle_context_empty(cx, column, row);
         }
     }
@@ -195,11 +194,16 @@ impl ShellRuntime {
     }
 
     /// Activates a row: close first, then run.
-    pub(super) fn activate_context(&mut self, cx: &mut Cx<'_>, index: Option<usize>) {
+    pub(super) fn activate_context(
+        &mut self,
+        cx: &mut Cx<'_>,
+        area: crate::shell::context_menu::MenuArea,
+        index: Option<usize>,
+    ) {
         let Some(menu) = self.state.context_menu_mut() else {
             return;
         };
-        let activation = menu.activate(index);
+        let activation = menu.activate(area, index);
         let Some(activation) = activation else {
             self.sync_context_menu(cx.app());
             return;
@@ -456,5 +460,5 @@ pub(super) const fn _command_is_builtin(command: MenuCommand) -> bool {
 
 /// One `RuntimeEvent` helper for the view.
 pub(super) const fn _activation_event(index: usize) -> RuntimeEvent {
-    RuntimeEvent::ContextMenuActivate(Some(index))
+    RuntimeEvent::ContextMenuActivate { area: crate::shell::context_menu::MenuArea::Main, index: Some(index) }
 }

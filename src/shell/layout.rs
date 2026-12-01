@@ -499,6 +499,16 @@ pub(crate) fn sort_popup_position(
     (left, top)
 }
 
+/// Whether one cell sits inside a laid-out rectangle.
+pub(crate) fn point_inside(rect: opentui::prelude::Rect, column: u16, row: u16) -> bool {
+    let column = f64::from(column);
+    let row = f64::from(row);
+    column >= rect.screen_x
+        && column < rect.screen_x + f64::from(rect.width)
+        && row >= rect.screen_y
+        && row < rect.screen_y + f64::from(rect.height)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FloatingLayoutProfile, FloatingPanelKind, ShellLayout, ShellViewport, floating_panel_layout};

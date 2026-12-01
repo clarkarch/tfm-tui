@@ -828,9 +828,9 @@ impl Default for ContextMenuSettings {
             enabled: true,
             show_icons: true,
             show_shortcuts: true,
-            show_header: true,
+            show_header: false,
             show_only_this: true,
-            show_customize_row: true,
+            show_customize_row: false,
             type_ahead: true,
             animate_reorder: true,
             reorder_ms: REORDER_MS_DEFAULT,
@@ -1058,9 +1058,9 @@ impl ContextMenuSettings {
         settings.enabled = boolean(table, "enabled", true);
         settings.show_icons = boolean(table, "show-icons", true);
         settings.show_shortcuts = boolean(table, "show-shortcuts", true);
-        settings.show_header = boolean(table, "show-header", true);
+        settings.show_header = boolean(table, "show-header", false);
         settings.show_only_this = boolean(table, "show-only-this", true);
-        settings.show_customize_row = boolean(table, "show-customize-row", true);
+        settings.show_customize_row = boolean(table, "show-customize-row", false);
         settings.type_ahead = boolean(table, "type-ahead", true);
         settings.animate_reorder = boolean(table, "animate-reorder", true);
         if let Some(value) = table.get("reorder-ms").and_then(Value::as_integer) {

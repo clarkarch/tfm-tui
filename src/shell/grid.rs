@@ -915,12 +915,20 @@ pub(crate) struct GridView {
 }
 
 impl GridView {
-    pub(crate) fn index_for_widget(&self, widget: &opentui::widget::AnyWidget) -> Option<usize> {
-        self.slots.borrow().pool.iter().position(|slot| widget.is(&slot.root))
+    pub(crate) fn index_for_point(&self, column: u16, row: u16) -> Option<usize> {
+        let slots = self.slots.borrow();
+        slots.pool.iter().find_map(|slot| {
+            let index = slot.mounted_index?;
+            if !super::layout::point_inside(slot.root.rect(), column, row) {
+                return None;
+            }
+            usize::try_from(index).ok()
+        })
     }
 
-    pub(crate) fn owns_widget(&self, widget: &opentui::widget::AnyWidget) -> bool {
-        widget.is(&self.scroll) || self.slots.borrow().pool.iter().any(|slot| widget.is(&slot.root))
+    pub(crate) fn contains_point(&self, column: u16, row: u16) -> bool {
+        super::layout::point_inside(self.scroll.rect(), column, row)
+            || self.slots.borrow().pool.iter().any(|slot| super::layout::point_inside(slot.root.rect(), column, row))
     }
 
     /// Build the scrollable grid container.
