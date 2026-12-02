@@ -7,7 +7,7 @@
 //!
 //! - A right click on an unselected item replaces the selection; a selected
 //!   item keeps it.
-//! - A background right click clears selection and focus.
+//! - A background right click keeps the selection and focuses the file area.
 //! - Only one frozen target set exists.
 //! - Activation closes the menu before any command runs.
 //! - A built-in action runs against the frozen target set.
@@ -26,16 +26,7 @@ use opentui::prelude::{App, Cx};
 impl ShellRuntime {
     /// Handles one right click while a menu is open.
     pub(super) fn handle_context_retarget(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
-        let inside = self.state.context_menu().is_some_and(|menu| {
-            let viewport = cx.app().size();
-            let (left, top, width, height) = crate::shell::context_menu_view::panel_bounds(
-                menu,
-                self.state.context_settings(),
-                self.state.ui_style(),
-                viewport,
-            );
-            column >= left && column < left.saturating_add(width) && row >= top && row < top.saturating_add(height)
-        });
+        let inside = self.context_menu_contains(cx, column, row);
         if inside {
             for effect in self.state.transition(ShellEvent::CloseContextMenu) {
                 self.apply_effect(cx.app(), effect);
@@ -51,8 +42,55 @@ impl ShellRuntime {
             self.handle_context_click(cx, index, column, row);
         } else if let Some(index) = self.sidebar.place_for_point(column, row) {
             self.handle_context_place(cx, index, column, row);
+        } else if self.top_bar.sort_contains_point(column, row) {
+            self.handle_top_bar_click(cx, crate::shell::top_bar::TopBarClick::Sort);
         } else if self.grid.contains_point(column, row) || self.list.contains_point(column, row) {
             self.handle_context_empty(cx, column, row);
+        }
+    }
+
+    fn context_menu_contains(&self, cx: &Cx<'_>, column: u16, row: u16) -> bool {
+        self.state.context_menu().is_some_and(|menu| {
+            crate::shell::context_menu_view::menu_contains(
+                menu,
+                self.state.context_settings(),
+                self.state.ui_style(),
+                cx.app().size(),
+                column,
+                row,
+            )
+        })
+    }
+
+    /// Handles one left click outside the open menu: dismiss it, then let the
+    /// click reach the widget under the pointer instead of only closing.
+    pub(super) fn handle_context_passthrough(
+        &mut self,
+        cx: &mut Cx<'_>,
+        column: u16,
+        row: u16,
+        modifiers: opentui::prelude::Modifiers,
+    ) {
+        if self.context_menu_contains(cx, column, row) {
+            for effect in self.state.transition(ShellEvent::CloseContextMenu) {
+                self.apply_effect(cx.app(), effect);
+            }
+            return;
+        }
+        for effect in self.state.transition(ShellEvent::CloseContextMenu) {
+            self.apply_effect(cx.app(), effect);
+        }
+        if let Some(index) = self.grid.index_for_point(column, row) {
+            self.handle_file_click(cx, index, modifiers);
+        } else if let Some(index) = self.list.index_for_point(column, row) {
+            self.handle_file_click(cx, index, modifiers);
+        } else if let Some(index) = self.sidebar.place_for_point(column, row) {
+            self.handle_place_click(cx, index);
+        } else if self.top_bar.sort_contains_point(column, row) {
+            self.handle_top_bar_click(cx, crate::shell::top_bar::TopBarClick::Sort);
+        } else if self.grid.contains_point(column, row) || self.list.contains_point(column, row) {
+            self.apply_state_event(cx, ShellEvent::FocusRegion(super::WorkspaceRegion::Files));
+            self.apply_browser_event(cx.app(), crate::browser::Event::EmptyAreaClick);
         }
     }
 
@@ -65,10 +103,10 @@ impl ShellRuntime {
         self.apply_browser_event(cx.app(), crate::browser::Event::ContextClick { path: entry.path.clone() });
         let trash = self.current_directory_is_trash();
         let surface = if trash { MenuSurface::Trash } else { MenuSurface::Files };
-        let mut items: Vec<_> = self.browser.selection().iter().cloned().collect();
-        if items.is_empty() {
-            items.push(entry.path.clone());
-        }
+        // Keep the clicked item first so Open targets it, and so the menu
+        // actions list the clicked item before the rest of the selection.
+        let mut items: Vec<_> = self.browser.selection().iter().filter(|path| **path != entry.path).cloned().collect();
+        items.insert(0, entry.path.clone());
         let clicked_dir =
             matches!(entry.kind, EntryKind::Directory | EntryKind::Symlink(crate::fs::listing::SymlinkKind::Directory));
         let title = title_for(&items);
@@ -82,7 +120,8 @@ impl ShellRuntime {
 
     fn open_empty_context(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
         self.apply_state_event(cx, ShellEvent::FocusRegion(super::WorkspaceRegion::Files));
-        self.apply_browser_event(cx.app(), crate::browser::Event::EmptyAreaClick);
+        // A background right click keeps the selection (Nautilus behavior);
+        // the left click is the one that clears it.
         let (surface, directory, title) = match self.browser.location() {
             Location::Directory(path) => {
                 if self.current_directory_is_trash() {
@@ -106,13 +145,15 @@ impl ShellRuntime {
         let (open, destination, trash, device) = match &place.target {
             PlaceTarget::Unmounted { device } => (None, None, false, Some(device.clone())),
             PlaceTarget::Openable(location) => {
+                let trash = matches!(location, Location::Directory(path) if self.is_trash_path(path));
+                // Trash gets Empty Trash instead of Paste, like the old app:
+                // a pasted file would land without trash metadata.
                 let destination = match location {
-                    Location::Directory(path) if crate::sys::stat::writable(path).unwrap_or(false) => {
+                    Location::Directory(path) if !trash && crate::sys::stat::writable(path).unwrap_or(false) => {
                         Some(path.clone())
                     }
                     _ => None,
                 };
-                let trash = matches!(location, Location::Directory(path) if self.is_trash_path(path));
                 (Some(location.clone()), destination, trash, None)
             }
         };
@@ -141,6 +182,14 @@ impl ShellRuntime {
     ) {
         if !self.state.context_settings().enabled() {
             return;
+        }
+        // The inline editor is a separate layer, so replacing the mode alone
+        // would leave it painted and inert. Cancel it (and drop a create
+        // placeholder) before the menu opens.
+        if self.state.inline_edit().is_some() {
+            for effect in self.state.transition(ShellEvent::CancelInline) {
+                self.apply_effect(cx.app(), effect);
+            }
         }
         let viewport = cx.app().size();
         let built = ContextMenu::build(Build {
@@ -257,6 +306,11 @@ impl ShellRuntime {
         for effect in
             self.state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::ContextMenu))
         {
+            self.apply_effect(cx.app(), effect);
+        }
+        // The editor is opened for this category, so put the row pane in focus
+        // instead of leaving the category list as the keyboard target.
+        for effect in self.state.transition(ShellEvent::FocusRow) {
             self.apply_effect(cx.app(), effect);
         }
         for effect in self.state.transition(ShellEvent::SetContextSurface(surface)) {

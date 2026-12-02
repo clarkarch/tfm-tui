@@ -203,6 +203,15 @@ pub(crate) enum RuntimeEvent {
         /// The pointer row.
         row: u16,
     },
+    /// Left click outside an open menu, with the pointer cell to pass through.
+    ContextPassThrough {
+        /// The pointer column.
+        column: u16,
+        /// The pointer row.
+        row: u16,
+        /// The click modifiers.
+        modifiers: Modifiers,
+    },
     /// Move the dialog action cursor.
     DialogMove(bool),
     /// Toggle or cycle the focused dialog field.
@@ -1029,6 +1038,9 @@ impl ShellRuntime {
             }
             RuntimeEvent::ContextRetarget { column, row } => {
                 self.handle_context_retarget(cx, *column, *row);
+            }
+            RuntimeEvent::ContextPassThrough { column, row, modifiers } => {
+                self.handle_context_passthrough(cx, *column, *row, *modifiers);
             }
             RuntimeEvent::ContextMenuMove(direction) => {
                 self.context_state(cx, ShellEvent::MoveContext(*direction));

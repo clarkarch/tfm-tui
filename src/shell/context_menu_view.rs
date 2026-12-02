@@ -39,8 +39,6 @@ use std::rc::Rc;
 
 /// The two-cell icon slot.
 const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
-/// The widest panel.
-pub(crate) const PANEL_MAX_WIDTH: u16 = 60;
 /// The shortcut column.
 pub(crate) const SHORTCUT_WIDTH: u16 = 12;
 /// The panel bounds inside the viewport.
@@ -51,7 +49,7 @@ pub(crate) fn panel_bounds(
     ui_style: UiStyle,
     viewport: (u16, u16),
 ) -> (u16, u16, u16, u16) {
-    let width = menu.width().min(PANEL_MAX_WIDTH);
+    let width = ContextMenu::width().min(viewport.0);
     let border = match ui_style {
         UiStyle::Solid => 0,
         UiStyle::Outline => 2,
@@ -63,10 +61,41 @@ pub(crate) fn panel_bounds(
     (column, row, width, height)
 }
 
+/// Whether a cell sits on the main panel or its submenu.
+#[must_use]
+pub(crate) fn menu_contains(
+    menu: &ContextMenu,
+    settings: &ContextMenuSettings,
+    ui_style: UiStyle,
+    viewport: (u16, u16),
+    column: u16,
+    row: u16,
+) -> bool {
+    let (left, top, width, height) = panel_bounds(menu, settings, ui_style, viewport);
+    if inside(left, top, width, height, column, row) {
+        return true;
+    }
+    let Some(submenu) = menu.submenu() else {
+        return false;
+    };
+    let border = match ui_style {
+        UiStyle::Solid => 0,
+        UiStyle::Outline => 2,
+    };
+    let height = u16::try_from(submenu.rows().len()).unwrap_or(u16::MAX).saturating_add(border + 2);
+    let width = ContextMenu::submenu_width().min(viewport.0);
+    let (left, top) = submenu_anchor(menu.anchor().0, menu.anchor().1, submenu.parent(), width, height, viewport);
+    inside(left, top, width, height, column, row)
+}
+
+fn inside(left: u16, top: u16, width: u16, height: u16, column: u16, row: u16) -> bool {
+    column >= left && column < left.saturating_add(width) && row >= top && row < top.saturating_add(height)
+}
+
 /// Clamps a menu anchor inside the viewport with a known panel size.
 #[must_use]
 pub(crate) fn clamp_anchor(column: u16, row: u16, width: u16, height: u16, viewport: (u16, u16)) -> (u16, u16) {
-    let width = width.min(PANEL_MAX_WIDTH);
+    let width = width.min(viewport.0);
     let column = column.min(viewport.0.saturating_sub(width));
     let row = row.min(viewport.1.saturating_sub(height));
     (column, row)
@@ -82,6 +111,7 @@ pub(crate) fn submenu_anchor(
     height: u16,
     viewport: (u16, u16),
 ) -> (u16, u16) {
+    let width = width.min(viewport.0);
     let right = column.saturating_add(width).saturating_add(1);
     let column =
         if right.saturating_add(width) > viewport.0 { column.saturating_sub(width.saturating_add(1)) } else { right };
@@ -197,9 +227,11 @@ impl ContextMenuView {
         self.ui_style = ui_style;
     }
 
-    /// Hides the layer.
+    /// Hides the layer and forces the next menu to remount its rows.
     pub(crate) fn hide(&mut self) {
         self.root.visible(false);
+        self.signature.clear();
+        self.submenu_signature.clear();
     }
 
     /// The layer root, for the outside-click handler.
@@ -263,7 +295,7 @@ impl ContextMenuView {
         self.close_root.on_hover(move |_, hovered| {
             hover_close.bg(if hovered { hover_surface } else { resting_surface });
         });
-        let signature = signature(menu);
+        let signature = signature(menu, settings);
         if signature != self.signature {
             self.signature = signature;
             self.mount_rows(app, menu, settings, resolved, icons, icon_settings, proxy);
@@ -418,6 +450,18 @@ impl ContextMenuView {
                 }
             }
         }
+        // A right click on a row runs it, like the old menu. It also keeps
+        // the menu open over a divider or a disabled row.
+        let enabled = matches!(row, MenuRow::Command { enabled: true, .. } | MenuRow::Submenu { enabled: true, .. });
+        let right_proxy = proxy.clone();
+        root.on_mouse(move |cx, event| {
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {
+                cx.stop_propagation();
+                if enabled {
+                    let _ = right_proxy.send(RuntimeEvent::ContextMenuActivate { area, index: Some(index) });
+                }
+            }
+        });
         root
     }
 
@@ -493,7 +537,7 @@ impl ContextMenuView {
             UiStyle::Outline => 2,
         };
         let height = u16::try_from(submenu.rows().len()).unwrap_or(u16::MAX).saturating_add(border + 2);
-        let width = menu.submenu_width();
+        let width = ContextMenu::submenu_width().min(viewport.0);
         let (left, top) = submenu_anchor(column, row, submenu.parent(), width, height, viewport);
         self.submenu_root
             .visible(true)
@@ -507,7 +551,7 @@ impl ContextMenuView {
                 UiStyle::Solid => Sides::NONE,
                 UiStyle::Outline => Sides::ALL,
             });
-        let signature = submenu_signature(submenu.rows());
+        let signature = submenu_signature(submenu.rows(), settings);
         if signature != self.submenu_signature {
             self.submenu_signature = signature;
             self.submenu_root.clear();
@@ -578,31 +622,32 @@ fn open(color: ThemeColor) -> OpenColor {
     super::theme_adapter::to_open_color(color)
 }
 
-fn signature(menu: &ContextMenu) -> Vec<String> {
-    menu.rows()
-        .iter()
-        .map(|row| match row {
-            MenuRow::Command { label, enabled, shortcut, .. } => {
-                format!("c:{label}:{enabled}:{}", shortcut.as_deref().unwrap_or(""))
-            }
-            MenuRow::Submenu { label, enabled, .. } => format!("s:{label}:{enabled}"),
-            MenuRow::Divider => "d".to_owned(),
-            MenuRow::Blank => "b".to_owned(),
-        })
-        .collect()
+fn signature(menu: &ContextMenu, settings: &ContextMenuSettings) -> Vec<String> {
+    let mut signature = settings_signature(settings);
+    signature.extend(row_signature(menu.rows()));
+    signature
 }
 
-fn submenu_signature(rows: &[MenuRow]) -> Vec<String> {
-    rows.iter()
-        .map(|row| match row {
-            MenuRow::Command { label, enabled, shortcut, .. } => {
-                format!("c:{label}:{enabled}:{}", shortcut.as_deref().unwrap_or(""))
-            }
-            MenuRow::Submenu { label, enabled, .. } => format!("s:{label}:{enabled}"),
-            MenuRow::Divider => "d".to_owned(),
-            MenuRow::Blank => "b".to_owned(),
-        })
-        .collect()
+fn submenu_signature(rows: &[MenuRow], settings: &ContextMenuSettings) -> Vec<String> {
+    let mut signature = settings_signature(settings);
+    signature.extend(row_signature(rows));
+    signature
+}
+
+/// The settings that decide which row widgets exist, so a change remounts them.
+fn settings_signature(settings: &ContextMenuSettings) -> Vec<String> {
+    vec![format!("o:{}:{}", settings.show_icons(), settings.show_shortcuts())]
+}
+
+fn row_signature(rows: &[MenuRow]) -> impl Iterator<Item = String> + '_ {
+    rows.iter().map(|row| match row {
+        MenuRow::Command { label, enabled, shortcut, .. } => {
+            format!("c:{label}:{enabled}:{}", shortcut.as_deref().unwrap_or(""))
+        }
+        MenuRow::Submenu { label, enabled, .. } => format!("s:{label}:{enabled}"),
+        MenuRow::Divider => "d".to_owned(),
+        MenuRow::Blank => "b".to_owned(),
+    })
 }
 
 /// A framework-boundary gate so input knows an anchored menu is open.
@@ -628,9 +673,10 @@ pub(crate) fn attach_outside(root: &View, proxy: &AppProxy) {
     let proxy = proxy.clone();
     let wheel_proxy = proxy.clone();
     let right_proxy = proxy.clone();
-    root.on_click(move |cx, _| {
+    root.on_click(move |cx, event| {
         cx.stop_propagation();
-        let _ = proxy.send(RuntimeEvent::CloseContextMenu);
+        let _ =
+            proxy.send(RuntimeEvent::ContextPassThrough { column: event.x, row: event.y, modifiers: event.modifiers });
     });
     root.on_mouse(move |cx, event| {
         if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {

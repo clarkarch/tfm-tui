@@ -3,15 +3,15 @@
 //! ## States
 //!
 //! One [`ContextPage`] owns the tab, surface, focus row, optional submenu
-//! depth, and the insert or drag state. The config document owns the layout;
-//! the page is a projection and never stores a second copy of an entry.
+//! depth, and the open insert slot. The config document owns the layout; the
+//! page is a projection and never stores a second copy of an entry.
 //!
 //! ## Events and invariants
 //!
-//! - A drag projection keeps every entry and the dragged one exactly once.
+//! - A row click toggles membership: `Remove` on enabled rows, `Add` on
+//!   available rows.
+//! - The arrow buttons swap one entry with its neighbour and focus the entry.
 //! - A projection index is always `0..=len`.
-//! - Dropping below the Available rule turns the entry off; above turns it on.
-//! - A drag cancel restores the pre-drag order and membership.
 //! - Depth stops at one; a submenu page always has a live submenu.
 //! - Reset replaces one surface or every layout with defaults.
 //! - Every edit returns the exact config change the caller saves.
@@ -122,32 +122,6 @@ impl ContextRow {
     }
 }
 
-/// The drag source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DragSource {
-    /// One enabled entry.
-    Entry(usize),
-    /// One available choice.
-    Available(InsertChoice),
-}
-
-/// The live drag state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DragState {
-    /// The source.
-    pub source: DragSource,
-    /// The origin row.
-    pub origin: usize,
-    /// The current projection slot.
-    pub slot: usize,
-    /// Whether the pointer moved past the threshold.
-    pub moved: bool,
-    /// Whether the source was enabled before the drag.
-    pub was_enabled: bool,
-    /// The entries at drag start.
-    pub before: Vec<MenuEntry>,
-}
-
 /// The page-mutation result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageChange {
@@ -165,7 +139,6 @@ pub struct ContextPage {
     submenu: Option<SubmenuId>,
     focus: Option<ContextRow>,
     insert: Option<usize>,
-    drag: Option<DragState>,
     filter: String,
 }
 
@@ -177,7 +150,6 @@ impl Default for ContextPage {
             submenu: None,
             focus: None,
             insert: None,
-            drag: None,
             filter: String::new(),
         }
     }
@@ -284,12 +256,6 @@ impl ContextPage {
     /// Sets the search filter.
     pub fn set_filter(&mut self, filter: String) {
         self.filter = filter;
-    }
-
-    /// The drag state.
-    #[must_use]
-    pub const fn drag(&self) -> Option<&DragState> {
-        self.drag.as_ref()
     }
 
     /// The rows for the active tab.
@@ -417,20 +383,6 @@ impl ContextPage {
         }
     }
 
-    /// Toggles one available choice on.
-    pub fn enable(&mut self, document: &mut ContextMenuSettings, choice: InsertChoice) -> PageChange {
-        let entry = match choice {
-            InsertChoice::Divider => MenuEntry::divider(),
-            InsertChoice::Blank => MenuEntry::blank(),
-            InsertChoice::Builtin(command) => MenuEntry::builtin(command),
-            InsertChoice::Custom(id) => MenuEntry::custom(id),
-            InsertChoice::SubmenuEntry(id) => MenuEntry::Submenu(id),
-            InsertChoice::Submenu | InsertChoice::CustomCommand => return unchanged(document),
-        };
-        self.entries_mut(document).push(entry);
-        PageChange { document: document.clone(), notice: None }
-    }
-
     /// Inserts one choice at a slot.
     pub fn insert(&mut self, document: &mut ContextMenuSettings, slot: usize, choice: InsertChoice) -> PageChange {
         let entry = match choice {
@@ -445,24 +397,6 @@ impl ContextPage {
         let slot = slot.min(entries.len());
         entries.insert(slot, entry);
         self.insert = None;
-        PageChange { document: document.clone(), notice: None }
-    }
-
-    /// Moves the focused entry one slot up or down.
-    pub fn move_focused(&mut self, document: &mut ContextMenuSettings, up: bool) -> PageChange {
-        let Some(ContextRow::Entry { index, .. }) = self.focus else {
-            return unchanged(document);
-        };
-        let entries = self.entries_mut(document);
-        if entries.is_empty() {
-            return unchanged(document);
-        }
-        let target = if up { index.checked_sub(1) } else { (index + 1 < entries.len()).then_some(index + 1) };
-        let Some(target) = target else {
-            return unchanged(document);
-        };
-        entries.swap(index, target);
-        self.focus = Some(ContextRow::Entry { index: target, entry: entries[target] });
         PageChange { document: document.clone(), notice: None }
     }
 
@@ -508,70 +442,27 @@ impl ContextPage {
         self.focus = if end { last } else { actionable.first().copied() };
     }
 
-    /// Starts a drag from an enabled entry or available choice.
-    pub fn drag_start(&mut self, document: &ContextMenuSettings, source: DragSource, origin: usize) {
-        let (was_enabled, before) = match source {
-            DragSource::Entry(index) => {
-                let entries = self.entries(document);
-                if index >= entries.len() {
-                    return;
-                }
-                (true, entries.to_vec())
-            }
-            DragSource::Available(_) => (false, self.entries(document).to_vec()),
-        };
-        let slot = match source {
-            DragSource::Entry(index) => index,
-            DragSource::Available(_) => before.len(),
-        };
-        self.drag = Some(DragState { source, origin, slot, moved: false, was_enabled, before });
-    }
-
-    /// Updates the projection slot.
-    pub fn drag_to(&mut self, slot: usize, len: usize) {
-        let Some(drag) = &mut self.drag else {
-            return;
-        };
-        drag.slot = slot.min(len);
-        drag.moved = true;
-    }
-
-    /// Cancels a drag and restores the pre-drag list.
-    pub fn drag_cancel(&mut self, document: &mut ContextMenuSettings) -> PageChange {
-        let Some(drag) = self.drag.take() else {
+    /// Moves one entry one slot up or down and focuses it.
+    pub fn move_entry(&mut self, document: &mut ContextMenuSettings, index: usize, up: bool) -> PageChange {
+        let entries = self.entries_mut(document);
+        if index >= entries.len() {
+            return unchanged(document);
+        }
+        let target = if up { index.checked_sub(1) } else { (index + 1 < entries.len()).then_some(index + 1) };
+        let Some(target) = target else {
             return unchanged(document);
         };
-        *self.entries_mut(document) = drag.before;
+        entries.swap(index, target);
+        self.focus = Some(ContextRow::Entry { index: target, entry: entries[target] });
         PageChange { document: document.clone(), notice: None }
     }
 
-    /// Drops a drag: reorders an entry or turns an available choice on.
-    pub fn drag_drop(&mut self, document: &mut ContextMenuSettings) -> PageChange {
-        let Some(drag) = self.drag.take() else {
+    /// Moves the focused entry one slot up or down.
+    pub fn move_focused(&mut self, document: &mut ContextMenuSettings, up: bool) -> PageChange {
+        let Some(ContextRow::Entry { index, .. }) = self.focus else {
             return unchanged(document);
         };
-        if !drag.moved {
-            return unchanged(document);
-        }
-        match drag.source {
-            DragSource::Entry(index) => {
-                let entries = self.entries_mut(document);
-                if index >= entries.len() {
-                    return unchanged(document);
-                }
-                let entry = entries.remove(index);
-                let slot = drag.slot.min(entries.len());
-                entries.insert(slot, entry);
-            }
-            DragSource::Available(choice) => {
-                let enabled = drag.slot >= drag.before.len();
-                if !enabled {
-                    return self.insert(document, drag.slot, choice);
-                }
-                return self.enable(document, choice);
-            }
-        }
-        PageChange { document: document.clone(), notice: None }
+        self.move_entry(document, index, up)
     }
 
     /// Resets one surface.
@@ -647,7 +538,7 @@ impl ContextPage {
     pub fn footer(&self, document: &ContextMenuSettings) -> ContextFooter {
         let category = ContextFooter {
             label: "Right-click".to_owned(),
-            help: "Choose a surface, then insert, reorder, or turn off menu rows.".to_owned(),
+            help: "Choose a surface, then add, remove, or reorder menu rows.".to_owned(),
         };
         let Some(row) = self.focus else {
             return category;
@@ -658,7 +549,7 @@ impl ContextPage {
                 (label_of_choice(choice, document), "Insert this row.".to_owned())
             }
             ContextRow::Entry { entry, .. } => {
-                (label_of(entry, document), "Space turns this row off; drag it to reorder.".to_owned())
+                (label_of(entry, document), "Space removes this row; ↑/↓ move it.".to_owned())
             }
             ContextRow::SubmenuLabel => (
                 self.submenu
@@ -751,7 +642,7 @@ fn entry_label(document: &ContextMenuSettings, entry: MenuEntry) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContextPage, ContextRow, ContextTab, DragSource, InsertChoice};
+    use super::{ContextPage, ContextRow, ContextTab, InsertChoice};
     use crate::config::context_menu::{BuiltinCommand, ContextMenuSettings, MenuEntry, MenuSurface};
 
     #[test]
@@ -819,38 +710,26 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_projection_keeps_every_entry_once() {
+    fn move_entry_swaps_neighbours_and_focuses_the_moved_row() {
         let mut page = ContextPage::new();
         let mut document = ContextMenuSettings::default();
-        let before = document.layout().surface(MenuSurface::Files).to_vec();
-        page.drag_start(&document, DragSource::Entry(0), 0);
-        page.drag_to(3, before.len());
-        let change = page.drag_drop(&mut document);
-        let after = change.document.layout().surface(MenuSurface::Files);
-        assert_eq!(after.len(), before.len());
-        assert_eq!(after.iter().filter(|entry| **entry == before[0]).count(), 1);
+        let entries = document.layout().surface(MenuSurface::Files).to_vec();
+        let change = page.move_entry(&mut document, 2, true);
+        assert_eq!(change.document.layout().surface(MenuSurface::Files)[1], entries[2]);
+        assert_eq!(change.document.layout().surface(MenuSurface::Files)[2], entries[1]);
+        assert_eq!(page.focus(), Some(ContextRow::Entry { index: 1, entry: entries[2] }));
     }
 
     #[test]
-    fn a_drag_cancel_restores_the_before_list() {
+    fn move_entry_stops_at_the_edges() {
         let mut page = ContextPage::new();
         let mut document = ContextMenuSettings::default();
         let before = document.layout().surface(MenuSurface::Files).to_vec();
-        page.drag_start(&document, DragSource::Entry(0), 0);
-        page.drag_to(2, before.len());
-        let change = page.drag_cancel(&mut document);
+        let change = page.move_entry(&mut document, 0, true);
         assert_eq!(change.document.layout().surface(MenuSurface::Files), before);
-    }
-
-    #[test]
-    fn dropping_an_available_below_the_rule_enables_it() {
-        let mut page = ContextPage::new();
-        let mut document = ContextMenuSettings::default();
-        let before = document.layout().surface(MenuSurface::Files).len();
-        page.drag_start(&document, DragSource::Available(InsertChoice::Builtin(BuiltinCommand::OpenWithDefault)), 0);
-        page.drag_to(before + 1, before);
-        page.drag_drop(&mut document);
-        assert_eq!(document.layout().surface(MenuSurface::Files).len(), before + 1);
+        let last = before.len() - 1;
+        let change = page.move_entry(&mut document, last, false);
+        assert_eq!(change.document.layout().surface(MenuSurface::Files), before);
     }
 
     #[test]

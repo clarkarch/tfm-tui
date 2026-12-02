@@ -587,26 +587,23 @@ pub(crate) enum ShellEvent {
     },
     /// Move one enabled row.
     MoveContextRow(bool),
+    /// Move one enabled entry one slot: `up` true moves it up.
+    MoveContextEntry {
+        /// The entry index.
+        index: usize,
+        /// Whether it moves up.
+        up: bool,
+    },
     /// Move context focus one row.
     FocusContextMove(bool),
     /// Focus the first or last context row.
     FocusContextEnd(bool),
-    /// Start a drag from an enabled row.
-    DragContextStart(usize),
-    /// Start a drag from an available choice.
-    DragContextStartAvailable(crate::shell::context_settings::InsertChoice),
     /// Toggle one Extras row.
     ToggleContextExtra(u8),
     /// Adjust the reorder length: true increases.
     AdjustContextExtra(bool),
     /// Open the command editor for a command or a new one.
     OpenCommandEditor(Option<crate::config::CustomCommandId>),
-    /// Update the drag projection.
-    DragContextTo(usize),
-    /// Cancel the drag.
-    DragContextCancel,
-    /// Drop the drag.
-    DragContextDrop,
     /// Reset the current surface.
     ResetContextSurface,
     /// Reset every menu.
@@ -924,29 +921,18 @@ impl ShellState {
                 }
             }
             ShellEvent::MoveContextRow(up) => self.context_edit(|page, document| page.move_focused(document, up)),
+            ShellEvent::MoveContextEntry { index, up } => {
+                self.context_edit(|page, document| page.move_entry(document, index, up))
+            }
             ShellEvent::FocusContextMove(down) => {
                 self.context_page_action(|page, document| page.focus_move(document, down))
             }
             ShellEvent::FocusContextEnd(end) => {
                 self.context_page_action(|page, document| page.focus_end(document, end))
             }
-            ShellEvent::DragContextStart(index) => self.context_page_action(|page, document| {
-                page.drag_start(document, super::context_settings::DragSource::Entry(index), index);
-            }),
-            ShellEvent::DragContextStartAvailable(choice) => self.context_page_action(|page, document| {
-                let len = page.rows(document).len();
-                page.drag_start(document, super::context_settings::DragSource::Available(choice), 0);
-                page.drag_to(len, len);
-            }),
             ShellEvent::ToggleContextExtra(index) => self.toggle_context_extra(index),
             ShellEvent::AdjustContextExtra(up) => self.adjust_context_extra(up),
             ShellEvent::OpenCommandEditor(id) => vec![ShellEffect::OpenCommandEditor(id)],
-            ShellEvent::DragContextTo(slot) => self.context_page_action(|page, document| {
-                let len = page.rows(document).len();
-                page.drag_to(slot, len);
-            }),
-            ShellEvent::DragContextCancel => self.context_edit(super::context_settings::ContextPage::drag_cancel),
-            ShellEvent::DragContextDrop => self.context_edit(super::context_settings::ContextPage::drag_drop),
             ShellEvent::ResetContextSurface => self.context_edit(super::context_settings::ContextPage::reset_surface),
             ShellEvent::ResetContextAll => self.reset_all_confirm(),
             ShellEvent::AppendContextLabel(character) => {
@@ -1641,9 +1627,15 @@ impl ShellState {
     }
 
     fn open_context_menu(&mut self, menu: crate::shell::context_menu::ContextMenu) -> Vec<ShellEffect> {
+        let mut effects = Vec::new();
         match &self.mode {
-            ShellMode::Dialog { return_to, .. }
-            | ShellMode::InlineEdit { return_to, .. }
+            ShellMode::Dialog { return_to, .. } => {
+                let return_to = *return_to;
+                self.mode = ShellMode::ContextMenu { return_to, menu };
+                // The dialog scrim would otherwise stay above the new menu.
+                effects.push(ShellEffect::DialogClosed);
+            }
+            ShellMode::InlineEdit { return_to, .. }
             | ShellMode::ContextMenu { return_to, .. }
             | ShellMode::Menu { return_to, .. }
             | ShellMode::Toolbar { return_to, .. } => {
@@ -1659,7 +1651,9 @@ impl ShellState {
                     ShellMode::ContextMenu { return_to: RestoreFocus::Terminal { return_to: *return_to }, menu };
             }
         }
-        vec![ShellEffect::ContextMenuChanged, ShellEffect::Focus(FocusTarget::ContextMenu)]
+        effects.push(ShellEffect::ContextMenuChanged);
+        effects.push(ShellEffect::Focus(FocusTarget::ContextMenu));
+        effects
     }
 
     fn close_context_menu(&mut self) -> Vec<ShellEffect> {
@@ -2320,13 +2314,10 @@ impl ShellState {
     }
 
     fn escape_menu(&mut self) -> Vec<ShellEffect> {
-        if let Some(page) = &self.context_page {
-            if page.drag().is_some() {
-                return self.context_edit(crate::shell::context_settings::ContextPage::drag_cancel);
-            }
-            if page.insert_slot().is_some() {
-                return self.context_page_action(|page, _| page.close_insert());
-            }
+        if let Some(page) = &self.context_page
+            && page.insert_slot().is_some()
+        {
+            return self.context_page_action(|page, _| page.close_insert());
         }
         if matches!(self.menu_view(), Some(MenuView::Settings { search, .. }) if search.is_open()) {
             self.close_settings_search()

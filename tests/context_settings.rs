@@ -1,6 +1,7 @@
 //! Context Settings page, Add panel, search, and Extras.
 #![allow(clippy::panic, clippy::expect_used, reason = "test helpers report a failed settle directly")]
 
+use opentui::input::{MouseButton, MouseEventKind};
 use opentui::testing::TestApp;
 use std::error::Error;
 use std::fs;
@@ -109,7 +110,7 @@ fn insert_opens_the_add_panel_with_structural_choices() -> TestResult {
     assert!(text.contains("Submenu..."), "{text}");
     assert!(text.contains("Custom command..."), "{text}");
     let choice = text.lines().find(|line| line.contains("Divider")).expect("the first Add choice");
-    assert!(choice.contains("On"), "the Add panel leaves the state column visible: {choice}");
+    assert!(choice.contains("Remove"), "the Add panel leaves the state column visible: {choice}");
     app.press("escape");
     assert!(!app.render().text().contains("Blank row"));
     Ok(())
@@ -143,7 +144,8 @@ fn search_filters_the_page() -> TestResult {
 
 fn cell_of(screen: &str, needle: &str) -> Option<(u16, u16)> {
     for (y, line) in screen.lines().enumerate() {
-        if let Some(x) = line.find(needle) {
+        if let Some(byte) = line.find(needle) {
+            let x = line[..byte].chars().count();
             return Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?));
         }
     }
@@ -193,7 +195,7 @@ fn the_layout_fits_the_content_column_in_both_styles() -> TestResult {
         assert_no_category_overlap(&app);
         let screen = app.render().text();
         assert!(screen.contains("Restore this surface"), "{style:?}");
-        assert!(screen.contains("drag ::"), "the instruction row stays above the footer: {screen}");
+        assert!(screen.contains("Shift+↑/↓ move"), "the instruction row stays above the footer: {screen}");
     }
     Ok(())
 }
@@ -233,6 +235,25 @@ fn a_new_submenu_opens_its_label_editor() -> TestResult {
     }
     assert!(app.render().text().contains("Name: Tools"), "{}", app.render().text());
     assert!(wait_for_config(&tree, "label = \"Tools\""));
+    Ok(())
+}
+
+#[test]
+fn the_add_panel_sits_below_the_tabs_and_takes_a_click() -> TestResult {
+    let tree = Tree::new("add-panel")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    app.press("insert");
+    app.advance(Duration::from_millis(80));
+    let screen = app.render().text();
+    let (_, tabs) = cell_of(&screen, "Layout").expect("the tabs");
+    let (_, divider) = cell_of(&screen, "Divider").expect("the Add panel");
+    assert!(divider > tabs, "the panel opens under the tab strip:\n{screen}");
+    click_text(&app, "Submenu...");
+    app.advance(Duration::from_millis(120));
+    let text = app.render().text();
+    assert!(text.contains("Name: New submenu"), "a click on the choice inserts it:\n{text}");
+    assert!(text.contains("← Back"), "the label editor opens:\n{text}");
     Ok(())
 }
 
@@ -278,18 +299,173 @@ fn an_extras_row_toggles_and_saves() -> TestResult {
     Ok(())
 }
 
+fn click_row_arrow(app: &TestApp, needle: &str, arrow: char) {
+    let screen = app.render().text();
+    let (index, line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(needle) && line.contains(arrow))
+        .unwrap_or_else(|| panic!("{needle} with {arrow} should be visible:\n{screen}"));
+    let byte = line.find(arrow).unwrap_or(0);
+    let x = line[..byte].chars().count();
+    app.click(
+        u16::try_from(x).expect("the arrow column fits a cell"),
+        u16::try_from(index).expect("the row fits a cell"),
+    );
+    app.advance(Duration::from_millis(160));
+}
+
 #[test]
-fn dragging_a_row_reorders_it() -> TestResult {
-    let tree = Tree::new("drag")?;
+fn the_down_button_reorders_a_row() -> TestResult {
+    let tree = Tree::new("move")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
-    let (x, open_y) = cell_of(&app.render().text(), "Open").expect("the Open row");
-    app.drag((x.saturating_add(2), open_y), (x.saturating_add(2), open_y.saturating_add(3)));
-    app.advance(Duration::from_millis(200));
+    click_row_arrow(&app, "Copy", '↓');
     let screen = app.render().text();
-    let copy = screen.find("Copy").unwrap_or_else(|| panic!("the Copy row:\n{screen}"));
-    let open = screen.find("Open").expect("the Open row");
-    assert!(copy < open, "{screen}");
+    let row_line = |needle: &str| {
+        screen.lines().position(|line| line.contains(needle) && (line.contains('↑') || line.contains('↓')))
+    };
+    let copy = row_line("Copy").unwrap_or_else(|| panic!("the Copy row survives:\n{screen}"));
+    let cut = row_line("Cut").expect("the Cut row");
+    assert!(copy > cut, "the Copy row moved below Cut:\n{screen}");
+    Ok(())
+}
+
+#[test]
+fn the_remove_cell_removes_a_submenu_row_instead_of_opening_it() -> TestResult {
+    let tree = Tree::new("remove-submenu")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    app.press("insert");
+    for _ in 0..3 {
+        app.press("down");
+    }
+    app.press("enter");
+    assert!(app.render().text().contains("Name: New submenu"), "the label editor opens");
+    click_text(&app, "← Back");
+    app.advance(Duration::from_millis(160));
+    let screen = app.render().text();
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("New submenu") && line.contains("Remove"))
+        .unwrap_or_else(|| panic!("the submenu row:\n{screen}"));
+    let byte = line.find("Remove").expect("the Remove cell");
+    let x = line[..byte].chars().count();
+    app.click(u16::try_from(x)?, u16::try_from(row)?);
+    app.advance(Duration::from_millis(160));
+    let text = app.render().text();
+    assert!(
+        !text.lines().any(|line| line.contains("New submenu") && (line.contains('↑') || line.contains('↓'))),
+        "the submenu row left the layout:\n{text}"
+    );
+    assert!(!text.contains("← Back"), "the submenu did not open:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn clicking_an_enabled_row_removes_it() -> TestResult {
+    let tree = Tree::new("remove")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    let before = app.render().text().matches("Remove").count();
+    click_text(&app, "Copy");
+    app.advance(Duration::from_millis(160));
+    let after = app.render().text().matches("Remove").count();
+    assert_eq!(after, before - 1, "one enabled row left the layout");
+    Ok(())
+}
+
+#[test]
+fn clicking_an_available_row_adds_it() -> TestResult {
+    let tree = Tree::new("add")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    for _ in 0..12 {
+        app.press("down");
+    }
+    app.advance(Duration::from_millis(120));
+    let screen = app.render().text();
+    let (add, line) = screen.lines().enumerate().find(|(_, line)| line.contains("Add")).expect("an available row");
+    let removes = screen.matches("Remove").count();
+    let byte = line.find("Add").unwrap_or(0);
+    let x = line[..byte].chars().count();
+    app.click(u16::try_from(x)?, u16::try_from(add)?);
+    app.advance(Duration::from_millis(160));
+    let text = app.render().text();
+    assert_eq!(text.matches("Remove").count(), removes + 1, "the available row joined the layout:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn outline_rows_sit_on_the_panel_surface() -> TestResult {
+    let tree = Tree::new("outline-surface")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page_style(&app, &tree, UiStyle::Outline);
+    let screen = app.render().text();
+    let (index, line) =
+        screen.lines().enumerate().find(|(_, line)| line.contains("Open") && line.contains('↓')).expect("the Open row");
+    let byte = line.find('↓').expect("the down button");
+    let x = line[..byte].chars().count();
+    let (_, tab_row) = cell_of(&screen, "Layout").expect("the tab row");
+    let row = u16::try_from(index)?;
+    let down = u16::try_from(x)?;
+    let capture = app.render();
+    let row_bg = capture.cell(u32::from(down), u32::from(row)).expect("the row cell").bg;
+    let header_bg =
+        capture.cell(u32::from(down), u32::from(tab_row.saturating_add(1))).expect("the header rule cell").bg;
+    assert_eq!(row_bg, header_bg, "the page body is transparent like the header surface");
+    Ok(())
+}
+
+#[test]
+fn cycling_tabs_leaves_no_ghost_over_the_header() -> TestResult {
+    let tree = Tree::new("tab-cycle")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    for _ in 0..2 {
+        click_text(&app, "Commands");
+        click_text(&app, "Layout");
+        click_text(&app, "Extras");
+    }
+    app.advance(Duration::from_millis(160));
+    let text = app.render().text();
+    assert!(!text.contains("- - -"), "no drag ghost survives a tab click:\n{text}");
+    for tab in ["Layout", "Commands", "Extras"] {
+        assert!(text.contains(tab), "the tab strip still renders {tab}:\n{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_page_stays_hidden_when_the_root_menu_reopens() -> TestResult {
+    let tree = Tree::new("hidden-root")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    assert!(app.render().text().contains("Layout"));
+    app.press("escape");
+    app.press("escape");
+    let text = app.render().text();
+    assert!(text.contains("Settings"), "the root menu reopened:\n{text}");
+    assert!(!text.contains("Enable right-click menus"), "no page rows leak over the root menu:\n{text}");
+    assert!(!text.contains("Commands"), "no page tabs leak over the root menu:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_right_click_replaces_an_open_dialog() -> TestResult {
+    let tree = Tree::new("dialog-right")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    click_text(&app, "Extras");
+    for _ in 0..12 {
+        app.press("down");
+    }
+    app.press("enter");
+    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Reset all menus?")));
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 110, 5);
+    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("New File")), "the menu opens");
+    assert!(!app.render().text().contains("Reset all menus?"), "the dialog is gone");
     Ok(())
 }
 

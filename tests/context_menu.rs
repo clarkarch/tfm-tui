@@ -1,4 +1,5 @@
 //! Right-click selection, menu opening, and Settings category coverage.
+#![allow(clippy::panic, reason = "test helpers report a missing cell directly")]
 
 use opentui::input::{MouseButton, MouseEventKind};
 use opentui::testing::TestApp;
@@ -192,5 +193,154 @@ fn a_right_click_elsewhere_retargets_the_menu() -> TestResult {
     assert!(wait(&app, "Copy"), "the menu opens");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 50, 20);
     assert!(wait(&app, "New File"), "the menu retargets to the background");
+    Ok(())
+}
+
+fn cell_of(app: &TestApp, needle: &str) -> (u16, u16) {
+    let text = app.render().text();
+    let line = text.lines().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle}:\n{text}"));
+    let source = text.lines().nth(line).unwrap_or_else(|| panic!("{needle}:\n{text}"));
+    let byte = source.find(needle).unwrap_or_else(|| panic!("{needle}:\n{text}"));
+    (u16::try_from(source[..byte].chars().count()).unwrap_or(0), u16::try_from(line).unwrap_or(0))
+}
+
+fn right_click_text(app: &TestApp, needle: &str) {
+    let (column, row) = cell_of(app, needle);
+    app.mouse(MouseEventKind::Down(MouseButton::Right), column + 2, row);
+}
+
+#[test]
+fn a_right_click_on_a_menu_row_runs_it() -> TestResult {
+    let tree = Tree::new("row")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
+    assert!(wait(&app, "Copy"), "the menu opens");
+    right_click_text(&app, "Copy");
+    app.advance(Duration::from_millis(80));
+    assert!(!app.render().text().contains("Move to Trash"), "the menu closes");
+    assert!(wait(&app, "1 item copied"), "the row ran");
+    Ok(())
+}
+
+#[test]
+fn right_clicking_the_background_keeps_the_selection() -> TestResult {
+    let tree = Tree::new("keep")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.press("ctrl+a");
+    app.render();
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 50, 20);
+    assert!(wait(&app, "New File"), "the background menu opens");
+    assert!(app.render().text().contains("2 selected"), "the selection survives");
+    Ok(())
+}
+
+#[test]
+fn a_left_click_outside_the_menu_also_acts() -> TestResult {
+    let tree = Tree::new("through")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
+    assert!(wait(&app, "New File"), "the menu opens");
+    app.click(5, 1);
+    app.advance(Duration::from_millis(120));
+    let first = app.render().text().lines().next().unwrap_or_default().to_owned();
+    assert!(first.contains("Home"), "the Home place opened: {first}");
+    Ok(())
+}
+
+#[test]
+fn a_right_click_cancels_an_inline_rename() -> TestResult {
+    let tree = Tree::new("cancel-edit")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.click(30, 3);
+    app.press("f2");
+    app.advance(Duration::from_millis(40));
+    assert!(app.render().text().contains('▏'), "the editor opens");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
+    assert!(wait(&app, "New File"), "the menu opens");
+    assert!(!app.render().text().contains('▏'), "the editor is gone");
+    Ok(())
+}
+
+#[test]
+fn a_right_click_on_the_sort_control_retargets_to_the_popup() -> TestResult {
+    let tree = Tree::new("sort")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
+    assert!(wait(&app, "New File"), "the menu opens");
+    // The sort control is the second icon cluster in from the right edge.
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 94, 0);
+    assert!(wait(&app, "Modified"), "the sort popup opens");
+    assert!(!app.render().text().contains("New File"), "the file menu is gone");
+    Ok(())
+}
+
+#[test]
+fn a_folder_menu_offers_paste_into_it() -> TestResult {
+    let tree = Tree::new("paste")?;
+    fs::create_dir_all(tree.root.join("folder"))?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "folder"), "the listing settles");
+    let (column, row) = cell_of(&app, "folder");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), column + 1, row);
+    assert!(wait(&app, "Open"), "the menu opens");
+    let text = app.render().text();
+    assert!(text.contains("Paste into folder"), "{text}");
+    Ok(())
+}
+
+fn click_text(app: &TestApp, needle: &str) {
+    let text = app.render().text();
+    let line = text.lines().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle}:\n{text}"));
+    let source = text.lines().nth(line).unwrap_or_else(|| panic!("{needle}:\n{text}"));
+    let byte = source.find(needle).unwrap_or_else(|| panic!("{needle}:\n{text}"));
+    let column = source[..byte].chars().count();
+    app.click(u16::try_from(column).unwrap_or(0) + 2, u16::try_from(line).unwrap_or(0));
+}
+
+#[test]
+fn toggling_row_options_remounts_the_next_menu() -> TestResult {
+    let tree = Tree::new("remount")?;
+    let app = TestApp::new(120, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.press("escape");
+    app.advance(Duration::from_millis(30));
+    app.press("down");
+    app.advance(Duration::from_millis(30));
+    app.press("enter");
+    app.advance(Duration::from_millis(60));
+    for _ in 0..7 {
+        app.press("down");
+        app.advance(Duration::from_millis(20));
+    }
+    app.press("enter");
+    app.advance(Duration::from_millis(60));
+    assert!(wait(&app, "Layout"), "the page opens");
+    click_text(&app, "Extras");
+    app.advance(Duration::from_millis(60));
+    assert!(wait(&app, "Show icons in menus"), "the Extras tab opens");
+    click_text(&app, "Show icons in menus");
+    app.advance(Duration::from_millis(60));
+    click_text(&app, "Show shortcut hints");
+    app.press("escape");
+    app.advance(Duration::from_millis(80));
+    let _ = app.render();
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
+    app.advance(Duration::from_millis(100));
+    assert!(wait(&app, "Move to Trash"), "the menu reopens");
+    let text = app.render().text();
+    assert!(!text.contains("ctrl+c"), "shortcut hints remount off:\n{text}");
+    assert!(text.contains("Move to Trash"), "the row fits without stale icon space:\n{text}");
     Ok(())
 }

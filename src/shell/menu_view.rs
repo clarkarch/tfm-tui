@@ -757,6 +757,10 @@ impl MenuView {
     fn set_view(&mut self, kind: MenuPanelKind, title: &str) {
         self.root_content.visible(kind == MenuPanelKind::Root);
         self.settings_content.visible(kind == MenuPanelKind::Settings);
+        // The context page is a sibling of the Settings content, so it would
+        // survive the Settings view going away and paint over the root menu.
+        // The Settings branch turns it back on for its active category.
+        self.settings_context.set_visible(false);
         self.search_control.visible(kind == MenuPanelKind::Settings);
         self.help.root.visible(kind == MenuPanelKind::Help);
         self.about.root.visible(kind == MenuPanelKind::About);

@@ -43,6 +43,9 @@ use crate::fs::location::Location;
 use crate::keys::action::Action;
 use std::path::PathBuf;
 
+/// The universal menu width, wide enough for the longest reason row and chrome.
+pub(crate) const MENU_WIDTH: u16 = 54;
+
 /// What a menu action applies to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuTargets {
@@ -296,19 +299,19 @@ impl ContextMenu {
 
     /// Moves the anchor to the pointer, clamped inside the viewport.
     pub fn set_anchor(&mut self, column: u16, row: u16, viewport_width: u16) {
-        self.anchor = super::context_menu_view::clamp_anchor(column, row, self.width(), 1, (viewport_width, u16::MAX));
+        self.anchor = super::context_menu_view::clamp_anchor(column, row, Self::width(), 1, (viewport_width, u16::MAX));
     }
 
-    /// The panel width in cells, including icon, shortcut, and reason chrome.
+    /// The panel width in cells, the same for every surface and row.
     #[must_use]
-    pub fn width(&self) -> u16 {
-        width_for(&self.rows, &self.document, self.title.as_str())
+    pub const fn width() -> u16 {
+        MENU_WIDTH
     }
 
-    /// The open submenu panel width, or the minimum.
+    /// The submenu panel width, the same as the panel.
     #[must_use]
-    pub fn submenu_width(&self) -> u16 {
-        self.submenu.as_ref().map_or(16, |submenu| width_for(&submenu.rows, &self.document, ""))
+    pub const fn submenu_width() -> u16 {
+        MENU_WIDTH
     }
 
     /// Moves the cursor over actionable rows.
@@ -394,7 +397,7 @@ impl ContextMenu {
             return;
         };
         let (column, row) = self.anchor;
-        let anchor = super::context_menu_view::submenu_anchor(column, row, parent, self.width(), 10, self.viewport);
+        let anchor = super::context_menu_view::submenu_anchor(column, row, parent, Self::width(), 10, self.viewport);
         self.selected = Some(parent);
         self.submenu =
             Some(MenuSubmenu { id, parent, title: String::new(), rows, selected: None, hovered: None, anchor });
@@ -640,8 +643,8 @@ impl ContextMenu {
             | BuiltinCommand::Trash
             | BuiltinCommand::Restore
             | BuiltinCommand::DeleteForever => !self.targets.is_empty(),
-            BuiltinCommand::Rename => self.targets.len() == 1,
-            BuiltinCommand::Open => self.targets.len() == 1 || self.place_open(),
+            BuiltinCommand::Rename => !self.targets.is_empty(),
+            BuiltinCommand::Open => self.clicked.is_some() || self.place_open(),
             BuiltinCommand::Paste => self.clipboard_len > 0 && self.paste_target(),
             BuiltinCommand::NewFile | BuiltinCommand::NewFolder => self.writable_background(),
             BuiltinCommand::EmptyTrash | BuiltinCommand::Mount | BuiltinCommand::SelectAll => true,
@@ -658,7 +661,6 @@ impl ContextMenu {
             BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash => {
                 Some("Select something first")
             }
-            BuiltinCommand::Rename => Some("Select one item"),
             BuiltinCommand::Paste => Some("Copy or cut something first"),
             BuiltinCommand::Open => Some("Select one item"),
             _ => None,
@@ -695,10 +697,13 @@ impl ContextMenu {
             {
                 format!("{} Folder", command.label())
             }
-            BuiltinCommand::Paste if self.surface == MenuSurface::Files => {
-                format!("Paste {} items into folder", self.clipboard_len.max(1))
-            }
+            BuiltinCommand::Paste if self.surface == MenuSurface::Files => match self.clipboard_len {
+                0 => "Paste into folder".to_owned(),
+                1 => "Paste 1 item into folder".to_owned(),
+                count => format!("Paste {count} items into folder"),
+            },
             BuiltinCommand::Paste if self.clipboard_len > 1 => format!("Paste {} items", self.clipboard_len),
+            BuiltinCommand::Paste if self.clipboard_len == 1 => "Paste 1 item".to_owned(),
             BuiltinCommand::Paste => "Paste".to_owned(),
             _ => command.label().to_owned(),
         }
@@ -849,41 +854,6 @@ fn actionable(rows: &[MenuRow]) -> Vec<usize> {
     rows.iter().enumerate().filter(|(_, row)| row.actionable()).map(|(index, _)| index).collect()
 }
 
-fn width_for(rows: &[MenuRow], document: &ContextMenuSettings, title: &str) -> u16 {
-    let mut longest = 0_usize;
-    for row in rows {
-        let width = match row {
-            MenuRow::Command { label, icon, shortcut, reason, .. } => {
-                let mut width = label.chars().count().saturating_add(2);
-                if let Some(reason) = reason {
-                    width = width.saturating_add(3).saturating_add(reason.chars().count());
-                }
-                if document.show_icons() && !icon.is_empty() {
-                    width = width.saturating_add(3);
-                }
-                if document.show_shortcuts() && shortcut.is_some() {
-                    width =
-                        width.saturating_add(usize::from(super::context_menu_view::SHORTCUT_WIDTH)).saturating_add(1);
-                }
-                width
-            }
-            MenuRow::Submenu { label, icon, .. } => {
-                let mut width = label.chars().count().saturating_add(5);
-                if document.show_icons() && !icon.is_empty() {
-                    width = width.saturating_add(3);
-                }
-                width
-            }
-            MenuRow::Divider | MenuRow::Blank => 0,
-        };
-        longest = longest.max(width);
-    }
-    if document.show_header() && !title.is_empty() {
-        longest = longest.max(title.chars().count().saturating_add(4));
-    }
-    u16::try_from(longest).unwrap_or(u16::MAX).max(16)
-}
-
 fn move_cursor(indices: &[usize], selected: &mut Option<usize>, direction: Move) {
     let Some(first) = indices.first().copied() else {
         *selected = None;
@@ -948,7 +918,7 @@ fn action_for(command: BuiltinCommand) -> Option<Action> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Activation, Build, ContextMenu, MenuArea, MenuTargets, Move};
+    use super::{Activation, Build, ContextMenu, MENU_WIDTH, MenuArea, MenuTargets, Move};
     use crate::config::context_menu::{
         BuiltinCommand, CommandTargets, ContextMenuSettings, CustomCommand, MenuEntry, MenuSurface,
     };
@@ -1231,12 +1201,78 @@ mod tests {
     }
 
     #[test]
-    fn the_width_covers_the_reason_and_chrome() {
+    fn every_surface_label_and_submenu_shares_one_width() {
         let document = ContextMenuSettings::default();
+        let files = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let background = build(&document, MenuSurface::Background, None, &[]);
+        let trash = build(&document, MenuSurface::Trash, Some("a"), &["a"]);
+        let sidebar = build(&document, MenuSurface::Sidebar, None, &[]);
+        for _ in [&files, &background, &trash, &sidebar] {
+            assert_eq!(ContextMenu::width(), MENU_WIDTH);
+        }
+
+        // A long custom label does not widen the panel beyond the constant.
+        let mut document = ContextMenuSettings::default();
+        let long = "L".repeat(48);
+        let command = CustomCommand::new("custom".to_owned(), long.clone(), "true".to_owned());
+        let id = command.session;
+        document.upsert_command(command);
+        document.layout_mut().files.push(MenuEntry::custom(id));
         let menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
-        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
-        let widest = labels.iter().map(|label| label.chars().count()).max().unwrap_or(0);
-        assert!(usize::from(menu.width()) >= widest + 8, "the panel fits {} across: {}", widest, menu.width());
+        assert!(menu.rows().iter().any(|row| row.label() == long));
+        assert_eq!(ContextMenu::width(), MENU_WIDTH);
+
+        // A submenu uses the same width as its parent.
+        let mut document = ContextMenuSettings::default();
+        let mut submenu = crate::config::context_menu::Submenu::new("open-with".to_owned(), "Open with".to_owned());
+        submenu.entries = vec![MenuEntry::builtin(BuiltinCommand::Open)];
+        let submenu_id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.push(MenuEntry::Submenu(submenu_id));
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.open_submenu(submenu_id);
+        assert!(menu.submenu().is_some());
+        assert_eq!(ContextMenu::submenu_width(), ContextMenu::width());
+
+        // The width clears the longest default label plus icon and shortcut chrome.
+        let chrome = 2 + 2 + 1 + usize::from(super::super::context_menu_view::SHORTCUT_WIDTH) + 1;
+        let widest = BuiltinCommand::ALL.iter().map(|command| command.label().chars().count()).max().unwrap_or(0);
+        assert!(usize::from(MENU_WIDTH) >= widest + chrome, "width {MENU_WIDTH} must clear {widest} plus {chrome}");
+
+        // A disabled row appends its reason to the label, so that row must fit too.
+        let document = ContextMenuSettings::default();
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Background,
+            targets: MenuTargets::EmptyArea { directory: Some(std::env::temp_dir()) },
+            clicked: None,
+            clicked_dir: false,
+            title: "Background".to_owned(),
+            anchor: (4, 4),
+            viewport: (80, 24),
+            clipboard_len: 0,
+        })
+        .menu;
+        let paste = menu.rows().iter().find(|row| row.label().starts_with("Paste · ")).expect("the disabled Paste row");
+        assert!(!paste.actionable());
+        let paste_width = paste.label().chars().count();
+        assert!(
+            usize::from(MENU_WIDTH) >= paste_width + chrome,
+            "width {MENU_WIDTH} must clear {paste_width} plus {chrome}"
+        );
+    }
+
+    #[test]
+    fn a_narrow_viewport_clamps_the_width() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let (_, _, width, _) =
+            super::super::context_menu_view::panel_bounds(&menu, &document, crate::config::UiStyle::Solid, (30, 20));
+        assert_eq!(width, 30);
+        assert!(width < MENU_WIDTH);
+        menu.set_anchor(200, 10, 30);
+        assert_eq!(menu.anchor().0, 0);
     }
 
     #[test]
@@ -1245,5 +1281,37 @@ mod tests {
         let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
         menu.set_anchor(200, 10, 80);
         assert!(menu.anchor().0 < 200);
+    }
+
+    #[test]
+    fn a_multi_selection_keeps_open_and_rename_enabled() {
+        let document = ContextMenuSettings::default();
+        let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
+        for label in ["Open", "Rename 2 items..."] {
+            let row = menu.rows().iter().find(|row| row.label() == label).expect(label);
+            assert!(matches!(row, super::MenuRow::Command { enabled: true, .. }), "{label} stays enabled");
+            assert!(matches!(row, super::MenuRow::Command { reason: None, .. }), "{label} needs no reason");
+        }
+    }
+
+    #[test]
+    fn a_folder_offers_paste_into_it() {
+        let document = ContextMenuSettings::default();
+        let paths = vec![PathBuf::from("a")];
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(paths),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: true,
+            title: "a".to_owned(),
+            anchor: (4, 4),
+            viewport: (80, 24),
+            clipboard_len: 1,
+        })
+        .menu;
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Paste 1 item into folder"), "{labels:?}");
     }
 }

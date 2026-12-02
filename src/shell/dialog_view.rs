@@ -13,8 +13,8 @@ use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::ResolvedTheme;
 use opentui::prelude::{
-    Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, Length, MousePointer, Sides,
-    Text, Theme, View, Widget,
+    Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, Length, MouseButton,
+    MouseEventKind, MousePointer, Sides, Text, Theme, View, Widget,
 };
 
 /// The panel width.
@@ -54,6 +54,16 @@ impl DialogView {
         scrim.on_click(move |cx, _| {
             cx.stop_propagation();
             let _ = click_proxy.send(RuntimeEvent::State(ShellEvent::CloseDialog));
+        });
+        let right_proxy = proxy.clone();
+        scrim.on_mouse(move |cx, event| {
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {
+                cx.stop_propagation();
+                // Dismiss the dialog and retarget the menu to the cell under
+                // the pointer, or just dismiss when it lands on chrome.
+                let _ = right_proxy.send(RuntimeEvent::State(ShellEvent::CloseDialog));
+                let _ = right_proxy.send(RuntimeEvent::ContextRetarget { column: event.x, row: event.y });
+            }
         });
         let panel = View::new(app)
             .column()

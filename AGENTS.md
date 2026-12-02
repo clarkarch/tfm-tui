@@ -21,7 +21,7 @@
 ## Checks
 
 ```sh
-cargo build --locked
+cargo build --release --locked
 cargo test --locked --all-targets
 cargo test --locked --test rustix_purity
 cargo fmt --all -- --check

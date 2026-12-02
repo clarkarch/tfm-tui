@@ -1,14 +1,16 @@
 //! The right-click menu Settings page.
 //!
 //! Framework boundary for [`super::context_settings::ContextPage`]. The page
-//! owns the projection; this view paints rows and forwards clicks, hover, drag,
-//! and wheel events.
+//! owns the projection; this view paints rows and forwards clicks, hover, and
+//! wheel events.
 //!
 //! ## Invariants
 //!
-//! - Rows are one cell high on an absolute canvas.
-//! - The insert gutter is two cells wide and shows `+` on the hovered slot.
-//! - The drag handle is two cells and starts a drag.
+//! - Rows are one cell high on an absolute canvas below the header box.
+//! - The header is its own two-row box: tabs and a bottom rule.
+//! - The insert gutter stays two cells and opens the Add panel at that slot.
+//! - Enabled rows carry `↑` and `↓` one-cell buttons before the label icon.
+//! - Other rows reserve the same two columns with a blank spacer.
 //! - The instruction slot replaces the ordinary scroll hint on Layout.
 //! - An Add panel paints its ghost at the hovered slot.
 
@@ -38,43 +40,75 @@ use crate::icons::view::IconView;
 use crate::theme::{Color as ThemeColor, ResolvedTheme};
 use opentui::prelude::{
     Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, FlexDirection, Length,
-    MouseEventKind, MousePointer, ScrollBox, Sides, Text, Theme, View, Widget,
+    MousePointer, ScrollBox, Sides, Text, Theme, View, Widget,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// The gutter width.
+/// The insert gutter width. The row spacer and ghost offset reuse it.
 const GUTTER: u16 = 2;
-/// The drag-handle width.
+/// The label-icon width.
 const HANDLE: u16 = 2;
 /// The two-cell icon slot, matching the menu rows.
 const ICON_SLOT: IconSlotSize = IconSlotSize::new(HANDLE, 1);
 /// One cell of padding on each row, matching the ordinary Settings rows.
 const ROW_PADDING: u16 = 1;
 /// The right state column, kept clear of the scrollbar.
-const STATE_WIDTH: u16 = 4;
+const STATE_WIDTH: u16 = 7;
 /// The reserved scrollbar column.
 const SCROLLBAR: u16 = 1;
 /// The widest the Add panel grows, so the state column stays visible.
 const ADD_PANEL_WIDTH: u16 = 30;
-/// The Settings header height: the tab and surface strip.
-const HEADER_HEIGHT: u16 = 1;
+/// The Settings header height: the tab strip and its bottom rule.
+const HEADER_HEIGHT: u16 = 2;
+
+/// The stable paint holders for one tab, so the hover handler is registered once.
+#[derive(Clone)]
+struct TabPaint {
+    hovered: Rc<Cell<bool>>,
+    active: Rc<Cell<bool>>,
+    resting: Rc<Cell<OpenColor>>,
+    active_fill: Rc<Cell<OpenColor>>,
+    hover_fill: Rc<Cell<OpenColor>>,
+}
+
+impl TabPaint {
+    fn fill(&self) -> OpenColor {
+        if self.hovered.get() {
+            self.hover_fill.get()
+        } else if self.active.get() {
+            self.active_fill.get()
+        } else {
+            self.resting.get()
+        }
+    }
+
+    fn apply(&self, root: &View) {
+        root.bg(self.fill());
+    }
+}
 
 /// The mounted page widgets.
 pub(crate) struct ContextSettingsView {
     root: View,
+    header: View,
+    header_rule: Text,
     surfaces: View,
     scroll: ScrollBox,
     canvas: View,
     add_panel: View,
     add_scroll: ScrollBox,
+    add_slot: Option<usize>,
+    add_choices: Vec<InsertChoice>,
+    add_rows: Vec<View>,
     ghost: Text,
     rows: Vec<View>,
     row_icons: Vec<Option<(String, IconView)>>,
     gutters: Vec<Text>,
     tab_roots: Vec<View>,
     tab_texts: Vec<Text>,
+    tab_paints: Vec<TabPaint>,
     surface_texts: Vec<Text>,
     content_width: u16,
     content_height: u16,
@@ -94,9 +128,18 @@ impl ContextSettingsView {
     /// Builds the hidden page.
     pub(crate) fn new(app: &App, proxy: &AppProxy, theme: &Theme) -> Self {
         let root = View::new(app).column().absolute().visible(false).z_index(6);
+        let header = View::new(app)
+            .column()
+            .absolute()
+            .position(Edge::Left, 0u32)
+            .position(Edge::Top, 0u32)
+            .width(Length::Percent(100.0))
+            .height(HEADER_HEIGHT)
+            .z_index(5);
         let tabs = View::new(app).row().width(Length::Percent(100.0)).height(1).gap(2).padding_x(1);
         let mut tab_texts = Vec::new();
         let mut tab_roots = Vec::new();
+        let mut tab_paints = Vec::new();
         for tab in ContextTab::ALL {
             let root = View::new(app).row().height(1).mouse_pointer(MousePointer::POINTER);
             let text = Text::new(app, tab.label()).height(1).selectable(false);
@@ -105,10 +148,26 @@ impl ContextSettingsView {
                 cx.stop_propagation();
                 let _ = tab_proxy.send(RuntimeEvent::State(ShellEvent::SetContextTab(tab)));
             });
+            // The paint holders let the one hover handler stay registered while
+            // sync moves the colors around underneath it.
+            let paint = TabPaint {
+                hovered: Rc::new(Cell::new(false)),
+                active: Rc::new(Cell::new(false)),
+                resting: Rc::new(Cell::new(theme.surface)),
+                active_fill: Rc::new(Cell::new(theme.accent)),
+                hover_fill: Rc::new(Cell::new(theme.accent)),
+            };
+            let hover_root = root.clone();
+            let hover_paint = paint.clone();
+            root.on_hover(move |_, hovered| {
+                hover_paint.hovered.set(hovered);
+                hover_paint.apply(&hover_root);
+            });
             root.add(&text);
             tabs.add(&root);
             tab_texts.push(text);
             tab_roots.push(root);
+            tab_paints.push(paint);
         }
         let surfaces = View::new(app).row().height(1).gap(1).shrink(0.0);
         let mut surface_texts = Vec::new();
@@ -124,7 +183,15 @@ impl ContextSettingsView {
         }
         tabs.add(&View::new(app).width(2).height(1));
         tabs.add(&surfaces);
-        let scroll = ScrollBox::new(app).direction(FlexDirection::Column).grow(1.0).focusable(false);
+        let header_rule = Text::new(app, "").height(1).selectable(false);
+        header.add(&tabs);
+        header.add(&header_rule);
+        let scroll = ScrollBox::new(app)
+            .direction(FlexDirection::Column)
+            .absolute()
+            .position(Edge::Left, 0u32)
+            .position(Edge::Top, u32::from(HEADER_HEIGHT))
+            .focusable(false);
         // Normal flow, so its explicit height gives the scroll box a content size;
         // the rows inside it are absolute.
         let canvas = View::new(app);
@@ -141,27 +208,33 @@ impl ContextSettingsView {
             .z_index(6);
         let ghost = Text::new(app, "").height(1).selectable(false).visible(false).z_index(7);
         root.add(&ghost);
+        root.add(&header);
         let add_scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false).grow(1.0);
         let add_wheel = Rc::new(Cell::new(1));
         super::grid::attach_wheel_instant(&add_scroll, add_wheel);
         add_panel.add(&add_scroll);
-        root.add(&tabs);
         root.add(&scroll);
         root.add(&add_panel);
         theme_static(&root, theme);
         Self {
             root,
+            header,
+            header_rule,
             surfaces,
             scroll,
             canvas,
             add_panel,
             add_scroll,
+            add_slot: None,
+            add_choices: Vec::new(),
+            add_rows: Vec::new(),
             ghost,
             rows: Vec::new(),
             row_icons: Vec::new(),
             gutters: Vec::new(),
             tab_roots,
             tab_texts,
+            tab_paints,
             surface_texts,
             content_width: 60,
             content_height: 20,
@@ -192,7 +265,12 @@ impl ContextSettingsView {
         self.content_height = height;
         self.root.position(Edge::Left, u32::from(left)).position(Edge::Top, u32::from(top)).width(width).height(height);
         let scroll_width = width.saturating_sub(SCROLLBAR);
-        self.scroll.width(scroll_width).height(height.saturating_sub(HEADER_HEIGHT));
+        self.header.width(width);
+        self.header_rule.set_text("─".repeat(usize::from(scroll_width)));
+        self.scroll
+            .position(Edge::Top, u32::from(HEADER_HEIGHT))
+            .width(scroll_width)
+            .height(height.saturating_sub(HEADER_HEIGHT));
         self.canvas.width(scroll_width);
     }
 
@@ -216,29 +294,29 @@ impl ContextSettingsView {
         icons: &mut IconRuntime,
         icon_settings: IconSettings,
     ) {
-        self.root.bg(open(resolved.surface_base));
+        let surface = match self.ui_style {
+            UiStyle::Solid => open(resolved.surface_raised),
+            UiStyle::Outline => OpenColor::TRANSPARENT,
+        };
+        self.root.bg(surface);
+        self.header.bg(surface);
+        self.header_rule.fg(open(resolved.border_normal));
+        let active_surface = open(resolved.accent);
         let hover_surface = open(resolved.surface_high);
-        let resting_surface = open(resolved.surface_base);
         for (index, child) in self.tab_texts.iter().enumerate() {
             let active = ContextTab::ALL.get(index).is_some_and(|tab| *tab == page.tab());
             child.fg(open(if active { resolved.text_base.readable_on(resolved.accent) } else { resolved.text_muted }));
             let Some(root) = self.tab_roots.get(index) else {
                 continue;
             };
-            let active_surface = open(resolved.accent);
-            root.bg(if active { active_surface } else { resting_surface });
-            let hovered_root = root.clone();
-            let surface = hover_surface;
-            let resting = resting_surface;
-            root.on_hover(move |_, hovered| {
-                hovered_root.bg(if hovered {
-                    surface
-                } else if active {
-                    active_surface
-                } else {
-                    resting
-                });
-            });
+            let Some(paint) = self.tab_paints.get(index) else {
+                continue;
+            };
+            paint.active.set(active);
+            paint.resting.set(surface);
+            paint.active_fill.set(active_surface);
+            paint.hover_fill.set(hover_surface);
+            paint.apply(root);
         }
         self.surfaces.visible(page.tab() == ContextTab::Layout);
         let compact = self.content_width < 66;
@@ -264,24 +342,20 @@ impl ContextSettingsView {
         // Absolute rows contribute no flow height, so the canvas declares it.
         self.canvas.height(u16::try_from(rows.len()).unwrap_or(u16::MAX));
         let signature: Vec<String> = rows.iter().map(|row| row_signature(row, document, page)).collect();
-        // Rebuilding mid-drag would drop the pressed row and with it the captured
-        // pointer. The drop slot is previewed by the ghost instead.
-        if signature != self.signature && page.drag().is_none() {
+        if signature != self.signature {
             let old = std::mem::take(&mut self.positions);
             self.signature = signature;
-            self.rebuild(app, &rows, page, document, resolved, proxy, icons, &old);
+            self.rebuild(app, &rows, page, document, resolved, proxy, &old);
             for (index, row) in rows.iter().enumerate() {
                 self.positions.insert(format!("{row:?}"), u16::try_from(index).unwrap_or(0));
             }
         }
-        let mut y = 0_u16;
         for (index, row) in rows.iter().enumerate() {
             let Some(root) = self.rows.get(index) else {
                 continue;
             };
             let focused_row = focused && page.focus() == Some(*row);
-            let bg = if focused_row { resolved.surface_selected } else { resolved.surface_base };
-            root.bg(open(bg));
+            root.bg(if focused_row { open(resolved.surface_selected) } else { surface });
             if let Some(gutter) = self.gutters.get(index) {
                 gutter.fg(open(if page.insert_slot() == slot_of(row) { resolved.accent } else { resolved.text_muted }));
             }
@@ -291,15 +365,16 @@ impl ContextSettingsView {
                     ContextRow::Entry { .. } => resolved.text_base,
                     _ => resolved.text_muted,
                 };
-                let _ = icons
-                    .present_semantic(icon, IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, bg, true));
+                let icon_bg = if focused_row { resolved.surface_selected } else { resolved.surface_raised };
+                let _ = icons.present_semantic(
+                    icon,
+                    IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, icon_bg, true),
+                );
             }
-            y = y.saturating_add(1);
         }
         self.sync_add(app, page, document, resolved, proxy);
         self.sync_ghost(page, document, resolved);
         self.scroll_to(page.focus(), &rows);
-        let _ = y;
     }
 
     fn rebuild(
@@ -310,7 +385,6 @@ impl ContextSettingsView {
         document: &ContextMenuSettings,
         resolved: &ResolvedTheme,
         proxy: &AppProxy,
-        icons: &mut IconRuntime,
         old_positions: &HashMap<String, u16>,
     ) {
         let proxy = proxy.clone();
@@ -320,6 +394,8 @@ impl ContextSettingsView {
         self.gutters.clear();
         // A padding on both sides, the state column, and the scrollbar stay clear.
         let row_width = self.content_width.saturating_sub(ROW_PADDING.saturating_mul(2) + STATE_WIDTH + SCROLLBAR + 1);
+        let entry_count = rows.iter().filter(|row| matches!(row, ContextRow::Entry { .. })).count();
+        let mut entry_position = 0_usize;
         let mut y = 0_u16;
         for row in rows {
             let root = View::new(app)
@@ -341,6 +417,9 @@ impl ContextSettingsView {
             gutter.fg(open(resolved.text_muted));
             root.add(&gutter);
             self.gutters.push(gutter.clone());
+            if !matches!(row, ContextRow::Entry { .. }) {
+                root.add(&View::new(app).width(GUTTER).height(1));
+            }
             match row {
                 ContextRow::Slot(slot) => {
                     let slot = *slot;
@@ -357,23 +436,30 @@ impl ContextSettingsView {
                     });
                 }
                 ContextRow::Entry { index, entry } => {
+                    let position = entry_position;
+                    entry_position = entry_position.saturating_add(1);
                     let slot = *index;
                     let gutter_click = proxy.clone();
                     gutter.on_click(move |cx, _| {
                         cx.stop_propagation();
                         let _ = gutter_click.send(RuntimeEvent::State(ShellEvent::OpenContextInsert(slot)));
                     });
-                    let mut handle = IconView::new(app, HANDLE, 1);
-                    let request = IconSemanticRequest::new(
-                        crate::icons::catalog::GRIP_ROLE,
-                        ICON_SLOT,
-                        IconSettings::default(),
-                        resolved.text_muted,
-                        resolved.surface_base,
-                        true,
-                    );
-                    let _ = icons.present_semantic(&mut handle, request);
-                    root.add(handle.slot());
+                    for (glyph, enabled, up) in [("↑", position > 0, true), ("↓", position + 1 < entry_count, false)]
+                    {
+                        let button = Text::new(app, glyph).width(1).selectable(false);
+                        button.fg(open(if enabled { resolved.text_base } else { resolved.text_muted }));
+                        if enabled {
+                            button.mouse_pointer(MousePointer::POINTER);
+                            let button_proxy = proxy.clone();
+                            let index = *index;
+                            button.on_click(move |cx, _| {
+                                cx.stop_propagation();
+                                let _ =
+                                    button_proxy.send(RuntimeEvent::State(ShellEvent::MoveContextEntry { index, up }));
+                            });
+                        }
+                        root.add(&button);
+                    }
                     let role = label_icon(*entry, document, page);
                     if !role.is_empty() {
                         let mut icon = IconView::new(app, HANDLE, 1);
@@ -385,12 +471,17 @@ impl ContextSettingsView {
                     let label = Text::new(app, label_of(*entry, document, page)).height(1).grow(1.0).selectable(false);
                     label.fg(open(resolved.text_base));
                     root.add(&label);
-                    let on = Text::new(app, "On").width(STATE_WIDTH).align(Alignment::Right).selectable(false);
-                    on.fg(open(resolved.feedback_success));
-                    root.add(&on);
+                    let remove = Text::new(app, "Remove").width(STATE_WIDTH).align(Alignment::Right).selectable(false);
+                    remove.fg(open(resolved.feedback_warning));
+                    root.add(&remove);
                     let index = *index;
-                    let suppress = Rc::new(Cell::new(false));
-                    let click_suppress = suppress.clone();
+                    // The label of a submenu opens it, so the state cell must
+                    // carry its own remove action.
+                    let remove_click = proxy.clone();
+                    remove.on_click(move |cx, _| {
+                        cx.stop_propagation();
+                        let _ = remove_click.send(RuntimeEvent::State(ShellEvent::ToggleContextRow(index)));
+                    });
                     let click = proxy.clone();
                     let submenu = match entry {
                         crate::config::MenuEntry::Submenu(id) => Some(*id),
@@ -398,58 +489,11 @@ impl ContextSettingsView {
                     };
                     root.on_click(move |cx, _| {
                         cx.stop_propagation();
-                        if click_suppress.replace(false) {
-                            return;
-                        }
                         if let Some(id) = submenu {
                             let _ = click.send(RuntimeEvent::State(ShellEvent::EnterContextSubmenu(id)));
                         } else {
                             let _ = click.send(RuntimeEvent::State(ShellEvent::ToggleContextRow(index)));
                         }
-                    });
-                    let down = proxy.clone();
-                    let origin = Rc::new(Cell::new(0_u16));
-                    let moved = Rc::new(Cell::new(false));
-                    let down_origin = origin.clone();
-                    let down_moved = moved.clone();
-                    let drag_suppress = suppress.clone();
-                    let auto_scroll = self.scroll.clone();
-                    let drag_height = self.content_height;
-                    root.on_mouse(move |cx, event| match event.kind {
-                        MouseEventKind::Down(_) => {
-                            cx.stop_propagation();
-                            down_origin.set(event.y);
-                            down_moved.set(false);
-                            let _ = down.send(RuntimeEvent::State(ShellEvent::DragContextStart(index)));
-                        }
-                        MouseEventKind::Drag(_) => {
-                            cx.stop_propagation();
-                            let delta = i32::from(event.y).saturating_sub(i32::from(down_origin.get()));
-                            if delta.abs() >= 1 {
-                                down_moved.set(true);
-                                let slot = i32::try_from(index).unwrap_or(0) + delta;
-                                let _ = down.send(RuntimeEvent::State(ShellEvent::DragContextTo(
-                                    usize::try_from(slot.max(0)).unwrap_or(0),
-                                )));
-                            }
-                            let (_, y) = auto_scroll.scroll_position();
-                            if event.y + 2 >= drag_height {
-                                auto_scroll.scroll_by(0.0, 1.0);
-                            } else if event.y <= 1 {
-                                let _ = y;
-                                auto_scroll.scroll_by(0.0, -1.0);
-                            }
-                        }
-                        MouseEventKind::Up(_) => {
-                            cx.stop_propagation();
-                            if down_moved.get() {
-                                drag_suppress.set(true);
-                                let _ = down.send(RuntimeEvent::State(ShellEvent::DragContextDrop));
-                            } else {
-                                let _ = down.send(RuntimeEvent::State(ShellEvent::DragContextCancel));
-                            }
-                        }
-                        _ => {}
                     });
                 }
                 ContextRow::Available(choice) => {
@@ -465,21 +509,14 @@ impl ContextSettingsView {
                     let label = Text::new(app, label_of_choice(choice, document)).grow(1.0).selectable(false);
                     label.fg(open(resolved.text_muted));
                     root.add(&label);
-                    let off = Text::new(app, "Off").width(STATE_WIDTH).align(Alignment::Right).selectable(false);
-                    off.fg(open(resolved.text_muted));
-                    root.add(&off);
+                    let add = Text::new(app, "Add").width(STATE_WIDTH).align(Alignment::Right).selectable(false);
+                    add.fg(open(resolved.text_muted));
+                    root.add(&add);
                     let enable = proxy.clone();
                     root.on_click(move |cx, _| {
                         cx.stop_propagation();
                         let _ =
                             enable.send(RuntimeEvent::State(ShellEvent::InsertContext { slot: usize::MAX, choice }));
-                    });
-                    let down = proxy.clone();
-                    root.on_mouse(move |cx, event| {
-                        if matches!(event.kind, MouseEventKind::Down(_)) {
-                            cx.stop_propagation();
-                            let _ = down.send(RuntimeEvent::State(ShellEvent::DragContextStartAvailable(choice)));
-                        }
                     });
                 }
                 ContextRow::Insert(_) => {}
@@ -616,6 +653,9 @@ impl ContextSettingsView {
         let proxy = proxy.clone();
         let Some(slot) = page.insert_slot() else {
             self.add_panel.visible(false);
+            self.add_slot = None;
+            self.add_choices.clear();
+            self.add_rows.clear();
             return;
         };
         self.add_panel.visible(true);
@@ -628,7 +668,13 @@ impl ContextSettingsView {
         let right = self.content_width.saturating_sub(ROW_PADDING + STATE_WIDTH + SCROLLBAR + 1);
         let width = right.saturating_sub(left).clamp(1, ADD_PANEL_WIDTH);
         let wanted = u16::try_from(choices.len()).unwrap_or(u16::MAX).saturating_add(border + 2);
-        let top = u16::try_from(slot).unwrap_or(0).saturating_add(1).min(self.content_height.saturating_sub(wanted));
+        // Rows start below the tab strip, so the panel opens one row under the
+        // slot in the row viewport, not over the header.
+        let top = HEADER_HEIGHT
+            .saturating_add(u16::try_from(slot).unwrap_or(0))
+            .saturating_add(1)
+            .min(self.content_height.saturating_sub(wanted))
+            .max(HEADER_HEIGHT);
         self.add_panel
             .position(Edge::Left, u32::from(left))
             .position(Edge::Top, u32::from(top))
@@ -641,57 +687,42 @@ impl ContextSettingsView {
             .border_color(open(resolved.border_normal))
             .bg(open(resolved.surface_raised));
         self.add_top = top;
-        self.add_scroll.clear();
-        for choice in choices {
-            let focused = page.focus() == Some(ContextRow::Insert(choice));
-            let row = View::new(app)
-                .row()
-                .height(1)
-                .padding_x(1)
-                .bg(open(if focused { resolved.surface_selected } else { resolved.surface_raised }))
-                .mouse_pointer(MousePointer::POINTER);
-            let label = Text::new(app, label_of_choice(choice, document)).selectable(false);
-            label.fg(open(resolved.text_base));
-            row.add(&label);
-            let click = proxy.clone();
-            row.on_click(move |cx, _| {
-                cx.stop_propagation();
-                let _ = click.send(RuntimeEvent::State(ShellEvent::InsertContext { slot, choice }));
-            });
-            let hover = proxy.clone();
-            row.on_hover(move |_, hovered| {
-                if hovered {
-                    let _ =
-                        hover.send(RuntimeEvent::State(ShellEvent::FocusContextRow(Some(ContextRow::Insert(choice)))));
-                }
-            });
-            self.add_scroll.add(&row);
+        // Focus changes must not remount the rows: a click sends its Down to
+        // one generation and its Up to the next, so the row would never fire.
+        if self.add_slot != Some(slot) || self.add_choices != choices {
+            self.add_slot = Some(slot);
+            self.add_choices.clone_from(&choices);
+            self.add_rows.clear();
+            self.add_scroll.clear();
+            for choice in choices {
+                let row = View::new(app).row().height(1).padding_x(1).mouse_pointer(MousePointer::POINTER);
+                let label = Text::new(app, label_of_choice(choice, document)).selectable(false);
+                label.fg(open(resolved.text_base));
+                row.add(&label);
+                let click = proxy.clone();
+                row.on_click(move |cx, _| {
+                    cx.stop_propagation();
+                    let _ = click.send(RuntimeEvent::State(ShellEvent::InsertContext { slot, choice }));
+                });
+                let hover = proxy.clone();
+                row.on_hover(move |_, hovered| {
+                    if hovered {
+                        let _ = hover
+                            .send(RuntimeEvent::State(ShellEvent::FocusContextRow(Some(ContextRow::Insert(choice)))));
+                    }
+                });
+                self.add_scroll.add(&row);
+                self.add_rows.push(row);
+            }
+        }
+        for (index, row) in self.add_rows.iter().enumerate() {
+            let focused =
+                self.add_choices.get(index).is_some_and(|choice| page.focus() == Some(ContextRow::Insert(*choice)));
+            row.bg(open(if focused { resolved.surface_selected } else { resolved.surface_raised }));
         }
     }
 
     fn sync_ghost(&mut self, page: &ContextPage, document: &ContextMenuSettings, resolved: &ResolvedTheme) {
-        if let Some(drag) = page.drag() {
-            let label = match drag.source {
-                super::context_settings::DragSource::Entry(index) => page
-                    .rows(document)
-                    .into_iter()
-                    .find_map(|row| match row {
-                        ContextRow::Entry { index: candidate, entry } if candidate == index => Some(entry),
-                        _ => None,
-                    })
-                    .map_or_else(String::new, |entry| label_of(entry, document, page)),
-                super::context_settings::DragSource::Available(choice) => label_of_choice(choice, document),
-            };
-            self.ghost
-                .visible(true)
-                .position(Edge::Left, u32::from(GUTTER + 2))
-                .position(Edge::Top, u32::from(u16::try_from(drag.slot).unwrap_or(0)))
-                .width(self.content_width.saturating_sub(GUTTER + 4))
-                .bg(open(resolved.surface_high))
-                .fg(open(resolved.text_base));
-            self.ghost.set_text(format!("- - - {label} - - -"));
-            return;
-        }
         let Some(slot) = page.insert_slot() else {
             self.ghost.visible(false);
             return;
@@ -705,10 +736,11 @@ impl ContextSettingsView {
             return;
         };
         self.ghost.visible(true);
-        let mut top = u16::try_from(slot).unwrap_or(0);
+        let mut top = HEADER_HEIGHT.saturating_add(u16::try_from(slot).unwrap_or(0));
         if top >= self.add_top {
             top = self.add_top.saturating_sub(1);
         }
+        top = top.max(HEADER_HEIGHT);
         self.ghost
             .position(Edge::Left, u32::from(GUTTER + 2))
             .position(Edge::Top, u32::from(top))
@@ -865,7 +897,7 @@ fn theme_static(root: &View, theme: &Theme) {
 /// The instruction line for the Layout tab.
 #[must_use]
 pub(crate) fn instruction() -> &'static str {
-    "↑/↓ wheel · Space · Shift+↑/↓ move · drag ::"
+    "↑/↓ wheel · Space add/remove · ↑/↓ buttons move · Shift+↑/↓ move ::"
 }
 
 #[cfg(test)]

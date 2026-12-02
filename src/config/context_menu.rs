@@ -754,6 +754,7 @@ impl MenuLayout {
                 MenuEntry::builtin(BuiltinCommand::Copy),
                 MenuEntry::builtin(BuiltinCommand::Cut),
                 MenuEntry::builtin(BuiltinCommand::Duplicate),
+                MenuEntry::builtin(BuiltinCommand::Paste),
                 MenuEntry::divider(),
                 MenuEntry::builtin(BuiltinCommand::Rename),
                 MenuEntry::divider(),

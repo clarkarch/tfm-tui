@@ -53,6 +53,7 @@ use super::layout::{
     self, NAV_BUTTON_WIDTH, SEARCH_ICON_WIDTH, SORT_ICON_WIDTH, ShellLayout, ShellViewport, TopBarLayout,
 };
 use super::runtime::RuntimeEvent;
+use super::state::ShellEvent;
 use super::state::{SortMenuMove, ToolbarMode};
 use crate::browser::{SortDirection, SortMode};
 use crate::config::{TransparentBg, UiStyle};
@@ -67,8 +68,8 @@ use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, MousePointer, Sides, Text,
-    Theme as OpenTheme, View, Widget,
+    Align, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, MouseButton, MouseEventKind,
+    MousePointer, Sides, Text, Theme as OpenTheme, View, Widget,
 };
 use std::cell::Cell;
 use std::path::Path;
@@ -396,7 +397,13 @@ pub(crate) struct TopBarView {
 }
 
 impl TopBarView {
+    /// Whether one cell sits on the sort control.
+    pub(crate) fn sort_contains_point(&self, column: u16, row: u16) -> bool {
+        layout::point_inside(self.sort_control.rect(), column, row)
+    }
+
     /// Build the bar widgets and the anchored sort popup.
+    #[allow(clippy::too_many_lines, reason = "one constructor wires every bar control and its popup rows")]
     pub(crate) fn new(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Self {
         let back = build_nav_button(app, proxy, NavButton::Back);
         let forward = build_nav_button(app, proxy, NavButton::Forward);
@@ -424,6 +431,16 @@ impl TopBarView {
         sort_control.on_click(move |cx, _| {
             cx.stop_propagation();
             let _ = sort_proxy.send(RuntimeEvent::TopBarClick(TopBarClick::Sort));
+        });
+        // A right click on the sort control opens the same popup, like the old
+        // app, instead of only closing whatever menu was open.
+        let sort_right = proxy.clone();
+        sort_control.on_mouse(move |cx, event| {
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {
+                cx.stop_propagation();
+                let _ = sort_right.send(RuntimeEvent::State(ShellEvent::CloseContextMenu));
+                let _ = sort_right.send(RuntimeEvent::TopBarClick(TopBarClick::Sort));
+            }
         });
         let sort_hover_proxy = proxy.clone();
         sort_control.on_hover(move |_, hovered| {
