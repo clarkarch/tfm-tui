@@ -826,7 +826,7 @@ pub struct ContextMenuSettings {
 impl Default for ContextMenuSettings {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             show_icons: true,
             show_shortcuts: true,
             show_header: false,
@@ -1056,7 +1056,7 @@ impl ContextMenuSettings {
             settings.warnings.push("context-menu: the section is not a table".to_owned());
             return settings;
         };
-        settings.enabled = boolean(table, "enabled", true);
+        settings.enabled = boolean(table, "enabled", false);
         settings.show_icons = boolean(table, "show-icons", true);
         settings.show_shortcuts = boolean(table, "show-shortcuts", true);
         settings.show_header = boolean(table, "show-header", false);
@@ -1552,6 +1552,13 @@ mod tests {
             home: std::path::PathBuf::from("/home/me"),
             paths: vec![std::path::PathBuf::from("/home/me/a b.png")],
         }
+    }
+
+    #[test]
+    fn menus_are_off_by_default_and_in_a_missing_table() {
+        assert!(!ContextMenuSettings::default().enabled());
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(toml::Table::new()));
+        assert!(!parsed.enabled());
     }
 
     #[test]

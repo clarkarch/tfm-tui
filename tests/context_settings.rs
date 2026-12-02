@@ -56,7 +56,11 @@ impl Tree {
                 advanced: tfm::config::AdvancedSettings::default(),
                 performance: tfm::config::PerformanceSettings::default(),
                 notifications: tfm::config::NotificationSettings::default(),
-                context_menu: ContextMenuSettings::default(),
+                context_menu: {
+                    let mut c = ContextMenuSettings::default();
+                    c.set_enabled(true);
+                    c
+                },
             },
             location: ConfigLocation { path: self.config.clone(), origin: ConfigOrigin::Default },
             warnings: Vec::new(),
@@ -375,9 +379,9 @@ fn reset_is_the_last_focusable_row_behind_a_gap() -> TestResult {
     let (entry_row, entry_line) = after
         .lines()
         .enumerate()
-        .find(|(_, line)| line.contains("Cut") && line.contains("Remove"))
+        .find(|(_, line)| line.contains("Rename") && line.contains("Remove"))
         .expect("an entry row");
-    let entry_x = entry_line[..entry_line.find("Cut").expect("the label")].chars().count();
+    let entry_x = entry_line[..entry_line.find("Rename").expect("the label")].chars().count();
     let reset_fg = capture.cell(u32::try_from(reset_x)?, u32::try_from(row)?).expect("the reset cell").fg;
     let entry_fg = capture.cell(u32::try_from(entry_x)?, u32::try_from(entry_row)?).expect("the entry cell").fg;
     assert_eq!(reset_fg, entry_fg, "reset uses the normal text color, not the muted one");
@@ -416,7 +420,7 @@ fn the_extras_reset_row_sits_behind_a_gap_at_full_strength() -> TestResult {
 fn the_reorder_animation_finishes_and_stops_ticking() -> TestResult {
     let tree = Tree::new("animate-stop")?;
     let app = TestApp::new(120, 30);
-    let _shell = open_page(&app, &tree);
+    let shell = open_page(&app, &tree);
     click_row_arrow(&app, "Copy", '↓');
     let screen = app.render().text();
     let copy = screen
@@ -429,10 +433,16 @@ fn the_reorder_animation_finishes_and_stops_ticking() -> TestResult {
         .expect("the Cut row");
     assert!(copy > cut, "the row reached its final slot:\n{screen}");
     app.advance(Duration::from_millis(400));
+    // The close icon and the moved rows can still be rasterizing. Settle those
+    // jobs first so the drain measures the ticker alone.
+    assert!(
+        app.wait_until(Duration::from_secs(5), || shell.icons_pending() == 0),
+        "the icons settle before the idle check"
+    );
     // The ticker may paint one last frame while it drains. A finished
     // animation then leaves an idle app with no frames to request.
     let mut drained = false;
-    for _ in 0..4 {
+    for _ in 0..8 {
         if app.idle(Duration::from_millis(500)).frames == 0 {
             drained = true;
             break;
@@ -664,5 +674,116 @@ fn the_page_stays_hidden_after_leaving_the_category() -> TestResult {
     app.press("up");
     let text = app.render().text();
     assert!(!text.contains("Customize this menu"));
+    Ok(())
+}
+
+fn header_row(app: &TestApp) -> Result<(u16, String), io::Error> {
+    let text = app.render().text();
+    let (row, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Right-click") && (line.contains("On") || line.contains("Off")))
+        .ok_or_else(|| io::Error::other(format!("the page title should render:\n{text}")))?;
+    Ok((u16::try_from(row).map_err(io::Error::other)?, line.to_owned()))
+}
+
+fn click_header_close(app: &TestApp) -> TestResult {
+    let (row, _) = header_row(app)?;
+    let frame = app.render();
+    let mut column = frame.width.saturating_sub(1);
+    while column > 0 && frame.cell(column, u32::from(row)).is_some_and(|cell| cell.symbol.trim().is_empty()) {
+        column = column.saturating_sub(1);
+    }
+    app.click(u16::try_from(column).map_err(io::Error::other)?, row);
+    Ok(())
+}
+
+fn click_header_text(app: &TestApp, needle: &str) -> TestResult {
+    let (row, line) = header_row(app)?;
+    let byte = line
+        .rfind(needle)
+        .ok_or_else(|| io::Error::other(format!("{needle:?} should sit on the title row:\n{line}")))?;
+    let column = line[..byte].chars().count();
+    app.click(u16::try_from(column).map_err(io::Error::other)?, row);
+    Ok(())
+}
+
+#[test]
+fn the_header_renders_a_title_a_toggle_and_a_close_icon() -> TestResult {
+    let tree = Tree::new("header")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    let (row, line) = header_row(&app)?;
+    assert!(line.contains("Right-click"), "the title renders on the page side:\n{line}");
+    assert!(line.contains("On"), "the master toggle starts on:\n{line}");
+    let frame = app.render();
+    let icon = (0..frame.width)
+        .rev()
+        .find(|column| frame.cell(*column, u32::from(row)).is_some_and(|cell| !cell.symbol.trim().is_empty()))
+        .expect("the close icon");
+    let toggle = line[..line.rfind("On").expect("the toggle")].chars().count();
+    assert!(usize::try_from(icon)? > toggle, "the X sits at the right edge, past the toggle:\n{line}");
+    Ok(())
+}
+
+#[test]
+fn the_close_icon_returns_focus_to_the_category_column() -> TestResult {
+    let tree = Tree::new("close-focus")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    click_header_close(&app)?;
+    app.advance(Duration::from_millis(120));
+    assert!(app.render().text().contains("Layout"), "the page tabs stay rendered:\n{}", app.render().text());
+    // With the category column focused, one step down lands on Performance.
+    app.press("down");
+    app.press("enter");
+    app.advance(Duration::from_millis(160));
+    let text = app.render().text();
+    assert!(text.contains("Windowed rendering"), "the category column took the arrows:\n{text}");
+    assert!(!text.contains("Commands"), "the Right-click tabs are gone:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn the_master_toggle_flips_and_saves() -> TestResult {
+    let tree = Tree::new("header-toggle")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    assert!(app.render().text().contains("On"), "the fixture starts on");
+    click_header_text(&app, "On")?;
+    assert!(wait_for_config(&tree, "enabled = false"), "the toggle saves:\n{}", app.render().text());
+    let (_, line) = header_row(&app)?;
+    assert!(line.contains("Off"), "the toggle paints its new state:\n{line}");
+    Ok(())
+}
+
+#[test]
+fn surface_selection_paints_the_accent_fill() -> TestResult {
+    let tree = Tree::new("surface-fill")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    let screen = app.render().text();
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Layout") && line.contains("Files"))
+        .expect("the tab and surface row");
+    let row = u16::try_from(row)?;
+    let tab = u32::try_from(line[..line.find("Layout").expect("the tab")].chars().count())?;
+    let files = u32::try_from(line[..line.find("Files").expect("the files surface")].chars().count())?;
+    let background = u32::try_from(line[..line.find("Bg").expect("the background surface")].chars().count())?;
+    let accent = app.render().cell(tab, u32::from(row)).expect("the selected tab").bg;
+    assert_eq!(
+        app.render().cell(files, u32::from(row)).expect("the selected surface").bg,
+        accent,
+        "Files at {files} vs tab {tab}: {line}"
+    );
+    app.click(u16::try_from(background)?, row);
+    // Leave the pointer so the accent fill is not masked by the hover fill.
+    app.mouse(MouseEventKind::Moved, 2, 2);
+    app.advance(Duration::from_millis(160));
+    let frame = app.render();
+    assert_eq!(frame.cell(background, u32::from(row)).expect("the selected surface").bg, accent);
+    assert_ne!(frame.cell(files, u32::from(row)).expect("the resting surface").bg, accent);
     Ok(())
 }

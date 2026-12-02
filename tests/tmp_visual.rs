@@ -66,6 +66,7 @@ impl Tree {
                 notifications: tfm::config::NotificationSettings::default(),
                 context_menu: {
                     let mut c = tfm::config::ContextMenuSettings::default();
+                    c.set_enabled(true);
                     c.set_show_customize_row(true);
                     c
                 },

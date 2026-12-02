@@ -56,7 +56,11 @@ impl Tree {
                 advanced: tfm::config::AdvancedSettings::default(),
                 performance: tfm::config::PerformanceSettings::default(),
                 notifications: tfm::config::NotificationSettings::default(),
-                context_menu: tfm::config::ContextMenuSettings::default(),
+                context_menu: {
+                    let mut c = tfm::config::ContextMenuSettings::default();
+                    c.set_enabled(true);
+                    c
+                },
             },
             location: ConfigLocation { path: self.home.join("config.toml"), origin: ConfigOrigin::Default },
             warnings: Vec::new(),
