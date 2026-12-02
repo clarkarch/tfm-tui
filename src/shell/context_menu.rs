@@ -44,7 +44,7 @@ use crate::keys::action::Action;
 use std::path::PathBuf;
 
 /// The universal menu width, wide enough for the longest reason row and chrome.
-pub(crate) const MENU_WIDTH: u16 = 54;
+pub(crate) const MENU_WIDTH: u16 = 44;
 
 /// What a menu action applies to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -659,9 +659,9 @@ impl ContextMenu {
         }
         match command {
             BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash => {
-                Some("Select something first")
+                Some("Select first")
             }
-            BuiltinCommand::Paste => Some("Copy or cut something first"),
+            BuiltinCommand::Paste => Some("Copy or cut first"),
             BuiltinCommand::Open => Some("Select one item"),
             _ => None,
         }
@@ -1254,7 +1254,8 @@ mod tests {
             clipboard_len: 0,
         })
         .menu;
-        let paste = menu.rows().iter().find(|row| row.label().starts_with("Paste · ")).expect("the disabled Paste row");
+        let paste =
+            menu.rows().iter().find(|row| row.label() == "Paste · Copy or cut first").expect("the disabled Paste row");
         assert!(!paste.actionable());
         let paste_width = paste.label().chars().count();
         assert!(

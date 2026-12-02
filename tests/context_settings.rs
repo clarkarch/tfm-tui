@@ -266,7 +266,8 @@ fn reset_all_asks_and_restores_the_defaults() -> TestResult {
     app.press("down");
     app.press("down");
     app.press("enter");
-    assert!(app.render().text().contains("Blank row"));
+    app.advance(Duration::from_millis(200));
+    assert!(app.render().text().contains("Blank row"), "{}", app.render().text());
     click_text(&app, "Extras");
     assert!(app.render().text().contains("Reset all menus..."), "{}", app.render().text());
     for _ in 0..12 {
@@ -328,6 +329,68 @@ fn the_down_button_reorders_a_row() -> TestResult {
     let copy = row_line("Copy").unwrap_or_else(|| panic!("the Copy row survives:\n{screen}"));
     let cut = row_line("Cut").expect("the Cut row");
     assert!(copy > cut, "the Copy row moved below Cut:\n{screen}");
+    Ok(())
+}
+
+#[test]
+fn only_the_available_rule_carries_the_plus_gutter() -> TestResult {
+    let tree = Tree::new("gutter")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    let screen = app.render().text();
+    let available = screen.lines().find(|line| line.contains("Available")).expect("the available rule");
+    assert!(available.contains('+'), "the rule keeps the insert gutter:\n{screen}");
+    let entry = screen.lines().find(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
+    assert!(!entry.contains('+'), "the entry row has a blank gutter: {entry}");
+    Ok(())
+}
+
+#[test]
+fn reset_is_the_last_focusable_row_behind_a_gap() -> TestResult {
+    let tree = Tree::new("reset-last")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    for _ in 0..40 {
+        app.press("down");
+    }
+    app.advance(Duration::from_millis(120));
+    let screen = app.render().text();
+    let (row, line) =
+        screen.lines().enumerate().find(|(_, line)| line.contains("Reset this menu")).expect("the reset row");
+    let above = screen.lines().nth(row.saturating_sub(1)).expect("the gap row");
+    assert!(!above.chars().any(char::is_alphanumeric), "a blank gap precedes reset:\n{screen}");
+    app.press("down");
+    app.advance(Duration::from_millis(120));
+    let after = app.render().text();
+    let moved = after.lines().position(|line| line.contains("Reset this menu")).expect("the reset row stays rendered");
+    assert_eq!(moved, row, "reset is the last focusable row");
+    let capture = app.render();
+    let reset_x = line[..line.find("Reset").expect("the label")].chars().count();
+    let (entry_row, entry_line) = after
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Cut") && line.contains("Remove"))
+        .expect("an entry row");
+    let entry_x = entry_line[..entry_line.find("Cut").expect("the label")].chars().count();
+    let reset_fg = capture.cell(u32::try_from(reset_x)?, u32::try_from(row)?).expect("the reset cell").fg;
+    let entry_fg = capture.cell(u32::try_from(entry_x)?, u32::try_from(entry_row)?).expect("the entry cell").fg;
+    assert_eq!(reset_fg, entry_fg, "reset uses the normal text color, not the muted one");
+    Ok(())
+}
+
+#[test]
+fn the_arrows_sit_immediately_left_of_remove() -> TestResult {
+    let tree = Tree::new("arrow-place")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    let screen = app.render().text();
+    let entry = screen.lines().find(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
+    assert!(entry.contains("↑↓ Remove"), "both arrows sit against Remove: {entry}");
+    let down = entry[..entry.find('↓').expect("the down arrow")].chars().count();
+    let available =
+        screen.lines().find(|line| line.contains("Add") && !line.contains("Available")).expect("an add row");
+    let add = available[..available.find("Add").expect("the add cell")].chars().count();
+    assert_eq!(down + 5, add, "available rows reserve the same arrow columns before Add:\n{screen}");
     Ok(())
 }
 

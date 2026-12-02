@@ -119,6 +119,53 @@ fn right_click_on_a_selected_member_keeps_the_selection() -> TestResult {
     Ok(())
 }
 
+/// Whether either icon cell before one menu row label is painted.
+///
+/// The row icon is two cells wide with one gap before the label, so the icon
+/// sits at `label_column - 2` and `label_column - 3`. A pending raster leaves
+/// those cells blank, so any symbol there proves a presentation arrived.
+fn menu_icon_present(app: &TestApp, label: &str) -> bool {
+    let frame = app.render();
+    let text = frame.text();
+    let Some(row) = text.lines().position(|line| line.contains(label)) else {
+        return false;
+    };
+    let Some(source) = text.lines().nth(row) else {
+        return false;
+    };
+    let Some(byte) = source.find(label) else {
+        return false;
+    };
+    let column = u16::try_from(source[..byte].chars().count()).unwrap_or(0);
+    let row = u16::try_from(row).unwrap_or(0);
+    [3_u16, 2].into_iter().any(|offset| {
+        frame
+            .cell(u32::from(column.saturating_sub(offset)), u32::from(row))
+            .is_some_and(|cell| !cell.symbol.trim().is_empty())
+    })
+}
+
+#[test]
+fn a_settled_menu_raster_reaches_its_slot() -> TestResult {
+    let tree = Tree::new("menu-icons")?;
+    let app = TestApp::new(100, 30);
+    let mut loaded = tree.loaded();
+    loaded.config.context_menu.set_show_icons(true);
+    support::no_open();
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
+    assert!(wait(&app, "Copy"), "the menu opens");
+    // The anchored menu is not one of the surfaces the raster settle repaints
+    // by default, so only its own re-sync can fill the slot.
+    assert!(
+        app.wait_until(Duration::from_secs(5), || menu_icon_present(&app, "Copy")),
+        "the settled menu raster reaches its slot:\n{}",
+        app.render().text()
+    );
+    Ok(())
+}
+
 #[test]
 fn the_settings_category_shows_the_three_tabs() -> TestResult {
     let tree = Tree::new("settings")?;

@@ -8,9 +8,12 @@
 //!
 //! - Rows are one cell high on an absolute canvas below the header box.
 //! - The header is its own two-row box: tabs and a bottom rule.
-//! - The insert gutter stays two cells and opens the Add panel at that slot.
-//! - Enabled rows carry `↑` and `↓` one-cell buttons before the label icon.
-//! - Other rows reserve the same two columns with a blank spacer.
+//! - Only the Available rule shows the insert gutter; the gutter stays two
+//!   cells and opens the Add panel at that slot.
+//! - Enabled rows carry `↑` and `↓` one-cell buttons after the label, directly
+//!   left of the Remove cell.
+//! - Available rows reserve the same two columns before Add.
+//! - Gap rows are blank separators and never take focus.
 //! - The instruction slot replaces the ordinary scroll hint on Layout.
 //! - An Add panel paints its ghost at the hovered slot.
 
@@ -407,13 +410,14 @@ impl ContextSettingsView {
                 .width(row_width)
                 .padding_x(ROW_PADDING)
                 .gap(0)
-                .align_items(Align::Center)
-                .mouse_pointer(MousePointer::POINTER);
+                .align_items(Align::Center);
+            if !matches!(row, ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset) {
+                root.mouse_pointer(MousePointer::POINTER);
+            }
             let mut row_icon: Option<(String, IconView)> = None;
-            let gutter =
-                Text::new(app, if matches!(row, ContextRow::Slot(_) | ContextRow::Entry { .. }) { "+" } else { "" })
-                    .width(GUTTER)
-                    .selectable(false);
+            let gutter = Text::new(app, if matches!(row, ContextRow::Slot(_)) { "+" } else { "" })
+                .width(GUTTER)
+                .selectable(false);
             gutter.fg(open(resolved.text_muted));
             root.add(&gutter);
             self.gutters.push(gutter.clone());
@@ -438,12 +442,17 @@ impl ContextSettingsView {
                 ContextRow::Entry { index, entry } => {
                     let position = entry_position;
                     entry_position = entry_position.saturating_add(1);
-                    let slot = *index;
-                    let gutter_click = proxy.clone();
-                    gutter.on_click(move |cx, _| {
-                        cx.stop_propagation();
-                        let _ = gutter_click.send(RuntimeEvent::State(ShellEvent::OpenContextInsert(slot)));
-                    });
+                    let role = label_icon(*entry, document, page);
+                    if !role.is_empty() {
+                        let mut icon = IconView::new(app, HANDLE, 1);
+                        icon.exempt_from_dim();
+                        root.add(icon.slot());
+                        row_icon = Some((role, icon));
+                    }
+                    root.add(&View::new(app).width(1).height(1));
+                    let label = Text::new(app, label_of(*entry, document, page)).height(1).grow(1.0).selectable(false);
+                    label.fg(open(resolved.text_base));
+                    root.add(&label);
                     for (glyph, enabled, up) in [("↑", position > 0, true), ("↓", position + 1 < entry_count, false)]
                     {
                         let button = Text::new(app, glyph).width(1).selectable(false);
@@ -460,17 +469,6 @@ impl ContextSettingsView {
                         }
                         root.add(&button);
                     }
-                    let role = label_icon(*entry, document, page);
-                    if !role.is_empty() {
-                        let mut icon = IconView::new(app, HANDLE, 1);
-                        icon.exempt_from_dim();
-                        root.add(icon.slot());
-                        row_icon = Some((role, icon));
-                    }
-                    root.add(&View::new(app).width(1).height(1));
-                    let label = Text::new(app, label_of(*entry, document, page)).height(1).grow(1.0).selectable(false);
-                    label.fg(open(resolved.text_base));
-                    root.add(&label);
                     let remove = Text::new(app, "Remove").width(STATE_WIDTH).align(Alignment::Right).selectable(false);
                     remove.fg(open(resolved.feedback_warning));
                     root.add(&remove);
@@ -509,6 +507,7 @@ impl ContextSettingsView {
                     let label = Text::new(app, label_of_choice(choice, document)).grow(1.0).selectable(false);
                     label.fg(open(resolved.text_muted));
                     root.add(&label);
+                    root.add(&View::new(app).width(2).height(1));
                     let add = Text::new(app, "Add").width(STATE_WIDTH).align(Alignment::Right).selectable(false);
                     add.fg(open(resolved.text_muted));
                     root.add(&add);
@@ -519,7 +518,7 @@ impl ContextSettingsView {
                             enable.send(RuntimeEvent::State(ShellEvent::InsertContext { slot: usize::MAX, choice }));
                     });
                 }
-                ContextRow::Insert(_) => {}
+                ContextRow::Insert(_) | ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset => {}
                 ContextRow::SubmenuLabel => {
                     let label = Text::new(app, format!("Name: {}▏", page.submenu_label(document).unwrap_or_default()))
                         .grow(1.0)
@@ -543,7 +542,7 @@ impl ContextSettingsView {
                     });
                 }
                 ContextRow::Reset => {
-                    let label = Text::new(app, "Reset this menu").selectable(false).fg(open(resolved.text_muted));
+                    let label = Text::new(app, "Reset this menu").selectable(false).fg(open(resolved.text_base));
                     root.add(&label);
                     let click = proxy.clone();
                     root.on_click(move |cx, _| {
@@ -671,7 +670,7 @@ impl ContextSettingsView {
         // Rows start below the tab strip, so the panel opens one row under the
         // slot in the row viewport, not over the header.
         let top = HEADER_HEIGHT
-            .saturating_add(u16::try_from(slot).unwrap_or(0))
+            .saturating_add(slot_row(page, document, slot))
             .saturating_add(1)
             .min(self.content_height.saturating_sub(wanted))
             .max(HEADER_HEIGHT);
@@ -736,7 +735,7 @@ impl ContextSettingsView {
             return;
         };
         self.ghost.visible(true);
-        let mut top = HEADER_HEIGHT.saturating_add(u16::try_from(slot).unwrap_or(0));
+        let mut top = HEADER_HEIGHT.saturating_add(slot_row(page, document, slot));
         if top >= self.add_top {
             top = self.add_top.saturating_sub(1);
         }
@@ -821,6 +820,12 @@ fn slot_of(row: &ContextRow) -> Option<usize> {
         ContextRow::Slot(slot) => Some(*slot),
         _ => None,
     }
+}
+
+/// The painted row index of the Available rule, which now sits below a gap.
+fn slot_row(page: &ContextPage, document: &ContextMenuSettings, fallback: usize) -> u16 {
+    let index = page.rows(document).iter().position(|row| matches!(row, ContextRow::Slot(_))).unwrap_or(fallback);
+    u16::try_from(index).unwrap_or(u16::MAX)
 }
 
 fn label_of(entry: crate::config::MenuEntry, document: &ContextMenuSettings, page: &ContextPage) -> String {

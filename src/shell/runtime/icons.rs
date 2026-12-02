@@ -75,6 +75,9 @@ impl ShellRuntime {
         self.refresh_graphics_support(app);
         self.sync_menu();
         self.sync_file_area(app);
+        // The anchored menu owns its own icon slots, so a raster that settles
+        // after it mounts only reaches those slots through its own sync.
+        self.sync_context_menu(app);
         self.toasts.invalidate();
         self.sync_toasts(app);
     }

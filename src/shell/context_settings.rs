@@ -14,7 +14,11 @@
 //! - A projection index is always `0..=len`.
 //! - Depth stops at one; a submenu page always has a live submenu.
 //! - Reset replaces one surface or every layout with defaults.
+//! - Insert focuses the inserted row so the viewport follows it.
 //! - Every edit returns the exact config change the caller saves.
+//! - [`ContextRow::GapBeforeAvailable`] and [`ContextRow::GapBeforeReset`]
+//!   only separate sections, so they never take focus.
+//! - Reset is an action outside the editable list and always comes last.
 
 #![allow(
     unreachable_pub,
@@ -100,6 +104,10 @@ pub enum ContextRow {
     SubmenuLabel,
     /// The submenu back row.
     Back,
+    /// A non-actionable separator above the Available rule.
+    GapBeforeAvailable,
+    /// A non-actionable separator above Reset.
+    GapBeforeReset,
     /// Reset this menu.
     Reset,
     /// One command row.
@@ -118,7 +126,7 @@ impl ContextRow {
     /// Whether arrows may stop here.
     #[must_use]
     pub const fn actionable(self) -> bool {
-        !matches!(self, Self::Slot(_) | Self::Insert(_))
+        !matches!(self, Self::Slot(_) | Self::Insert(_) | Self::GapBeforeAvailable | Self::GapBeforeReset)
     }
 }
 
@@ -292,6 +300,7 @@ impl ContextPage {
             }
             rows.push(ContextRow::Entry { index, entry });
         }
+        rows.push(ContextRow::GapBeforeAvailable);
         rows.push(ContextRow::Slot(entries.len()));
         if self.submenu.is_some() {
             rows.push(ContextRow::SubmenuLabel);
@@ -303,6 +312,7 @@ impl ContextPage {
             }
             rows.push(ContextRow::Available(choice));
         }
+        rows.push(ContextRow::GapBeforeReset);
         rows.push(ContextRow::Reset);
         rows
     }
@@ -396,7 +406,9 @@ impl ContextPage {
         let entries = self.entries_mut(document);
         let slot = slot.min(entries.len());
         entries.insert(slot, entry);
+        let inserted = entries[slot];
         self.insert = None;
+        self.focus = Some(ContextRow::Entry { index: slot, entry: inserted });
         PageChange { document: document.clone(), notice: None }
     }
 
@@ -558,6 +570,9 @@ impl ContextPage {
                 "Type a label. Enter moves to the children.".to_owned(),
             ),
             ContextRow::Back => ("Back".to_owned(), "Return to the surface layout.".to_owned()),
+            ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset => {
+                ("Gap".to_owned(), "Separates the sections and never takes focus.".to_owned())
+            }
             ContextRow::Reset => ("Reset this menu".to_owned(), "Restore this surface's default rows.".to_owned()),
             ContextRow::ResetAll => {
                 ("Reset all menus".to_owned(), "Restore every layout and remove every custom command.".to_owned())
@@ -706,6 +721,11 @@ mod tests {
         let mut document = ContextMenuSettings::default();
         page.insert(&mut document, 1, InsertChoice::Divider);
         assert!(matches!(document.layout().surface(MenuSurface::Files)[1], MenuEntry::Divider { .. }));
+        assert_eq!(
+            page.focus(),
+            Some(ContextRow::Entry { index: 1, entry: document.layout().surface(MenuSurface::Files)[1] }),
+            "the inserted row takes focus so the viewport follows it"
+        );
         assert_eq!(page.insert_slot(), None);
     }
 
@@ -740,6 +760,43 @@ mod tests {
         page.set_focus(Some(ContextRow::Entry { index: 2, entry: entries[2] }));
         let change = page.move_focused(&mut document, true);
         assert_eq!(change.document.layout().surface(MenuSurface::Files)[1], entries[2]);
+    }
+
+    #[test]
+    fn gaps_separate_the_sections_and_reset_comes_last() {
+        let page = ContextPage::new();
+        let document = ContextMenuSettings::default();
+        let rows = page.rows(&document);
+        let reset = rows.iter().position(|row| *row == ContextRow::Reset).expect("a reset row");
+        assert_eq!(reset, rows.len() - 1, "reset is the very last row");
+        assert_eq!(rows.get(reset - 1), Some(&ContextRow::GapBeforeReset), "a gap precedes reset");
+        let slot = rows.iter().position(|row| matches!(row, ContextRow::Slot(_))).expect("the available rule");
+        assert_eq!(rows.get(slot - 1), Some(&ContextRow::GapBeforeAvailable), "a gap precedes the available rule");
+        assert!(!ContextRow::GapBeforeAvailable.actionable(), "gap rows never take focus");
+        assert!(!ContextRow::GapBeforeReset.actionable(), "gap rows never take focus");
+        assert_ne!(
+            format!("{:?}", ContextRow::GapBeforeAvailable),
+            format!("{:?}", ContextRow::GapBeforeReset),
+            "distinct projection keys keep the reorder animation apart"
+        );
+    }
+
+    #[test]
+    fn focus_movement_skips_every_gap() {
+        let mut page = ContextPage::new();
+        let document = ContextMenuSettings::default();
+        let entries = document.layout().surface(MenuSurface::Files).to_vec();
+        let last = entries.len() - 1;
+        page.set_focus(Some(ContextRow::Entry { index: last, entry: entries[last] }));
+        page.focus_move(&document, true);
+        assert!(
+            matches!(page.focus(), Some(ContextRow::Available(_))),
+            "the gap and the non-focusable rule are skipped"
+        );
+        page.focus_end(&document, true);
+        assert_eq!(page.focus(), Some(ContextRow::Reset), "reset is the last focusable row");
+        page.focus_move(&document, false);
+        assert!(matches!(page.focus(), Some(ContextRow::Available(_))), "the gap before reset is skipped");
     }
 
     #[test]
