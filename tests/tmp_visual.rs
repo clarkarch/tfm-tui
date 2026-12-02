@@ -1155,3 +1155,42 @@ fn visual_move_button() -> TestResult {
     dump(&app);
     Ok(())
 }
+
+#[test]
+fn visual_reorder_adjust() -> TestResult {
+    let tree = Tree::new("reorderadj")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "listing");
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    for _ in 0..7 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.advance(Duration::from_millis(150));
+    let click_text = |label: &str| {
+        let text = app.render().text();
+        let line = text.lines().position(|l| l.contains(label)).expect(label);
+        let src = text.lines().nth(line).unwrap();
+        let byte = src.find(label).unwrap();
+        let col = src[..byte].chars().count();
+        app.click(u16::try_from(col).unwrap() + 1, u16::try_from(line).unwrap());
+        app.advance(Duration::from_millis(120));
+    };
+    click_text("Extras");
+    click_text("Reorder length");
+    println!("--- ADJUST START ---");
+    dump(&app);
+    for _ in 0..30 {
+        app.press("left");
+        app.advance(Duration::from_millis(20));
+    }
+    println!("--- ADJUSTED ---");
+    dump(&app);
+    click_text("Layout");
+    println!("--- LAYOUT AGAIN ---");
+    dump(&app);
+    Ok(())
+}

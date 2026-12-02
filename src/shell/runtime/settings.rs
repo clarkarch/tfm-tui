@@ -21,6 +21,7 @@ impl ShellRuntime {
     /// Restore every setting to its default, live and on disk.
     pub(super) fn reset_settings(&mut self, cx: &mut Cx<'_>) {
         let defaults = ThemeSettings::default();
+        self.state.reset_context_settings();
         self.cancel_status_timer(cx.app());
         self.notify = NotificationApi::new(crate::config::NotificationSettings::default());
         let cleared = self.notify.clear();

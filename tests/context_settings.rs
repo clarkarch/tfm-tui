@@ -338,10 +338,16 @@ fn only_the_available_rule_carries_the_plus_gutter() -> TestResult {
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     let screen = app.render().text();
+    let (padding, _) = cell_of(&screen, "Layout").expect("the tab row marks the page padding");
     let available = screen.lines().find(|line| line.contains("Available")).expect("the available rule");
-    assert!(available.contains('+'), "the rule keeps the insert gutter:\n{screen}");
+    let plus = available[..available.find('+').expect("the plus prefix")].chars().count();
+    assert_eq!(plus, usize::from(padding), "the plus starts at the page padding:\n{screen}");
     let entry = screen.lines().find(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
-    assert!(!entry.contains('+'), "the entry row has a blank gutter: {entry}");
+    assert!(!entry.contains('+'), "the entry row has no blank gutter: {entry}");
+    let icon_gap = entry.chars().nth(usize::from(padding) + 2);
+    let label = entry.chars().nth(usize::from(padding) + 3);
+    assert_eq!(icon_gap, Some(' '), "the icon slot ends before the label: {entry}");
+    assert_ne!(label, Some(' '), "the label starts right after the icon, not after a gutter: {entry}");
     Ok(())
 }
 
@@ -375,6 +381,122 @@ fn reset_is_the_last_focusable_row_behind_a_gap() -> TestResult {
     let reset_fg = capture.cell(u32::try_from(reset_x)?, u32::try_from(row)?).expect("the reset cell").fg;
     let entry_fg = capture.cell(u32::try_from(entry_x)?, u32::try_from(entry_row)?).expect("the entry cell").fg;
     assert_eq!(reset_fg, entry_fg, "reset uses the normal text color, not the muted one");
+    Ok(())
+}
+
+#[test]
+fn the_extras_reset_row_sits_behind_a_gap_at_full_strength() -> TestResult {
+    let tree = Tree::new("reset-all-row")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    click_text(&app, "Extras");
+    app.advance(Duration::from_millis(120));
+    let screen = app.render().text();
+    let (row, line) =
+        screen.lines().enumerate().find(|(_, line)| line.contains("Reset all menus...")).expect("the reset all row");
+    let above = screen.lines().nth(row.saturating_sub(1)).expect("the gap row");
+    let padding = cell_of(&screen, "Layout").expect("the tab row marks the page padding").0;
+    let above_page: String = above.chars().skip(usize::from(padding)).collect();
+    assert!(!above_page.chars().any(char::is_alphanumeric), "a blank gap precedes reset all:\n{screen}");
+    let capture = app.render();
+    let reset_x = line[..line.find("Reset all").expect("the label")].chars().count();
+    let (extra_row, extra_line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Enable right-click menus"))
+        .expect("an ordinary extras row");
+    let extra_x = extra_line[..extra_line.find("Enable").expect("the label")].chars().count();
+    let reset_fg = capture.cell(u32::try_from(reset_x)?, u32::try_from(row)?).expect("the reset cell").fg;
+    let extra_fg = capture.cell(u32::try_from(extra_x)?, u32::try_from(extra_row)?).expect("the extra cell").fg;
+    assert_eq!(reset_fg, extra_fg, "reset all uses the normal text color, not the muted one");
+    Ok(())
+}
+
+#[test]
+fn the_reorder_animation_finishes_and_stops_ticking() -> TestResult {
+    let tree = Tree::new("animate-stop")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    click_row_arrow(&app, "Copy", '↓');
+    let screen = app.render().text();
+    let copy = screen
+        .lines()
+        .position(|line| line.contains("Copy") && (line.contains('↑') || line.contains('↓')))
+        .expect("the Copy row");
+    let cut = screen
+        .lines()
+        .position(|line| line.contains("Cut") && (line.contains('↑') || line.contains('↓')))
+        .expect("the Cut row");
+    assert!(copy > cut, "the row reached its final slot:\n{screen}");
+    app.advance(Duration::from_millis(400));
+    // The ticker may paint one last frame while it drains. A finished
+    // animation then leaves an idle app with no frames to request.
+    let mut drained = false;
+    for _ in 0..4 {
+        if app.idle(Duration::from_millis(500)).frames == 0 {
+            drained = true;
+            break;
+        }
+    }
+    assert!(drained, "the finished animation no longer requests frames");
+    Ok(())
+}
+
+#[test]
+fn a_disabled_row_puts_its_reason_in_the_hint_column() -> TestResult {
+    let tree = Tree::new("reason-hint")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    app.press("escape");
+    app.render();
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 110, 5);
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("Copy or cut")),
+        "the menu opens with the disabled Paste row"
+    );
+    let screen = app.render().text();
+    let line = screen
+        .lines()
+        .find(|line| line.contains("Copy or cut"))
+        .unwrap_or_else(|| panic!("the disabled Paste row should show its reason:\n{screen}"));
+    assert!(line.contains("Paste"), "the reason sits beside the label: {line}");
+    assert!(!line.contains('·'), "the label stays plain: {line}");
+    let label_x = line[..line.find("Paste").expect("the label")].chars().count();
+    let reason_x = line[..line.find("Copy or cut").expect("the reason")].chars().count();
+    assert!(reason_x > label_x + 4, "the reason sits in the right hint column: {line}");
+    Ok(())
+}
+
+#[test]
+fn advanced_reset_removes_right_click_changes() -> TestResult {
+    let tree = Tree::new("advanced-reset")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    click_text(&app, "Copy");
+    app.advance(Duration::from_millis(160));
+    assert!(
+        !app.render().text().lines().any(|line| line.contains("Copy") && line.contains("Remove")),
+        "Copy left the layout"
+    );
+    // Tab reaches the category column; two steps down reach Advanced.
+    app.press("tab");
+    app.press("down");
+    app.press("down");
+    app.press("enter");
+    app.press("end");
+    app.press("enter");
+    app.advance(Duration::from_millis(200));
+    // Back to the category column, then back to Right-click.
+    app.press("backtab");
+    app.press("up");
+    app.press("up");
+    app.press("enter");
+    app.advance(Duration::from_millis(200));
+    let text = app.render().text();
+    assert!(
+        text.lines().any(|line| line.contains("Copy") && line.contains("Remove")),
+        "Reset defaults restored the right-click layout:\n{text}"
+    );
     Ok(())
 }
 

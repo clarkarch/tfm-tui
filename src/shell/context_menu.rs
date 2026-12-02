@@ -43,8 +43,8 @@ use crate::fs::location::Location;
 use crate::keys::action::Action;
 use std::path::PathBuf;
 
-/// The universal menu width, wide enough for the longest reason row and chrome.
-pub(crate) const MENU_WIDTH: u16 = 44;
+/// The universal menu width, matching the old 36-cell panel.
+pub(crate) const MENU_WIDTH: u16 = 36;
 
 /// What a menu action applies to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -520,14 +520,9 @@ impl ContextMenu {
     fn command_row(&self, command: BuiltinCommand, only: Option<PathBuf>) -> MenuRow {
         let enabled = self.enabled(command);
         let reason = self.reason(command).map(str::to_owned);
-        let mut label = self.label(command);
-        if let Some(reason) = &reason {
-            label.push_str(" · ");
-            label.push_str(reason);
-        }
         MenuRow::Command {
             command: MenuCommand::Builtin(command),
-            label,
+            label: self.label(command),
             icon: command.icon().to_owned(),
             shortcut: self.shortcut_for(command),
             danger: command.danger(),
@@ -661,7 +656,7 @@ impl ContextMenu {
             BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash => {
                 Some("Select first")
             }
-            BuiltinCommand::Paste => Some("Copy or cut first"),
+            BuiltinCommand::Paste => Some("Copy or cut"),
             BuiltinCommand::Open => Some("Select one item"),
             _ => None,
         }
@@ -920,7 +915,7 @@ fn action_for(command: BuiltinCommand) -> Option<Action> {
 mod tests {
     use super::{Activation, Build, ContextMenu, MENU_WIDTH, MenuArea, MenuTargets, Move};
     use crate::config::context_menu::{
-        BuiltinCommand, CommandTargets, ContextMenuSettings, CustomCommand, MenuEntry, MenuSurface,
+        BuiltinCommand, CommandTargets, ContextMenuSettings, CustomCommand, MenuCommand, MenuEntry, MenuSurface,
     };
     use crate::keys::config::KeyConfig;
     use std::path::PathBuf;
@@ -1234,12 +1229,29 @@ mod tests {
         assert!(menu.submenu().is_some());
         assert_eq!(ContextMenu::submenu_width(), ContextMenu::width());
 
-        // The width clears the longest default label plus icon and shortcut chrome.
+        // Chrome around a label: two padding, two icon, a gap, twelve shortcut,
+        // a gap.
         let chrome = 2 + 2 + 1 + usize::from(super::super::context_menu_view::SHORTCUT_WIDTH) + 1;
-        let widest = BuiltinCommand::ALL.iter().map(|command| command.label().chars().count()).max().unwrap_or(0);
-        assert!(usize::from(MENU_WIDTH) >= widest + chrome, "width {MENU_WIDTH} must clear {widest} plus {chrome}");
+        // The full shortcut chrome must still leave room for `Delete
+        // Permanently`, which fills the width exactly.
+        let delete = BuiltinCommand::DeleteForever.label();
+        assert_eq!(delete.chars().count() + chrome, usize::from(MENU_WIDTH), "`{delete}` must fill the width");
+        assert_eq!(ContextMenu::width(), 36);
 
-        // A disabled row appends its reason to the label, so that row must fit too.
+        // Every built-in label fits with only the chrome it actually renders.
+        // `Customize this menu...` is the longest, but it has no shortcut.
+        for command in BuiltinCommand::ALL {
+            let shortcut = if super::action_for(command).is_some() {
+                usize::from(super::super::context_menu_view::SHORTCUT_WIDTH) + 1
+            } else {
+                0
+            };
+            let fitted = command.label().chars().count() + 2 + 2 + 1 + shortcut;
+            assert!(usize::from(MENU_WIDTH) >= fitted, "{command:?} needs {fitted} cells");
+        }
+
+        // A disabled row keeps a plain label and puts its reason in the hint
+        // column, so the reason replaces the shortcut width.
         let document = ContextMenuSettings::default();
         let menu = ContextMenu::build(Build {
             document: &document,
@@ -1254,14 +1266,24 @@ mod tests {
             clipboard_len: 0,
         })
         .menu;
-        let paste =
-            menu.rows().iter().find(|row| row.label() == "Paste · Copy or cut first").expect("the disabled Paste row");
-        assert!(!paste.actionable());
-        let paste_width = paste.label().chars().count();
-        assert!(
-            usize::from(MENU_WIDTH) >= paste_width + chrome,
-            "width {MENU_WIDTH} must clear {paste_width} plus {chrome}"
-        );
+        let paste = menu
+            .rows()
+            .iter()
+            .find_map(|row| match row {
+                super::MenuRow::Command { command: MenuCommand::Builtin(BuiltinCommand::Paste), reason, .. } => {
+                    Some((row, reason))
+                }
+                _ => None,
+            })
+            .expect("the disabled Paste row");
+        assert!(!paste.0.actionable());
+        assert_eq!(paste.0.label(), "Paste");
+        let reason = paste.1.as_deref().expect("the Paste row carries its reason");
+        assert_eq!(reason, "Copy or cut");
+        let fitted = paste.0.label().chars().count()
+            + reason.chars().count()
+            + (chrome - usize::from(super::super::context_menu_view::SHORTCUT_WIDTH));
+        assert!(usize::from(MENU_WIDTH) >= fitted, "the label plus reason needs {fitted} cells");
     }
 
     #[test]

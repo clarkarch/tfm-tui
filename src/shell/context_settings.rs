@@ -16,9 +16,11 @@
 //! - Reset replaces one surface or every layout with defaults.
 //! - Insert focuses the inserted row so the viewport follows it.
 //! - Every edit returns the exact config change the caller saves.
-//! - [`ContextRow::GapBeforeAvailable`] and [`ContextRow::GapBeforeReset`]
-//!   only separate sections, so they never take focus.
+//! - [`ContextRow::GapBeforeAvailable`], [`ContextRow::GapBeforeReset`], and
+//!   [`ContextRow::GapBeforeResetAll`] only separate sections, so they never
+//!   take focus.
 //! - Reset is an action outside the editable list and always comes last.
+//! - Extras puts the same gap and full-strength action before Reset all.
 
 #![allow(
     unreachable_pub,
@@ -108,6 +110,8 @@ pub enum ContextRow {
     GapBeforeAvailable,
     /// A non-actionable separator above Reset.
     GapBeforeReset,
+    /// A non-actionable separator above Reset all.
+    GapBeforeResetAll,
     /// Reset this menu.
     Reset,
     /// One command row.
@@ -126,7 +130,10 @@ impl ContextRow {
     /// Whether arrows may stop here.
     #[must_use]
     pub const fn actionable(self) -> bool {
-        !matches!(self, Self::Slot(_) | Self::Insert(_) | Self::GapBeforeAvailable | Self::GapBeforeReset)
+        !matches!(
+            self,
+            Self::Slot(_) | Self::Insert(_) | Self::GapBeforeAvailable | Self::GapBeforeReset | Self::GapBeforeResetAll
+        )
     }
 }
 
@@ -284,6 +291,7 @@ impl ContextPage {
             }
             ContextTab::Extras => {
                 let mut rows: Vec<ContextRow> = (0..9).map(ContextRow::Extra).collect();
+                rows.push(ContextRow::GapBeforeResetAll);
                 rows.push(ContextRow::ResetAll);
                 rows
             }
@@ -570,7 +578,7 @@ impl ContextPage {
                 "Type a label. Enter moves to the children.".to_owned(),
             ),
             ContextRow::Back => ("Back".to_owned(), "Return to the surface layout.".to_owned()),
-            ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset => {
+            ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset | ContextRow::GapBeforeResetAll => {
                 ("Gap".to_owned(), "Separates the sections and never takes focus.".to_owned())
             }
             ContextRow::Reset => ("Reset this menu".to_owned(), "Restore this surface's default rows.".to_owned()),
@@ -821,10 +829,18 @@ mod tests {
     }
 
     #[test]
-    fn extras_lists_eight_rows_and_a_reset() {
+    fn extras_lists_nine_rows_and_a_reset_behind_a_gap() {
         let page = ContextPage { tab: ContextTab::Extras, ..ContextPage::new() };
         let rows = page.rows(&ContextMenuSettings::default());
-        assert!(rows.contains(&ContextRow::ResetAll));
+        let reset = rows.iter().position(|row| *row == ContextRow::ResetAll).expect("a reset row");
+        assert_eq!(reset, rows.len() - 1, "reset all stays last");
+        assert_eq!(rows.get(reset - 1), Some(&ContextRow::GapBeforeResetAll), "a gap precedes reset all");
+        assert!(!ContextRow::GapBeforeResetAll.actionable(), "the gap never takes focus");
+        assert_ne!(
+            format!("{:?}", ContextRow::GapBeforeReset),
+            format!("{:?}", ContextRow::GapBeforeResetAll),
+            "distinct projection keys keep the reorder animation apart"
+        );
         assert_eq!(rows.iter().filter(|row| matches!(row, ContextRow::Extra(_))).count(), 9);
     }
 }

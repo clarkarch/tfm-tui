@@ -1816,6 +1816,13 @@ impl ShellState {
         self.context_menu = document;
     }
 
+    /// Restore the right-click document and drop the open editor page.
+    pub(crate) fn reset_context_settings(&mut self) {
+        self.context_menu = crate::config::ContextMenuSettings::default();
+        self.context_page = None;
+        self.pending_insert_slot = None;
+    }
+
     /// Take the pending insert slot.
     pub(crate) fn take_pending_insert(&mut self) -> Option<usize> {
         self.pending_insert_slot.take()
@@ -2550,6 +2557,7 @@ impl ShellState {
             self.thumbnail_file_cap = crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB;
             self.thumbnail_cache = crate::config::THUMBNAIL_CACHE_DEFAULT;
             self.key_config = crate::keys::config::KeyConfig::default();
+            self.reset_context_settings();
             if let Some(capture) = self.capture_mut() {
                 *capture = crate::keys::capture::CaptureState::Idle;
             }
@@ -3145,6 +3153,22 @@ mod tests {
         assert!(state.match_highlight());
         assert!(state.hidden_muted());
         assert!(state.folder_icons());
+    }
+
+    #[test]
+    fn resetting_settings_restores_the_context_document_and_drops_the_page() {
+        let mut state = state(120, 24);
+        state.context_settings_mut().layout_mut().files.clear();
+        state.context_page = Some(crate::shell::context_settings::ContextPage::new());
+        state.pending_insert_slot = Some(2);
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+
+        let _ = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert_eq!(state.context_settings(), &crate::config::ContextMenuSettings::default());
+        assert!(state.context_page().is_none(), "the open editor page is dropped");
+        assert_eq!(state.pending_insert_slot, None, "a pending insert slot is dropped");
     }
 
     #[test]

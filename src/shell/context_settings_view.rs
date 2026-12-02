@@ -8,8 +8,8 @@
 //!
 //! - Rows are one cell high on an absolute canvas below the header box.
 //! - The header is its own two-row box: tabs and a bottom rule.
-//! - Only the Available rule shows the insert gutter; the gutter stays two
-//!   cells and opens the Add panel at that slot.
+//! - Only the Available rule carries the two-cell `+` prefix; every other row
+//!   starts at its icon or label with no blank gutter.
 //! - Enabled rows carry `↑` and `↓` one-cell buttons after the label, directly
 //!   left of the Remove cell.
 //! - Available rows reserve the same two columns before Add.
@@ -49,8 +49,8 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// The insert gutter width. The row spacer and ghost offset reuse it.
-const GUTTER: u16 = 2;
+/// The two-cell `+` prefix on the insert rule.
+const PLUS: u16 = 2;
 /// The label-icon width.
 const HANDLE: u16 = 2;
 /// The two-cell icon slot, matching the menu rows.
@@ -108,7 +108,7 @@ pub(crate) struct ContextSettingsView {
     ghost: Text,
     rows: Vec<View>,
     row_icons: Vec<Option<(String, IconView)>>,
-    gutters: Vec<Text>,
+    slot_plus: Option<Text>,
     tab_roots: Vec<View>,
     tab_texts: Vec<Text>,
     tab_paints: Vec<TabPaint>,
@@ -234,7 +234,7 @@ impl ContextSettingsView {
             ghost,
             rows: Vec::new(),
             row_icons: Vec::new(),
-            gutters: Vec::new(),
+            slot_plus: None,
             tab_roots,
             tab_texts,
             tab_paints,
@@ -359,8 +359,10 @@ impl ContextSettingsView {
             };
             let focused_row = focused && page.focus() == Some(*row);
             root.bg(if focused_row { open(resolved.surface_selected) } else { surface });
-            if let Some(gutter) = self.gutters.get(index) {
-                gutter.fg(open(if page.insert_slot() == slot_of(row) { resolved.accent } else { resolved.text_muted }));
+            if matches!(row, ContextRow::Slot(_))
+                && let Some(plus) = &self.slot_plus
+            {
+                plus.fg(open(if page.insert_slot() == slot_of(row) { resolved.accent } else { resolved.text_muted }));
             }
             if let Some(Some((role, icon))) = self.row_icons.get_mut(index) {
                 let tint = match row {
@@ -394,7 +396,7 @@ impl ContextSettingsView {
         self.canvas.clear();
         self.rows.clear();
         self.row_icons.clear();
-        self.gutters.clear();
+        self.slot_plus = None;
         // A padding on both sides, the state column, and the scrollbar stay clear.
         let row_width = self.content_width.saturating_sub(ROW_PADDING.saturating_mul(2) + STATE_WIDTH + SCROLLBAR + 1);
         let entry_count = rows.iter().filter(|row| matches!(row, ContextRow::Entry { .. })).count();
@@ -411,22 +413,20 @@ impl ContextSettingsView {
                 .padding_x(ROW_PADDING)
                 .gap(0)
                 .align_items(Align::Center);
-            if !matches!(row, ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset) {
+            if !matches!(
+                row,
+                ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset | ContextRow::GapBeforeResetAll
+            ) {
                 root.mouse_pointer(MousePointer::POINTER);
             }
             let mut row_icon: Option<(String, IconView)> = None;
-            let gutter = Text::new(app, if matches!(row, ContextRow::Slot(_)) { "+" } else { "" })
-                .width(GUTTER)
-                .selectable(false);
-            gutter.fg(open(resolved.text_muted));
-            root.add(&gutter);
-            self.gutters.push(gutter.clone());
-            if !matches!(row, ContextRow::Entry { .. }) {
-                root.add(&View::new(app).width(GUTTER).height(1));
-            }
             match row {
                 ContextRow::Slot(slot) => {
                     let slot = *slot;
+                    let plus = Text::new(app, "+").width(PLUS).selectable(false);
+                    plus.fg(open(resolved.text_muted));
+                    root.add(&plus);
+                    self.slot_plus = Some(plus);
                     let label = Text::new(app, "──── Available ─────────────────")
                         .grow(1.0)
                         .truncate(true)
@@ -518,7 +518,10 @@ impl ContextSettingsView {
                             enable.send(RuntimeEvent::State(ShellEvent::InsertContext { slot: usize::MAX, choice }));
                     });
                 }
-                ContextRow::Insert(_) | ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset => {}
+                ContextRow::Insert(_)
+                | ContextRow::GapBeforeAvailable
+                | ContextRow::GapBeforeReset
+                | ContextRow::GapBeforeResetAll => {}
                 ContextRow::SubmenuLabel => {
                     let label = Text::new(app, format!("Name: {}▏", page.submenu_label(document).unwrap_or_default()))
                         .grow(1.0)
@@ -580,6 +583,12 @@ impl ContextSettingsView {
                     });
                 }
                 ContextRow::Extra(index) => {
+                    let role = EXTRA_ICONS.get(usize::from(*index)).copied().unwrap_or("information");
+                    let mut icon = IconView::new(app, HANDLE, 1);
+                    icon.exempt_from_dim();
+                    root.add(icon.slot());
+                    row_icon = Some((role.to_owned(), icon));
+                    root.add(&View::new(app).width(1).height(1));
                     let label = Text::new(app, EXTRA_LABELS.get(usize::from(*index)).copied().unwrap_or(""))
                         .grow(1.0)
                         .selectable(false);
@@ -599,7 +608,7 @@ impl ContextSettingsView {
                     });
                 }
                 ContextRow::ResetAll => {
-                    let label = Text::new(app, "Reset all menus...").selectable(false).fg(open(resolved.text_muted));
+                    let label = Text::new(app, "Reset all menus...").selectable(false).fg(open(resolved.text_base));
                     root.add(&label);
                     let click = proxy.clone();
                     root.on_click(move |cx, _| {
@@ -618,8 +627,13 @@ impl ContextSettingsView {
                 let moving = root.clone();
                 let duration = u64::from(document.reorder_ms().max(1));
                 if document.animate_reorder() {
+                    // The callback receives the per-frame delta, so the
+                    // running total decides when the move is complete. Summing
+                    // deltas lets the animation finish and the ticker stop.
+                    let mut total = std::time::Duration::ZERO;
                     app.animate(move |_, elapsed| {
-                        let elapsed = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+                        total = total.saturating_add(elapsed);
+                        let elapsed = u64::try_from(total.as_millis()).unwrap_or(u64::MAX);
                         if elapsed >= duration {
                             moving.position(Edge::Top, u32::from(target));
                             return false;
@@ -663,7 +677,7 @@ impl ContextSettingsView {
             UiStyle::Solid => 0,
             UiStyle::Outline => 2,
         };
-        let left = ROW_PADDING;
+        let left = 0;
         let right = self.content_width.saturating_sub(ROW_PADDING + STATE_WIDTH + SCROLLBAR + 1);
         let width = right.saturating_sub(left).clamp(1, ADD_PANEL_WIDTH);
         let wanted = u16::try_from(choices.len()).unwrap_or(u16::MAX).saturating_add(border + 2);
@@ -741,9 +755,9 @@ impl ContextSettingsView {
         }
         top = top.max(HEADER_HEIGHT);
         self.ghost
-            .position(Edge::Left, u32::from(GUTTER + 2))
+            .position(Edge::Left, u32::from(ROW_PADDING))
             .position(Edge::Top, u32::from(top))
-            .width(self.content_width.saturating_sub(GUTTER + 4))
+            .width(self.content_width.saturating_sub(ROW_PADDING + STATE_WIDTH + SCROLLBAR + 1))
             .bg(open(resolved.surface_high))
             .fg(open(resolved.text_base));
         self.ghost.set_text(format!("- - - {} - - -", label_of_choice(choice, document)));
@@ -780,6 +794,10 @@ pub(crate) const EXTRA_LABELS: [&str; 9] = [
     "Animate reordering",
     "Reorder length",
 ];
+
+/// One semantic icon role for each Extras row.
+const EXTRA_ICONS: [&str; 9] =
+    ["check", "eye", "category-keys", "information", "mouse-pointer", "pencil", "search", "play", "clock"];
 
 fn extra_value(index: u8, document: &ContextMenuSettings) -> String {
     let on = match index {

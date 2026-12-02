@@ -376,7 +376,7 @@ impl ContextMenuView {
                 root.add(&line);
             }
             MenuRow::Blank => {}
-            MenuRow::Command { label, icon, shortcut, enabled, danger, .. } => {
+            MenuRow::Command { label, icon, shortcut, enabled, danger, reason, .. } => {
                 if settings.show_icons() && !icon.is_empty() {
                     let mut icon_view = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
                     let role = crate::config::context_menu::catalog_role(icon);
@@ -397,15 +397,16 @@ impl ContextMenuView {
                     open(resolved.text_base)
                 });
                 root.add(&name);
-                if settings.show_shortcuts()
-                    && let Some(shortcut) = shortcut
-                {
-                    let hint = Text::new(app, shortcut.clone())
-                        .width(SHORTCUT_WIDTH)
-                        .align(Alignment::Right)
-                        .selectable(false);
-                    hint.fg(open(resolved.text_muted));
-                    root.add(&hint);
+                // A disabled row explains itself in the hint column, so the
+                // label stays plain. The hint grows past the shortcut width
+                // when the reason is longer.
+                let hint =
+                    reason.as_deref().or_else(|| settings.show_shortcuts().then_some(shortcut.as_deref()).flatten());
+                if let Some(hint) = hint {
+                    let width = u16::try_from(hint.chars().count()).unwrap_or(SHORTCUT_WIDTH).max(SHORTCUT_WIDTH);
+                    let text = Text::new(app, hint.to_owned()).width(width).align(Alignment::Right).selectable(false);
+                    text.fg(open(resolved.text_muted));
+                    root.add(&text);
                 }
                 let hover_proxy = proxy.clone();
                 root.on_hover(move |_, hovered| {
@@ -419,7 +420,7 @@ impl ContextMenuView {
                     });
                 }
             }
-            MenuRow::Submenu { label, icon, enabled, .. } => {
+            MenuRow::Submenu { label, icon, enabled, reason, .. } => {
                 if settings.show_icons() && !icon.is_empty() {
                     let mut icon_view = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
                     let role = crate::config::context_menu::catalog_role(icon);
@@ -434,9 +435,17 @@ impl ContextMenuView {
                 name.grow(1.0);
                 name.fg(if *enabled { open(resolved.text_base) } else { open(resolved.text_muted) });
                 root.add(&name);
-                let arrow = Text::new(app, "›").height(1).width(2).align(Alignment::Right).selectable(false);
-                arrow.fg(open(resolved.text_muted));
-                root.add(&arrow);
+                if let Some(reason) = reason {
+                    let width = u16::try_from(reason.chars().count()).unwrap_or(SHORTCUT_WIDTH).max(SHORTCUT_WIDTH);
+                    let hint =
+                        Text::new(app, reason.clone()).height(1).width(width).align(Alignment::Right).selectable(false);
+                    hint.fg(open(resolved.text_muted));
+                    root.add(&hint);
+                } else {
+                    let arrow = Text::new(app, "›").height(1).width(2).align(Alignment::Right).selectable(false);
+                    arrow.fg(open(resolved.text_muted));
+                    root.add(&arrow);
+                }
                 let hover_proxy = proxy.clone();
                 root.on_hover(move |_, hovered| {
                     let _ = hover_proxy.send(RuntimeEvent::ContextMenuHover { area, index: hovered.then_some(index) });
@@ -641,10 +650,12 @@ fn settings_signature(settings: &ContextMenuSettings) -> Vec<String> {
 
 fn row_signature(rows: &[MenuRow]) -> impl Iterator<Item = String> + '_ {
     rows.iter().map(|row| match row {
-        MenuRow::Command { label, enabled, shortcut, .. } => {
-            format!("c:{label}:{enabled}:{}", shortcut.as_deref().unwrap_or(""))
+        MenuRow::Command { label, enabled, shortcut, reason, .. } => {
+            format!("c:{label}:{enabled}:{}:{}", shortcut.as_deref().unwrap_or(""), reason.as_deref().unwrap_or(""))
         }
-        MenuRow::Submenu { label, enabled, .. } => format!("s:{label}:{enabled}"),
+        MenuRow::Submenu { label, enabled, reason, .. } => {
+            format!("s:{label}:{enabled}:{}", reason.as_deref().unwrap_or(""))
+        }
         MenuRow::Divider => "d".to_owned(),
         MenuRow::Blank => "b".to_owned(),
     })
