@@ -1,9 +1,9 @@
 //! The modal dialog view.
 //!
 //! A full-screen scrim and one centered panel. Destructive rows carry the error
-//! tint; the command editor renders labelled fields and the live preview.
+//! tint; the command editor mounts native `Input` fields and a live preview.
 
-use super::dialog::{Dialog, DialogKind};
+use super::dialog::{Dialog, DialogKind, EditorField};
 use super::runtime::RuntimeEvent;
 use super::state::ShellEvent;
 use crate::config::UiStyle;
@@ -13,7 +13,7 @@ use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::ResolvedTheme;
 use opentui::prelude::{
-    Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, Length, MouseButton,
+    Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Input, Justify, Length, MouseButton,
     MouseEventKind, MousePointer, Sides, Text, Theme, View, Widget,
 };
 
@@ -31,11 +31,90 @@ pub(crate) struct DialogView {
     header_gap: View,
     close_root: View,
     close_icon: IconView,
+    editor: CommandEditorView,
     rows: View,
     action_gap: View,
     buttons: View,
     signature: Vec<String>,
     ui_style: UiStyle,
+}
+
+/// The persistent command editor fields.
+struct CommandEditorView {
+    root: View,
+    label: Input,
+    command: Input,
+    meta: Text,
+    surfaces: Text,
+    icon: Input,
+    timeout: Text,
+    preview: Text,
+    error: Text,
+    test: Text,
+}
+
+impl CommandEditorView {
+    fn new(app: &App, proxy: &AppProxy) -> Self {
+        let root = View::new(app).column().width(Length::Percent(100.0)).grow(1.0).gap(0);
+        let inputs = |field: EditorField, longest: usize| {
+            let input = Input::new(app).height(1).grow(1.0).max_length(longest).focusable(true);
+            let focus = proxy.clone();
+            input.on_focus(move |_, _| {
+                let _ = focus.send(RuntimeEvent::State(ShellEvent::FocusDialogEditor(field)));
+            });
+            let change = proxy.clone();
+            input.on_change(move |_, value| {
+                let _ = change.send(RuntimeEvent::DialogText { field, value: value.to_owned() });
+            });
+            input
+        };
+        let label = inputs(EditorField::Label, 48);
+        let command = inputs(EditorField::Command, 1_000);
+        let icon = inputs(EditorField::Icon, 32);
+        let meta = Text::new(app, "").height(1).padding_x(1).selectable(false);
+        let surfaces = Text::new(app, "").height(1).padding_x(1).selectable(false);
+        let timeout = Text::new(app, "").height(1).selectable(false);
+        let preview = Text::new(app, "").height(1).padding_x(1).truncate(true).selectable(false);
+        let error = Text::new(app, "").height(1).padding_x(1).truncate(true).selectable(false);
+        let test = Text::new(app, "").height(1).padding_x(1).truncate(true).selectable(false);
+        root.add(&field_row(app, "Label", &label));
+        root.add(&field_row(app, "Command", &command));
+        root.add(&meta);
+        root.add(&surfaces);
+        let icon_row = View::new(app).row().height(1).padding_x(1).gap(1);
+        icon_row.add(&Text::new(app, "Icon").width(8).selectable(false));
+        icon_row.add(&icon);
+        icon_row.add(&timeout);
+        root.add(&icon_row);
+        root.add(&preview);
+        root.add(&error);
+        root.add(&test);
+        Self { root, label, command, meta, surfaces, icon, timeout, preview, error, test }
+    }
+
+    fn set_visible(&self, visible: bool) {
+        self.root.visible(visible);
+    }
+
+    fn color(&self, resolved: &ResolvedTheme, surface: OpenColor) {
+        let text = super::theme_adapter::to_open_color(resolved.text_base);
+        let selected = super::theme_adapter::to_open_color(resolved.surface_selected);
+        for input in [&self.label, &self.command, &self.icon] {
+            input.colors(text, surface).focused_colors(text, selected);
+        }
+        let muted = super::theme_adapter::to_open_color(resolved.text_muted);
+        for text_widget in [&self.meta, &self.surfaces, &self.timeout, &self.preview, &self.test] {
+            text_widget.fg(muted);
+        }
+        self.error.fg(super::theme_adapter::to_open_color(resolved.feedback_error));
+    }
+}
+
+fn field_row(app: &App, title: &str, input: &Input) -> View {
+    let row = View::new(app).row().height(1).padding_x(1).gap(1);
+    row.add(&Text::new(app, title).width(8).selectable(false));
+    row.add(input);
+    row
 }
 
 impl DialogView {
@@ -73,6 +152,8 @@ impl DialogView {
             .width(WIDTH)
             .height(8)
             .padding_y(1)
+            .z_index(201)
+            .focusable(true)
             .bg(theme.surface)
             .border(BorderStyle::Rounded)
             .border_color(theme.border)
@@ -103,6 +184,9 @@ impl DialogView {
         let buttons = View::new(app).row().width(Length::Percent(100.0)).justify(Justify::End).gap(2).padding_x(1);
         panel.add(&header);
         panel.add(&header_gap);
+        let editor = CommandEditorView::new(app, proxy);
+        editor.set_visible(false);
+        panel.add(&editor.root);
         panel.add(&rows);
         panel.add(&action_gap);
         panel.add(&buttons);
@@ -116,6 +200,7 @@ impl DialogView {
             header_gap,
             close_root,
             close_icon,
+            editor,
             rows,
             action_gap,
             buttons,
@@ -146,6 +231,7 @@ impl DialogView {
     pub(crate) fn hide(&mut self) {
         self.scrim.visible(false);
         self.panel.visible(false);
+        self.editor.set_visible(false);
     }
 
     /// Paints the dialog.
@@ -159,16 +245,22 @@ impl DialogView {
         viewport: (u16, u16),
         icons: &mut IconRuntime,
         icon_settings: IconSettings,
+        gate: &DialogGate,
     ) {
         self.scrim.visible(true);
         self.panel.visible(true);
         let rows = body_rows(dialog);
+        let editor = dialog.editor();
+        self.editor.set_visible(editor.is_some());
+        self.rows.visible(editor.is_none());
+        gate.set_text(editor.is_some_and(|editor| editor.focus.is_text()));
         let border = match self.ui_style {
             UiStyle::Solid => 0,
             UiStyle::Outline => 2,
         };
         let chrome = border + 6;
-        let height = u16::try_from(rows.len()).unwrap_or(1).saturating_add(chrome);
+        let content = if editor.is_some() { 8 } else { u16::try_from(rows.len()).unwrap_or(1) };
+        let height = content.saturating_add(chrome);
         let left = viewport.0.saturating_sub(WIDTH) / 2;
         let top = viewport.1.saturating_sub(height) / 2;
         let surface = resolved.surface_raised;
@@ -203,22 +295,30 @@ impl DialogView {
         self.close_root.on_hover(move |_, hovered| {
             hover_close.bg(if hovered { hover_surface } else { resting_surface });
         });
+        self.editor.color(resolved, super::theme_adapter::to_open_color(surface));
+        if let Some(editor) = editor {
+            self.sync_editor(editor);
+        } else {
+            self.panel.focus();
+        }
         let mut signature: Vec<String> = rows.iter().map(|(text, _)| text.clone()).collect();
         signature.push(format!("selected:{}", dialog.selected()));
         if signature != self.signature {
             self.signature = signature;
-            self.rows.clear();
-            for (text, kind) in &rows {
-                let row = View::new(app).row().width(Length::Percent(100.0)).height(1).padding_x(1).child(
-                    &Text::new(app, text.clone()).height(1).truncate(true).selectable(false).fg(
-                        super::theme_adapter::to_open_color(match kind {
-                            1 => resolved.feedback_error,
-                            2 => resolved.text_muted,
-                            _ => resolved.text_base,
-                        }),
-                    ),
-                );
-                self.rows.add(&row);
+            if editor.is_none() {
+                self.rows.clear();
+                for (text, kind) in &rows {
+                    let row = View::new(app).row().width(Length::Percent(100.0)).height(1).padding_x(1).child(
+                        &Text::new(app, text.clone()).height(1).truncate(true).selectable(false).fg(
+                            super::theme_adapter::to_open_color(match kind {
+                                1 => resolved.feedback_error,
+                                2 => resolved.text_muted,
+                                _ => resolved.text_base,
+                            }),
+                        ),
+                    );
+                    self.rows.add(&row);
+                }
             }
             self.buttons.clear();
             let apply_enabled = dialog.apply_enabled();
@@ -246,6 +346,37 @@ impl DialogView {
                 });
                 self.buttons.add(&text);
             }
+        }
+    }
+
+    fn sync_editor(&self, editor: &super::dialog::CommandEditor) {
+        load_input(&self.editor.label, &editor.command.label);
+        load_input(&self.editor.command, &editor.command.run);
+        load_input(&self.editor.icon, &editor.command.icon);
+        self.editor.meta.set_text(format!(
+            "Shell {} · Targets {} · Folder {} · Mode {}",
+            on_off(editor.command.shell),
+            editor.command.targets.as_str(),
+            editor.command.folder.as_str(),
+            editor.command.mode.as_str()
+        ));
+        self.editor.surfaces.set_text(format!(
+            "Surfaces {} · Confirm {} · Refresh {}",
+            editor.command.surface_tokens().join(", "),
+            on_off(editor.command.confirm),
+            on_off(editor.command.refresh)
+        ));
+        self.editor.timeout.set_text(format!("{} ms", editor.command.timeout_ms));
+        self.editor.preview.set_text(format!("Preview   {}", editor.preview()));
+        self.editor.error.set_text(editor.error.clone().unwrap_or_default());
+        self.editor.error.visible(editor.error.is_some());
+        self.editor.test.set_text(editor.test.clone().unwrap_or_default());
+        self.editor.test.visible(editor.test.is_some());
+        match editor.focus {
+            EditorField::Label => self.editor.label.focus(),
+            EditorField::Command => self.editor.command.focus(),
+            EditorField::Icon => self.editor.icon.focus(),
+            _ => self.panel.focus(),
         }
     }
 }
@@ -322,6 +453,12 @@ fn on_off(value: bool) -> &'static str {
     if value { "On" } else { "Off" }
 }
 
+fn load_input(input: &Input, value: &str) {
+    if input.value() != value {
+        input.set_value(value);
+    }
+}
+
 /// Solid dialogs stay borderless; only an outlined interface draws all sides.
 const fn dialog_border_sides(ui_style: UiStyle) -> Sides {
     match ui_style {
@@ -345,18 +482,29 @@ mod tests {
 
 /// Framework gate so input knows a dialog is open.
 #[derive(Debug, Clone)]
-pub(crate) struct DialogGate(std::rc::Rc<std::cell::Cell<bool>>);
+pub(crate) struct DialogGate(std::rc::Rc<std::cell::Cell<bool>>, std::rc::Rc<std::cell::Cell<bool>>);
 
 impl DialogGate {
     pub(crate) fn new() -> Self {
-        Self(std::rc::Rc::new(std::cell::Cell::new(false)))
+        Self(std::rc::Rc::new(std::cell::Cell::new(false)), std::rc::Rc::new(std::cell::Cell::new(false)))
     }
 
     pub(crate) fn set(&self, open: bool) {
         self.0.set(open);
+        if !open {
+            self.1.set(false);
+        }
     }
 
     pub(crate) fn open(&self) -> bool {
         self.0.get()
+    }
+
+    pub(crate) fn set_text(&self, text: bool) {
+        self.1.set(text);
+    }
+
+    pub(crate) fn text(&self) -> bool {
+        self.1.get()
     }
 }

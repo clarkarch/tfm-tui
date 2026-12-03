@@ -290,6 +290,16 @@ impl CommandEditor {
         target.push(character);
     }
 
+    /// Replaces one text field with a widget value.
+    pub fn set_text(&mut self, field: EditorField, value: String) {
+        match field {
+            EditorField::Label => self.command.label = value,
+            EditorField::Command => self.command.run = value,
+            EditorField::Icon => self.command.icon = value,
+            _ => {}
+        }
+    }
+
     /// Removes the last character of a text field.
     pub fn backspace(&mut self) {
         let target = match self.focus {

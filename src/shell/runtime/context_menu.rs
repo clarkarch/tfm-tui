@@ -26,6 +26,9 @@ use opentui::prelude::{App, Cx};
 impl ShellRuntime {
     /// Handles one right click while a menu is open.
     pub(super) fn handle_context_retarget(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        if !self.state.context_settings().enabled() {
+            return;
+        }
         let inside = self.context_menu_contains(cx, column, row);
         if inside {
             for effect in self.state.transition(ShellEvent::CloseContextMenu) {
@@ -96,6 +99,9 @@ impl ShellRuntime {
 
     /// Handles one right click on a file tile or row.
     pub(super) fn handle_context_click(&mut self, cx: &mut Cx<'_>, index: usize, column: u16, row: u16) {
+        if !self.state.context_settings().enabled() {
+            return;
+        }
         let Some(entry) = self.browser.visible_entries().get(index).map(|entry| (*entry).clone()) else {
             self.open_empty_context(cx, column, row);
             return;
@@ -115,6 +121,9 @@ impl ShellRuntime {
 
     /// Handles one right click on the empty file-area background.
     pub(super) fn handle_context_empty(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        if !self.state.context_settings().enabled() {
+            return;
+        }
         self.open_empty_context(cx, column, row);
     }
 
@@ -138,6 +147,9 @@ impl ShellRuntime {
 
     /// Handles one right click on a sidebar place.
     pub(super) fn handle_context_place(&mut self, cx: &mut Cx<'_>, index: usize, column: u16, row: u16) {
+        if !self.state.context_settings().enabled() {
+            return;
+        }
         let Some(place) = self.places.place_at(index) else {
             return;
         };

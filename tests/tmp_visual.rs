@@ -1015,9 +1015,6 @@ fn visual_tab_switching() -> TestResult {
     };
     println!("--- START ---");
     dump(&app);
-    click_tab("Commands");
-    println!("--- COMMANDS ---");
-    dump(&app);
     click_tab("Extras");
     println!("--- EXTRAS ---");
     dump(&app);
@@ -1092,7 +1089,6 @@ fn visual_tab_cycle() -> TestResult {
         app.advance(Duration::from_millis(300));
     };
     for _ in 0..4 {
-        click_text("Commands");
         click_text("Extras");
         click_text("Layout");
     }
@@ -1192,6 +1188,45 @@ fn visual_reorder_adjust() -> TestResult {
     dump(&app);
     click_text("Layout");
     println!("--- LAYOUT AGAIN ---");
+    dump(&app);
+    Ok(())
+}
+
+#[test]
+fn visual_new_command_roundtrip() -> TestResult {
+    let tree = Tree::new("newcmd")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "listing");
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    for _ in 0..7 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.advance(Duration::from_millis(200));
+    let click_text = |label: &str| {
+        let text = app.render().text();
+        let line = text.lines().position(|l| l.contains(label)).expect(label);
+        let src = text.lines().nth(line).unwrap();
+        let byte = src.find(label).unwrap();
+        let col = src[..byte].chars().count();
+        app.click(u16::try_from(col).unwrap() + 1, u16::try_from(line).unwrap());
+        app.advance(Duration::from_millis(200));
+    };
+    println!("--- LAYOUT ---");
+    dump(&app);
+    click_text("New command...");
+    println!("--- EDITOR ---");
+    dump(&app);
+    app.type_text("Test");
+    app.press("tab");
+    app.type_text("true");
+    app.press("down");
+    app.press("enter");
+    app.advance(Duration::from_millis(400));
+    println!("--- AFTER SAVE ---");
     dump(&app);
     Ok(())
 }

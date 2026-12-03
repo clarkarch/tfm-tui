@@ -473,15 +473,44 @@ pub(super) fn install_input_handlers(
             return;
         }
         if key_dialog.open() {
+            if key_dialog.text() {
+                let handled = if key.matches("escape") {
+                    let _ = key_proxy.send(RuntimeEvent::DialogEscape);
+                    true
+                } else if key.matches("up") {
+                    let _ = key_proxy.send(RuntimeEvent::DialogMove(false));
+                    true
+                } else if key.matches("down") {
+                    let _ = key_proxy.send(RuntimeEvent::DialogMove(true));
+                    true
+                } else if key.matches("tab") {
+                    let _ = key_proxy.send(RuntimeEvent::DialogFocus(true));
+                    true
+                } else if key.matches("backtab") {
+                    let _ = key_proxy.send(RuntimeEvent::DialogFocus(false));
+                    true
+                } else if key.matches("enter") {
+                    let _ = key_proxy.send(RuntimeEvent::DialogActivate(usize::MAX));
+                    true
+                } else {
+                    false
+                };
+                if handled {
+                    cx.prevent_default();
+                }
+                return;
+            }
             cx.prevent_default();
             if key.matches("escape") {
                 let _ = key_proxy.send(RuntimeEvent::DialogEscape);
             } else if key.matches("up") {
                 let _ = key_proxy.send(RuntimeEvent::DialogMove(false));
-            } else if key.matches("down") || key.matches("tab") {
+            } else if key.matches("down") {
                 let _ = key_proxy.send(RuntimeEvent::DialogMove(true));
+            } else if key.matches("tab") {
+                let _ = key_proxy.send(RuntimeEvent::DialogFocus(true));
             } else if key.matches("backtab") {
-                let _ = key_proxy.send(RuntimeEvent::DialogMove(false));
+                let _ = key_proxy.send(RuntimeEvent::DialogFocus(false));
             } else if key.matches("enter") {
                 let _ = key_proxy.send(RuntimeEvent::DialogActivate(usize::MAX));
             } else if key.matches("backspace") {

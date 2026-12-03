@@ -72,7 +72,16 @@ impl ShellRuntime {
         let resolved = self.published_theme;
         let viewport = app.size();
         let icon_settings = self.state.settings_context().icons();
-        self.dialog_view.sync(app, &dialog, &resolved, &self.proxy, viewport, &mut self.icon_runtime, icon_settings);
+        self.dialog_view.sync(
+            app,
+            &dialog,
+            &resolved,
+            &self.proxy,
+            viewport,
+            &mut self.icon_runtime,
+            icon_settings,
+            &self.dialog_gate,
+        );
     }
 
     pub(super) fn hide_dialog(&mut self) {
@@ -185,13 +194,11 @@ impl ShellRuntime {
                         }
                         let document = self.state.context_settings().clone();
                         self.close_dialog(cx);
-                        for effect in self
+                        let effects = self
                             .state
-                            .apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document))
-                        {
-                            self.apply_effect(cx.app(), effect);
-                        }
-                        self.push_success(cx.app(), "Command saved", &format!("'{label}' is in the Commands list."));
+                            .apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document));
+                        self.apply_shell_effects(cx, effects);
+                        self.push_success(cx.app(), "Command saved", &format!("'{label}' is saved."));
                     }
                     Err(_) => self.replace_dialog(cx, dialog),
                 }
@@ -253,11 +260,9 @@ impl ShellRuntime {
                 let _ = self.state.context_settings_mut().delete_command(id);
                 let document = self.state.context_document().clone();
                 self.state.set_context_document(document.clone());
-                for effect in
-                    self.state.apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document))
-                {
-                    self.apply_effect(cx.app(), effect);
-                }
+                let effects =
+                    self.state.apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document));
+                self.apply_shell_effects(cx, effects);
                 self.push_info(cx.app(), "Command deleted", "Every layout reference was removed.");
             }
             DialogFollowup::ResetAllMenus => {
@@ -269,11 +274,9 @@ impl ShellRuntime {
                     .map(|mut page| page.reset_all(self.state.context_settings_mut()));
                 let document = self.state.context_document().clone();
                 self.state.set_context_document(document.clone());
-                for effect in
-                    self.state.apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document))
-                {
-                    self.apply_effect(cx.app(), effect);
-                }
+                let effects =
+                    self.state.apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document));
+                self.apply_shell_effects(cx, effects);
                 self.push_info(cx.app(), "Menus reset", &format!("{count} commands removed."));
             }
         }
@@ -304,8 +307,13 @@ impl ShellRuntime {
 
     /// Opens the command editor.
     pub(super) fn open_command_editor(&mut self, app: &App, command: Option<crate::config::CustomCommand>) {
-        let editor =
+        let mut editor =
             command.map_or_else(crate::shell::dialog::CommandEditor::new, crate::shell::dialog::CommandEditor::edit);
+        if !editor.existing
+            && let Some(page) = self.state.context_page()
+        {
+            editor.command.surfaces = vec![page.surface()];
+        }
         for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::command(editor))) {
             self.apply_effect(app, effect);
         }

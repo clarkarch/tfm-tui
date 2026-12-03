@@ -1370,7 +1370,7 @@ const CONTEXT_ENABLED_SPEC: SettingSpec = SettingSpec {
     kind: SettingKind::Boolean,
     label: "Right-click menus",
     category: SettingsCategory::ContextMenu,
-    default_text: "false",
+    default_text: "true",
     help: "Open the menu on right click.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,

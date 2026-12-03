@@ -571,7 +571,6 @@ impl MenuView {
                     // The page owns its own footer treatment and gives the
                     // gap row back to the list.
                     self.settings_content.gap(0);
-                    self.chrome_base = SETTINGS_BASE_CHROME - 2;
                 }
                 let base = self
                     .settings_content_height
@@ -731,9 +730,11 @@ impl MenuView {
             .position(Edge::Left, layout.left)
             .position(Edge::Top, layout.top);
         self.settings_content_height = layout.content_height;
+        // The page starts on the blank row under the panel header, where the
+        // ordinary Settings rows begin, and carries its own three-row chrome.
         self.settings_context.apply_layout(
             CATEGORY_WIDTH + 2,
-            1,
+            2,
             layout.content_width.saturating_sub(CATEGORY_WIDTH + 2),
             self.rows_height(),
         );

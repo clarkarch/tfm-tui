@@ -7,14 +7,17 @@
 //! ## Invariants
 //!
 //! - Rows are one cell high on an absolute canvas below the header box.
-//! - The header is its own three-row box: a title row with the master toggle
-//!   and close icon, the tab and surface row, and a bottom rule.
+//! - The header is its own three-row box: the tab strip with the close icon,
+//!   the surface strip under it, and a bottom rule.
 //! - The close icon always returns focus to the Settings category column.
-//! - Only the Available rule carries the two-cell `+` prefix; every other row
-//!   starts at its icon or label with no blank gutter.
+//! - Rows carry no icon gutter; the label starts at the page padding, like the
+//!   ordinary Settings rows.
 //! - Enabled rows carry `↑` and `↓` one-cell buttons after the label, directly
 //!   left of the Remove cell.
-//! - Available rows reserve the same two columns before Add.
+//! - Available rows reserve the same two columns before Add; custom command
+//!   rows put an Edit cell there instead.
+//! - Extras rows put muted `‹ On/Off ›` around every switch, like the Settings
+//!   value chevrons.
 //! - Gap rows are blank separators and never take focus.
 //! - The instruction slot replaces the ordinary scroll hint on Layout.
 //! - An Add panel paints its ghost at the hovered slot.
@@ -54,53 +57,36 @@ use std::rc::Rc;
 
 /// The two-cell `+` prefix on the insert rule.
 const PLUS: u16 = 2;
-/// The label-icon width.
-const HANDLE: u16 = 2;
-/// The two-cell icon slot, matching the menu rows.
-const ICON_SLOT: IconSlotSize = IconSlotSize::new(HANDLE, 1);
+/// The two-cell icon slot for the header close button.
+const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// One cell of padding on each row, matching the ordinary Settings rows.
 const ROW_PADDING: u16 = 1;
-/// The right state column, kept clear of the scrollbar.
-const STATE_WIDTH: u16 = 7;
+/// The two-cell chevron cell, matching the ordinary Settings rows.
+const CHEVRON_WIDTH: u16 = 2;
+/// The right action column: Remove on entries, Add on available rows.
+const ACTION_WIDTH: u16 = 7;
+/// The centered switch value column, matching the ordinary Settings rows.
+const VALUE_WIDTH: u16 = 16;
 /// The reserved scrollbar column.
 const SCROLLBAR: u16 = 1;
-/// The widest the Add panel grows, so the state column stays visible.
+/// The widest the Add panel grows.
 const ADD_PANEL_WIDTH: u16 = 30;
-/// The Settings header height: the title row, the tab strip, and its bottom rule.
+/// The Settings header height: the tab strip, the surface strip, and its rule.
 const HEADER_HEIGHT: u16 = 3;
 
-/// The stable paint holders for one tab, so the hover handler is registered once.
-#[derive(Clone)]
-struct TabPaint {
-    hovered: Rc<Cell<bool>>,
-    active: Rc<Cell<bool>>,
-    resting: Rc<Cell<OpenColor>>,
-    active_fill: Rc<Cell<OpenColor>>,
-    hover_fill: Rc<Cell<OpenColor>>,
-}
-
-impl TabPaint {
-    fn fill(&self) -> OpenColor {
-        if self.hovered.get() {
-            self.hover_fill.get()
-        } else if self.active.get() {
-            self.active_fill.get()
-        } else {
-            self.resting.get()
-        }
-    }
-
-    fn apply(&self, root: &View) {
-        root.bg(self.fill());
-    }
+/// The recolorable pieces of one Extras row.
+struct ExtraParts {
+    label: Text,
+    left: Text,
+    value: Text,
+    right: Text,
 }
 
 /// The mounted page widgets.
 pub(crate) struct ContextSettingsView {
     root: View,
     header: View,
-    title_row: View,
-    toggle: Text,
+    tabs: View,
     close_root: View,
     close_icon: IconView,
     close_resting: Rc<Cell<OpenColor>>,
@@ -116,14 +102,10 @@ pub(crate) struct ContextSettingsView {
     add_rows: Vec<View>,
     ghost: Text,
     rows: Vec<View>,
-    row_icons: Vec<Option<(String, IconView)>>,
+    extra_parts: Vec<Option<ExtraParts>>,
     slot_plus: Option<Text>,
-    tab_roots: Vec<View>,
     tab_texts: Vec<Text>,
-    tab_paints: Vec<TabPaint>,
-    surface_roots: Vec<View>,
     surface_texts: Vec<Text>,
-    surface_paints: Vec<TabPaint>,
     content_width: u16,
     content_height: u16,
     add_top: u16,
@@ -150,17 +132,6 @@ impl ContextSettingsView {
             .width(Length::Percent(100.0))
             .height(HEADER_HEIGHT)
             .z_index(5);
-        let title_row =
-            View::new(app).row().width(Length::Percent(100.0)).height(1).padding_x(1).gap(1).align_items(Align::Center);
-        let title = Text::new(app, "Right-click").height(1).selectable(false).bold();
-        title.fg(theme.accent);
-        let toggle = Text::new(app, "Off").height(1).selectable(false).mouse_pointer(MousePointer::POINTER);
-        toggle.fg(theme.muted);
-        let toggle_proxy = proxy.clone();
-        toggle.on_click(move |cx, _| {
-            cx.stop_propagation();
-            let _ = toggle_proxy.send(RuntimeEvent::State(ShellEvent::ToggleContextExtra(0)));
-        });
         let mut close_icon = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
         close_icon.exempt_from_dim();
         let close_root = View::new(app)
@@ -183,14 +154,9 @@ impl ContextSettingsView {
         close_root.on_hover(move |_, hovered| {
             hover_root.bg(if hovered { hover_fill.get() } else { hover_resting.get() });
         });
-        title_row.add(&title);
-        title_row.add(&View::new(app).grow(1.0));
-        title_row.add(&toggle);
-        title_row.add(&close_root);
-        let tabs = View::new(app).row().width(Length::Percent(100.0)).height(1).gap(2).padding_x(1);
+        let tabs =
+            View::new(app).row().width(Length::Percent(100.0)).height(1).gap(2).padding_x(1).align_items(Align::Center);
         let mut tab_texts = Vec::new();
-        let mut tab_roots = Vec::new();
-        let mut tab_paints = Vec::new();
         for tab in ContextTab::ALL {
             let root = View::new(app).row().height(1).mouse_pointer(MousePointer::POINTER);
             let text = Text::new(app, tab.label()).height(1).selectable(false);
@@ -199,31 +165,14 @@ impl ContextSettingsView {
                 cx.stop_propagation();
                 let _ = tab_proxy.send(RuntimeEvent::State(ShellEvent::SetContextTab(tab)));
             });
-            // The paint holders let the one hover handler stay registered while
-            // sync moves the colors around underneath it.
-            let paint = TabPaint {
-                hovered: Rc::new(Cell::new(false)),
-                active: Rc::new(Cell::new(false)),
-                resting: Rc::new(Cell::new(theme.surface)),
-                active_fill: Rc::new(Cell::new(theme.accent)),
-                hover_fill: Rc::new(Cell::new(theme.accent)),
-            };
-            let hover_root = root.clone();
-            let hover_paint = paint.clone();
-            root.on_hover(move |_, hovered| {
-                hover_paint.hovered.set(hovered);
-                hover_paint.apply(&hover_root);
-            });
             root.add(&text);
             tabs.add(&root);
             tab_texts.push(text);
-            tab_roots.push(root);
-            tab_paints.push(paint);
         }
-        let surfaces = View::new(app).row().height(1).gap(1).shrink(0.0);
+        tabs.add(&View::new(app).grow(1.0));
+        tabs.add(&close_root);
+        let surfaces = View::new(app).row().width(Length::Percent(100.0)).height(1).gap(1).padding_x(1).shrink(0.0);
         let mut surface_texts = Vec::new();
-        let mut surface_roots = Vec::new();
-        let mut surface_paints = Vec::new();
         for surface in MenuSurface::ALL {
             let root = View::new(app).row().height(1).mouse_pointer(MousePointer::POINTER);
             let text = Text::new(app, surface.label()).height(1).selectable(false);
@@ -232,30 +181,13 @@ impl ContextSettingsView {
                 cx.stop_propagation();
                 let _ = surface_proxy.send(RuntimeEvent::State(ShellEvent::SetContextSurface(surface)));
             });
-            let paint = TabPaint {
-                hovered: Rc::new(Cell::new(false)),
-                active: Rc::new(Cell::new(false)),
-                resting: Rc::new(Cell::new(theme.surface)),
-                active_fill: Rc::new(Cell::new(theme.accent)),
-                hover_fill: Rc::new(Cell::new(theme.accent)),
-            };
-            let hover_root = root.clone();
-            let hover_paint = paint.clone();
-            root.on_hover(move |_, hovered| {
-                hover_paint.hovered.set(hovered);
-                hover_paint.apply(&hover_root);
-            });
             root.add(&text);
             surfaces.add(&root);
             surface_texts.push(text);
-            surface_roots.push(root);
-            surface_paints.push(paint);
         }
-        tabs.add(&View::new(app).width(2).height(1));
-        tabs.add(&surfaces);
         let header_rule = Text::new(app, "").height(1).selectable(false);
-        header.add(&title_row);
         header.add(&tabs);
+        header.add(&surfaces);
         header.add(&header_rule);
         let scroll = ScrollBox::new(app)
             .direction(FlexDirection::Column)
@@ -290,8 +222,7 @@ impl ContextSettingsView {
         Self {
             root,
             header,
-            title_row,
-            toggle,
+            tabs,
             close_root,
             close_icon,
             close_resting,
@@ -307,14 +238,10 @@ impl ContextSettingsView {
             add_rows: Vec::new(),
             ghost,
             rows: Vec::new(),
-            row_icons: Vec::new(),
+            extra_parts: Vec::new(),
             slot_plus: None,
-            tab_roots,
             tab_texts,
-            tab_paints,
-            surface_roots,
             surface_texts,
-            surface_paints,
             content_width: 60,
             content_height: 20,
             add_top: 0,
@@ -345,7 +272,8 @@ impl ContextSettingsView {
         self.root.position(Edge::Left, u32::from(left)).position(Edge::Top, u32::from(top)).width(width).height(height);
         let scroll_width = width.saturating_sub(SCROLLBAR);
         self.header.width(width);
-        self.title_row.width(scroll_width);
+        self.tabs.width(scroll_width);
+        self.surfaces.width(scroll_width);
         self.header_rule.set_text("─".repeat(usize::from(scroll_width)));
         self.scroll
             .position(Edge::Top, u32::from(HEADER_HEIGHT))
@@ -381,9 +309,6 @@ impl ContextSettingsView {
         self.root.bg(surface);
         self.header.bg(surface);
         self.header_rule.fg(open(resolved.border_normal));
-        let enabled = document.enabled();
-        self.toggle.set_text(if enabled { "On" } else { "Off" });
-        self.toggle.fg(open(if enabled { resolved.feedback_success } else { resolved.text_muted }));
         self.close_resting.set(surface);
         self.close_hover.set(open(resolved.surface_high));
         self.close_root.bg(surface);
@@ -398,22 +323,11 @@ impl ContextSettingsView {
                 true,
             ),
         );
-        let active_surface = open(resolved.accent);
-        let hover_surface = open(resolved.surface_high);
+        let active_text = open(resolved.text_base);
+        let resting_text = open(resolved.text_muted);
         for (index, child) in self.tab_texts.iter().enumerate() {
             let active = ContextTab::ALL.get(index).is_some_and(|tab| *tab == page.tab());
-            child.fg(open(if active { resolved.text_base.readable_on(resolved.accent) } else { resolved.text_muted }));
-            let Some(root) = self.tab_roots.get(index) else {
-                continue;
-            };
-            let Some(paint) = self.tab_paints.get(index) else {
-                continue;
-            };
-            paint.active.set(active);
-            paint.resting.set(surface);
-            paint.active_fill.set(active_surface);
-            paint.hover_fill.set(hover_surface);
-            paint.apply(root);
+            child.fg(if active { active_text } else { resting_text });
         }
         self.surfaces.visible(page.tab() == ContextTab::Layout);
         let compact = self.content_width < 66;
@@ -433,18 +347,7 @@ impl ContextSettingsView {
             if child.text() != label {
                 child.set_text(label.to_owned());
             }
-            child.fg(open(if active { resolved.text_base.readable_on(resolved.accent) } else { resolved.text_muted }));
-            let Some(root) = self.surface_roots.get(index) else {
-                continue;
-            };
-            let Some(paint) = self.surface_paints.get(index) else {
-                continue;
-            };
-            paint.active.set(active);
-            paint.resting.set(surface);
-            paint.active_fill.set(active_surface);
-            paint.hover_fill.set(hover_surface);
-            paint.apply(root);
+            child.fg(if active { active_text } else { resting_text });
         }
         let rows = page.rows(document);
         // Absolute rows contribute no flow height, so the canvas declares it.
@@ -464,22 +367,21 @@ impl ContextSettingsView {
             };
             let focused_row = focused && page.focus() == Some(*row);
             root.bg(if focused_row { open(resolved.surface_selected) } else { surface });
+            if let Some(parts) = self.extra_parts.get(index).and_then(Option::as_ref) {
+                let (text, muted) = if focused_row {
+                    (open(resolved.text_selected), open(resolved.text_selected))
+                } else {
+                    (open(resolved.text_base), open(resolved.text_muted))
+                };
+                parts.label.fg(text);
+                parts.left.fg(muted);
+                parts.value.fg(muted);
+                parts.right.fg(muted);
+            }
             if matches!(row, ContextRow::Slot(_))
                 && let Some(plus) = &self.slot_plus
             {
                 plus.fg(open(if page.insert_slot() == slot_of(row) { resolved.accent } else { resolved.text_muted }));
-            }
-            if let Some(Some((role, icon))) = self.row_icons.get_mut(index) {
-                let tint = match row {
-                    ContextRow::Entry { .. } if focused_row => resolved.text_selected,
-                    ContextRow::Entry { .. } => resolved.text_base,
-                    _ => resolved.text_muted,
-                };
-                let icon_bg = if focused_row { resolved.surface_selected } else { resolved.surface_raised };
-                let _ = icons.present_semantic(
-                    icon,
-                    IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, icon_bg, true),
-                );
             }
         }
         self.sync_add(app, page, document, resolved, proxy);
@@ -500,10 +402,10 @@ impl ContextSettingsView {
         let proxy = proxy.clone();
         self.canvas.clear();
         self.rows.clear();
-        self.row_icons.clear();
+        self.extra_parts.clear();
         self.slot_plus = None;
-        // A padding on both sides, the state column, and the scrollbar stay clear.
-        let row_width = self.content_width.saturating_sub(ROW_PADDING.saturating_mul(2) + STATE_WIDTH + SCROLLBAR + 1);
+        // One scrollbar column stays clear; the row padding is inside the width.
+        let row_width = self.content_width.saturating_sub(SCROLLBAR);
         let entry_count = rows.iter().filter(|row| matches!(row, ContextRow::Entry { .. })).count();
         let mut entry_position = 0_usize;
         let mut y = 0_u16;
@@ -524,7 +426,7 @@ impl ContextSettingsView {
             ) {
                 root.mouse_pointer(MousePointer::POINTER);
             }
-            let mut row_icon: Option<(String, IconView)> = None;
+            let mut extra_parts = None;
             match row {
                 ContextRow::Slot(slot) => {
                     let slot = *slot;
@@ -547,14 +449,7 @@ impl ContextSettingsView {
                 ContextRow::Entry { index, entry } => {
                     let position = entry_position;
                     entry_position = entry_position.saturating_add(1);
-                    let role = label_icon(*entry, document, page);
-                    if !role.is_empty() {
-                        let mut icon = IconView::new(app, HANDLE, 1);
-                        icon.exempt_from_dim();
-                        root.add(icon.slot());
-                        row_icon = Some((role, icon));
-                    }
-                    root.add(&View::new(app).width(1).height(1));
+                    let index = *index;
                     let label = Text::new(app, label_of(*entry, document, page)).height(1).grow(1.0).selectable(false);
                     label.fg(open(resolved.text_base));
                     root.add(&label);
@@ -565,7 +460,6 @@ impl ContextSettingsView {
                         if enabled {
                             button.mouse_pointer(MousePointer::POINTER);
                             let button_proxy = proxy.clone();
-                            let index = *index;
                             button.on_click(move |cx, _| {
                                 cx.stop_propagation();
                                 let _ =
@@ -574,11 +468,10 @@ impl ContextSettingsView {
                         }
                         root.add(&button);
                     }
-                    let remove = Text::new(app, "Remove").width(STATE_WIDTH).align(Alignment::Right).selectable(false);
+                    let remove = Text::new(app, "Remove").width(ACTION_WIDTH).align(Alignment::Right).selectable(false);
                     remove.fg(open(resolved.feedback_warning));
                     root.add(&remove);
-                    let index = *index;
-                    // The label of a submenu opens it, so the state cell must
+                    // The label of a submenu opens it, so the action cell must
                     // carry its own remove action.
                     let remove_click = proxy.clone();
                     remove.on_click(move |cx, _| {
@@ -586,12 +479,14 @@ impl ContextSettingsView {
                         let _ = remove_click.send(RuntimeEvent::State(ShellEvent::ToggleContextRow(index)));
                     });
                     let click = proxy.clone();
+                    let focused = ContextRow::Entry { index, entry: *entry };
                     let submenu = match entry {
                         crate::config::MenuEntry::Submenu(id) => Some(*id),
                         _ => None,
                     };
                     root.on_click(move |cx, _| {
                         cx.stop_propagation();
+                        let _ = click.send(RuntimeEvent::State(ShellEvent::FocusContextRow(Some(focused))));
                         if let Some(id) = submenu {
                             let _ = click.send(RuntimeEvent::State(ShellEvent::EnterContextSubmenu(id)));
                         } else {
@@ -601,24 +496,39 @@ impl ContextSettingsView {
                 }
                 ContextRow::Available(choice) => {
                     let choice = *choice;
-                    let role = icon_of(choice, document);
-                    if !role.is_empty() {
-                        let mut icon = IconView::new(app, HANDLE, 1);
-                        icon.exempt_from_dim();
-                        root.add(icon.slot());
-                        row_icon = Some((role, icon));
-                    }
-                    root.add(&View::new(app).width(1).height(1));
                     let label = Text::new(app, label_of_choice(choice, document)).grow(1.0).selectable(false);
                     label.fg(open(resolved.text_muted));
                     root.add(&label);
-                    root.add(&View::new(app).width(2).height(1));
-                    let add = Text::new(app, "Add").width(STATE_WIDTH).align(Alignment::Right).selectable(false);
+                    // A custom command has two actions: the row adds it, the
+                    // edit cell opens the same editor the old tab used.
+                    let edit = match choice {
+                        InsertChoice::Custom(id) => Some(id),
+                        _ => None,
+                    };
+                    if let Some(id) = edit {
+                        let edit_cell = Text::new(app, "Edit")
+                            .width(5)
+                            .align(Alignment::Right)
+                            .selectable(false)
+                            .mouse_pointer(MousePointer::POINTER);
+                        edit_cell.fg(open(resolved.text_muted));
+                        root.add(&edit_cell);
+                        let edit_click = proxy.clone();
+                        edit_cell.on_click(move |cx, _| {
+                            cx.stop_propagation();
+                            let _ = edit_click.send(RuntimeEvent::OpenCommandEditor(Some(id)));
+                        });
+                    } else {
+                        root.add(&View::new(app).width(CHEVRON_WIDTH).height(1));
+                    }
+                    let add = Text::new(app, "Add").width(ACTION_WIDTH).align(Alignment::Right).selectable(false);
                     add.fg(open(resolved.feedback_success));
                     root.add(&add);
                     let enable = proxy.clone();
+                    let focused = ContextRow::Available(choice);
                     root.on_click(move |cx, _| {
                         cx.stop_propagation();
+                        let _ = enable.send(RuntimeEvent::State(ShellEvent::FocusContextRow(Some(focused))));
                         let _ =
                             enable.send(RuntimeEvent::State(ShellEvent::InsertContext { slot: usize::MAX, choice }));
                     });
@@ -658,59 +568,63 @@ impl ContextSettingsView {
                         let _ = click.send(RuntimeEvent::State(ShellEvent::ResetContextSurface));
                     });
                 }
-                ContextRow::Command(id) => {
-                    let command = document.command(*id);
-                    let label = Text::new(app, command.map_or("Missing command", |command| command.label.as_str()))
-                        .grow(1.0)
-                        .selectable(false)
-                        .fg(open(resolved.text_base));
-                    root.add(&label);
-                    let surfaces = command.map_or(String::new(), |command| {
-                        command.surfaces.iter().map(|surface| surface.label()).collect::<Vec<_>>().join(", ")
-                    });
-                    let state = Text::new(app, surfaces).width(18).align(Alignment::Right).selectable(false);
-                    state.fg(open(resolved.text_muted));
-                    root.add(&state);
-                    let id = *id;
-                    let click = proxy.clone();
-                    root.on_click(move |cx, _| {
-                        cx.stop_propagation();
-                        let _ = click.send(RuntimeEvent::OpenCommandEditor(Some(id)));
-                    });
-                }
-                ContextRow::NewCommand => {
-                    let label = Text::new(app, "New command...").selectable(false).fg(open(resolved.text_base));
-                    root.add(&label);
-                    let click = proxy.clone();
-                    root.on_click(move |cx, _| {
-                        cx.stop_propagation();
-                        let _ = click.send(RuntimeEvent::OpenCommandEditor(None));
-                    });
-                }
                 ContextRow::Extra(index) => {
-                    let role = EXTRA_ICONS.get(usize::from(*index)).copied().unwrap_or("information");
-                    let mut icon = IconView::new(app, HANDLE, 1);
-                    icon.exempt_from_dim();
-                    root.add(icon.slot());
-                    row_icon = Some((role.to_owned(), icon));
-                    root.add(&View::new(app).width(1).height(1));
-                    let label = Text::new(app, EXTRA_LABELS.get(usize::from(*index)).copied().unwrap_or(""))
+                    let index = *index;
+                    let label = Text::new(app, EXTRA_LABELS.get(usize::from(index)).copied().unwrap_or(""))
                         .grow(1.0)
                         .selectable(false);
                     label.fg(open(resolved.text_base));
                     root.add(&label);
-                    let state = Text::new(app, extra_value(*index, document))
-                        .align(Alignment::Right)
-                        .width(8)
-                        .selectable(false);
-                    state.fg(open(resolved.text_muted));
-                    root.add(&state);
-                    let index = *index;
+                    let left = Text::new(app, "‹").selectable(false).fg(open(resolved.text_muted));
+                    let left_cell = View::new(app)
+                        .row()
+                        .width(CHEVRON_WIDTH)
+                        .height(1)
+                        .justify(Justify::Center)
+                        .mouse_pointer(MousePointer::POINTER)
+                        .child(&left);
+                    let left_click = proxy.clone();
+                    left_cell.on_click(move |cx, _| {
+                        cx.stop_propagation();
+                        let _ =
+                            left_click.send(RuntimeEvent::State(ShellEvent::AdjustContextExtra { index, up: false }));
+                    });
+                    root.add(&left_cell);
+                    let value = Text::new(app, extra_value(index, document))
+                        .align(Alignment::Center)
+                        .width(VALUE_WIDTH)
+                        .selectable(false)
+                        .fg(open(resolved.text_muted))
+                        .mouse_pointer(MousePointer::POINTER);
+                    let value_click = proxy.clone();
+                    let focused = ContextRow::Extra(index);
+                    value.on_click(move |cx, _| {
+                        cx.stop_propagation();
+                        let _ = value_click.send(RuntimeEvent::State(ShellEvent::FocusContextRow(Some(focused))));
+                        let _ = value_click.send(RuntimeEvent::State(ShellEvent::ToggleContextExtra(index)));
+                    });
+                    root.add(&value);
+                    let right = Text::new(app, "›").selectable(false).fg(open(resolved.text_muted));
+                    let right_cell = View::new(app)
+                        .row()
+                        .width(CHEVRON_WIDTH)
+                        .height(1)
+                        .justify(Justify::Center)
+                        .mouse_pointer(MousePointer::POINTER)
+                        .child(&right);
+                    let right_click = proxy.clone();
+                    right_cell.on_click(move |cx, _| {
+                        cx.stop_propagation();
+                        let _ =
+                            right_click.send(RuntimeEvent::State(ShellEvent::AdjustContextExtra { index, up: true }));
+                    });
+                    root.add(&right_cell);
                     let click = proxy.clone();
                     root.on_click(move |cx, _| {
                         cx.stop_propagation();
-                        let _ = click.send(RuntimeEvent::State(ShellEvent::ToggleContextExtra(index)));
+                        let _ = click.send(RuntimeEvent::State(ShellEvent::FocusContextRow(Some(focused))));
                     });
+                    extra_parts = Some(ExtraParts { label, left, value, right });
                 }
                 ContextRow::ResetAll => {
                     let label = Text::new(app, "Reset all menus...").selectable(false).fg(open(resolved.text_base));
@@ -722,7 +636,6 @@ impl ContextSettingsView {
                     });
                 }
             }
-            self.row_icons.push(row_icon);
             if let Some(old) = old_positions.get(&format!("{row:?}")).copied()
                 && old != y
             {
@@ -756,6 +669,7 @@ impl ContextSettingsView {
             }
             self.canvas.add(&root);
             self.rows.push(root);
+            self.extra_parts.push(extra_parts);
             y = y.saturating_add(1);
         }
     }
@@ -782,8 +696,8 @@ impl ContextSettingsView {
             UiStyle::Solid => 0,
             UiStyle::Outline => 2,
         };
-        let left = 0;
-        let right = self.content_width.saturating_sub(ROW_PADDING + STATE_WIDTH + SCROLLBAR + 1);
+        let left = ROW_PADDING;
+        let right = self.content_width.saturating_sub(ROW_PADDING.saturating_mul(2) + SCROLLBAR);
         let width = right.saturating_sub(left).clamp(1, ADD_PANEL_WIDTH);
         let wanted = u16::try_from(choices.len()).unwrap_or(u16::MAX).saturating_add(border + 2);
         // Rows start below the tab strip, so the panel opens one row under the
@@ -862,7 +776,7 @@ impl ContextSettingsView {
         self.ghost
             .position(Edge::Left, u32::from(ROW_PADDING))
             .position(Edge::Top, u32::from(top))
-            .width(self.content_width.saturating_sub(ROW_PADDING + STATE_WIDTH + SCROLLBAR + 1))
+            .width(self.content_width.saturating_sub(ROW_PADDING.saturating_mul(2) + SCROLLBAR))
             .bg(open(resolved.surface_high))
             .fg(open(resolved.text_base));
         self.ghost.set_text(format!("- - - {} - - -", label_of_choice(choice, document)));
@@ -900,10 +814,6 @@ pub(crate) const EXTRA_LABELS: [&str; 9] = [
     "Reorder length",
 ];
 
-/// One semantic icon role for each Extras row.
-const EXTRA_ICONS: [&str; 9] =
-    ["check", "eye", "category-keys", "information", "mouse-pointer", "pencil", "search", "play", "clock"];
-
 fn extra_value(index: u8, document: &ContextMenuSettings) -> String {
     let on = match index {
         0 => document.enabled(),
@@ -922,14 +832,9 @@ fn extra_value(index: u8, document: &ContextMenuSettings) -> String {
 /// The rendered content identity of one row, so a document edit rebuilds it.
 fn row_signature(row: &ContextRow, document: &ContextMenuSettings, page: &ContextPage) -> String {
     match row {
-        ContextRow::Entry { entry, .. } => {
-            format!("e:{}:{}", label_icon(*entry, document, page), label_of(*entry, document, page))
-        }
+        ContextRow::Entry { entry, .. } => format!("e:{}", label_of(*entry, document, page)),
         ContextRow::Available(choice) => format!("a:{}", label_of_choice(*choice, document)),
         ContextRow::Insert(choice) => format!("i:{}", label_of_choice(*choice, document)),
-        ContextRow::Command(id) => {
-            format!("c:{}", document.command(*id).map_or("", |command| command.label.as_str()))
-        }
         ContextRow::Extra(index) => format!("x:{index}:{}", extra_value(*index, document)),
         ContextRow::SubmenuLabel => {
             format!("l:{}", page.submenu_label(document).unwrap_or_default())
@@ -966,27 +871,12 @@ fn label_of(entry: crate::config::MenuEntry, document: &ContextMenuSettings, pag
     }
 }
 
-fn label_icon(entry: crate::config::MenuEntry, document: &ContextMenuSettings, _page: &ContextPage) -> String {
-    match entry {
-        crate::config::MenuEntry::Action(crate::config::MenuCommand::Builtin(command)) => command.icon().to_owned(),
-        crate::config::MenuEntry::Action(crate::config::MenuCommand::Custom(id)) => document.command(id).map_or_else(
-            || "executable-file".to_owned(),
-            |command| crate::config::context_menu::catalog_role(&command.icon).to_owned(),
-        ),
-        crate::config::MenuEntry::Submenu(id) => document.submenu(id).map_or_else(
-            || "folder".to_owned(),
-            |submenu| crate::config::context_menu::catalog_role(&submenu.icon).to_owned(),
-        ),
-        crate::config::MenuEntry::Divider { .. } | crate::config::MenuEntry::Blank { .. } => String::new(),
-    }
-}
-
 fn label_of_choice(choice: InsertChoice, document: &ContextMenuSettings) -> String {
     match choice {
         InsertChoice::Divider => "Divider".to_owned(),
         InsertChoice::Blank => "Blank row".to_owned(),
         InsertChoice::Submenu => "Submenu...".to_owned(),
-        InsertChoice::CustomCommand => "Custom command...".to_owned(),
+        InsertChoice::CustomCommand => "New command...".to_owned(),
         InsertChoice::Builtin(command) => command.label().to_owned(),
         InsertChoice::Custom(id) => {
             document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())
@@ -994,22 +884,6 @@ fn label_of_choice(choice: InsertChoice, document: &ContextMenuSettings) -> Stri
         InsertChoice::SubmenuEntry(id) => {
             document.submenu(id).map_or_else(|| "Submenu".to_owned(), |submenu| submenu.label.clone())
         }
-    }
-}
-
-fn icon_of(choice: InsertChoice, document: &ContextMenuSettings) -> String {
-    match choice {
-        InsertChoice::Builtin(command) => command.icon().to_owned(),
-        InsertChoice::Custom(id) => document.command(id).map_or_else(
-            || "executable-file".to_owned(),
-            |command| crate::config::context_menu::catalog_role(&command.icon).to_owned(),
-        ),
-        InsertChoice::SubmenuEntry(id) => document.submenu(id).map_or_else(
-            || "folder".to_owned(),
-            |submenu| crate::config::context_menu::catalog_role(&submenu.icon).to_owned(),
-        ),
-        InsertChoice::Divider => "grip".to_owned(),
-        InsertChoice::Blank | InsertChoice::Submenu | InsertChoice::CustomCommand => "plus".to_owned(),
     }
 }
 
@@ -1059,6 +933,6 @@ mod tests {
         view.set_visible(true);
         let text = app.render().text();
         assert!(text.contains("Layout"), "{text}");
-        assert!(text.contains("Commands"), "{text}");
+        assert!(text.contains("Extras"), "{text}");
     }
 }

@@ -253,8 +253,6 @@ impl ShellRuntime {
                         events.push(ShellEvent::ToggleContextRow(index));
                     } else if let Some(choice) = page.focused_available() {
                         events.push(ShellEvent::InsertContext { slot: usize::MAX, choice });
-                    } else if page.focus() == Some(crate::shell::context_settings::ContextRow::Extra(8)) {
-                        events.push(ShellEvent::AdjustContextExtra(true));
                     } else if let Some(crate::shell::context_settings::ContextRow::Extra(index)) = page.focus() {
                         events.push(ShellEvent::ToggleContextExtra(index));
                     }
@@ -288,30 +286,26 @@ impl ShellRuntime {
                 Some(crate::shell::context_settings::ContextRow::ResetAll) => {
                     events.push(ShellEvent::ResetContextAll);
                 }
-                Some(crate::shell::context_settings::ContextRow::Command(id)) => {
-                    events.push(ShellEvent::OpenCommandEditor(Some(id)));
-                }
-                Some(crate::shell::context_settings::ContextRow::NewCommand) => {
-                    events.push(ShellEvent::OpenCommandEditor(None));
-                }
-                Some(crate::shell::context_settings::ContextRow::Extra(8)) => {
-                    events.push(ShellEvent::AdjustContextExtra(true));
-                }
                 Some(crate::shell::context_settings::ContextRow::Extra(index)) => {
                     events.push(ShellEvent::ToggleContextExtra(index));
                 }
                 _ => {}
             },
             super::MenuKey::Left => {
-                if matches!(page.focus(), Some(crate::shell::context_settings::ContextRow::Extra(8))) {
-                    events.push(ShellEvent::AdjustContextExtra(false));
+                if let Some(crate::shell::context_settings::ContextRow::Extra(index)) = page.focus() {
+                    events.push(ShellEvent::AdjustContextExtra { index, up: false });
                 } else if page.submenu().is_some() {
                     events.push(ShellEvent::LeaveContextSubmenu);
                 }
             }
             super::MenuKey::Right => {
-                if matches!(page.focus(), Some(crate::shell::context_settings::ContextRow::Extra(8))) {
-                    events.push(ShellEvent::AdjustContextExtra(true));
+                if let Some(crate::shell::context_settings::ContextRow::Extra(index)) = page.focus() {
+                    events.push(ShellEvent::AdjustContextExtra { index, up: true });
+                } else if let Some(crate::shell::context_settings::ContextRow::Available(
+                    crate::shell::context_settings::InsertChoice::Custom(id),
+                )) = page.focus()
+                {
+                    events.push(ShellEvent::OpenCommandEditor(Some(id)));
                 } else if let Some(crate::shell::context_settings::ContextRow::Entry { entry, .. }) = page.focus()
                     && let crate::config::MenuEntry::Submenu(id) = entry
                 {

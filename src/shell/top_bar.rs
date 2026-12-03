@@ -53,7 +53,6 @@ use super::layout::{
     self, NAV_BUTTON_WIDTH, SEARCH_ICON_WIDTH, SORT_ICON_WIDTH, ShellLayout, ShellViewport, TopBarLayout,
 };
 use super::runtime::RuntimeEvent;
-use super::state::ShellEvent;
 use super::state::{SortMenuMove, ToolbarMode};
 use crate::browser::{SortDirection, SortMode};
 use crate::config::{TransparentBg, UiStyle};
@@ -438,8 +437,7 @@ impl TopBarView {
         sort_control.on_mouse(move |cx, event| {
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {
                 cx.stop_propagation();
-                let _ = sort_right.send(RuntimeEvent::State(ShellEvent::CloseContextMenu));
-                let _ = sort_right.send(RuntimeEvent::TopBarClick(TopBarClick::Sort));
+                let _ = sort_right.send(RuntimeEvent::SortRightClick);
             }
         });
         let sort_hover_proxy = proxy.clone();

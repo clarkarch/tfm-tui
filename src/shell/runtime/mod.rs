@@ -214,6 +214,15 @@ pub(crate) enum RuntimeEvent {
     },
     /// Move the dialog action cursor.
     DialogMove(bool),
+    /// Move the focused command editor field.
+    DialogFocus(bool),
+    /// Replace one command editor text field.
+    DialogText {
+        /// The field.
+        field: crate::shell::dialog::EditorField,
+        /// The new value.
+        value: String,
+    },
     /// Toggle or cycle the focused dialog field.
     DialogToggle(bool),
     /// Type into a dialog text field.
@@ -305,6 +314,8 @@ pub(crate) enum RuntimeEvent {
         height: u32,
     },
     /// A top-bar control was clicked.
+    /// A right click on the sort control while menus are enabled.
+    SortRightClick,
     TopBarClick(super::top_bar::TopBarClick),
     /// The pointer entered or left a top-bar control.
     TopBarHover {
@@ -1061,6 +1072,10 @@ impl ShellRuntime {
             }
             RuntimeEvent::ContextMenuCloseSubmenu => self.context_state(cx, ShellEvent::CloseContextSubmenu),
             RuntimeEvent::DialogMove(down) => self.dialog_state(cx, ShellEvent::MoveDialog(*down)),
+            RuntimeEvent::DialogFocus(down) => self.dialog_state(cx, ShellEvent::FocusDialogField(*down)),
+            RuntimeEvent::DialogText { field, value } => {
+                self.dialog_state(cx, ShellEvent::SetDialogText { field: *field, value: value.clone() });
+            }
             RuntimeEvent::DialogToggle(forward) => self.dialog_state(cx, ShellEvent::DialogToggle(*forward)),
             RuntimeEvent::DialogType(character) => self.dialog_state(cx, ShellEvent::DialogType(*character)),
             RuntimeEvent::DialogBackspace => self.dialog_state(cx, ShellEvent::DialogBackspace),
@@ -1113,6 +1128,12 @@ impl ShellRuntime {
                 self.repaint_icon_surfaces(cx.app());
             }
             RuntimeEvent::TopBarClick(click) => self.handle_top_bar_click(cx, click.clone()),
+            RuntimeEvent::SortRightClick => {
+                if self.state.context_settings().enabled() {
+                    self.apply_state_event(cx, ShellEvent::CloseContextMenu);
+                    self.handle_top_bar_click(cx, crate::shell::top_bar::TopBarClick::Sort);
+                }
+            }
             RuntimeEvent::TopBarHover { target, hovered } => self.handle_top_bar_hover(cx.app(), *target, *hovered),
             RuntimeEvent::ToolbarChanged(value) => self.handle_toolbar_changed(cx, value),
             RuntimeEvent::ToolbarSubmit(value) => self.handle_toolbar_submit(cx, value),

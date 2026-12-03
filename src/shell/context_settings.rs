@@ -48,8 +48,6 @@ use crate::config::context_menu::{
 pub enum ContextTab {
     /// Layout editing.
     Layout,
-    /// Custom command management.
-    Commands,
     /// Behavior toggles.
     Extras,
 }
@@ -60,13 +58,12 @@ impl ContextTab {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Layout => "Layout",
-            Self::Commands => "Commands",
             Self::Extras => "Extras",
         }
     }
 
     /// Every tab.
-    pub const ALL: [Self; 3] = [Self::Layout, Self::Commands, Self::Extras];
+    pub const ALL: [Self; 2] = [Self::Layout, Self::Extras];
 }
 
 /// One choice in the Add panel.
@@ -114,10 +111,6 @@ pub enum ContextRow {
     GapBeforeResetAll,
     /// Reset this menu.
     Reset,
-    /// One command row.
-    Command(CustomCommandId),
-    /// New command.
-    NewCommand,
     /// The hovered insert choice.
     Insert(InsertChoice),
     /// One Extras row, by index.
@@ -242,8 +235,7 @@ impl ContextPage {
     /// The Add panel choices: structure first, then applicable commands.
     #[must_use]
     pub fn insert_menu(&self, document: &ContextMenuSettings) -> Vec<InsertChoice> {
-        let mut choices =
-            vec![InsertChoice::Divider, InsertChoice::Blank, InsertChoice::Submenu, InsertChoice::CustomCommand];
+        let mut choices = vec![InsertChoice::Divider, InsertChoice::Blank, InsertChoice::Submenu];
         choices.extend(self.available(document).into_iter().take(10));
         choices
     }
@@ -278,17 +270,6 @@ impl ContextPage {
     pub fn rows(&self, document: &ContextMenuSettings) -> Vec<ContextRow> {
         match self.tab {
             ContextTab::Layout => self.layout_rows(document),
-            ContextTab::Commands => {
-                let filter = self.filter.to_lowercase();
-                let mut rows: Vec<ContextRow> = document
-                    .commands()
-                    .iter()
-                    .filter(|command| filter.is_empty() || command.label.to_lowercase().contains(&filter))
-                    .map(|command| ContextRow::Command(command.session))
-                    .collect();
-                rows.push(ContextRow::NewCommand);
-                rows
-            }
             ContextTab::Extras => {
                 let mut rows: Vec<ContextRow> = (0..9).map(ContextRow::Extra).collect();
                 rows.push(ContextRow::GapBeforeResetAll);
@@ -351,6 +332,7 @@ impl ContextPage {
         let present: Vec<MenuCommand> = entries.iter().filter_map(|entry| entry.command()).collect();
         let mut choices = Vec::new();
         if self.submenu.is_none() {
+            choices.push(InsertChoice::CustomCommand);
             for command in BuiltinCommand::ALL {
                 if !command.available() || !command.applies_to(self.surface) {
                     continue;
@@ -565,9 +547,15 @@ impl ContextPage {
         };
         let (label, help) = match row {
             ContextRow::Slot(slot) => (format!("Insert at {slot}"), "Open the Add panel here.".to_owned()),
-            ContextRow::Insert(choice) | ContextRow::Available(choice) => {
-                (label_of_choice(choice, document), "Insert this row.".to_owned())
+            ContextRow::Insert(choice) => (label_of_choice(choice, document), "Insert this row.".to_owned()),
+            ContextRow::Available(InsertChoice::CustomCommand) => {
+                ("New command...".to_owned(), "Create a custom CLI command and add it here.".to_owned())
             }
+            ContextRow::Available(InsertChoice::Custom(id)) => (
+                label_of_choice(InsertChoice::Custom(id), document),
+                "Enter adds it; Right or Edit opens the command.".to_owned(),
+            ),
+            ContextRow::Available(choice) => (label_of_choice(choice, document), "Insert this row.".to_owned()),
             ContextRow::Entry { entry, .. } => {
                 (label_of(entry, document), "Space removes this row; ↑/↓ move it.".to_owned())
             }
@@ -585,11 +573,6 @@ impl ContextPage {
             ContextRow::ResetAll => {
                 ("Reset all menus".to_owned(), "Restore every layout and remove every custom command.".to_owned())
             }
-            ContextRow::Command(id) => (
-                document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone()),
-                "Enter edits this command.".to_owned(),
-            ),
-            ContextRow::NewCommand => ("New command".to_owned(), "Create a custom CLI command.".to_owned()),
             ContextRow::Extra(0) => {
                 ("Enable right-click menus".to_owned(), "Turn the whole menu layer on or off.".to_owned())
             }
@@ -634,7 +617,7 @@ fn label_of_choice(choice: InsertChoice, document: &ContextMenuSettings) -> Stri
         InsertChoice::Divider => "Divider".to_owned(),
         InsertChoice::Blank => "Blank row".to_owned(),
         InsertChoice::Submenu => "Submenu...".to_owned(),
-        InsertChoice::CustomCommand => "Custom command...".to_owned(),
+        InsertChoice::CustomCommand => "New command...".to_owned(),
         InsertChoice::Builtin(command) => command.label().to_owned(),
         InsertChoice::Custom(id) => {
             document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())
@@ -867,7 +850,6 @@ mod footer_tests {
             ContextRow::Back,
             ContextRow::Reset,
             ContextRow::ResetAll,
-            ContextRow::NewCommand,
             ContextRow::Extra(0),
             ContextRow::Extra(8),
         ] {

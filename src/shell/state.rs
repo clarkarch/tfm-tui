@@ -183,7 +183,7 @@ pub(crate) enum MenuOpenSource {
 }
 
 /// The focus target to restore after the floating menu closes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum RestoreFocus {
     /// Restore a workspace region and the terminal drawer state behind it.
     Workspace {
@@ -197,6 +197,27 @@ enum RestoreFocus {
         /// The workspace region to restore after the terminal closes.
         return_to: WorkspaceRegion,
     },
+    /// Restore a suspended menu and everything it was showing.
+    Menu(Box<SuspendedMenu>),
+}
+
+/// A menu hidden behind a dialog or inline editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SuspendedMenu {
+    /// The focus target to restore when the menu closes.
+    return_to: Box<RestoreFocus>,
+    /// The visible menu content.
+    view: MenuView,
+    /// The Settings values in flight.
+    settings: SettingsModel,
+    /// The close-button hover state.
+    close_button: HeaderButtonState,
+    /// The header search-button hover state.
+    search_button: HeaderButtonState,
+    /// The hovered Settings category, if any.
+    category_hover: Option<SettingsCategory>,
+    /// The active key capture, if any.
+    capture: crate::keys::capture::CaptureState,
 }
 
 /// The active toolbar control inside the file-area top bar.
@@ -295,6 +316,15 @@ pub(crate) enum TerminalDrawer {
         /// The workspace region that had focus when the drawer opened.
         return_to: WorkspaceRegion,
     },
+}
+
+/// Whether a restore target sits on an open terminal.
+fn restore_has_terminal(target: &RestoreFocus) -> bool {
+    match target {
+        RestoreFocus::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
+        RestoreFocus::Terminal { .. } => true,
+        RestoreFocus::Menu(menu) => restore_has_terminal(menu.return_to.as_ref()),
+    }
 }
 
 /// The mutually exclusive focus and terminal states.
@@ -600,8 +630,14 @@ pub(crate) enum ShellEvent {
     FocusContextEnd(bool),
     /// Toggle one Extras row.
     ToggleContextExtra(u8),
-    /// Adjust the reorder length: true increases.
-    AdjustContextExtra(bool),
+    /// Adjust one Extras row: true is the right chevron. Switches set the
+    /// state directly; the reorder length steps.
+    AdjustContextExtra {
+        /// The Extras row.
+        index: u8,
+        /// Whether the right chevron was used.
+        up: bool,
+    },
     /// Open the command editor for a command or a new one.
     OpenCommandEditor(Option<crate::config::CustomCommandId>),
     /// Reset the current surface.
@@ -622,6 +658,18 @@ pub(crate) enum ShellEvent {
     CloseDialog,
     /// Move the dialog action cursor.
     MoveDialog(bool),
+    /// Move the command editor field focus: true moves down. Other dialogs
+    /// treat it as an action move.
+    FocusDialogField(bool),
+    /// Focus one command editor field.
+    FocusDialogEditor(crate::shell::dialog::EditorField),
+    /// Replace one command editor text field from its Input.
+    SetDialogText {
+        /// The field to replace.
+        field: crate::shell::dialog::EditorField,
+        /// The complete new value.
+        value: String,
+    },
     /// Adjust the focused command field, forward or back.
     DialogToggle(bool),
     /// Type into the focused dialog text field.
@@ -931,7 +979,7 @@ impl ShellState {
                 self.context_page_action(|page, document| page.focus_end(document, end))
             }
             ShellEvent::ToggleContextExtra(index) => self.toggle_context_extra(index),
-            ShellEvent::AdjustContextExtra(up) => self.adjust_context_extra(up),
+            ShellEvent::AdjustContextExtra { index, up } => self.adjust_context_extra(index, up),
             ShellEvent::OpenCommandEditor(id) => vec![ShellEffect::OpenCommandEditor(id)],
             ShellEvent::ResetContextSurface => self.context_edit(super::context_settings::ContextPage::reset_surface),
             ShellEvent::ResetContextAll => self.reset_all_confirm(),
@@ -944,6 +992,23 @@ impl ShellState {
             ShellEvent::OpenDialog(dialog) => self.open_dialog(dialog),
             ShellEvent::CloseDialog => self.close_dialog(),
             ShellEvent::MoveDialog(down) => self.dialog_action(|dialog| dialog.move_selection(down)),
+            ShellEvent::FocusDialogField(down) => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.move_focus(down);
+                } else {
+                    dialog.move_selection(down);
+                }
+            }),
+            ShellEvent::FocusDialogEditor(field) => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.focus = field;
+                }
+            }),
+            ShellEvent::SetDialogText { field, value } => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.set_text(field, value);
+                }
+            }),
             ShellEvent::DialogToggle(forward) => self.dialog_action(|dialog| {
                 if let Some(editor) = dialog.editor_mut() {
                     editor.adjust(forward);
@@ -991,18 +1056,15 @@ impl ShellState {
 
     /// Whether the terminal drawer is visible.
     #[must_use]
-    pub(crate) const fn terminal_open(&self) -> bool {
-        match self.mode {
+    pub(crate) fn terminal_open(&self) -> bool {
+        match &self.mode {
             ShellMode::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
             ShellMode::Terminal { .. } => true,
             ShellMode::Menu { return_to, .. }
             | ShellMode::Toolbar { return_to, .. }
             | ShellMode::ContextMenu { return_to, .. }
             | ShellMode::Dialog { return_to, .. }
-            | ShellMode::InlineEdit { return_to, .. } => match return_to {
-                RestoreFocus::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
-                RestoreFocus::Terminal { .. } => true,
-            },
+            | ShellMode::InlineEdit { return_to, .. } => restore_has_terminal(return_to),
         }
     }
 
@@ -1506,7 +1568,7 @@ impl ShellState {
         match &self.mode {
             ShellMode::Menu { .. } => Vec::new(),
             ShellMode::Dialog { return_to, .. } => {
-                let return_to = *return_to;
+                let return_to = return_to.clone();
                 let view = match source {
                     MenuOpenSource::Escape => MenuView::Root { selected: None },
                     MenuOpenSource::Help => MenuView::Help,
@@ -1523,7 +1585,7 @@ impl ShellState {
                 vec![ShellEffect::DialogClosed, ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
             }
             ShellMode::InlineEdit { return_to, .. } => {
-                let return_to = *return_to;
+                let return_to = return_to.clone();
                 let view = match source {
                     MenuOpenSource::Escape => MenuView::Root { selected: None },
                     MenuOpenSource::Help => MenuView::Help,
@@ -1540,7 +1602,7 @@ impl ShellState {
                 vec![ShellEffect::InlineEditClosed, ShellEffect::MenuChanged, ShellEffect::Focus(FocusTarget::Menu)]
             }
             ShellMode::ContextMenu { return_to, .. } => {
-                let return_to = *return_to;
+                let return_to = return_to.clone();
                 let view = match source {
                     MenuOpenSource::Escape => MenuView::Root { selected: None },
                     MenuOpenSource::Help => MenuView::Help,
@@ -1559,7 +1621,7 @@ impl ShellState {
             ShellMode::Toolbar { return_to, .. } => {
                 // The global menu supersedes the toolbar and restores the
                 // toolbar's own captured target when it later closes.
-                let return_to = *return_to;
+                let return_to = return_to.clone();
                 let view = match source {
                     MenuOpenSource::Escape => MenuView::Root { selected: None },
                     MenuOpenSource::Help => MenuView::Help,
@@ -1612,7 +1674,7 @@ impl ShellState {
 
     fn close_menu(&mut self) -> Vec<ShellEffect> {
         let return_to = match &self.mode {
-            ShellMode::Menu { return_to, .. } => *return_to,
+            ShellMode::Menu { return_to, .. } => return_to.clone(),
             ShellMode::Workspace { .. }
             | ShellMode::Terminal { .. }
             | ShellMode::Toolbar { .. }
@@ -1630,7 +1692,7 @@ impl ShellState {
         let mut effects = Vec::new();
         match &self.mode {
             ShellMode::Dialog { return_to, .. } => {
-                let return_to = *return_to;
+                let return_to = return_to.clone();
                 self.mode = ShellMode::ContextMenu { return_to, menu };
                 // The dialog scrim would otherwise stay above the new menu.
                 effects.push(ShellEffect::DialogClosed);
@@ -1639,7 +1701,7 @@ impl ShellState {
             | ShellMode::ContextMenu { return_to, .. }
             | ShellMode::Menu { return_to, .. }
             | ShellMode::Toolbar { return_to, .. } => {
-                let return_to = *return_to;
+                let return_to = return_to.clone();
                 self.mode = ShellMode::ContextMenu { return_to, menu };
             }
             ShellMode::Workspace { focus, terminal } => {
@@ -1658,7 +1720,7 @@ impl ShellState {
 
     fn close_context_menu(&mut self) -> Vec<ShellEffect> {
         let return_to = match &self.mode {
-            ShellMode::ContextMenu { return_to, .. } => *return_to,
+            ShellMode::ContextMenu { return_to, .. } => return_to.clone(),
             _ => return Vec::new(),
         };
         let focus = self.apply_restore(return_to);
@@ -1718,17 +1780,29 @@ impl ShellState {
         ))]
     }
 
-    fn adjust_context_extra(&mut self, up: bool) -> Vec<ShellEffect> {
-        let value = self.context_menu.reorder_ms();
-        let next = if up {
-            value.saturating_add(10).min(crate::config::context_menu::REORDER_MS_MAX)
-        } else {
-            value.saturating_sub(10)
-        };
-        self.context_menu.set_reorder_ms(next);
+    fn adjust_context_extra(&mut self, index: u8, up: bool) -> Vec<ShellEffect> {
+        let document = &mut self.context_menu;
+        match index {
+            0 => document.set_enabled(up),
+            1 => document.set_show_icons(up),
+            2 => document.set_show_shortcuts(up),
+            3 => document.set_show_header(up),
+            4 => document.set_show_only_this(up),
+            5 => document.set_show_customize_row(up),
+            6 => document.set_type_ahead(up),
+            7 => document.set_animate_reorder(up),
+            _ => {
+                let next = if up {
+                    document.reorder_ms().saturating_add(10).min(crate::config::context_menu::REORDER_MS_MAX)
+                } else {
+                    document.reorder_ms().saturating_sub(10)
+                };
+                document.set_reorder_ms(next);
+            }
+        }
         vec![
             ShellEffect::ContextPageChanged,
-            ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(self.context_menu.clone())),
+            ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(document.clone())),
         ]
     }
 
@@ -1849,11 +1923,21 @@ impl ShellState {
         let return_to = match &self.mode {
             ShellMode::Workspace { focus, terminal } => RestoreFocus::Workspace { region: *focus, terminal: *terminal },
             ShellMode::Terminal { return_to } => RestoreFocus::Terminal { return_to: *return_to },
-            ShellMode::Menu { return_to, .. }
-            | ShellMode::Toolbar { return_to, .. }
+            ShellMode::Menu { return_to, view, settings, close_button, search_button, category_hover, capture } => {
+                RestoreFocus::Menu(Box::new(SuspendedMenu {
+                    return_to: Box::new(return_to.clone()),
+                    view: view.clone(),
+                    settings: settings.clone(),
+                    close_button: *close_button,
+                    search_button: *search_button,
+                    category_hover: *category_hover,
+                    capture: capture.clone(),
+                }))
+            }
+            ShellMode::Toolbar { return_to, .. }
             | ShellMode::ContextMenu { return_to, .. }
             | ShellMode::Dialog { return_to, .. }
-            | ShellMode::InlineEdit { return_to, .. } => *return_to,
+            | ShellMode::InlineEdit { return_to, .. } => return_to.clone(),
         };
         self.mode = ShellMode::Dialog { return_to, dialog };
         vec![ShellEffect::DialogChanged, ShellEffect::Focus(FocusTarget::Dialog)]
@@ -1861,7 +1945,7 @@ impl ShellState {
 
     fn close_dialog(&mut self) -> Vec<ShellEffect> {
         let return_to = match &self.mode {
-            ShellMode::Dialog { return_to, .. } => *return_to,
+            ShellMode::Dialog { return_to, .. } => return_to.clone(),
             _ => return Vec::new(),
         };
         let focus = self.apply_restore(return_to);
@@ -1884,11 +1968,21 @@ impl ShellState {
         let return_to = match &self.mode {
             ShellMode::Workspace { focus, terminal } => RestoreFocus::Workspace { region: *focus, terminal: *terminal },
             ShellMode::Terminal { return_to } => RestoreFocus::Terminal { return_to: *return_to },
-            ShellMode::Menu { return_to, .. }
-            | ShellMode::Toolbar { return_to, .. }
+            ShellMode::Menu { return_to, view, settings, close_button, search_button, category_hover, capture } => {
+                RestoreFocus::Menu(Box::new(SuspendedMenu {
+                    return_to: Box::new(return_to.clone()),
+                    view: view.clone(),
+                    settings: settings.clone(),
+                    close_button: *close_button,
+                    search_button: *search_button,
+                    category_hover: *category_hover,
+                    capture: capture.clone(),
+                }))
+            }
+            ShellMode::Toolbar { return_to, .. }
             | ShellMode::ContextMenu { return_to, .. }
             | ShellMode::Dialog { return_to, .. }
-            | ShellMode::InlineEdit { return_to, .. } => *return_to,
+            | ShellMode::InlineEdit { return_to, .. } => return_to.clone(),
         };
         // The overlay that owned the screen must hide itself; the inline editor
         // supersedes it and would otherwise leave its panel painted behind.
@@ -1921,7 +2015,7 @@ impl ShellState {
             Ok(target) => {
                 let edit = edit.clone();
                 let return_to = match &self.mode {
-                    ShellMode::InlineEdit { return_to, .. } => *return_to,
+                    ShellMode::InlineEdit { return_to, .. } => return_to.clone(),
                     _ => return Vec::new(),
                 };
                 let focus = self.apply_restore(return_to);
@@ -1940,7 +2034,7 @@ impl ShellState {
             return Vec::new();
         };
         let placeholder = edit.cancel();
-        let return_to = *return_to;
+        let return_to = return_to.clone();
         let edit = edit.clone();
         let focus = self.apply_restore(return_to);
         let _ = edit;
@@ -1963,6 +2057,18 @@ impl ShellState {
             RestoreFocus::Terminal { return_to } => {
                 self.mode = ShellMode::Terminal { return_to };
                 FocusTarget::Terminal
+            }
+            RestoreFocus::Menu(menu) => {
+                self.mode = ShellMode::Menu {
+                    return_to: *menu.return_to,
+                    view: menu.view,
+                    settings: menu.settings,
+                    close_button: menu.close_button,
+                    search_button: menu.search_button,
+                    category_hover: menu.category_hover,
+                    capture: menu.capture,
+                };
+                FocusTarget::Menu
             }
         }
     }
@@ -2072,7 +2178,7 @@ impl ShellState {
         let ShellMode::Toolbar { return_to, .. } = &self.mode else {
             return Vec::new();
         };
-        let return_to = *return_to;
+        let return_to = return_to.clone();
         let focus = self.apply_restore(return_to);
         vec![ShellEffect::ToolbarChanged, ShellEffect::Focus(focus)]
     }
@@ -2086,7 +2192,7 @@ impl ShellState {
             ShellMode::Terminal { return_to } => Some(RestoreFocus::Terminal { return_to: *return_to }),
             ShellMode::Dialog { return_to, .. }
             | ShellMode::InlineEdit { return_to, .. }
-            | ShellMode::ContextMenu { return_to, .. } => Some(*return_to),
+            | ShellMode::ContextMenu { return_to, .. } => Some(return_to.clone()),
             ShellMode::Menu { .. } | ShellMode::Toolbar { .. } => None,
         }
     }

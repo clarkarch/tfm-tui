@@ -110,6 +110,25 @@ fn right_click_opens_an_anchored_menu_and_escape_closes_it() -> TestResult {
 }
 
 #[test]
+fn a_disabled_right_click_changes_nothing() -> TestResult {
+    let tree = Tree::new("disabled")?;
+    let app = TestApp::new(100, 30);
+    support::no_open();
+    let mut loaded = tree.loaded();
+    loaded.config.context_menu.set_enabled(false);
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.press("down");
+    app.advance(Duration::from_millis(80));
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
+    app.advance(Duration::from_millis(120));
+    let text = app.render().text();
+    assert!(!text.contains("Copy"), "no menu row appears:\n{text}");
+    assert!(text.contains("1 selected"), "the right click does not re-select:\n{text}");
+    Ok(())
+}
+
+#[test]
 fn right_click_on_a_selected_member_keeps_the_selection() -> TestResult {
     let tree = Tree::new("selected")?;
     let app = TestApp::new(100, 30);
@@ -171,7 +190,7 @@ fn a_settled_menu_raster_reaches_its_slot() -> TestResult {
 }
 
 #[test]
-fn the_settings_category_shows_the_three_tabs() -> TestResult {
+fn the_settings_category_shows_the_tabs() -> TestResult {
     let tree = Tree::new("settings")?;
     let app = TestApp::new(120, 30);
     let _shell = build(&app, &tree);
@@ -186,7 +205,6 @@ fn the_settings_category_shows_the_three_tabs() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("Choose a surface"), "the category help shows:\n{text}");
     assert!(text.contains("Layout"), "the Layout tab shows:\n{text}");
-    assert!(text.contains("Commands"), "the Commands tab shows:\n{text}");
     assert!(text.contains("Extras"), "the Extras tab shows:\n{text}");
     Ok(())
 }
@@ -382,8 +400,10 @@ fn toggling_row_options_remounts_the_next_menu() -> TestResult {
     app.advance(Duration::from_millis(60));
     assert!(wait(&app, "Show icons in menus"), "the Extras tab opens");
     click_text(&app, "Show icons in menus");
+    app.press("enter");
     app.advance(Duration::from_millis(60));
     click_text(&app, "Show shortcut hints");
+    app.press("enter");
     app.press("escape");
     app.advance(Duration::from_millis(80));
     let _ = app.render();

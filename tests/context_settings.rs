@@ -112,7 +112,7 @@ fn insert_opens_the_add_panel_with_structural_choices() -> TestResult {
     assert!(text.contains("Divider"), "{text}");
     assert!(text.contains("Blank row"), "{text}");
     assert!(text.contains("Submenu..."), "{text}");
-    assert!(text.contains("Custom command..."), "{text}");
+    assert!(text.contains("New command..."), "{text}");
     let choice = text.lines().find(|line| line.contains("Divider")).expect("the first Add choice");
     assert!(choice.contains("Remove"), "the Add panel leaves the state column visible: {choice}");
     app.press("escape");
@@ -198,7 +198,7 @@ fn the_layout_fits_the_content_column_in_both_styles() -> TestResult {
         let _shell = open_page_style(&app, &tree, style);
         assert_no_category_overlap(&app);
         let screen = app.render().text();
-        assert!(screen.contains("Restore this surface"), "{style:?}");
+        assert!(screen.contains("Restore this surface"), "{style:?}\n{screen}");
         assert!(screen.contains("Shift+↑/↓ move"), "the instruction row stays above the footer: {screen}");
     }
     Ok(())
@@ -214,7 +214,7 @@ fn keyboard_insert_places_a_blank_row_and_saves() -> TestResult {
     app.press("down");
     assert!(app.render().text().contains("- - - Blank row"), "the ghost previews the slot");
     app.press("enter");
-    assert!(!app.render().text().contains("Custom command..."), "the Add panel closes");
+    assert!(!app.render().text().contains("Submenu..."), "the Add panel closes");
     assert!(wait_for_config(&tree, "\"blank\""));
     Ok(())
 }
@@ -281,7 +281,7 @@ fn reset_all_asks_and_restores_the_defaults() -> TestResult {
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Reset all menus?")));
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || !app.render().text().contains("Reset all menus?")));
-    // The dialog inherits the menu's return target, so the page is closed now.
+    // The dialog returns to the open page, so close and reopen it to read the reset document.
     app.press("escape");
     app.press("down");
     app.press("enter");
@@ -299,7 +299,7 @@ fn an_extras_row_toggles_and_saves() -> TestResult {
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     click_text(&app, "Extras");
-    click_text(&app, "Show icons in menus");
+    click_row_arrow(&app, "Show icons in menus", '‹');
     assert!(wait_for_config(&tree, "show-icons = false"), "{}", app.render().text());
     Ok(())
 }
@@ -318,6 +318,22 @@ fn click_row_arrow(app: &TestApp, needle: &str, arrow: char) {
         u16::try_from(index).expect("the row fits a cell"),
     );
     app.advance(Duration::from_millis(160));
+}
+
+#[test]
+fn an_extras_chevron_sets_the_switch_state() -> TestResult {
+    let tree = Tree::new("extras-chevron")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    click_text(&app, "Extras");
+    click_row_arrow(&app, "Show icons in menus", '‹');
+    assert!(wait_for_config(&tree, "show-icons = false"), "the left chevron turns the switch off");
+    let text = app.render().text();
+    let line = text.lines().find(|line| line.contains("Show icons in menus")).expect("the switch row");
+    assert!(line.contains("Off"), "the row paints Off:\n{line}");
+    click_row_arrow(&app, "Show icons in menus", '›');
+    assert!(wait_for_config(&tree, "show-icons = true"), "the right chevron turns the switch on");
+    Ok(())
 }
 
 #[test]
@@ -347,11 +363,9 @@ fn only_the_available_rule_carries_the_plus_gutter() -> TestResult {
     let plus = available[..available.find('+').expect("the plus prefix")].chars().count();
     assert_eq!(plus, usize::from(padding), "the plus starts at the page padding:\n{screen}");
     let entry = screen.lines().find(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
-    assert!(!entry.contains('+'), "the entry row has no blank gutter: {entry}");
-    let icon_gap = entry.chars().nth(usize::from(padding) + 2);
-    let label = entry.chars().nth(usize::from(padding) + 3);
-    assert_eq!(icon_gap, Some(' '), "the icon slot ends before the label: {entry}");
-    assert_ne!(label, Some(' '), "the label starts right after the icon, not after a gutter: {entry}");
+    assert!(!entry.contains('+'), "the entry row has no plus gutter: {entry}");
+    let label = entry.chars().nth(usize::from(padding));
+    assert_eq!(label, Some('C'), "the label starts at the page padding, with no icon gutter: {entry}");
     Ok(())
 }
 
@@ -511,6 +525,38 @@ fn advanced_reset_removes_right_click_changes() -> TestResult {
 }
 
 #[test]
+fn reset_settings_turns_right_click_back_on() -> TestResult {
+    let tree = Tree::new("reset-right-click")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    click_text(&app, "Extras");
+    click_row_arrow(&app, "Enable right-click menus", '‹');
+    assert!(wait_for_config(&tree, "enabled = false"), "the fixture joins the disabled path");
+    app.press("tab");
+    app.press("down");
+    app.press("down");
+    app.press("enter");
+    app.press("end");
+    app.press("enter");
+    assert!(wait_for_config(&tree, "enabled = true"), "Reset defaults turns the layer back on");
+    app.advance(Duration::from_millis(200));
+    app.press("escape");
+    app.advance(Duration::from_millis(120));
+    let _ = app.render();
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
+    let mut opened = false;
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(50));
+        if app.render().text().contains("Copy") {
+            opened = true;
+            break;
+        }
+    }
+    assert!(opened, "right click opens again:\n{}", app.render().text());
+    Ok(())
+}
+
+#[test]
 fn the_arrows_sit_immediately_left_of_remove() -> TestResult {
     let tree = Tree::new("arrow-place")?;
     let app = TestApp::new(120, 30);
@@ -581,7 +627,11 @@ fn clicking_an_available_row_adds_it() -> TestResult {
     }
     app.advance(Duration::from_millis(120));
     let screen = app.render().text();
-    let (add, line) = screen.lines().enumerate().find(|(_, line)| line.contains("Add")).expect("an available row");
+    let (add, line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Add") && !line.contains("New command..."))
+        .expect("an available row");
     let removes = screen.matches("Remove").count();
     let byte = line.find("Add").unwrap_or(0);
     let x = line[..byte].chars().count();
@@ -589,6 +639,113 @@ fn clicking_an_available_row_adds_it() -> TestResult {
     app.advance(Duration::from_millis(160));
     let text = app.render().text();
     assert_eq!(text.matches("Remove").count(), removes + 1, "the available row joined the layout:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_new_command_joins_the_layout_and_keeps_the_page() -> TestResult {
+    let tree = Tree::new("new-command")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    app.advance(Duration::from_millis(200));
+    click_text(&app, "New command...");
+    app.advance(Duration::from_millis(160));
+    assert!(app.render().text().contains("New command"), "the editor opens");
+    app.type_text("Test");
+    app.press("tab");
+    app.type_text("true");
+    app.press("down");
+    app.press("enter");
+    assert!(wait_for_config(&tree, "label = \"Test\""), "the command saves:\n{}", app.render().text());
+    app.advance(Duration::from_millis(200));
+    let text = app.render().text();
+    assert!(text.contains("Layout"), "the page stays open:\n{text}");
+    assert!(
+        text.lines().any(|line| line.contains("Test") && line.contains("Remove")),
+        "the new command joins the layout:\n{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_command_editor_uses_the_native_input_cursor() -> TestResult {
+    let tree = Tree::new("command-cursor")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    app.advance(Duration::from_millis(200));
+    click_text(&app, "New command...");
+    app.advance(Duration::from_millis(160));
+    app.type_text("Tst");
+    app.press("left");
+    app.press("left");
+    app.type_text("e");
+    app.press("tab");
+    app.type_text("true");
+    app.press("down");
+    app.press("enter");
+    assert!(
+        wait_for_config(&tree, "label = \"Test\""),
+        "Left edits before the last character:\n{}",
+        app.render().text()
+    );
+    Ok(())
+}
+
+#[test]
+fn the_command_editor_actions_take_clicks() -> TestResult {
+    let tree = Tree::new("command-click")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    app.advance(Duration::from_millis(200));
+    click_text(&app, "New command...");
+    app.advance(Duration::from_millis(160));
+    app.type_text("Test");
+    app.press("tab");
+    app.type_text("true");
+    click_text(&app, "Save");
+    assert!(wait_for_config(&tree, "label = \"Test\""), "the clicked Save runs:\n{}", app.render().text());
+    Ok(())
+}
+
+#[test]
+fn an_available_command_edits_from_its_edit_cell() -> TestResult {
+    let tree = Tree::new("edit-command")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    app.advance(Duration::from_millis(200));
+    click_text(&app, "New command...");
+    app.advance(Duration::from_millis(160));
+    app.type_text("Test");
+    app.press("tab");
+    app.type_text("true");
+    app.press("down");
+    app.press("enter");
+    assert!(wait_for_config(&tree, "label = \"Test\""), "the command saves");
+    app.advance(Duration::from_millis(200));
+    let screen = app.render().text();
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Test") && line.contains("Remove"))
+        .unwrap_or_else(|| panic!("the command row:\n{screen}"));
+    let byte = line.find("Remove").expect("the Remove cell");
+    let x = line[..byte].chars().count();
+    app.click(u16::try_from(x)?, u16::try_from(row)?);
+    app.advance(Duration::from_millis(160));
+    app.type_text("Test");
+    app.advance(Duration::from_millis(160));
+    let screen = app.render().text();
+    let line = screen.lines().find(|line| line.contains("Test") && line.contains("Edit")).expect("the available row");
+    assert!(line.contains("Edit"), "the removed command stays available:\n{screen}");
+    let byte = line.find("Edit").expect("the Edit cell");
+    let x = line[..byte].chars().count();
+    let row = screen.lines().position(|line| line.contains("Test") && line.contains("Edit")).expect("the row");
+    app.click(u16::try_from(x)?, u16::try_from(row)?);
+    app.advance(Duration::from_millis(160));
+    assert!(app.render().text().contains("Edit command"), "the editor opens from Edit");
+    app.press("escape");
+    app.advance(Duration::from_millis(160));
+    assert!(app.render().text().contains("Layout"), "Escape keeps the page open");
     Ok(())
 }
 
@@ -619,14 +776,13 @@ fn cycling_tabs_leaves_no_ghost_over_the_header() -> TestResult {
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     for _ in 0..2 {
-        click_text(&app, "Commands");
-        click_text(&app, "Layout");
         click_text(&app, "Extras");
+        click_text(&app, "Layout");
     }
     app.advance(Duration::from_millis(160));
     let text = app.render().text();
     assert!(!text.contains("- - -"), "no drag ghost survives a tab click:\n{text}");
-    for tab in ["Layout", "Commands", "Extras"] {
+    for tab in ["Layout", "Extras"] {
         assert!(text.contains(tab), "the tab strip still renders {tab}:\n{text}");
     }
     Ok(())
@@ -643,7 +799,7 @@ fn the_page_stays_hidden_when_the_root_menu_reopens() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("Settings"), "the root menu reopened:\n{text}");
     assert!(!text.contains("Enable right-click menus"), "no page rows leak over the root menu:\n{text}");
-    assert!(!text.contains("Commands"), "no page tabs leak over the root menu:\n{text}");
+    assert!(!text.contains("New command..."), "no page rows leak over the root menu:\n{text}");
     Ok(())
 }
 
@@ -682,8 +838,8 @@ fn header_row(app: &TestApp) -> Result<(u16, String), io::Error> {
     let (row, line) = text
         .lines()
         .enumerate()
-        .find(|(_, line)| line.contains("Right-click") && (line.contains("On") || line.contains("Off")))
-        .ok_or_else(|| io::Error::other(format!("the page title should render:\n{text}")))?;
+        .find(|(_, line)| line.contains("Layout") && line.contains("Extras"))
+        .ok_or_else(|| io::Error::other(format!("the page tabs should render:\n{text}")))?;
     Ok((u16::try_from(row).map_err(io::Error::other)?, line.to_owned()))
 }
 
@@ -698,31 +854,21 @@ fn click_header_close(app: &TestApp) -> TestResult {
     Ok(())
 }
 
-fn click_header_text(app: &TestApp, needle: &str) -> TestResult {
-    let (row, line) = header_row(app)?;
-    let byte = line
-        .rfind(needle)
-        .ok_or_else(|| io::Error::other(format!("{needle:?} should sit on the title row:\n{line}")))?;
-    let column = line[..byte].chars().count();
-    app.click(u16::try_from(column).map_err(io::Error::other)?, row);
-    Ok(())
-}
-
 #[test]
-fn the_header_renders_a_title_a_toggle_and_a_close_icon() -> TestResult {
+fn the_header_renders_tabs_and_a_close_icon() -> TestResult {
     let tree = Tree::new("header")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     let (row, line) = header_row(&app)?;
-    assert!(line.contains("Right-click"), "the title renders on the page side:\n{line}");
-    assert!(line.contains("On"), "the master toggle starts on:\n{line}");
+    assert!(line.contains("Layout"), "the tab renders on the page side:\n{line}");
+    assert!(!line.contains("Right-click"), "the old title row is gone:\n{line}");
     let frame = app.render();
     let icon = (0..frame.width)
         .rev()
         .find(|column| frame.cell(*column, u32::from(row)).is_some_and(|cell| !cell.symbol.trim().is_empty()))
         .expect("the close icon");
-    let toggle = line[..line.rfind("On").expect("the toggle")].chars().count();
-    assert!(usize::try_from(icon)? > toggle, "the X sits at the right edge, past the toggle:\n{line}");
+    let tab = line[..line.rfind("Layout").expect("the tab")].chars().count();
+    assert!(usize::try_from(icon)? > tab, "the X sits at the right edge, past the tabs:\n{line}");
     Ok(())
 }
 
@@ -740,50 +886,63 @@ fn the_close_icon_returns_focus_to_the_category_column() -> TestResult {
     app.advance(Duration::from_millis(160));
     let text = app.render().text();
     assert!(text.contains("Windowed rendering"), "the category column took the arrows:\n{text}");
-    assert!(!text.contains("Commands"), "the Right-click tabs are gone:\n{text}");
+    assert!(!text.contains("New command..."), "the Right-click page is gone:\n{text}");
     Ok(())
 }
 
 #[test]
-fn the_master_toggle_flips_and_saves() -> TestResult {
+fn the_enable_switch_flips_and_saves() -> TestResult {
     let tree = Tree::new("header-toggle")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
-    assert!(app.render().text().contains("On"), "the fixture starts on");
-    click_header_text(&app, "On")?;
+    click_text(&app, "Extras");
+    let screen = app.render().text();
+    let line = screen.lines().find(|line| line.contains("Enable right-click menus")).expect("the master row");
+    assert!(line.contains("On"), "the fixture starts on:\n{line}");
+    click_row_arrow(&app, "Enable right-click menus", '‹');
     assert!(wait_for_config(&tree, "enabled = false"), "the toggle saves:\n{}", app.render().text());
-    let (_, line) = header_row(&app)?;
+    let text = app.render().text();
+    let line = text.lines().find(|line| line.contains("Enable right-click menus")).expect("the master row");
     assert!(line.contains("Off"), "the toggle paints its new state:\n{line}");
     Ok(())
 }
 
 #[test]
-fn surface_selection_paints_the_accent_fill() -> TestResult {
+fn the_active_tab_and_surface_are_lit_and_the_surfaces_sit_on_their_own_row() -> TestResult {
     let tree = Tree::new("surface-fill")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     let screen = app.render().text();
-    let (row, line) = screen
+    let (tab_row, tab_line) = screen
         .lines()
         .enumerate()
-        .find(|(_, line)| line.contains("Layout") && line.contains("Files"))
-        .expect("the tab and surface row");
-    let row = u16::try_from(row)?;
-    let tab = u32::try_from(line[..line.find("Layout").expect("the tab")].chars().count())?;
-    let files = u32::try_from(line[..line.find("Files").expect("the files surface")].chars().count())?;
-    let background = u32::try_from(line[..line.find("Bg").expect("the background surface")].chars().count())?;
-    let accent = app.render().cell(tab, u32::from(row)).expect("the selected tab").bg;
-    assert_eq!(
-        app.render().cell(files, u32::from(row)).expect("the selected surface").bg,
-        accent,
-        "Files at {files} vs tab {tab}: {line}"
-    );
-    app.click(u16::try_from(background)?, row);
-    // Leave the pointer so the accent fill is not masked by the hover fill.
+        .find(|(_, line)| line.contains("Layout") && line.contains("Extras"))
+        .expect("the tab row");
+    assert!(!tab_line.contains("Files"), "surfaces sit below the tabs:\n{tab_line}");
+    let (surface_row, surface_line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Files") && line.contains("Bg"))
+        .expect("the surface row");
+    assert!(surface_row > tab_row, "the surface row is under the tab row:\n{screen}");
+    let layout = u32::try_from(tab_line[..tab_line.find("Layout").expect("the tab")].chars().count())?;
+    let extras = u32::try_from(tab_line[..tab_line.find("Extras").expect("the other tab")].chars().count())?;
+    let files = u32::try_from(surface_line[..surface_line.find("Files").expect("the files surface")].chars().count())?;
+    let background =
+        u32::try_from(surface_line[..surface_line.find("Bg").expect("the background surface")].chars().count())?;
+    let frame = app.render();
+    let layout_fg = frame.cell(layout, u32::try_from(tab_row)?).expect("the selected tab").fg;
+    let extras_fg = frame.cell(extras, u32::try_from(tab_row)?).expect("the resting tab").fg;
+    assert_ne!(layout_fg, extras_fg, "the active tab is lit on muted text, with no fill");
+    let files_fg = frame.cell(files, u32::try_from(surface_row)?).expect("the selected surface").fg;
+    let background_fg = frame.cell(background, u32::try_from(surface_row)?).expect("the resting surface").fg;
+    assert_ne!(files_fg, background_fg, "the active surface is lit on muted text, with no fill");
+    app.click(u16::try_from(background)?, u16::try_from(surface_row)?);
+    // Leave the pointer so the new active surface is measured at rest.
     app.mouse(MouseEventKind::Moved, 2, 2);
     app.advance(Duration::from_millis(160));
     let frame = app.render();
-    assert_eq!(frame.cell(background, u32::from(row)).expect("the selected surface").bg, accent);
-    assert_ne!(frame.cell(files, u32::from(row)).expect("the resting surface").bg, accent);
+    assert_eq!(frame.cell(background, u32::try_from(surface_row)?).expect("the selected surface").fg, files_fg);
+    assert_eq!(frame.cell(files, u32::try_from(surface_row)?).expect("the resting surface").fg, background_fg);
     Ok(())
 }
