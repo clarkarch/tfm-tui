@@ -392,17 +392,12 @@ fn the_section_titles_start_at_the_page_padding() -> TestResult {
     let reorder = screen.lines().find(|line| line.contains("Right-click menu")).expect("the reorder title");
     assert_eq!(reorder.chars().nth(usize::from(padding)), Some('R'), "the reorder title matches: {reorder}");
     let entry = screen.lines().find(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
-    assert_eq!(
-        entry.chars().nth(usize::from(padding).saturating_sub(1)),
-        Some('│'),
-        "the border sits one cell left of the padding: {entry}"
-    );
     assert_eq!(entry.chars().nth(usize::from(padding)), Some('C'), "the label starts at the padding: {entry}");
     Ok(())
 }
 
 #[test]
-fn the_reorder_block_is_outlined_without_a_fill() -> TestResult {
+fn the_reorder_block_has_no_fill() -> TestResult {
     let tree = Tree::new("reorder-surface")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
@@ -410,8 +405,6 @@ fn the_reorder_block_is_outlined_without_a_fill() -> TestResult {
     let (entry_row, entry) =
         screen.lines().enumerate().find(|(_, line)| line.contains("Copy") && line.contains("Remove")).expect("entry");
     let entry_x = entry[..entry.find("Copy").expect("label")].chars().count();
-    let border = entry.chars().nth(entry_x.saturating_sub(1));
-    assert_eq!(border, Some('│'), "the block carries a left outline: {entry}");
     let (available_row, _) =
         screen.lines().enumerate().find(|(_, line)| line.contains("Available")).expect("available title");
     let frame = app.render();
@@ -668,11 +661,8 @@ fn the_arrows_sit_immediately_left_of_remove() -> TestResult {
     let entry = screen.lines().find(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
     assert!(entry.contains("↑↓ Remove"), "both arrows sit against Remove: {entry}");
     let remove_x = entry[..entry.find("Remove").expect("the Remove cell")].chars().count() + "Remove".len();
-    assert_eq!(
-        entry.chars().nth(remove_x),
-        Some('│'),
-        "the outline separates the action cell from the scrollbar: {entry}"
-    );
+    let gap = entry.chars().skip(remove_x).take_while(|character| *character == ' ').count();
+    assert!(gap >= 3, "the action cell clears the scrollbar by three cells: {entry}");
     let down = entry[..entry.find('↓').expect("the down arrow")].chars().count();
     app.press("end");
     app.advance(Duration::from_millis(120));

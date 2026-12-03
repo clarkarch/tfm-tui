@@ -9,8 +9,8 @@
 //! - Rows are one cell high on an absolute canvas below the header box.
 //! - The header is a tab strip, an optional surface strip, and a bottom rule;
 //!   Extras drops the surface strip and shortens the box by one row.
-//! - The reorderable entry block is outlined, so the Reset row below the
-//!   section gap reads as separate without a fill.
+//! - The Reset row sits in its own gap-separated section below the
+//!   reorderable entry block.
 //! - The panel's own close button is the only close control; the page header
 //!   carries no second one.
 //! - Rows carry no icon gutter; the label starts at the page padding, like the
@@ -60,7 +60,7 @@ use std::rc::Rc;
 /// One cell of left padding on each row, matching the ordinary Settings rows.
 const ROW_PADDING: u16 = 1;
 /// Extra room on the right so action cells clear the scrollbar.
-const RIGHT_PADDING: u16 = 3;
+const RIGHT_PADDING: u16 = 4;
 /// The two-cell chevron cell, matching the ordinary Settings rows.
 const CHEVRON_WIDTH: u16 = 2;
 /// The right action column: Remove on entries, Add on available rows.
@@ -411,11 +411,6 @@ impl ContextSettingsView {
                     let position = entry_position;
                     entry_position = entry_position.saturating_add(1);
                     let index = *index;
-                    // The vertical border rail is a child, so the row keeps
-                    // its own click handling and the rail pads the label.
-                    root.padding_edge(Edge::Left, 0).padding_edge(Edge::Right, RIGHT_PADDING.saturating_sub(1));
-                    let left = Text::new(app, "│").width(1).selectable(false).fg(open(resolved.border_normal));
-                    root.add(&left);
                     let label = Text::new(app, label_of(*entry, document, page)).height(1).grow(1.0).selectable(false);
                     label.fg(open(resolved.text_base));
                     root.add(&label);
@@ -437,8 +432,6 @@ impl ContextSettingsView {
                     let remove = Text::new(app, "Remove").width(ACTION_WIDTH).align(Alignment::Right).selectable(false);
                     remove.fg(open(resolved.feedback_warning));
                     root.add(&remove);
-                    let right = Text::new(app, "│").width(1).selectable(false).fg(open(resolved.border_normal));
-                    root.add(&right);
                     // The label of a submenu opens it, so the action cell must
                     // carry its own remove action.
                     let remove_click = proxy.clone();
