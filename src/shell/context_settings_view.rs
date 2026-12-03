@@ -7,14 +7,17 @@
 //! ## Invariants
 //!
 //! - Rows are one cell high on an absolute canvas below the header box.
-//! - The header is its own three-row box: the tab strip, the surface strip
-//!   under it, and a bottom rule.
+//! - The header is a tab strip, an optional surface strip, and a bottom rule;
+//!   Extras drops the surface strip and shortens the box by one row.
+//! - The reorderable entry block carries a raised surface, so the Reset row
+//!   below the section gap reads as separate.
 //! - The panel's own close button is the only close control; the page header
 //!   carries no second one.
 //! - Rows carry no icon gutter; the label starts at the page padding, like the
 //!   ordinary Settings rows.
 //! - Enabled rows carry `↑` and `↓` one-cell buttons after the label, directly
 //!   left of the Remove cell.
+//! - The Available section is a muted title with the plus gutter, not a rule.
 //! - Available rows reserve the same two columns before Add; custom command
 //!   rows put an Edit cell there instead.
 //! - Extras rows put muted `‹ On/Off ›` around every switch, like the Settings
@@ -53,10 +56,12 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// The two-cell `+` prefix on the insert rule.
+/// The two-cell `+ ` prefix on the Available title.
 const PLUS: u16 = 2;
-/// One cell of padding on each row, matching the ordinary Settings rows.
+/// One cell of left padding on each row, matching the ordinary Settings rows.
 const ROW_PADDING: u16 = 1;
+/// Extra room on the right so action cells clear the scrollbar.
+const RIGHT_PADDING: u16 = 4;
 /// The two-cell chevron cell, matching the ordinary Settings rows.
 const CHEVRON_WIDTH: u16 = 2;
 /// The right action column: Remove on entries, Add on available rows.
@@ -100,6 +105,7 @@ pub(crate) struct ContextSettingsView {
     surface_texts: Vec<Text>,
     content_width: u16,
     content_height: u16,
+    header_height: u16,
     add_top: u16,
     signature: Vec<String>,
     positions: HashMap<String, u16>,
@@ -209,6 +215,7 @@ impl ContextSettingsView {
             surface_texts,
             content_width: 60,
             content_height: 20,
+            header_height: HEADER_HEIGHT,
             add_top: 0,
             signature: Vec::new(),
             positions: HashMap::new(),
@@ -236,14 +243,14 @@ impl ContextSettingsView {
         self.content_height = height;
         self.root.position(Edge::Left, u32::from(left)).position(Edge::Top, u32::from(top)).width(width).height(height);
         let scroll_width = width.saturating_sub(SCROLLBAR);
-        self.header.width(width);
+        self.header.width(width).height(self.header_height);
         self.tabs.width(scroll_width);
         self.surfaces.width(scroll_width);
         self.header_rule.set_text("─".repeat(usize::from(scroll_width)));
         self.scroll
-            .position(Edge::Top, u32::from(HEADER_HEIGHT))
+            .position(Edge::Top, u32::from(self.header_height))
             .width(scroll_width)
-            .height(height.saturating_sub(HEADER_HEIGHT));
+            .height(height.saturating_sub(self.header_height));
         self.canvas.width(scroll_width);
     }
 
@@ -251,7 +258,7 @@ impl ContextSettingsView {
     pub(crate) fn set_height(&mut self, height: u16) {
         self.content_height = height;
         self.root.height(height);
-        self.scroll.height(height.saturating_sub(HEADER_HEIGHT));
+        self.scroll.height(height.saturating_sub(self.header_height));
     }
 
     /// Rebuilds and paints the page.
@@ -269,6 +276,16 @@ impl ContextSettingsView {
             UiStyle::Solid => open(resolved.surface_raised),
             UiStyle::Outline => OpenColor::TRANSPARENT,
         };
+        // Extras has no surface strip, so its header is one row shorter.
+        let header_height =
+            if page.tab() == ContextTab::Layout { HEADER_HEIGHT } else { HEADER_HEIGHT.saturating_sub(1) };
+        if header_height != self.header_height {
+            self.header_height = header_height;
+            self.header.height(header_height);
+            self.scroll
+                .position(Edge::Top, u32::from(header_height))
+                .height(self.content_height.saturating_sub(header_height));
+        }
         self.root.bg(surface);
         self.header.bg(surface);
         self.header_rule.fg(open(resolved.border_normal));
@@ -315,7 +332,14 @@ impl ContextSettingsView {
                 continue;
             };
             let focused_row = focused && page.focus() == Some(*row);
-            root.bg(if focused_row { open(resolved.surface_selected) } else { surface });
+            // The reorderable block carries its own surface, so the Reset
+            // action below reads as a separate section.
+            let resting = if self.ui_style == UiStyle::Solid && matches!(row, ContextRow::Entry { .. }) {
+                open(resolved.surface_high)
+            } else {
+                surface
+            };
+            root.bg(if focused_row { open(resolved.surface_selected) } else { resting });
             if let Some(parts) = self.extra_parts.get(index).and_then(Option::as_ref) {
                 let (text, muted) = if focused_row {
                     (open(resolved.text_selected), open(resolved.text_selected))
@@ -366,7 +390,8 @@ impl ContextSettingsView {
                 .position(Edge::Top, u32::from(y))
                 .height(1)
                 .width(row_width)
-                .padding_x(ROW_PADDING)
+                .padding_edge(Edge::Left, ROW_PADDING)
+                .padding_edge(Edge::Right, RIGHT_PADDING)
                 .gap(0)
                 .align_items(Align::Center);
             if !matches!(
@@ -379,15 +404,15 @@ impl ContextSettingsView {
             match row {
                 ContextRow::Slot(slot) => {
                     let slot = *slot;
-                    let plus = Text::new(app, "+").width(PLUS).selectable(false);
+                    let plus = Text::new(app, "+ ").width(PLUS).selectable(false);
                     plus.fg(open(resolved.text_muted));
                     root.add(&plus);
                     self.slot_plus = Some(plus);
-                    let label = Text::new(app, "──── Available ─────────────────")
+                    let label = Text::new(app, "Available")
                         .grow(1.0)
                         .truncate(true)
                         .selectable(false)
-                        .fg(open(resolved.text_muted));
+                        .fg(open(resolved.text_sidebar_muted));
                     root.add(&label);
                     let click = proxy.clone();
                     root.on_click(move |cx, _| {
@@ -646,16 +671,19 @@ impl ContextSettingsView {
             UiStyle::Outline => 2,
         };
         let left = ROW_PADDING;
-        let right = self.content_width.saturating_sub(ROW_PADDING.saturating_mul(2) + SCROLLBAR);
+        let right = self.content_width.saturating_sub(ROW_PADDING + RIGHT_PADDING + SCROLLBAR);
         let width = right.saturating_sub(left).clamp(1, ADD_PANEL_WIDTH);
         let wanted = u16::try_from(choices.len()).unwrap_or(u16::MAX).saturating_add(border + 2);
         // Rows start below the tab strip, so the panel opens one row under the
-        // slot in the row viewport, not over the header.
-        let top = HEADER_HEIGHT
-            .saturating_add(slot_row(page, document, slot))
+        // slot in the row viewport, not over the header. The slot row is a
+        // content row, so subtract the scroll offset before placing it.
+        let scroll = u16::try_from(self.scroll.scroll_position().1 as u64).unwrap_or(0);
+        let top = self
+            .header_height
+            .saturating_add(slot_row(page, document, slot).saturating_sub(scroll))
             .saturating_add(1)
             .min(self.content_height.saturating_sub(wanted))
-            .max(HEADER_HEIGHT);
+            .max(self.header_height);
         self.add_panel
             .position(Edge::Left, u32::from(left))
             .position(Edge::Top, u32::from(top))
@@ -717,15 +745,16 @@ impl ContextSettingsView {
             return;
         };
         self.ghost.visible(true);
-        let mut top = HEADER_HEIGHT.saturating_add(slot_row(page, document, slot));
+        let scroll = u16::try_from(self.scroll.scroll_position().1 as u64).unwrap_or(0);
+        let mut top = self.header_height.saturating_add(slot_row(page, document, slot).saturating_sub(scroll));
         if top >= self.add_top {
             top = self.add_top.saturating_sub(1);
         }
-        top = top.max(HEADER_HEIGHT);
+        top = top.max(self.header_height);
         self.ghost
             .position(Edge::Left, u32::from(ROW_PADDING))
             .position(Edge::Top, u32::from(top))
-            .width(self.content_width.saturating_sub(ROW_PADDING.saturating_mul(2) + SCROLLBAR))
+            .width(self.content_width.saturating_sub(ROW_PADDING + RIGHT_PADDING + SCROLLBAR))
             .bg(open(resolved.surface_high))
             .fg(open(resolved.text_base));
         self.ghost.set_text(format!("- - - {} - - -", label_of_choice(choice, document)));
@@ -740,7 +769,7 @@ impl ContextSettingsView {
             return;
         };
         let target = u16::try_from(index).unwrap_or(0);
-        let viewport = self.content_height.saturating_sub(HEADER_HEIGHT);
+        let viewport = self.content_height.saturating_sub(self.header_height);
         if target < u16::try_from(self.scroll.scroll_position().1 as u64).unwrap_or(0) {
             self.scroll.scroll_to(0.0, f64::from(target));
         } else if target >= u16::try_from(self.scroll.scroll_position().1 as u64).unwrap_or(0).saturating_add(viewport)
@@ -805,10 +834,17 @@ fn slot_row(page: &ContextPage, document: &ContextMenuSettings, fallback: usize)
     u16::try_from(index).unwrap_or(u16::MAX)
 }
 
+fn builtin_label(command: crate::config::BuiltinCommand) -> String {
+    match command {
+        crate::config::BuiltinCommand::Header => "(header)".to_owned(),
+        _ => command.label().to_owned(),
+    }
+}
+
 fn label_of(entry: crate::config::MenuEntry, document: &ContextMenuSettings, page: &ContextPage) -> String {
     let _ = page;
     match entry {
-        crate::config::MenuEntry::Action(crate::config::MenuCommand::Builtin(command)) => command.label().to_owned(),
+        crate::config::MenuEntry::Action(crate::config::MenuCommand::Builtin(command)) => builtin_label(command),
         crate::config::MenuEntry::Action(crate::config::MenuCommand::Custom(id)) => {
             document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())
         }
@@ -816,17 +852,17 @@ fn label_of(entry: crate::config::MenuEntry, document: &ContextMenuSettings, pag
             document.submenu(id).map_or_else(|| "Submenu".to_owned(), |submenu| submenu.label.clone())
         }
         crate::config::MenuEntry::Divider { .. } => "──────── Divider ────────".to_owned(),
-        crate::config::MenuEntry::Blank { .. } => "Blank row".to_owned(),
+        crate::config::MenuEntry::Blank { .. } => "(blank)".to_owned(),
     }
 }
 
 fn label_of_choice(choice: InsertChoice, document: &ContextMenuSettings) -> String {
     match choice {
         InsertChoice::Divider => "Divider".to_owned(),
-        InsertChoice::Blank => "Blank row".to_owned(),
+        InsertChoice::Blank => "(blank)".to_owned(),
         InsertChoice::Submenu => "Submenu...".to_owned(),
         InsertChoice::CustomCommand => "New command...".to_owned(),
-        InsertChoice::Builtin(command) => command.label().to_owned(),
+        InsertChoice::Builtin(command) => builtin_label(command),
         InsertChoice::Custom(id) => {
             document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())
         }

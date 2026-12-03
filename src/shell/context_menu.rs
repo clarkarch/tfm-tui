@@ -626,6 +626,7 @@ impl ContextMenu {
             BuiltinCommand::Mount => matches!(&self.targets, MenuTargets::Place { device: Some(_), .. }),
             BuiltinCommand::Customize => self.document.show_customize_row(),
             BuiltinCommand::OnlyThis => self.targets.len() > 1 && self.clicked.is_some(),
+            BuiltinCommand::Header | BuiltinCommand::NoActions => true,
             _ => false,
         }
     }
@@ -692,13 +693,7 @@ impl ContextMenu {
             {
                 format!("{} Folder", command.label())
             }
-            BuiltinCommand::Paste if self.surface == MenuSurface::Files => match self.clipboard_len {
-                0 => "Paste into folder".to_owned(),
-                1 => "Paste 1 item into folder".to_owned(),
-                count => format!("Paste {count} items into folder"),
-            },
             BuiltinCommand::Paste if self.clipboard_len > 1 => format!("Paste {} items", self.clipboard_len),
-            BuiltinCommand::Paste if self.clipboard_len == 1 => "Paste 1 item".to_owned(),
             BuiltinCommand::Paste => "Paste".to_owned(),
             _ => command.label().to_owned(),
         }
@@ -1318,7 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_offers_paste_into_it() {
+    fn a_folder_offers_paste_without_surface_wording() {
         let document = ContextMenuSettings::default();
         let paths = vec![PathBuf::from("a")];
         let menu = ContextMenu::build(Build {
@@ -1335,6 +1330,32 @@ mod tests {
         })
         .menu;
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
-        assert!(labels.contains(&"Paste 1 item into folder"), "{labels:?}");
+        assert!(labels.contains(&"Paste"), "{labels:?}");
+    }
+
+    #[test]
+    fn paste_names_the_count_only_from_two_items() {
+        let document = ContextMenuSettings::default();
+        let menu = |clipboard_len| {
+            ContextMenu::build(Build {
+                document: &document,
+                bindings: &KeyConfig::default(),
+                surface: MenuSurface::Files,
+                targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+                clicked: Some(PathBuf::from("a")),
+                clicked_dir: true,
+                title: "a".to_owned(),
+                anchor: (4, 4),
+                viewport: (80, 24),
+                clipboard_len,
+            })
+            .menu
+        };
+        let one = menu(1);
+        let labels: Vec<&str> = one.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Paste"), "{labels:?}");
+        let many = menu(3);
+        let labels: Vec<&str> = many.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Paste 3 items"), "{labels:?}");
     }
 }

@@ -354,7 +354,7 @@ fn a_right_click_on_the_sort_control_retargets_to_the_popup() -> TestResult {
 }
 
 #[test]
-fn a_folder_menu_offers_paste_into_it() -> TestResult {
+fn a_folder_menu_offers_paste() -> TestResult {
     let tree = Tree::new("paste")?;
     fs::create_dir_all(tree.root.join("folder"))?;
     let app = TestApp::new(100, 30);
@@ -364,7 +364,8 @@ fn a_folder_menu_offers_paste_into_it() -> TestResult {
     app.mouse(MouseEventKind::Down(MouseButton::Right), column + 1, row);
     assert!(wait(&app, "Open"), "the menu opens");
     let text = app.render().text();
-    assert!(text.contains("Paste into folder"), "{text}");
+    assert!(text.contains("Paste"), "{text}");
+    assert!(!text.contains("into folder"), "{text}");
     Ok(())
 }
 

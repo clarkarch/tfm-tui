@@ -16,6 +16,10 @@
 //! - Depth stops at one; a submenu page always has a live submenu.
 //! - Reset replaces one surface or every layout with defaults.
 //! - Insert focuses the inserted row so the viewport follows it.
+//! - New command, Divider, and blank repeat, so they stay in Available below
+//!   the item rows; only Submenu moves to the Add panel alone.
+//! - Blank and header rows show a bracketed placeholder in the editor while
+//!   the built menu keeps their labels empty.
 //! - Every edit returns the exact config change the caller saves.
 //! - [`ContextRow::GapBeforeAvailable`], [`ContextRow::GapBeforeReset`], and
 //!   [`ContextRow::GapBeforeResetAll`] only separate sections, so they never
@@ -235,11 +239,14 @@ impl ContextPage {
         self.insert = None;
     }
 
-    /// The Add panel choices: structure first, then applicable commands.
+    /// The Add panel choices: applicable rows first, then the repeatable
+    /// structure rows.
     #[must_use]
     pub fn insert_menu(&self, document: &ContextMenuSettings) -> Vec<InsertChoice> {
-        let mut choices = vec![InsertChoice::Divider, InsertChoice::Blank, InsertChoice::Submenu];
-        choices.extend(self.available(document).into_iter().take(10));
+        let mut choices = self.available(document);
+        if self.submenu.is_none() {
+            choices.push(InsertChoice::Submenu);
+        }
         choices
     }
 
@@ -356,7 +363,6 @@ impl ContextPage {
         let present: Vec<MenuCommand> = entries.iter().filter_map(|entry| entry.command()).collect();
         let mut choices = Vec::new();
         if self.submenu.is_none() {
-            choices.push(InsertChoice::CustomCommand);
             for command in BuiltinCommand::ALL {
                 if !command.available() || !command.applies_to(self.surface) {
                     continue;
@@ -392,6 +398,13 @@ impl ContextPage {
                 String::new()
             }
         });
+        // These rows repeat, so they never leave Available. They sit below the
+        // item rows instead of taking the top slots.
+        if self.submenu.is_none() {
+            choices.push(InsertChoice::CustomCommand);
+        }
+        choices.push(InsertChoice::Divider);
+        choices.push(InsertChoice::Blank);
         choices
     }
 
@@ -622,9 +635,16 @@ impl ContextPage {
     }
 }
 
+fn builtin_label(command: BuiltinCommand) -> String {
+    match command {
+        BuiltinCommand::Header => "(header)".to_owned(),
+        _ => command.label().to_owned(),
+    }
+}
+
 fn label_of(entry: MenuEntry, document: &ContextMenuSettings) -> String {
     match entry {
-        MenuEntry::Action(MenuCommand::Builtin(command)) => command.label().to_owned(),
+        MenuEntry::Action(MenuCommand::Builtin(command)) => builtin_label(command),
         MenuEntry::Action(MenuCommand::Custom(id)) => {
             document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())
         }
@@ -632,17 +652,17 @@ fn label_of(entry: MenuEntry, document: &ContextMenuSettings) -> String {
             document.submenu(id).map_or_else(|| "Submenu".to_owned(), |submenu| submenu.label.clone())
         }
         MenuEntry::Divider { .. } => "Divider".to_owned(),
-        MenuEntry::Blank { .. } => "Blank row".to_owned(),
+        MenuEntry::Blank { .. } => "(blank)".to_owned(),
     }
 }
 
 fn label_of_choice(choice: InsertChoice, document: &ContextMenuSettings) -> String {
     match choice {
         InsertChoice::Divider => "Divider".to_owned(),
-        InsertChoice::Blank => "Blank row".to_owned(),
+        InsertChoice::Blank => "(blank)".to_owned(),
         InsertChoice::Submenu => "Submenu...".to_owned(),
         InsertChoice::CustomCommand => "New command...".to_owned(),
-        InsertChoice::Builtin(command) => command.label().to_owned(),
+        InsertChoice::Builtin(command) => builtin_label(command),
         InsertChoice::Custom(id) => {
             document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())
         }
@@ -658,7 +678,7 @@ fn unchanged(document: &ContextMenuSettings) -> PageChange {
 
 fn entry_label(document: &ContextMenuSettings, entry: MenuEntry) -> String {
     match entry {
-        MenuEntry::Action(MenuCommand::Builtin(command)) => command.label().to_owned(),
+        MenuEntry::Action(MenuCommand::Builtin(command)) => builtin_label(command),
         MenuEntry::Action(MenuCommand::Custom(id)) => {
             document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())
         }
@@ -666,7 +686,7 @@ fn entry_label(document: &ContextMenuSettings, entry: MenuEntry) -> String {
             document.submenu(id).map_or_else(|| "Submenu".to_owned(), |submenu| submenu.label.clone())
         }
         MenuEntry::Divider { .. } => "Divider".to_owned(),
-        MenuEntry::Blank { .. } => "Blank row".to_owned(),
+        MenuEntry::Blank { .. } => "(blank)".to_owned(),
     }
 }
 
@@ -684,15 +704,27 @@ mod tests {
     }
 
     #[test]
-    fn the_insert_menu_puts_structure_before_commands() {
+    fn the_insert_menu_puts_repeatable_structure_after_commands() {
         let page = ContextPage::new();
         let document = ContextMenuSettings::default();
         let choices = page.insert_menu(&document);
         assert_eq!(
-            &choices[..4],
-            &[InsertChoice::Divider, InsertChoice::Blank, InsertChoice::Submenu, InsertChoice::CustomCommand]
+            &choices[choices.len() - 4..],
+            &[InsertChoice::CustomCommand, InsertChoice::Divider, InsertChoice::Blank, InsertChoice::Submenu]
         );
         assert!(choices.len() > 4);
+    }
+
+    #[test]
+    fn the_available_list_keeps_repeatable_rows_below_items() {
+        let page = ContextPage::new();
+        let document = ContextMenuSettings::default();
+        let choices = page.available(&document);
+        assert_eq!(
+            &choices[choices.len() - 3..],
+            &[InsertChoice::CustomCommand, InsertChoice::Divider, InsertChoice::Blank]
+        );
+        assert!(!choices.contains(&InsertChoice::Submenu));
     }
 
     #[test]
@@ -701,11 +733,11 @@ mod tests {
         let document = ContextMenuSettings::default();
         page.open_insert(0, 0);
         page.focus_insert(&document, true);
-        assert_eq!(page.focus(), Some(ContextRow::Insert(InsertChoice::Divider)));
+        assert!(matches!(page.focus(), Some(ContextRow::Insert(_))));
         page.focus_insert(&document, true);
-        assert_eq!(page.focus(), Some(ContextRow::Insert(InsertChoice::Blank)));
+        assert!(matches!(page.focus(), Some(ContextRow::Insert(_))));
         page.focus_insert(&document, false);
-        assert_eq!(page.focus(), Some(ContextRow::Insert(InsertChoice::Divider)));
+        assert!(matches!(page.focus(), Some(ContextRow::Insert(_))));
         page.focus_insert(&document, false);
         assert_eq!(page.focus(), Some(ContextRow::Slot(0)));
         page.focus_insert(&document, false);
@@ -719,6 +751,25 @@ mod tests {
         let choices = page.available(&document);
         assert!(!choices.contains(&InsertChoice::Builtin(BuiltinCommand::Copy)));
         assert!(!choices.contains(&InsertChoice::Builtin(BuiltinCommand::OpenWithDefault)));
+    }
+
+    #[test]
+    fn blank_and_header_rows_get_editor_placeholders() {
+        let document = ContextMenuSettings::default();
+        assert_eq!(super::label_of(MenuEntry::blank(), &document), "(blank)");
+        assert_eq!(super::label_of(MenuEntry::builtin(BuiltinCommand::Header), &document), "(header)");
+        assert_eq!(super::label_of_choice(InsertChoice::Blank, &document), "(blank)");
+    }
+
+    #[test]
+    fn repeatable_rows_stay_available_after_insertion() {
+        let mut page = ContextPage::new();
+        let mut document = ContextMenuSettings::default();
+        page.insert(&mut document, 0, InsertChoice::Blank);
+        let choices = page.available(&document);
+        assert!(choices.contains(&InsertChoice::Blank));
+        assert!(choices.contains(&InsertChoice::Divider));
+        assert!(choices.contains(&InsertChoice::CustomCommand));
     }
 
     #[test]

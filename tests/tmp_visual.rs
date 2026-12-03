@@ -1217,6 +1217,8 @@ fn visual_new_command_roundtrip() -> TestResult {
     };
     println!("--- LAYOUT ---");
     dump(&app);
+    app.press("end");
+    app.advance(Duration::from_millis(80));
     click_text("New command...");
     println!("--- EDITOR ---");
     dump(&app);
