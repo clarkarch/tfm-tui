@@ -9,15 +9,16 @@
 //! - Rows are one cell high on an absolute canvas below the header box.
 //! - The header is a tab strip, an optional surface strip, and a bottom rule;
 //!   Extras drops the surface strip and shortens the box by one row.
-//! - The reorderable entry block carries a raised surface, so the Reset row
-//!   below the section gap reads as separate.
+//! - The reorderable entry block is outlined, so the Reset row below the
+//!   section gap reads as separate without a fill.
 //! - The panel's own close button is the only close control; the page header
 //!   carries no second one.
 //! - Rows carry no icon gutter; the label starts at the page padding, like the
 //!   ordinary Settings rows.
 //! - Enabled rows carry `↑` and `↓` one-cell buttons after the label, directly
 //!   left of the Remove cell.
-//! - The Available section is a muted title with the plus gutter, not a rule.
+//! - The Available section and the entry block both start with a muted title;
+//!   neither title is clickable.
 //! - Available rows reserve the same two columns before Add; custom command
 //!   rows put an Edit cell there instead.
 //! - Extras rows put muted `‹ On/Off ›` around every switch, like the Settings
@@ -56,12 +57,10 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// The two-cell `+ ` prefix on the Available title.
-const PLUS: u16 = 2;
 /// One cell of left padding on each row, matching the ordinary Settings rows.
 const ROW_PADDING: u16 = 1;
 /// Extra room on the right so action cells clear the scrollbar.
-const RIGHT_PADDING: u16 = 4;
+const RIGHT_PADDING: u16 = 3;
 /// The two-cell chevron cell, matching the ordinary Settings rows.
 const CHEVRON_WIDTH: u16 = 2;
 /// The right action column: Remove on entries, Add on available rows.
@@ -100,7 +99,6 @@ pub(crate) struct ContextSettingsView {
     ghost: Text,
     rows: Vec<View>,
     extra_parts: Vec<Option<ExtraParts>>,
-    slot_plus: Option<Text>,
     tab_texts: Vec<Text>,
     surface_texts: Vec<Text>,
     content_width: u16,
@@ -210,7 +208,6 @@ impl ContextSettingsView {
             ghost,
             rows: Vec::new(),
             extra_parts: Vec::new(),
-            slot_plus: None,
             tab_texts,
             surface_texts,
             content_width: 60,
@@ -332,14 +329,7 @@ impl ContextSettingsView {
                 continue;
             };
             let focused_row = focused && page.focus() == Some(*row);
-            // The reorderable block carries its own surface, so the Reset
-            // action below reads as a separate section.
-            let resting = if self.ui_style == UiStyle::Solid && matches!(row, ContextRow::Entry { .. }) {
-                open(resolved.surface_high)
-            } else {
-                surface
-            };
-            root.bg(if focused_row { open(resolved.surface_selected) } else { resting });
+            root.bg(if focused_row { open(resolved.surface_selected) } else { OpenColor::TRANSPARENT });
             if let Some(parts) = self.extra_parts.get(index).and_then(Option::as_ref) {
                 let (text, muted) = if focused_row {
                     (open(resolved.text_selected), open(resolved.text_selected))
@@ -350,11 +340,6 @@ impl ContextSettingsView {
                 parts.left.fg(muted);
                 parts.value.fg(muted);
                 parts.right.fg(muted);
-            }
-            if matches!(row, ContextRow::Slot(_))
-                && let Some(plus) = &self.slot_plus
-            {
-                plus.fg(open(if page.insert_slot() == slot_of(row) { resolved.accent } else { resolved.text_muted }));
             }
         }
         self.sync_add(app, page, document, resolved, proxy);
@@ -376,7 +361,6 @@ impl ContextSettingsView {
         self.canvas.clear();
         self.rows.clear();
         self.extra_parts.clear();
-        self.slot_plus = None;
         // One scrollbar column stays clear; the row padding is inside the width.
         let row_width = self.content_width.saturating_sub(SCROLLBAR);
         let entry_count = rows.iter().filter(|row| matches!(row, ContextRow::Entry { .. })).count();
@@ -396,34 +380,42 @@ impl ContextSettingsView {
                 .align_items(Align::Center);
             if !matches!(
                 row,
-                ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset | ContextRow::GapBeforeResetAll
+                ContextRow::Slot(_)
+                    | ContextRow::ReorderTitle
+                    | ContextRow::GapBeforeAvailable
+                    | ContextRow::GapBeforeReset
+                    | ContextRow::GapBeforeResetAll
             ) {
                 root.mouse_pointer(MousePointer::POINTER);
             }
             let mut extra_parts = None;
             match row {
-                ContextRow::Slot(slot) => {
-                    let slot = *slot;
-                    let plus = Text::new(app, "+ ").width(PLUS).selectable(false);
-                    plus.fg(open(resolved.text_muted));
-                    root.add(&plus);
-                    self.slot_plus = Some(plus);
+                ContextRow::Slot(_) => {
                     let label = Text::new(app, "Available")
                         .grow(1.0)
                         .truncate(true)
                         .selectable(false)
                         .fg(open(resolved.text_sidebar_muted));
                     root.add(&label);
-                    let click = proxy.clone();
-                    root.on_click(move |cx, _| {
-                        cx.stop_propagation();
-                        let _ = click.send(RuntimeEvent::State(ShellEvent::OpenContextInsert(slot)));
-                    });
+                }
+                ContextRow::ReorderTitle => {
+                    let label = if page.submenu().is_some() { "Submenu" } else { "Right-click menu" };
+                    let text = Text::new(app, label)
+                        .grow(1.0)
+                        .truncate(true)
+                        .selectable(false)
+                        .fg(open(resolved.text_sidebar_muted));
+                    root.add(&text);
                 }
                 ContextRow::Entry { index, entry } => {
                     let position = entry_position;
                     entry_position = entry_position.saturating_add(1);
                     let index = *index;
+                    // The vertical border rail is a child, so the row keeps
+                    // its own click handling and the rail pads the label.
+                    root.padding_edge(Edge::Left, 0).padding_edge(Edge::Right, RIGHT_PADDING.saturating_sub(1));
+                    let left = Text::new(app, "│").width(1).selectable(false).fg(open(resolved.border_normal));
+                    root.add(&left);
                     let label = Text::new(app, label_of(*entry, document, page)).height(1).grow(1.0).selectable(false);
                     label.fg(open(resolved.text_base));
                     root.add(&label);
@@ -445,6 +437,8 @@ impl ContextSettingsView {
                     let remove = Text::new(app, "Remove").width(ACTION_WIDTH).align(Alignment::Right).selectable(false);
                     remove.fg(open(resolved.feedback_warning));
                     root.add(&remove);
+                    let right = Text::new(app, "│").width(1).selectable(false).fg(open(resolved.border_normal));
+                    root.add(&right);
                     // The label of a submenu opens it, so the action cell must
                     // carry its own remove action.
                     let remove_click = proxy.clone();
@@ -821,14 +815,7 @@ fn row_signature(row: &ContextRow, document: &ContextMenuSettings, page: &Contex
     }
 }
 
-fn slot_of(row: &ContextRow) -> Option<usize> {
-    match row {
-        ContextRow::Slot(slot) => Some(*slot),
-        _ => None,
-    }
-}
-
-/// The painted row index of the Available rule, which now sits below a gap.
+/// The painted row index of the Available title, which sits below a gap.
 fn slot_row(page: &ContextPage, document: &ContextMenuSettings, fallback: usize) -> u16 {
     let index = page.rows(document).iter().position(|row| matches!(row, ContextRow::Slot(_))).unwrap_or(fallback);
     u16::try_from(index).unwrap_or(u16::MAX)

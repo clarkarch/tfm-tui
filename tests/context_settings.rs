@@ -379,47 +379,46 @@ fn the_down_button_reorders_a_row() -> TestResult {
 }
 
 #[test]
-fn only_the_available_title_carries_the_plus_gutter() -> TestResult {
+fn the_section_titles_start_at_the_page_padding() -> TestResult {
     let tree = Tree::new("gutter")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     let screen = app.render().text();
     let (padding, _) = cell_of(&screen, "Layout").expect("the tab row marks the page padding");
-    let available = screen.lines().find(|line| line.contains("Available")).expect("the available rule");
-    let plus = available[..available.find('+').expect("the plus prefix")].chars().count();
-    assert_eq!(plus, usize::from(padding), "the plus starts at the page padding:\n{screen}");
+    let available = screen.lines().find(|line| line.contains("Available")).expect("the available title");
+    assert!(!available.contains('+'), "the title has no plus prefix: {available}");
+    let title = available.chars().nth(usize::from(padding));
+    assert_eq!(title, Some('A'), "the title starts at the page padding: {available}");
+    let reorder = screen.lines().find(|line| line.contains("Right-click menu")).expect("the reorder title");
+    assert_eq!(reorder.chars().nth(usize::from(padding)), Some('R'), "the reorder title matches: {reorder}");
     let entry = screen.lines().find(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
-    assert!(!entry.contains('+'), "the entry row has no plus gutter: {entry}");
-    let label = entry.chars().nth(usize::from(padding));
-    assert_eq!(label, Some('C'), "the label starts at the page padding, with no icon gutter: {entry}");
+    assert_eq!(
+        entry.chars().nth(usize::from(padding).saturating_sub(1)),
+        Some('│'),
+        "the border sits one cell left of the padding: {entry}"
+    );
+    assert_eq!(entry.chars().nth(usize::from(padding)), Some('C'), "the label starts at the padding: {entry}");
     Ok(())
 }
 
 #[test]
-fn the_reorder_block_sits_on_its_own_surface() -> TestResult {
+fn the_reorder_block_is_outlined_without_a_fill() -> TestResult {
     let tree = Tree::new("reorder-surface")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
-    app.press("end");
-    app.advance(Duration::from_millis(120));
-    let reset_frame = app.render();
-    let reset_text = reset_frame.text();
-    let (reset_row, reset) =
-        reset_text.lines().enumerate().find(|(_, line)| line.contains("Reset this menu")).expect("reset");
-    let reset_x = reset[..reset.find("Reset").expect("label")].chars().count();
-    let reset_bg = reset_frame.cell(u32::try_from(reset_x)?, u32::try_from(reset_row)?).expect("reset cell").bg;
-    app.press("home");
-    app.advance(Duration::from_millis(120));
-    let entry_frame = app.render();
-    let entry_text = entry_frame.text();
-    let (entry_row, entry) = entry_text
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains("Copy") && line.contains("Remove"))
-        .expect("entry");
+    let screen = app.render().text();
+    let (entry_row, entry) =
+        screen.lines().enumerate().find(|(_, line)| line.contains("Copy") && line.contains("Remove")).expect("entry");
     let entry_x = entry[..entry.find("Copy").expect("label")].chars().count();
-    let entry_bg = entry_frame.cell(u32::try_from(entry_x)?, u32::try_from(entry_row)?).expect("entry cell").bg;
-    assert_ne!(entry_bg, reset_bg, "the reorder block is separated from Reset");
+    let border = entry.chars().nth(entry_x.saturating_sub(1));
+    assert_eq!(border, Some('│'), "the block carries a left outline: {entry}");
+    let (available_row, _) =
+        screen.lines().enumerate().find(|(_, line)| line.contains("Available")).expect("available title");
+    let frame = app.render();
+    let entry_bg = frame.cell(u32::try_from(entry_x)?, u32::try_from(entry_row)?).expect("entry cell").bg;
+    let page_bg =
+        frame.cell(u32::try_from(entry_x)?, u32::try_from(available_row.saturating_sub(1))?).expect("gap cell").bg;
+    assert_eq!(entry_bg, page_bg, "the reorder block has no separate fill");
     Ok(())
 }
 
@@ -649,6 +648,18 @@ fn reset_settings_turns_right_click_back_on() -> TestResult {
 }
 
 #[test]
+fn the_available_title_is_not_clickable() -> TestResult {
+    let tree = Tree::new("available-title")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    click_text(&app, "Available");
+    app.advance(Duration::from_millis(160));
+    let text = app.render().text();
+    assert!(!text.contains("Submenu..."), "clicking the title leaves the page as is");
+    Ok(())
+}
+
+#[test]
 fn the_arrows_sit_immediately_left_of_remove() -> TestResult {
     let tree = Tree::new("arrow-place")?;
     let app = TestApp::new(120, 30);
@@ -656,14 +667,19 @@ fn the_arrows_sit_immediately_left_of_remove() -> TestResult {
     let screen = app.render().text();
     let entry = screen.lines().find(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
     assert!(entry.contains("↑↓ Remove"), "both arrows sit against Remove: {entry}");
-    let remove_end = entry.find("Remove").expect("the Remove cell") + "Remove".len();
-    let gap = entry[remove_end..].chars().take_while(|character| *character == ' ').count();
-    assert!(gap >= 3, "the action cell clears the scrollbar by three cells: {entry}");
+    let remove_x = entry[..entry.find("Remove").expect("the Remove cell")].chars().count() + "Remove".len();
+    assert_eq!(
+        entry.chars().nth(remove_x),
+        Some('│'),
+        "the outline separates the action cell from the scrollbar: {entry}"
+    );
     let down = entry[..entry.find('↓').expect("the down arrow")].chars().count();
-    let available =
-        screen.lines().find(|line| line.contains("Add") && !line.contains("Available")).expect("an add row");
+    app.press("end");
+    app.advance(Duration::from_millis(120));
+    let lower = app.render().text();
+    let available = lower.lines().find(|line| line.contains("Add") && !line.contains("Available")).expect("an add row");
     let add = available[..available.find("Add").expect("the add cell")].chars().count();
-    assert_eq!(down + 5, add, "available rows reserve the same arrow columns before Add:\n{screen}");
+    assert_eq!(down + 5, add, "available rows reserve the same arrow columns before Add:\n{lower}");
     Ok(())
 }
 

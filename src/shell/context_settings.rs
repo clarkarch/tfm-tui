@@ -21,6 +21,7 @@
 //! - Blank and header rows show a bracketed placeholder in the editor while
 //!   the built menu keeps their labels empty.
 //! - Every edit returns the exact config change the caller saves.
+//! - [`ContextRow::ReorderTitle`] names the entry block and never takes focus.
 //! - [`ContextRow::GapBeforeAvailable`], [`ContextRow::GapBeforeReset`], and
 //!   [`ContextRow::GapBeforeResetAll`] only separate sections, so they never
 //!   take focus.
@@ -120,6 +121,8 @@ pub enum ContextRow {
     Reset,
     /// The hovered insert choice.
     Insert(InsertChoice),
+    /// The title above the reorderable entry block.
+    ReorderTitle,
     /// One Extras row, by index.
     Extra(u8),
     /// Reset every menu.
@@ -132,7 +135,12 @@ impl ContextRow {
     pub const fn actionable(self) -> bool {
         !matches!(
             self,
-            Self::Slot(_) | Self::Insert(_) | Self::GapBeforeAvailable | Self::GapBeforeReset | Self::GapBeforeResetAll
+            Self::Slot(_)
+                | Self::Insert(_)
+                | Self::ReorderTitle
+                | Self::GapBeforeAvailable
+                | Self::GapBeforeReset
+                | Self::GapBeforeResetAll
         )
     }
 }
@@ -312,7 +320,7 @@ impl ContextPage {
 
     fn layout_rows(&self, document: &ContextMenuSettings) -> Vec<ContextRow> {
         let entries = self.entries(document);
-        let mut rows = Vec::new();
+        let mut rows = vec![ContextRow::ReorderTitle];
         let filter = self.filter.to_lowercase();
         for (index, entry) in entries.iter().copied().enumerate() {
             if !filter.is_empty() && !entry_label(document, entry).to_lowercase().contains(&filter) {
@@ -584,6 +592,10 @@ impl ContextPage {
         };
         let (label, help) = match row {
             ContextRow::Slot(slot) => (format!("Insert at {slot}"), "Open the Add panel here.".to_owned()),
+            ContextRow::ReorderTitle => (
+                if self.submenu.is_some() { "Submenu".to_owned() } else { "Right-click menu".to_owned() },
+                "The active menu rows. Space removes a row; the arrows move it.".to_owned(),
+            ),
             ContextRow::Insert(choice) => (label_of_choice(choice, document), "Insert this row.".to_owned()),
             ContextRow::Available(InsertChoice::CustomCommand) => {
                 ("New command...".to_owned(), "Create a custom CLI command and add it here.".to_owned())
@@ -836,8 +848,10 @@ mod tests {
         let reset = rows.iter().position(|row| *row == ContextRow::Reset).expect("a reset row");
         assert_eq!(reset, rows.len() - 1, "reset is the very last row");
         assert_eq!(rows.get(reset - 1), Some(&ContextRow::GapBeforeReset), "a gap precedes reset");
-        let slot = rows.iter().position(|row| matches!(row, ContextRow::Slot(_))).expect("the available rule");
+        let slot = rows.iter().position(|row| matches!(row, ContextRow::Slot(_))).expect("the available title");
         assert_eq!(rows.get(slot - 1), Some(&ContextRow::GapBeforeAvailable), "a gap precedes the available rule");
+        assert!(rows.contains(&ContextRow::ReorderTitle), "the entry block has a title");
+        assert!(!ContextRow::ReorderTitle.actionable(), "the title never takes focus");
         assert!(!ContextRow::GapBeforeAvailable.actionable(), "gap rows never take focus");
         assert!(!ContextRow::GapBeforeReset.actionable(), "gap rows never take focus");
         assert_ne!(
@@ -922,6 +936,7 @@ mod footer_tests {
         let document = ContextMenuSettings::default();
         for row in [
             ContextRow::Slot(0),
+            ContextRow::ReorderTitle,
             ContextRow::Back,
             ContextRow::Reset,
             ContextRow::ResetAll,
