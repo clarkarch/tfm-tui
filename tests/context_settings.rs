@@ -844,8 +844,13 @@ fn header_row(app: &TestApp) -> Result<(u16, String), io::Error> {
 }
 
 fn click_header_close(app: &TestApp) -> TestResult {
-    let (row, _) = header_row(app)?;
     let frame = app.render();
+    let row = frame
+        .text()
+        .lines()
+        .position(|line| line.contains("Settings"))
+        .ok_or_else(|| io::Error::other("the panel header should render"))?;
+    let row = u16::try_from(row).map_err(io::Error::other)?;
     let mut column = frame.width.saturating_sub(1);
     while column > 0 && frame.cell(column, u32::from(row)).is_some_and(|cell| cell.symbol.trim().is_empty()) {
         column = column.saturating_sub(1);

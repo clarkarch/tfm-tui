@@ -828,7 +828,7 @@ impl Default for ContextMenuSettings {
         Self {
             enabled: true,
             show_icons: true,
-            show_shortcuts: true,
+            show_shortcuts: false,
             show_header: false,
             show_only_this: true,
             show_customize_row: false,
@@ -1058,7 +1058,7 @@ impl ContextMenuSettings {
         };
         settings.enabled = boolean(table, "enabled", true);
         settings.show_icons = boolean(table, "show-icons", true);
-        settings.show_shortcuts = boolean(table, "show-shortcuts", true);
+        settings.show_shortcuts = boolean(table, "show-shortcuts", false);
         settings.show_header = boolean(table, "show-header", false);
         settings.show_only_this = boolean(table, "show-only-this", true);
         settings.show_customize_row = boolean(table, "show-customize-row", false);

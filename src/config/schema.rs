@@ -1398,7 +1398,7 @@ const CONTEXT_SHOW_SHORTCUTS_SPEC: SettingSpec = SettingSpec {
     kind: SettingKind::Boolean,
     label: "Show shortcut hints",
     category: SettingsCategory::ContextMenu,
-    default_text: "true",
+    default_text: "false",
     help: "Right-align the live key binding for a command.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,

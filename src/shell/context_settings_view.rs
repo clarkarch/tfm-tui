@@ -22,6 +22,7 @@
 //! - Gap rows are blank separators and never take focus.
 //! - The instruction slot replaces the ordinary scroll hint on Layout.
 //! - An Add panel paints its ghost at the hovered slot.
+//! - The page has no Settings search field; typed text filters in place.
 
 #![allow(
     clippy::too_many_lines,

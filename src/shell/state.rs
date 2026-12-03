@@ -480,6 +480,8 @@ pub(crate) enum ShellEvent {
     },
     /// Close the floating menu and restore its prior focus.
     CloseMenu,
+    /// The header close button: backs out of the Right-click editor first.
+    CloseHeader,
     /// Move the root menu cursor.
     MoveRoot(MenuDirection),
     /// Move the Settings row cursor.
@@ -592,6 +594,8 @@ pub(crate) enum ShellEvent {
     TypeContext(char),
     /// Remove one filter character.
     BackspaceContext,
+    /// Remove one filter character from the Right-click page.
+    BackspaceContextFilter,
     /// Clear the filter once, else close the menu.
     EscapeContext,
     /// Select one Settings context-menu tab.
@@ -886,6 +890,7 @@ impl ShellState {
             }
             ShellEvent::OpenMenu { source, settings } => self.open_menu(source, settings),
             ShellEvent::CloseMenu => self.close_menu(),
+            ShellEvent::CloseHeader => self.close_header(),
             ShellEvent::MoveRoot(direction) => self.move_root(direction),
             ShellEvent::MoveSettingsRow(direction) => self.move_settings_row(direction),
             ShellEvent::ActivateRoot(item) => self.activate_root(item),
@@ -929,6 +934,7 @@ impl ShellState {
             }),
             ShellEvent::TypeContext(character) => self.context_action(|menu| menu.type_char(character)),
             ShellEvent::BackspaceContext => self.context_action(crate::shell::context_menu::ContextMenu::backspace),
+            ShellEvent::BackspaceContextFilter => self.context_page_action(|page, _| page.pop_filter()),
             ShellEvent::EscapeContext => self.escape_context(),
             ShellEvent::SetContextTab(tab) => self.context_page_action(|page, _| {
                 page.set_tab(tab);
@@ -1672,6 +1678,28 @@ impl ShellState {
         }
     }
 
+    fn close_header(&mut self) -> Vec<ShellEffect> {
+        // On the Right-click editor the panel close returns to the category
+        // column instead of dropping out of Settings entirely. With the
+        // category column already focused, a second close leaves Settings.
+        if self.context_page.is_some()
+            && matches!(
+                self.mode,
+                ShellMode::Menu {
+                    view: MenuView::Settings {
+                        category: SettingsCategory::ContextMenu,
+                        pane: SettingsPane::Search { .. } | SettingsPane::Row { .. } | SettingsPane::NoResults,
+                        ..
+                    },
+                    ..
+                }
+            )
+        {
+            return self.close_context_page();
+        }
+        self.close_menu()
+    }
+
     fn close_menu(&mut self) -> Vec<ShellEffect> {
         let return_to = match &self.mode {
             ShellMode::Menu { return_to, .. } => return_to.clone(),
@@ -2333,6 +2361,14 @@ impl ShellState {
     }
 
     fn change_search(&mut self, query: String) -> Vec<ShellEffect> {
+        // The Right-click category has no visible field, so a stray input
+        // change neither opens it nor filters the page.
+        if matches!(self.menu_view(), Some(MenuView::Settings { category: SettingsCategory::ContextMenu, .. })) {
+            if let Some(page) = &mut self.context_page {
+                page.set_filter(String::new());
+            }
+            return Vec::new();
+        }
         if let Some(page) = &mut self.context_page {
             page.set_filter(query.clone());
         }
@@ -2369,6 +2405,15 @@ impl ShellState {
         let MenuView::Settings { pane, search, category } = view else {
             return Vec::new();
         };
+        // The Right-click category owns its own filter keys, so it has no
+        // Settings search. Selecting it collapses any open field.
+        if *category == SettingsCategory::ContextMenu {
+            if !search.is_open() {
+                return Vec::new();
+            }
+            *search = SettingsSearch::Collapsed;
+            return vec![ShellEffect::MenuChanged];
+        }
         if search.is_open() {
             return Vec::new();
         }
@@ -2408,12 +2453,36 @@ impl ShellState {
     }
 
     fn toggle_settings_search(&mut self) -> Vec<ShellEffect> {
-        let open = matches!(self.menu_view(), Some(MenuView::Settings { search, .. }) if search.is_open());
-        if open { self.close_settings_search() } else { self.open_settings_search() }
+        let (disabled, open) = match self.menu_view() {
+            Some(MenuView::Settings { category, search, .. }) => {
+                (*category == SettingsCategory::ContextMenu, search.is_open())
+            }
+            _ => (false, false),
+        };
+        if disabled {
+            Vec::new()
+        } else if open {
+            self.close_settings_search()
+        } else {
+            self.open_settings_search()
+        }
     }
 
     /// One typed character opens the search, then appends to its query.
     fn type_settings_search(&mut self, character: char) -> Vec<ShellEffect> {
+        // The Right-click page keeps its own type-ahead filter even though
+        // the Settings search field is hidden there.
+        if matches!(self.menu_view(), Some(MenuView::Settings { category: SettingsCategory::ContextMenu, .. })) {
+            let Some(page) = &mut self.context_page else {
+                return Vec::new();
+            };
+            page.push_filter(character);
+            let rows = page.rows(&self.context_menu);
+            if !page.focus().is_some_and(|focus| rows.contains(&focus)) {
+                page.set_focus(rows.into_iter().find(|row| row.actionable()));
+            }
+            return vec![ShellEffect::ContextPageChanged];
+        }
         let query = match self.menu_view() {
             Some(MenuView::Settings { search: SettingsSearch::Open { query }, .. }) => {
                 let mut query = query.clone();
@@ -2431,6 +2500,11 @@ impl ShellState {
             && page.insert_slot().is_some()
         {
             return self.context_page_action(|page, _| page.close_insert());
+        }
+        if let Some(page) = &self.context_page
+            && !page.filter().is_empty()
+        {
+            return self.context_page_action(|page, _| page.clear_filter());
         }
         if matches!(self.menu_view(), Some(MenuView::Settings { search, .. }) if search.is_open()) {
             self.close_settings_search()
@@ -2459,10 +2533,20 @@ impl ShellState {
         let MenuView::Settings { category, search, .. } = view else {
             return Vec::new();
         };
+        let category = *category;
+        // The Right-click category has no search pane, so a request for it
+        // lands on the rows instead.
+        let focus = if matches!(focus, SettingsPaneFocus::Search) && category == SettingsCategory::ContextMenu {
+            SettingsPaneFocus::Row
+        } else {
+            focus
+        };
+        if category == SettingsCategory::ContextMenu {
+            *search = SettingsSearch::Collapsed;
+        }
         if matches!(focus, SettingsPaneFocus::Search) && !search.is_open() {
             *search = SettingsSearch::Open { query: String::new() };
         }
-        let category = *category;
         let search = search.clone();
         let rows = settings.rows(search.query(), &context, settings_row_filter(view));
         let Some(first) = rows.first() else {
@@ -2483,6 +2567,26 @@ impl ShellState {
         vec![ShellEffect::MenuChanged]
     }
 
+    /// Move focus off the Right-click editor page onto its category column.
+    /// The page stays visible as a preview until another category is picked.
+    fn close_context_page(&mut self) -> Vec<ShellEffect> {
+        self.pending_insert_slot = None;
+        let context = self.settings_context();
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return Vec::new();
+        };
+        let MenuView::Settings { pane, category, .. } = view else {
+            return Vec::new();
+        };
+        let category = *category;
+        let rows = settings.rows("", &context, Some(category));
+        let Some(selected) = rows.first().map(|row| row.id) else {
+            return Vec::new();
+        };
+        *pane = SettingsPane::Category { selected };
+        vec![ShellEffect::MenuChanged]
+    }
+
     fn select_category(&mut self, category: SettingsCategory) -> Vec<ShellEffect> {
         self.context_page =
             (category == SettingsCategory::ContextMenu).then(crate::shell::context_settings::ContextPage::new);
@@ -2493,10 +2597,16 @@ impl ShellState {
         if !SettingsModel::categories().contains(&category) {
             return Vec::new();
         }
-        let Some(search) = settings_search(view).cloned() else {
+        let Some(mut search) = settings_search(view).cloned() else {
             return Vec::new();
         };
-        let rows = settings.rows(search.query(), &context, settings_row_filter(view));
+        // The Right-click category has no search, so entering it drops a query
+        // left open on another category.
+        if category == SettingsCategory::ContextMenu {
+            search = SettingsSearch::Collapsed;
+        }
+        let filter = if search.query().trim().is_empty() { Some(category) } else { None };
+        let rows = settings.rows(search.query(), &context, filter);
         let Some(first) = rows.first() else {
             return Vec::new();
         };
@@ -2525,15 +2635,18 @@ impl ShellState {
         let Some(wanted) = categories.get(next).copied() else {
             return Vec::new();
         };
-        let rows = settings.rows(search.query(), &context, Some(wanted));
+        // The Right-click category has no search, so entering it drops a query
+        // left open on another category.
+        let search = if wanted == SettingsCategory::ContextMenu { SettingsSearch::Collapsed } else { search.clone() };
+        let filter = if search.query().trim().is_empty() { Some(wanted) } else { None };
+        let rows = settings.rows(search.query(), &context, filter);
         let selected = rows.first().map(|row| row.id);
         let Some(selected) = selected else {
             return Vec::new();
         };
         self.context_page =
             (wanted == SettingsCategory::ContextMenu).then(crate::shell::context_settings::ContextPage::new);
-        *view =
-            MenuView::Settings { pane: SettingsPane::Category { selected }, search: search.clone(), category: wanted };
+        *view = MenuView::Settings { pane: SettingsPane::Category { selected }, search, category: wanted };
         vec![ShellEffect::MenuChanged]
     }
 
@@ -3893,6 +4006,38 @@ mod tests {
         assert!(matches!(
             state.menu_view(),
             Some(MenuView::Settings { pane: SettingsPane::Category { .. }, search: SettingsSearch::Collapsed, .. })
+        ));
+    }
+
+    #[test]
+    fn the_right_click_category_collapses_and_blocks_the_search() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::ChangeSearch("theme".to_owned()));
+
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::ContextMenu));
+
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings {
+                category: crate::config::schema::SettingsCategory::ContextMenu,
+                pane: SettingsPane::Category { .. },
+                search: SettingsSearch::Collapsed,
+                ..
+            })
+        ));
+
+        state.transition(ShellEvent::ToggleSettingsSearch);
+        state.transition(ShellEvent::TypeSettingsSearch('m'));
+        state.transition(ShellEvent::ChangeSearch("theme".to_owned()));
+
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings {
+                category: crate::config::schema::SettingsCategory::ContextMenu,
+                search: SettingsSearch::Collapsed,
+                ..
+            })
         ));
     }
 

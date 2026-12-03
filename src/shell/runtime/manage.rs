@@ -149,8 +149,11 @@ impl ShellRuntime {
                 | super::MenuKey::BackTab
                 | super::MenuKey::Char(_) => None,
             },
-            MenuState::Settings { pane, .. } => match (pane, key) {
+            MenuState::Settings { pane, category, .. } => match (pane, key) {
                 (_, super::MenuKey::Char(character)) => Some(ShellEvent::TypeSettingsSearch(character)),
+                (_, super::MenuKey::Backspace) if *category == crate::config::schema::SettingsCategory::ContextMenu => {
+                    Some(ShellEvent::BackspaceContextFilter)
+                }
                 (_, super::MenuKey::Backspace | super::MenuKey::Insert | super::MenuKey::Delete) => None,
                 (SettingsPane::Category { .. }, super::MenuKey::Up) => {
                     Some(ShellEvent::MoveCategory(SettingDirection::Previous))
@@ -163,6 +166,18 @@ impl ShellRuntime {
                 }
                 // Tab cycling must stay reachable from every pane, including
                 // Category, so it is matched before the Category catch-all.
+                // The Right-click page has no search pane, so both directions
+                // only swap between its category column and rows.
+                (_, super::MenuKey::Tab) if *category == crate::config::schema::SettingsCategory::ContextMenu => {
+                    Some(if matches!(pane, SettingsPane::Category { .. }) {
+                        ShellEvent::FocusRow
+                    } else {
+                        ShellEvent::FocusCategory
+                    })
+                }
+                (_, super::MenuKey::BackTab) if *category == crate::config::schema::SettingsCategory::ContextMenu => {
+                    Some(ShellEvent::FocusRow)
+                }
                 (_, super::MenuKey::Tab) => Some(match pane {
                     SettingsPane::Search { .. } => ShellEvent::FocusCategory,
                     SettingsPane::Category { .. } => ShellEvent::FocusRow,
@@ -243,8 +258,10 @@ impl ShellRuntime {
                 let slot = page.focused_entry().unwrap_or_else(|| page.rows(&document).len());
                 events.push(ShellEvent::OpenContextInsert(slot));
             }
+            // The page carries no search, so Tab cycles between the category
+            // column and its rows instead of reaching a search pane.
             super::MenuKey::Tab => events.push(ShellEvent::FocusCategory),
-            super::MenuKey::BackTab => events.push(ShellEvent::FocusSearch),
+            super::MenuKey::BackTab => events.push(ShellEvent::FocusCategory),
             super::MenuKey::Char(character) => {
                 if matches!(page.focus(), Some(crate::shell::context_settings::ContextRow::SubmenuLabel)) {
                     events.push(ShellEvent::AppendContextLabel(character));
@@ -263,6 +280,8 @@ impl ShellRuntime {
             super::MenuKey::Backspace => {
                 if matches!(page.focus(), Some(crate::shell::context_settings::ContextRow::SubmenuLabel)) {
                     events.push(ShellEvent::BackspaceContextLabel);
+                } else if !page.filter().is_empty() {
+                    events.push(ShellEvent::BackspaceContextFilter);
                 }
             }
             super::MenuKey::Enter => match page.focus() {

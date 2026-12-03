@@ -3,8 +3,9 @@
 //! ## States
 //!
 //! One [`ContextPage`] owns the tab, surface, focus row, optional submenu
-//! depth, and the open insert slot. The config document owns the layout; the
-//! page is a projection and never stores a second copy of an entry.
+//! depth, the type-ahead filter, and the open insert slot. The config document
+//! owns the layout; the page is a projection and never stores a second copy of
+//! an entry.
 //!
 //! ## Events and invariants
 //!
@@ -21,6 +22,8 @@
 //!   take focus.
 //! - Reset is an action outside the editable list and always comes last.
 //! - Extras puts the same gap and full-strength action before Reset all.
+//! - Typed text filters Layout entries and Available rows; Extras stays whole.
+//! - Focus lands on the first surviving row when the filter hides the old one.
 
 #![allow(
     unreachable_pub,
@@ -263,6 +266,27 @@ impl ContextPage {
     /// Sets the search filter.
     pub fn set_filter(&mut self, filter: String) {
         self.filter = filter;
+    }
+
+    /// The current filter.
+    #[must_use]
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Appends one filter character.
+    pub fn push_filter(&mut self, character: char) {
+        self.filter.push(character);
+    }
+
+    /// Drops the last filter character.
+    pub fn pop_filter(&mut self) {
+        self.filter.pop();
+    }
+
+    /// Clears the filter.
+    pub fn clear_filter(&mut self) {
+        self.filter.clear();
     }
 
     /// The rows for the active tab.
@@ -863,6 +887,24 @@ mod footer_tests {
         let footer = page.footer(&document);
         assert!(footer.label.contains("120 ms"));
         assert!(footer.help.contains("400"));
+    }
+
+    #[test]
+    fn the_in_place_filter_appends_pops_and_clears() {
+        let mut page = ContextPage::new();
+        let document = ContextMenuSettings::default();
+        let all = page.rows(&document).len();
+        for character in "copy".chars() {
+            page.push_filter(character);
+        }
+        assert_eq!(page.filter(), "copy");
+        assert!(page.rows(&document).len() < all);
+        page.pop_filter();
+        page.pop_filter();
+        assert_eq!(page.filter(), "co");
+        page.clear_filter();
+        assert!(page.filter().is_empty());
+        assert_eq!(page.rows(&document).len(), all);
     }
 
     #[test]

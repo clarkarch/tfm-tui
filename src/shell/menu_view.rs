@@ -544,8 +544,13 @@ impl MenuView {
                     let resolved = paint.resolved;
                     self.settings_context.sync(&app, page, paint.context_document, resolved, &proxy, focused);
                 }
-                let open = search.is_open();
-                let search_pane = matches!(pane, SettingsPane::Search { .. } | SettingsPane::NoResults);
+                // The Right-click page owns its own filter keys, so its
+                // category hides the Settings search control.
+                let search_disabled = *category == SettingsCategory::ContextMenu;
+                self.search_control.visible(!search_disabled);
+                let open = !search_disabled && search.is_open();
+                let search_pane =
+                    !search_disabled && matches!(pane, SettingsPane::Search { .. } | SettingsPane::NoResults);
                 self.set_search_open(SearchField::new(open, search_pane));
                 let query = search.query();
                 self.set_search_value(query);
@@ -1042,7 +1047,7 @@ fn build_close_button(app: &App, proxy: &AppProxy) -> CloseButtonWidgets {
     let click_proxy = proxy.clone();
     root.on_click(move |cx, _| {
         cx.stop_propagation();
-        let _ = click_proxy.send(RuntimeEvent::State(super::state::ShellEvent::CloseMenu));
+        let _ = click_proxy.send(RuntimeEvent::State(super::state::ShellEvent::CloseHeader));
     });
 
     let hover_proxy = proxy.clone();

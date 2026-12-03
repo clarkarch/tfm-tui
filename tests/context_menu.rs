@@ -402,6 +402,11 @@ fn toggling_row_options_remounts_the_next_menu() -> TestResult {
     click_text(&app, "Show icons in menus");
     app.press("enter");
     app.advance(Duration::from_millis(60));
+    // Shortcut hints start off, so turn them on to prove the remount follows
+    // the toggle, then off again for the assertion below.
+    click_text(&app, "Show shortcut hints");
+    app.press("enter");
+    app.advance(Duration::from_millis(60));
     click_text(&app, "Show shortcut hints");
     app.press("enter");
     app.press("escape");

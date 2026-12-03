@@ -126,7 +126,7 @@ smooth-scroll-ms = 160                   # Burst drain budget in milliseconds, f
 # Right-click menu behavior, layout, and custom commands.
 enabled = true                           # Open the menu on right click.
 show-icons = true                        # Put a semantic icon on every command row.
-show-shortcuts = true                    # Right-align the live key binding for a command.
+show-shortcuts = false                   # Right-align the live key binding for a command.
 show-header = false                      # Name the clicked target above the rows.
 show-only-this = true                    # Offer the single clicked item beside a whole selection.
 show-customize-row = false               # Put the editor shortcut at the bottom of every menu.

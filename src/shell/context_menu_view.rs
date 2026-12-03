@@ -363,15 +363,10 @@ impl ContextMenuView {
             .gap(1)
             .align_items(Align::Center)
             .mouse_pointer(MousePointer::POINTER);
-        let border = match self.ui_style {
-            UiStyle::Solid => 0_u16,
-            UiStyle::Outline => 2,
-        };
         match row {
             MenuRow::Divider => {
-                let line = Text::new(app, "─".repeat(usize::from(panel_width.saturating_sub(4 + border))))
-                    .height(1)
-                    .selectable(false);
+                let line =
+                    Text::new(app, "─".repeat(divider_width(panel_width, self.ui_style))).height(1).selectable(false);
                 line.fg(open(resolved.border_normal));
                 root.add(&line);
             }
@@ -631,6 +626,15 @@ fn open(color: ThemeColor) -> OpenColor {
     super::theme_adapter::to_open_color(color)
 }
 
+/// The divider rule width that fills the row between its one-cell paddings.
+fn divider_width(panel_width: u16, ui_style: UiStyle) -> usize {
+    let border = match ui_style {
+        UiStyle::Solid => 0,
+        UiStyle::Outline => 2,
+    };
+    usize::from(panel_width.saturating_sub(2 + border))
+}
+
 fn signature(menu: &ContextMenu, settings: &ContextMenuSettings) -> Vec<String> {
     let mut signature = settings_signature(settings);
     signature.extend(row_signature(menu.rows()));
@@ -707,7 +711,16 @@ pub(crate) fn attach_outside(root: &View, proxy: &AppProxy) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_anchor, submenu_anchor};
+    use super::{clamp_anchor, divider_width, submenu_anchor};
+    use crate::config::UiStyle;
+
+    #[test]
+    fn a_divider_fills_the_row_between_equal_side_gaps() {
+        // Solid: one padding cell on each side.
+        assert_eq!(divider_width(36, UiStyle::Solid), 34);
+        // Outline: those paddings plus one border cell on each side.
+        assert_eq!(divider_width(36, UiStyle::Outline), 32);
+    }
 
     #[test]
     fn an_anchor_clamps_inside_the_viewport() {
