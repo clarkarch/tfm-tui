@@ -52,7 +52,7 @@ impl ShellRuntime {
             context_document: &context_document,
             settings_focused: matches!(state.as_ref(), Some(MenuState::Settings { .. })),
         };
-        self.menu.sync(state.as_ref(), settings.as_ref(), &paint, &mut self.icon_runtime);
+        self.menu.sync(state.as_ref(), settings.as_ref(), &paint);
 
         let selected = match state.as_ref() {
             Some(MenuState::Root { selected }) => *selected,

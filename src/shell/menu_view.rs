@@ -6,7 +6,6 @@ use super::state::{HeaderButtonState, MenuView as MenuState, RootMenuItem, Setti
 use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRow, SettingsRowId};
-use crate::icons::runtime::IconRuntime;
 use crate::icons::runtime::IconSlotSize;
 use crate::icons::view::IconView;
 use crate::keys::action::Action;
@@ -514,13 +513,7 @@ impl MenuView {
 
     /// Synchronize the visible menu with the tagged shell state.
     #[allow(clippy::too_many_lines, reason = "one state match owns every floating page")]
-    pub(crate) fn sync(
-        &mut self,
-        state: Option<&MenuState>,
-        settings: Option<&SettingsModel>,
-        paint: &MenuPaint<'_>,
-        icons: &mut IconRuntime,
-    ) {
+    pub(crate) fn sync(&mut self, state: Option<&MenuState>, settings: Option<&SettingsModel>, paint: &MenuPaint<'_>) {
         let Some(state) = state else {
             self.set_visible(false);
             return;
@@ -549,16 +542,7 @@ impl MenuView {
                     let app = self.app.clone();
                     let proxy = self.proxy.clone();
                     let resolved = paint.resolved;
-                    self.settings_context.sync(
-                        &app,
-                        page,
-                        paint.context_document,
-                        resolved,
-                        &proxy,
-                        focused,
-                        icons,
-                        paint.context.icons(),
-                    );
+                    self.settings_context.sync(&app, page, paint.context_document, resolved, &proxy, focused);
                 }
                 let open = search.is_open();
                 let search_pane = matches!(pane, SettingsPane::Search { .. } | SettingsPane::NoResults);

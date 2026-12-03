@@ -7,9 +7,10 @@
 //! ## Invariants
 //!
 //! - Rows are one cell high on an absolute canvas below the header box.
-//! - The header is its own three-row box: the tab strip with the close icon,
-//!   the surface strip under it, and a bottom rule.
-//! - The close icon always returns focus to the Settings category column.
+//! - The header is its own three-row box: the tab strip, the surface strip
+//!   under it, and a bottom rule.
+//! - The panel's own close button is the only close control; the page header
+//!   carries no second one.
 //! - Rows carry no icon gutter; the label starts at the page padding, like the
 //!   ordinary Settings rows.
 //! - Enabled rows carry `↑` and `↓` one-cell buttons after the label, directly
@@ -42,10 +43,6 @@ use super::runtime::RuntimeEvent;
 use super::state::ShellEvent;
 use crate::config::UiStyle;
 use crate::config::context_menu::{ContextMenuSettings, MenuSurface};
-use crate::icons::IconSettings;
-use crate::icons::catalog::CLOSE_ROLE;
-use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
-use crate::icons::view::IconView;
 use crate::theme::{Color as ThemeColor, ResolvedTheme};
 use opentui::prelude::{
     Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, FlexDirection, Justify, Length,
@@ -57,8 +54,6 @@ use std::rc::Rc;
 
 /// The two-cell `+` prefix on the insert rule.
 const PLUS: u16 = 2;
-/// The two-cell icon slot for the header close button.
-const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// One cell of padding on each row, matching the ordinary Settings rows.
 const ROW_PADDING: u16 = 1;
 /// The two-cell chevron cell, matching the ordinary Settings rows.
@@ -87,10 +82,6 @@ pub(crate) struct ContextSettingsView {
     root: View,
     header: View,
     tabs: View,
-    close_root: View,
-    close_icon: IconView,
-    close_resting: Rc<Cell<OpenColor>>,
-    close_hover: Rc<Cell<OpenColor>>,
     header_rule: Text,
     surfaces: View,
     scroll: ScrollBox,
@@ -132,28 +123,6 @@ impl ContextSettingsView {
             .width(Length::Percent(100.0))
             .height(HEADER_HEIGHT)
             .z_index(5);
-        let mut close_icon = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
-        close_icon.exempt_from_dim();
-        let close_root = View::new(app)
-            .row()
-            .width(ICON_SLOT.width())
-            .height(ICON_SLOT.height())
-            .justify(Justify::Center)
-            .mouse_pointer(MousePointer::POINTER)
-            .child(close_icon.slot());
-        let close_proxy = proxy.clone();
-        close_root.on_click(move |cx, _| {
-            cx.stop_propagation();
-            let _ = close_proxy.send(RuntimeEvent::State(ShellEvent::FocusCategory));
-        });
-        let close_resting = Rc::new(Cell::new(theme.surface));
-        let close_hover = Rc::new(Cell::new(theme.surface));
-        let hover_root = close_root.clone();
-        let hover_resting = close_resting.clone();
-        let hover_fill = close_hover.clone();
-        close_root.on_hover(move |_, hovered| {
-            hover_root.bg(if hovered { hover_fill.get() } else { hover_resting.get() });
-        });
         let tabs =
             View::new(app).row().width(Length::Percent(100.0)).height(1).gap(2).padding_x(1).align_items(Align::Center);
         let mut tab_texts = Vec::new();
@@ -170,7 +139,6 @@ impl ContextSettingsView {
             tab_texts.push(text);
         }
         tabs.add(&View::new(app).grow(1.0));
-        tabs.add(&close_root);
         let surfaces = View::new(app).row().width(Length::Percent(100.0)).height(1).gap(1).padding_x(1).shrink(0.0);
         let mut surface_texts = Vec::new();
         for surface in MenuSurface::ALL {
@@ -223,10 +191,6 @@ impl ContextSettingsView {
             root,
             header,
             tabs,
-            close_root,
-            close_icon,
-            close_resting,
-            close_hover,
             header_rule,
             surfaces,
             scroll,
@@ -299,8 +263,6 @@ impl ContextSettingsView {
         resolved: &ResolvedTheme,
         proxy: &AppProxy,
         focused: bool,
-        icons: &mut IconRuntime,
-        icon_settings: IconSettings,
     ) {
         let surface = match self.ui_style {
             UiStyle::Solid => open(resolved.surface_raised),
@@ -309,20 +271,6 @@ impl ContextSettingsView {
         self.root.bg(surface);
         self.header.bg(surface);
         self.header_rule.fg(open(resolved.border_normal));
-        self.close_resting.set(surface);
-        self.close_hover.set(open(resolved.surface_high));
-        self.close_root.bg(surface);
-        let _ = icons.present_semantic(
-            &mut self.close_icon,
-            IconSemanticRequest::new(
-                CLOSE_ROLE,
-                ICON_SLOT,
-                icon_settings,
-                resolved.text_muted,
-                resolved.surface_raised,
-                true,
-            ),
-        );
         let active_text = open(resolved.text_base);
         let resting_text = open(resolved.text_muted);
         for (index, child) in self.tab_texts.iter().enumerate() {
@@ -906,7 +854,6 @@ pub(crate) fn instruction() -> &'static str {
 mod tests {
     use super::ContextSettingsView;
     use crate::config::context_menu::ContextMenuSettings;
-    use crate::icons::IconSettings;
     use crate::shell::context_settings::ContextPage;
     use opentui::prelude::Container;
     use opentui::prelude::Theme;
@@ -928,8 +875,7 @@ mod tests {
         )
         .expect("theme")
         .theme();
-        let mut icons = crate::icons::runtime::IconRuntime::new();
-        view.sync(&app, &page, &document, &resolved, &proxy, true, &mut icons, IconSettings::default());
+        view.sync(&app, &page, &document, &resolved, &proxy, true);
         view.set_visible(true);
         let text = app.render().text();
         assert!(text.contains("Layout"), "{text}");
