@@ -10,7 +10,7 @@
 //! sent every `PROGRESS_EVERY` entries so a large tree does not wake the UI once
 //! per entry.
 
-use super::{DeleteForeverJob, DeleteJob, Fault, Guard, OpControls, OpEvent, ProgressUnit, check_guard, split};
+use super::{DeleteForeverJob, DeleteJob, Fault, OpControls, OpEvent, ProgressUnit, check_guard, split};
 use crate::sys::{dir, stat};
 use rustix::fd::OwnedFd;
 use rustix::fs::FileType;
@@ -100,11 +100,6 @@ pub(super) fn remove_tree_at(dirfd: &OwnedFd, name: &Path) -> Result<(), Fault> 
     }
     drop(child);
     dir::unlink_dir_at(dirfd, name).map_err(Fault::from)
-}
-
-/// Guards a plain delete job.
-pub(super) const fn _guard_of(job: &DeleteJob) -> Guard {
-    job.guard
 }
 
 fn delete_dir(

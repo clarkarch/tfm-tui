@@ -13,6 +13,7 @@ use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -327,7 +328,16 @@ impl ConfigChange {
                 Value::Integer(i64::from(*step))
             }
             Self::NotificationDurationMs(step) => Value::Integer(i64::from(*step)),
-            _ => Value::String(String::new()),
+            Self::StatusBarAlign(_)
+            | Self::StatusBarSurface(_)
+            | Self::StatusBarCount(_)
+            | Self::StatusBarSizeFormat(_)
+            | Self::StatusBarClick(_)
+            | Self::StatusBarPosition(_)
+            | Self::NotificationDesktop(_)
+            | Self::DebugOverlayCorner(_) => {
+                self.status_string().map_or(Value::String(String::new()), |text| Value::String(text.to_owned()))
+            }
         }
     }
 }
@@ -373,6 +383,12 @@ impl ConfigWriter {
         Self { location }
     }
 
+    /// The selected location, including the path that may be a symlink.
+    #[must_use]
+    pub const fn location(&self) -> &ConfigLocation {
+        &self.location
+    }
+
     /// Save one validated setting atomically.
     ///
     /// Existing TOML values outside the changed key survive. If the file
@@ -406,7 +422,8 @@ impl ConfigWriter {
     }
 
     fn write_table(&self, table: &Table) -> Result<(), ConfigSaveError> {
-        let path = &self.location.path;
+        let path = resolve_write_path(&self.location.path);
+        let path = path.as_path();
         let rendered = render_table(table)?;
         let parent = parent_directory(path).unwrap_or_else(|| Path::new("."));
         let anchor = if parent.is_absolute() { Path::new("/") } else { Path::new(".") };
@@ -424,7 +441,9 @@ impl ConfigWriter {
             source: io::Error::from(source),
         })?;
         let file_name = path.file_name().unwrap_or_else(|| OsStr::new("config.toml"));
-        let mut temporary = write_temporary(&directory, parent, Path::new(file_name), file_name, rendered.as_bytes())?;
+        let mode = sys::stat::stat(path).ok().map(|stat| rustix::fs::Mode::from_raw_mode(stat.st_mode));
+        let mut temporary =
+            write_temporary(&directory, parent, Path::new(file_name), file_name, rendered.as_bytes(), mode)?;
         temporary.persist();
         Ok(())
     }
@@ -440,10 +459,41 @@ impl ConfigWriter {
         let read = sys::file::read_capped(&fd, sys::file::CONFIG_READ_MAX).map_err(|source| {
             ConfigSaveError::ReadExisting { path: path.to_owned(), source: io::Error::from(source) }
         })?;
+        if read.truncated {
+            return Err(ConfigSaveError::TooLarge { path: path.to_owned(), cap: sys::file::CONFIG_READ_MAX });
+        }
         let text = String::from_utf8(read.bytes)
             .map_err(|source| ConfigSaveError::Utf8Existing { path: path.to_owned(), source: source.utf8_error() })?;
         text.parse::<Table>().map_err(|source| ConfigSaveError::ParseExisting { path: path.to_owned(), source })
     }
+}
+
+/// Resolve a symlinked config path to the file that actually receives the
+/// write. Relative link targets resolve against the link's parent. A chain is
+/// followed until a non-link or a 40-hop bound.
+fn resolve_write_path(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(stat) = sys::stat::lstat(&current) else {
+            return current;
+        };
+        if !sys::stat::is_symlink(&stat) {
+            return current;
+        }
+        let parent = parent_directory(&current).map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
+        let Some(name) = current.file_name() else {
+            return current;
+        };
+        let Ok(directory) = sys::dir::open_dir(&parent) else {
+            return current;
+        };
+        let Ok(target) = sys::dir::readlinkat(&directory, Path::new(name)) else {
+            return current;
+        };
+        let target = PathBuf::from(std::ffi::OsString::from_vec(target.into_bytes()));
+        current = if target.is_absolute() { target } else { parent.join(target) };
+    }
+    current
 }
 
 fn write_temporary(
@@ -452,6 +502,7 @@ fn write_temporary(
     target_name: &Path,
     file_name: &OsStr,
     bytes: &[u8],
+    mode: Option<rustix::fs::Mode>,
 ) -> Result<TemporaryPath, ConfigSaveError> {
     for _ in 0..128 {
         let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -466,6 +517,11 @@ fn write_temporary(
             }
         };
         let temporary = TemporaryPath::new(temp_path.clone());
+        if let Some(mode) = mode
+            && let Err(source) = sys::file::fchmod(&file, mode)
+        {
+            return Err(ConfigSaveError::ChmodTemporary { path: temp_path, source: io::Error::from(source) });
+        }
         if let Err(source) = sys::file::write_all(&file, bytes) {
             return Err(ConfigSaveError::WriteTemporary { path: temp_path, source: io::Error::from(source) });
         }
@@ -514,6 +570,13 @@ pub enum ConfigSaveError {
         /// The TOML parser error.
         source: toml::de::Error,
     },
+    /// The existing config file is larger than the read cap.
+    TooLarge {
+        /// The config path.
+        path: PathBuf,
+        /// The byte cap that stopped the read.
+        cap: usize,
+    },
     /// A config section cannot hold supported settings.
     InvalidSection {
         /// The section that could not be patched.
@@ -544,6 +607,13 @@ pub enum ConfigSaveError {
     },
     /// The temporary config file could not be synced.
     SyncTemporary {
+        /// The temporary path.
+        path: PathBuf,
+        /// The filesystem error.
+        source: io::Error,
+    },
+    /// The temporary config file could not take the target mode.
+    ChmodTemporary {
         /// The temporary path.
         path: PathBuf,
         /// The filesystem error.
@@ -582,6 +652,9 @@ impl fmt::Display for ConfigSaveError {
             Self::ParseExisting { path, source } => {
                 write!(formatter, "cannot parse config {}: {source}", quoted_path(path))
             }
+            Self::TooLarge { path, cap } => {
+                write!(formatter, "cannot save config {}: file is larger than {cap} bytes", quoted_path(path))
+            }
             Self::InvalidSection { section, path } => {
                 write!(formatter, "cannot save config {}: '[{section}]' must be a table", quoted_path(path))
             }
@@ -596,6 +669,9 @@ impl fmt::Display for ConfigSaveError {
             }
             Self::SyncTemporary { path, source } => {
                 write!(formatter, "cannot sync temporary config {}: {source}", quoted_path(path))
+            }
+            Self::ChmodTemporary { path, source } => {
+                write!(formatter, "cannot set the mode on temporary config {}: {source}", quoted_path(path))
             }
             Self::ReplaceTarget { path, source } => {
                 write!(formatter, "cannot replace config {}: {source}", quoted_path(path))
@@ -616,12 +692,13 @@ impl std::error::Error for ConfigSaveError {
             | Self::CreateTemporary { source, .. }
             | Self::WriteTemporary { source, .. }
             | Self::SyncTemporary { source, .. }
+            | Self::ChmodTemporary { source, .. }
             | Self::ReplaceTarget { source, .. }
             | Self::SyncDirectory { source, .. } => Some(source),
             Self::Utf8Existing { source, .. } => Some(source),
             Self::ParseExisting { source, .. } => Some(source),
             Self::Serialize { source } => Some(source),
-            Self::InvalidSection { .. } => None,
+            Self::TooLarge { .. } | Self::InvalidSection { .. } => None,
         }
     }
 }
@@ -674,7 +751,18 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
     })?;
     match spec.section {
         "context-menu" => {
-            table.insert("context-menu".to_owned(), change.toml_value());
+            let entry = table.entry("context-menu").or_insert_with(|| Value::Table(Table::new()));
+            let Some(existing) = entry.as_table_mut() else {
+                return Err(ConfigSaveError::InvalidSection {
+                    section: spec.section.to_owned(),
+                    path: path.to_owned(),
+                });
+            };
+            if let ConfigChange::ContextMenuDocument(document) = change {
+                merge_tables(existing, &document.to_toml());
+            } else {
+                existing.insert(spec.toml_key.to_owned(), change.toml_value());
+            }
         }
         "appearance" => {
             let appearance = table.entry("appearance").or_insert_with(|| Value::Table(Table::new()));
@@ -703,6 +791,19 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
         _ => return Err(ConfigSaveError::InvalidSection { section: spec.section.to_owned(), path: path.to_owned() }),
     }
     Ok(())
+}
+
+/// Merge a generated table into a live one. Nested tables merge, while scalars
+/// and arrays the generated document owns replace the old value.
+fn merge_tables(target: &mut Table, generated: &Table) {
+    for (key, value) in generated {
+        match (target.get_mut(key), value) {
+            (Some(Value::Table(existing)), Value::Table(generated)) => merge_tables(existing, generated),
+            _ => {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
 }
 
 /// Move known legacy entries into their surface sections, dropping emptied
@@ -810,7 +911,7 @@ fn render_table(table: &Table) -> Result<String, ConfigSaveError> {
 fn add_setting_comments(rendered: &str) -> String {
     let mut output = String::with_capacity(rendered.len() + 512);
     let mut section = "";
-    let mut commented = Vec::new();
+    let mut commented: Vec<(String, String)> = Vec::new();
 
     for line in rendered.lines() {
         let trimmed = line.trim();
@@ -847,10 +948,10 @@ fn add_setting_comments(rendered: &str) -> String {
                 | "[context-menu]"
         ) && let Some((key, _)) = trimmed.split_once('=')
         {
-            let key = key.trim();
+            let key = key.trim().trim_matches('"');
             let section_name = section.trim_start_matches('[').trim_end_matches(']');
             if let Some(spec) = specs().find(|spec| spec.section == section_name && spec.toml_key == key)
-                && !commented.contains(&spec.toml_key)
+                && !commented.iter().any(|(seen_section, seen_key)| seen_section == section_name && seen_key == key)
             {
                 output.push_str("# ");
                 output.push_str(spec.help);
@@ -860,7 +961,7 @@ fn add_setting_comments(rendered: &str) -> String {
                     output.push_str(tradeoff);
                     output.push('\n');
                 }
-                commented.push(spec.toml_key);
+                commented.push((section_name.to_owned(), key.to_owned()));
             }
         }
 
@@ -1423,5 +1524,104 @@ mod tests {
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["appearance"]["mode"].as_str(), Some("light"));
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::{ConfigChange, ConfigWriter};
+    use crate::config::ConfigLocation;
+    use crate::config::ConfigOrigin;
+    use crate::theme::ThemeMode;
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn saving_keeps_a_symlinked_config_a_link() {
+        let directory = std::env::temp_dir().join(format!("tfm-writer-symlink-{}", std::process::id()));
+        let target = directory.join("dotfiles.toml");
+        let link = directory.join("config.toml");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("directory");
+        fs::write(&target, "[appearance]\nname = \"github\"\n").expect("target");
+        std::os::unix::fs::symlink(&target, &link).expect("link");
+        let writer = ConfigWriter::new(ConfigLocation { path: link.clone(), origin: ConfigOrigin::Default });
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("save");
+        assert!(fs::symlink_metadata(&link).expect("link").file_type().is_symlink(), "the link stays a link");
+        assert!(fs::read_to_string(&target).expect("target").contains("mode = \"light\""), "the target receives it");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn saving_preserves_the_target_mode_through_a_relative_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let directory = std::env::temp_dir().join(format!("tfm-writer-symlink-mode-{}", std::process::id()));
+        let real = directory.join("real");
+        let link = directory.join("config.toml");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&real).expect("directory");
+        fs::write(real.join("dotfiles.toml"), "[appearance]\nname = \"github\"\n").expect("target");
+        fs::set_permissions(real.join("dotfiles.toml"), fs::Permissions::from_mode(0o640)).expect("mode");
+        symlink(Path::new("real/dotfiles.toml"), &link).expect("relative link");
+        let writer = ConfigWriter::new(ConfigLocation { path: link, origin: ConfigOrigin::Default });
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("save");
+        let mode = fs::metadata(real.join("dotfiles.toml")).expect("target").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "the target keeps its mode");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_config_over_the_read_cap_reports_a_save_error() {
+        let directory = std::env::temp_dir().join(format!("tfm-writer-too-large-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("directory");
+        let path = directory.join("config.toml");
+        fs::write(&path, "x".repeat(crate::sys::file::CONFIG_READ_MAX + 1)).expect("large file");
+        let writer = ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default });
+        let error = writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect_err("too large");
+        assert!(matches!(error, super::ConfigSaveError::TooLarge { .. }), "{error}");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn identical_keys_in_two_sections_each_get_their_comment() {
+        let directory = std::env::temp_dir().join(format!("tfm-writer-comments-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("directory");
+        let path = directory.join("config.toml");
+        fs::write(&path, "[status-bar]\nenabled = false\n[context-menu]\nenabled = true\n").expect("config");
+        let writer = ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default });
+        writer.save(&ConfigChange::NotificationDurationMs(2500)).expect("save");
+        let text = fs::read_to_string(&path).expect("config");
+        let commented = text
+            .lines()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|pair| pair[1].starts_with("enabled =") && pair[0].starts_with("# "))
+            .count();
+        assert_eq!(commented, 2, "both sections keep their own enabled comment:\n{text}");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn saving_a_context_document_merges_and_keeps_unknown_keys() {
+        let directory = std::env::temp_dir().join(format!("tfm-writer-context-merge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("directory");
+        let path = directory.join("config.toml");
+        fs::write(
+            &path,
+            "[context-menu]\nunknown-top = true\n\n[context-menu.layout]\nfiles = [\"open\"]\nunknown-surface = [\"x\"]\n\n[pick]\nfoo = 1\n",
+        )
+        .expect("config");
+        let writer = ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default });
+        let document = crate::config::ContextMenuSettings::default();
+        writer.save(&ConfigChange::ContextMenuDocument(document)).expect("save");
+        let table: toml::Table = fs::read_to_string(&path).expect("config").parse().expect("parse");
+        assert_eq!(table["context-menu"]["unknown-top"].as_bool(), Some(true));
+        assert_eq!(table["context-menu"]["layout"]["unknown-surface"][0].as_str(), Some("x"));
+        assert_eq!(table["pick"]["foo"].as_integer(), Some(1));
+        assert!(table["context-menu"]["layout"]["files"].as_array().is_some());
+        let _ = fs::remove_dir_all(&directory);
     }
 }

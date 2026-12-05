@@ -149,6 +149,25 @@ impl ShellRuntime {
             })
             .collect();
         self.menu.set_app_keys(app_keys);
+        let mut counts: std::collections::BTreeMap<String, Vec<Action>> = std::collections::BTreeMap::new();
+        for (action, shortcuts) in table.entries() {
+            for shortcut in shortcuts {
+                if let Some(shortcut) = canonical_shortcut(shortcut) {
+                    counts.entry(shortcut).or_default().push(action);
+                }
+            }
+        }
+        let duplicates: Vec<String> = counts
+            .into_iter()
+            .filter(|(_, actions)| actions.len() > 1)
+            .map(|(shortcut, actions)| {
+                let names: Vec<&str> = actions.iter().map(|action| action.label()).collect();
+                format!("{shortcut}: {}", names.join(", "))
+            })
+            .collect();
+        if !duplicates.is_empty() {
+            self.push_info(app, "Duplicate keys", &format!("Both fire for {}", duplicates.join("; ")));
+        }
     }
 
     pub(super) fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
@@ -162,7 +181,7 @@ impl ShellRuntime {
                 return;
             }
             if action == Action::Quit {
-                cx.quit();
+                self.quit(cx);
                 return;
             }
         }
@@ -259,7 +278,7 @@ impl ShellRuntime {
             self.seed_file_focus(app);
         }
         match action {
-            Action::Quit => cx.quit(),
+            Action::Quit => self.quit(cx),
             Action::Menu | Action::Help => {
                 let source =
                     if action == Action::Help { super::MenuOpenSource::Help } else { super::MenuOpenSource::Escape };
@@ -415,6 +434,11 @@ pub(super) fn install_input_handlers(
         match gate.mode() {
             CaptureMode::Capturing => {
                 cx.prevent_default();
+                // The Enter that opened the capture keeps repeating. Only a
+                // real press may bind, so the held key cannot capture itself.
+                if capture_repeat_ignored(key.kind) {
+                    return;
+                }
                 if key.matches("escape") {
                     let _ = key_proxy.send(RuntimeEvent::Capture(CaptureEvent::Cancel));
                 } else if !matches!(
@@ -456,26 +480,50 @@ pub(super) fn install_input_handlers(
             CaptureMode::Off => {}
         }
         if focus.target() == FocusTarget::InlineEdit {
-            cx.prevent_default();
             if key.matches("escape") {
+                cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::CancelInline));
             } else if key.matches("enter") {
+                cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::SubmitInline));
-            } else if key.matches("backspace") {
-                let _ = key_proxy.send(RuntimeEvent::InlineBackspace);
-            } else if !key.modifiers.contains(Modifiers::CTRL)
-                && !key.modifiers.contains(Modifiers::ALT)
-                && let KeyCode::Char(character) = key.code
-                && !character.is_control()
-            {
-                let _ = key_proxy.send(RuntimeEvent::InlineType(character));
+            } else if key.matches("ctrl+c") {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::InlineCopy);
+            } else {
+                // The app defaults would quit or suspend from the editor.
+                if key.matches("tab") || key.matches("shift+tab") || key.matches("ctrl+z") {
+                    cx.prevent_default();
+                }
+                // An unmounted editor (the row scrolled away) has no widget to
+                // update, so the model takes the plain edits itself. A mounted
+                // one reports its full value after and corrects any offset.
+                if focus.inline_focused() {
+                    // The mounted widget owns characters and Backspace; a model
+                    // copy would move the cursor on the next sync.
+                } else if key.matches("backspace") {
+                    let _ = key_proxy.send(RuntimeEvent::InlineBackspace);
+                } else if !key.modifiers.contains(Modifiers::CTRL)
+                    && !key.modifiers.contains(Modifiers::ALT)
+                    && let KeyCode::Char(character) = key.code
+                    && !character.is_control()
+                {
+                    let _ = key_proxy.send(RuntimeEvent::InlineType(character));
+                }
+                // Every other key reaches the focused row input untouched.
             }
             return;
         }
         if key_dialog.open() {
             if key_dialog.text() {
+                let bulk = key_dialog.bulk();
                 let handled = if key.matches("escape") {
                     let _ = key_proxy.send(RuntimeEvent::DialogEscape);
+                    true
+                } else if bulk && key.matches("tab") {
+                    let _ = key_proxy.send(RuntimeEvent::DialogCycleStyle(false));
+                    true
+                } else if bulk && key.matches("backtab") {
+                    let _ = key_proxy.send(RuntimeEvent::DialogCycleStyle(true));
                     true
                 } else if key.matches("up") {
                     let _ = key_proxy.send(RuntimeEvent::DialogMove(false));
@@ -492,10 +540,13 @@ pub(super) fn install_input_handlers(
                 } else if key.matches("enter") {
                     let _ = key_proxy.send(RuntimeEvent::DialogActivate(usize::MAX));
                     true
+                } else if key.matches("ctrl+c") {
+                    let _ = key_proxy.send(RuntimeEvent::DialogCopy);
+                    true
                 } else {
                     false
                 };
-                if handled {
+                if handled || key.matches("ctrl+z") {
                     cx.prevent_default();
                 }
                 return;
@@ -575,6 +626,11 @@ pub(super) fn install_input_handlers(
                 let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::EscapeMenu));
             } else if key.matches("backspace") && key_menu_input.search_focused() {
                 // The focused search Input owns its own deletion.
+            } else if key.matches("ctrl+c") || key.matches("ctrl+z") {
+                cx.prevent_default();
+            } else if key_menu_input.search_focused() && is_plain_char(key) {
+                // The search Input owns printable text so a bound letter still
+                // reaches the field.
             } else if let Some(menu_key) = menu_key(key) {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::MenuKey(menu_key));
@@ -603,6 +659,19 @@ pub(super) fn install_input_handlers(
                 } else {
                     let _ = key_proxy.send(RuntimeEvent::OpenMenu(super::MenuOpenSource::Escape));
                 }
+            }
+            return;
+        }
+
+        if focus.target() == FocusTarget::Terminal {
+            // The drawer owns plain keys, arrows, paging, Delete, F-keys, and
+            // Tab. Only an app-level binding is taken away from it.
+            let stroke = opentui::keymap::Stroke::from_event(key).to_string();
+            if let Some(action) = key_menu_input.app_action(&stroke)
+                && action.is_app_level()
+            {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::Action(action));
             }
             return;
         }
@@ -662,6 +731,10 @@ fn handle_toolbar_key(
         } else if key.matches("tab") {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
+        } else if key.matches("ctrl+c") || key.matches("ctrl+z") {
+            cx.prevent_default();
+        } else if is_plain_char(key) {
+            // The focused path Input owns printable text.
         } else if let Some(action) = menu_input.app_action(&stroke) {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::Action(action));
@@ -685,6 +758,11 @@ fn handle_toolbar_key(
         } else if key.matches("tab") {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
+        } else if key.matches("ctrl+c") || key.matches("ctrl+z") {
+            cx.prevent_default();
+        } else if is_plain_char(key) {
+            // The focused search Input owns printable text so bound letters
+            // still reach the query.
         } else if let Some(action) = menu_input.app_action(&stroke) {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::Action(action));
@@ -731,6 +809,16 @@ fn builtin_for_action(action: Action) -> Option<crate::config::BuiltinCommand> {
         Action::SelectAll => BuiltinCommand::SelectAll,
         _ => return None,
     })
+}
+
+fn capture_repeat_ignored(kind: KeyEventKind) -> bool {
+    kind == KeyEventKind::Repeat
+}
+
+fn is_plain_char(key: &KeyEvent) -> bool {
+    !key.modifiers.contains(Modifiers::CTRL)
+        && !key.modifiers.contains(Modifiers::ALT)
+        && matches!(key.code, KeyCode::Char(character) if !character.is_control())
 }
 
 fn menu_key(key: &KeyEvent) -> Option<MenuKey> {
@@ -794,5 +882,11 @@ mod tests {
         let gate = RepeatGate::new();
         assert!(gate.admit(KeyEventKind::Press, 3));
         assert!(gate.admit(KeyEventKind::Repeat, 4));
+    }
+
+    #[test]
+    fn a_held_capture_key_binds_only_on_a_real_press() {
+        assert!(super::capture_repeat_ignored(KeyEventKind::Repeat));
+        assert!(!super::capture_repeat_ignored(KeyEventKind::Press));
     }
 }

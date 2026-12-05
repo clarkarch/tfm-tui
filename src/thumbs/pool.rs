@@ -215,11 +215,15 @@ fn process_decode(
         return;
     }
     let Ok(metadata) = sys::stat::stat(&request.path) else {
-        settle_failed(&request, request.plan.sentinel(), cache, sink);
+        if !request.live.is_cancelled() {
+            settle_failed(&request, request.plan.sentinel(), cache, sink);
+        }
         return;
     };
     let Ok(size) = u64::try_from(metadata.st_size) else {
-        settle_failed(&request, request.plan.sentinel(), cache, sink);
+        if !request.live.is_cancelled() {
+            settle_failed(&request, request.plan.sentinel(), cache, sink);
+        }
         return;
     };
     let key = ThumbnailKey::new(
@@ -230,7 +234,9 @@ fn process_decode(
         request.kind,
     );
     if size == 0 || size > request.cap_bytes {
-        settle_failed(&request, Some(key), cache, sink);
+        if !request.live.is_cancelled() {
+            settle_failed(&request, Some(key), cache, sink);
+        }
         return;
     }
 
@@ -239,9 +245,11 @@ fn process_decode(
         let Ok(mut held) = cache.lock() else {
             return;
         };
-        if held.is_failed(&key) {
+        if mode != CacheMode::Off && held.is_failed(&key) {
             drop(held);
-            settle_failed(&request, Some(key), cache, sink);
+            if !request.live.is_cancelled() {
+                settle_failed(&request, Some(key), cache, sink);
+            }
             return;
         }
         if let Some(pixels) = held.get(&key) {
@@ -288,7 +296,9 @@ fn process_decode(
         }),
     };
     let Some(bytes) = bytes else {
-        settle_failed(&request, Some(key), cache, sink);
+        if !request.live.is_cancelled() {
+            settle_failed(&request, Some(key), cache, sink);
+        }
         return;
     };
     let sink = Arc::clone(sink);
@@ -317,7 +327,11 @@ fn process_decode(
                     pool.enqueue(ThumbJob::Persist { key, pixels }, Priority::Backlog, Duration::ZERO);
                 }
             }
-            Err(_) => settle_failed(&request, Some(key), &cache, &sink),
+            Err(_) => {
+                if !request.live.is_cancelled() {
+                    settle_failed(&request, Some(key), &cache, &sink);
+                }
+            }
         }
     });
 }
@@ -446,6 +460,100 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         false
+    }
+
+    #[test]
+    fn an_off_cache_ignores_a_stale_sentinel() {
+        let root = temp_root("off-sentinel");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("a.png");
+        std::fs::write(&path, png(40)).expect("the fixture writes");
+        let mut cache = ThumbnailCache::new(1 << 20, 8, None);
+        cache.set_mode(CacheMode::Off);
+        let request = request(&path, 1);
+        cache.mark_failed(request.plan.key().cloned().expect("the request is keyed"));
+        let cache = Arc::new(Mutex::new(cache));
+        let (sink, receiver) = channel_sink();
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+        enqueue(&pool, request);
+        let result = receiver.recv_timeout(Duration::from_secs(2)).expect("a result settles");
+        assert!(
+            matches!(result.outcome, ThumbnailOutcome::Ready { .. }),
+            "an off cache decodes instead of trusting a sentinel"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancel_during_a_failing_decode_leaves_no_sentinel() {
+        let root = temp_root("cancelled-fail");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("bad.png");
+        std::fs::write(&path, b"not an image").expect("the fixture writes");
+        set_old(&path);
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+        let request = request(&path, 1);
+        let live = request.live.clone();
+        enqueue(&pool, request);
+        for _ in 0..500 {
+            if pool.queued() == 0 && pool.phase() == crate::work::PhaseView::Running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        live.cancel();
+        drop(held);
+        assert!(receiver.recv_timeout(Duration::from_millis(400)).is_err(), "the cancelled decode settles nothing");
+        assert_eq!(cache.lock().expect("the cache locks").failures_len(), 0, "no sentinel is stored for a cancel");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancel_during_a_failed_read_leaves_no_sentinel() {
+        let root = temp_root("cancelled-read");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        // A directory stats like a file but its read returns EISDIR.
+        let path = root.join("folder.png");
+        std::fs::create_dir(&path).expect("the source directory");
+        let file = std::fs::File::open(&path).expect("the directory opens");
+        let old = SystemTime::now().checked_sub(Duration::from_secs(3600)).expect("an old time");
+        file.set_times(FileTimes::new().set_modified(old)).expect("the old time writes");
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        let guard = cache.lock().expect("the test holds the cache");
+        let request = shape_request(&path, 1);
+        let live = request.live.clone();
+        enqueue(&pool, request);
+        for _ in 0..500 {
+            if pool.queued() == 0 && pool.phase() == crate::work::PhaseView::Running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The worker is now blocked behind the cache lock, past its entry
+        // check and before the failing read.
+        std::thread::sleep(Duration::from_millis(20));
+        live.cancel();
+        drop(guard);
+        drop(held);
+        assert!(receiver.recv_timeout(Duration::from_millis(400)).is_err(), "the cancelled read settles nothing");
+        assert_eq!(cache.lock().expect("the cache locks").failures_len(), 0, "no sentinel is stored for a cancel");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

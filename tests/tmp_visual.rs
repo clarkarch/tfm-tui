@@ -425,7 +425,6 @@ fn visual_extras_single() -> TestResult {
         "Show icons in menus",
         "Show shortcut hints",
         "Show target header",
-        "Show \"Only this item\" row",
         "Show \"Customize this menu\" row",
         "Type-ahead",
         "Animate reordering",
@@ -464,7 +463,6 @@ fn visual_menu_options() -> TestResult {
     let app = TestApp::new(100, 30);
     let mut loaded = tree.loaded();
     loaded.config.context_menu.set_show_header(true);
-    loaded.config.context_menu.set_show_only_this(true);
     loaded.config.context_menu.set_show_customize_row(true);
     loaded.config.context_menu.set_show_icons(true);
     loaded.config.context_menu.set_show_shortcuts(true);

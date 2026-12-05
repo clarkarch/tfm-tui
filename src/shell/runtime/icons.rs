@@ -75,9 +75,14 @@ impl ShellRuntime {
         self.refresh_graphics_support(app);
         self.sync_menu();
         self.sync_file_area(app);
+        self.sync_sidebar(app);
+        self.sync_top_bar(app);
         // The anchored menu owns its own icon slots, so a raster that settles
         // after it mounts only reaches those slots through its own sync.
         self.sync_context_menu(app);
+        // Dialogs own a close icon and settle outside the workspace surface,
+        // so they need the same re-sync as every other icon owner.
+        self.sync_dialog(app);
         self.toasts.invalidate();
         self.sync_toasts(app);
     }

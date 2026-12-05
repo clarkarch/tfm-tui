@@ -294,6 +294,7 @@ fn crumb_icon_overhead(crumb: &Crumb) -> u16 {
 struct CrumbWidgets {
     root: View,
     label: Text,
+    target: Location,
     icon: Option<IconView>,
     icon_role: Option<&'static str>,
     icon_mounted: Option<IconMounted>,
@@ -399,6 +400,29 @@ impl TopBarView {
     /// Whether one cell sits on the sort control.
     pub(crate) fn sort_contains_point(&self, column: u16, row: u16) -> bool {
         layout::point_inside(self.sort_control.rect(), column, row)
+    }
+
+    /// The top-bar control at one cell, if any. Covers every clickable
+    /// control so a menu pass-through can replay the click itself.
+    pub(crate) fn control_for_point(&self, column: u16, row: u16) -> Option<TopBarClick> {
+        if layout::point_inside(self.back.root.rect(), column, row) {
+            return Some(TopBarClick::Back);
+        }
+        if layout::point_inside(self.forward.root.rect(), column, row) {
+            return Some(TopBarClick::Forward);
+        }
+        for crumb in &self.crumbs {
+            if crumb.root.is_visible() && layout::point_inside(crumb.root.rect(), column, row) {
+                return Some(TopBarClick::Crumb(crumb.target.clone()));
+            }
+        }
+        if self.sort_contains_point(column, row) {
+            return Some(TopBarClick::Sort);
+        }
+        if layout::point_inside(self.search_control.rect(), column, row) {
+            return Some(TopBarClick::Search);
+        }
+        None
     }
 
     /// Build the bar widgets and the anchored sort popup.
@@ -698,6 +722,7 @@ impl TopBarView {
             self.crumbs.push(CrumbWidgets {
                 root,
                 label,
+                target: crumb.target.clone(),
                 icon,
                 icon_role,
                 icon_mounted: None,

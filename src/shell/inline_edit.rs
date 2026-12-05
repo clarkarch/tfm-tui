@@ -1,5 +1,9 @@
 //! Inline rename and create.
 //!
+//! The editor sits in the row or tile itself: its name label hides and a
+//! focused input takes the label's place. The model owns the draft and the
+//! input mirrors it, so a scroll or rebuild cannot lose the edit.
+//!
 //! ## States
 //!
 //! [`InlineEdit`] is `Rename { path, draft }` or `Create { parent, kind, draft,
@@ -16,7 +20,13 @@
 #![allow(unreachable_pub, reason = "the shell keeps this module crate-private")]
 
 use crate::fs::name::validate;
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The next editor session id.
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
 
 /// What inline creation makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +43,7 @@ pub struct InlineEdit {
     kind: EditKind,
     draft: String,
     error: Option<String>,
+    session: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,25 +57,59 @@ impl InlineEdit {
     #[must_use]
     pub fn rename(path: PathBuf) -> Self {
         let draft = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        Self { kind: EditKind::Rename { path }, draft, error: None }
+        Self { kind: EditKind::Rename { path }, draft, error: None, session: new_session() }
     }
 
     /// Starts a create with a claimed placeholder.
     #[must_use]
     pub fn create(parent: PathBuf, kind: CreateKind, placeholder: PathBuf, draft: String) -> Self {
-        Self { kind: EditKind::Create { parent, kind, placeholder, claimed: true }, draft, error: None }
+        Self {
+            kind: EditKind::Create { parent, kind, placeholder, claimed: true },
+            draft,
+            error: None,
+            session: new_session(),
+        }
+    }
+
+    /// The editor session id.
+    #[must_use]
+    pub const fn session(&self) -> u64 {
+        self.session
     }
 
     /// The draft.
+    #[cfg(test)]
     #[must_use]
     pub fn draft(&self) -> &str {
         &self.draft
+    }
+
+    /// The draft as the single-line input shows it.
+    ///
+    /// An input drops line breaks, so an untouched newline in a file name must
+    /// not make the widget and the model look different on every sync.
+    #[must_use]
+    pub fn display_draft(&self) -> Cow<'_, str> {
+        if self.draft.contains(['\n', '\r']) {
+            Cow::Owned(self.draft.chars().filter(|character| !matches!(character, '\n' | '\r')).collect())
+        } else {
+            Cow::Borrowed(&self.draft)
+        }
     }
 
     /// The field error.
     #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// The edited path: the rename source or the create placeholder.
+    #[must_use]
+    pub fn editing_path(&self) -> &Path {
+        match &self.kind {
+            EditKind::Rename { path } => path,
+            EditKind::Create { placeholder, .. } => placeholder,
+        }
     }
 
     /// The edited path for a rename.
@@ -86,7 +131,6 @@ impl InlineEdit {
     }
 
     /// Replaces the draft.
-    #[cfg(test)]
     pub fn set(&mut self, draft: String) {
         self.draft = draft;
         self.error = None;
@@ -95,6 +139,12 @@ impl InlineEdit {
     /// Appends one character.
     pub fn push(&mut self, character: char) {
         self.draft.push(character);
+        self.error = None;
+    }
+
+    /// Appends pasted text, dropping line breaks a single-line input drops.
+    pub fn push_str(&mut self, text: &str) {
+        self.draft.extend(text.chars().filter(|character| !matches!(character, '\n' | '\r')));
         self.error = None;
     }
 
@@ -112,32 +162,25 @@ impl InlineEdit {
     ///
     /// The validation message; the editor stays open.
     pub fn submit(&mut self) -> Result<Option<PathBuf>, String> {
-        let name = self.draft.trim();
-        if name.is_empty() {
+        if self.draft.is_empty() {
             let error = "the name is empty".to_owned();
             self.error = Some(error.clone());
             return Err(error);
         }
-        if let Err(error) = validate(std::ffi::OsStr::new(name)) {
+        if let Err(error) = validate(std::ffi::OsStr::new(&self.draft)) {
             let error = error.to_string();
             self.error = Some(error.clone());
             return Err(error);
         }
         match &self.kind {
             EditKind::Rename { path } => {
-                if path.file_name().is_some_and(|current| current == name) {
+                if path.file_name().is_some_and(|current| current.as_bytes() == self.draft.as_bytes()) {
                     return Ok(None);
                 }
-                let target = path.parent().unwrap_or_else(|| std::path::Path::new(".")).join(name);
+                let target = path.parent().unwrap_or_else(|| Path::new(".")).join(&self.draft);
                 Ok(Some(target))
             }
-            EditKind::Create { parent, placeholder, .. } => {
-                let target = parent.join(name);
-                if &target == placeholder {
-                    return Ok(Some(target));
-                }
-                Ok(Some(target))
-            }
+            EditKind::Create { parent, .. } => Ok(Some(parent.join(&self.draft))),
         }
     }
 
@@ -155,6 +198,10 @@ impl InlineEdit {
             EditKind::Rename { .. } => None,
         }
     }
+}
+
+fn new_session() -> u64 {
+    NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -195,6 +242,15 @@ mod tests {
         let mut edit = InlineEdit::rename(PathBuf::from("/a/notes.txt"));
         edit.set("b/c".to_owned());
         assert!(edit.submit().is_err());
+    }
+
+    #[test]
+    fn a_newline_stays_out_of_the_displayed_draft() {
+        let mut edit = InlineEdit::rename(PathBuf::from("/a/a\nb"));
+        assert_eq!(edit.display_draft(), "ab");
+        assert_eq!(edit.submit(), Ok(None));
+        edit.set("c\r\nd".to_owned());
+        assert_eq!(edit.display_draft(), "cd");
     }
 
     #[test]

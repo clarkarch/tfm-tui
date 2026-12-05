@@ -480,15 +480,15 @@ pub fn shape_eligible(entry: &Entry, policy: ThumbnailPolicy) -> Option<Thumbnai
 
 /// The remaining cool-off for one modification time, clamped at both ends.
 ///
-/// A missing time needs no wait. A future time waits the whole cool-off because
-/// the clock and the file disagree about when it settled.
+/// A missing time needs no wait. A future time is already due because the
+/// stamp is newer than the clock and the file has settled.
 #[must_use]
 pub fn cool_off_remaining(modified: Option<SystemTime>, now: SystemTime, cool: Duration) -> Duration {
     let Some(modified) = modified else {
         return Duration::ZERO;
     };
     let Ok(elapsed) = now.duration_since(modified) else {
-        return cool;
+        return Duration::ZERO;
     };
     cool.saturating_sub(elapsed)
 }
@@ -598,8 +598,8 @@ mod tests {
         assert_eq!(cool_off_remaining(Some(now - Duration::from_secs(30)), now, COOL_OFF), Duration::ZERO);
         assert_eq!(
             cool_off_remaining(Some(now + Duration::from_secs(5)), now, COOL_OFF),
-            COOL_OFF,
-            "a future time waits the whole cool-off"
+            Duration::ZERO,
+            "a future time is due immediately"
         );
     }
 

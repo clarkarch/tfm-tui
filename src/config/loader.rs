@@ -1,7 +1,7 @@
 //! Read TOML config and apply each supported setting independently.
 
 use super::browser::BrowserView;
-use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path};
+use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path_with_warnings};
 use super::schema::{ConfigKey, SettingValue, key, validate};
 use super::ui::{ThumbnailFit, TransparentBg, UiSettings, UiStyle};
 use super::warning::ConfigWarning;
@@ -167,11 +167,23 @@ pub fn load_with_environment(
     command_line: Option<&Path>,
     environment: &ConfigEnvironment,
 ) -> Result<LoadedConfig, ConfigError> {
-    let location = resolve_config_path(command_line, environment).map_err(ConfigError::Resolve)?;
+    let (location, path_warnings) =
+        resolve_config_path_with_warnings(command_line, environment).map_err(ConfigError::Resolve)?;
+    let mut warnings: Vec<ConfigWarning> = path_warnings
+        .into_iter()
+        .map(|warning| ConfigWarning::InvalidValue {
+            setting: "XDG_CONFIG_HOME".to_owned(),
+            value: quoted_path(&match &warning {
+                super::path::ConfigPathWarning::RelativeXdgConfigHome { path } => path.clone(),
+            }),
+            expected: "an absolute path".to_owned(),
+            fallback: "HOME/.config".to_owned(),
+        })
+        .collect();
     let stat = match sys::stat::stat(&location.path) {
         Ok(stat) => stat,
         Err(error) if error == Errno::NOENT && location.origin == ConfigOrigin::Default => {
-            return Ok(LoadedConfig { config: Config::default(), location, warnings: Vec::new() });
+            return Ok(LoadedConfig { config: Config::default(), location, warnings });
         }
         Err(error) if error == Errno::NOENT => {
             return Err(ConfigError::Missing { path: location.path, origin: location.origin });
@@ -199,9 +211,45 @@ pub fn load_with_environment(
     let text = read.text;
     let table =
         text.parse::<toml::Table>().map_err(|source| ConfigError::Parse { path: location.path.clone(), source })?;
-    let (config, mut warnings) = apply_document(&table);
+    let (config, document_warnings) = apply_document(&table);
+    warnings.extend(document_warnings);
     warnings.sort_by(|first, second| first.setting_path().cmp(second.setting_path()));
     Ok(LoadedConfig { config, location, warnings })
+}
+
+/// Read and validate one already-selected config location.
+///
+/// The live watcher uses this after the file's stat changes.
+///
+/// # Errors
+///
+/// The same read, UTF-8, size, and parse failures as startup.
+pub(crate) fn load_selected(location: &ConfigLocation) -> Result<LoadedConfig, ConfigError> {
+    let stat = sys::stat::stat(&location.path)
+        .map_err(|error| ConfigError::Read { path: location.path.clone(), source: io::Error::from(error) })?;
+    if !sys::stat::is_file(&stat) {
+        return Err(ConfigError::NotRegularFile { path: location.path.clone() });
+    }
+    let fd = sys::file::open_read(&location.path)
+        .map_err(|error| ConfigError::Read { path: location.path.clone(), source: io::Error::from(error) })?;
+    let read = sys::file::read_to_string_capped(&fd, sys::file::CONFIG_READ_MAX).map_err(|error| match error {
+        sys::file::ReadTextError::Syscall(error) => {
+            ConfigError::Read { path: location.path.clone(), source: io::Error::from(error) }
+        }
+        sys::file::ReadTextError::Utf8(error) => {
+            ConfigError::Utf8 { path: location.path.clone(), source: error.utf8_error() }
+        }
+    })?;
+    if read.truncated {
+        return Err(ConfigError::TooLarge { path: location.path.clone(), cap: sys::file::CONFIG_READ_MAX });
+    }
+    let table = read
+        .text
+        .parse::<toml::Table>()
+        .map_err(|source| ConfigError::Parse { path: location.path.clone(), source })?;
+    let (config, mut warnings) = apply_document(&table);
+    warnings.sort_by(|first, second| first.setting_path().cmp(second.setting_path()));
+    Ok(LoadedConfig { config, location: location.clone(), warnings })
 }
 
 #[derive(Default)]
@@ -217,9 +265,10 @@ struct BrowserLoading {
     match_highlight: Option<bool>,
     hidden_muted: Option<bool>,
     folder_icons: Option<bool>,
+    view_invalid: Option<(String, String, String)>,
+    type_to_search_invalid: Option<(String, String, String)>,
 }
 
-/// The per-domain entry buckets one config document routes into.
 #[derive(Default)]
 struct EntryBuckets {
     theme: Vec<(ConfigKey, String, Value)>,
@@ -305,6 +354,15 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
         buckets.context_document = Some(super::context_menu::ContextMenuSettings::from_toml(value));
     }
     for (toml_key, value) in entries {
+        if section == "context-menu" && toml_key == "show-only-this" {
+            warnings.push(ConfigWarning::InvalidValue {
+                setting: format!("{section}.{toml_key}"),
+                value: display_value(value),
+                expected: "a removed setting".to_owned(),
+                fallback: "ignored".to_owned(),
+            });
+            continue;
+        }
         if section == "context-menu"
             && matches!(
                 toml_key.as_str(),
@@ -315,7 +373,6 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
                     | "show-icons"
                     | "show-shortcuts"
                     | "show-header"
-                    | "show-only-this"
                     | "show-customize-row"
                     | "type-ahead"
                     | "animate-reorder"
@@ -418,6 +475,22 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
 
     let preset = key_preset.unwrap_or_default();
     let view = browser.view.unwrap_or_else(|| preset.browser_view());
+    if let Some((setting, value, expected)) = browser.view_invalid.take() {
+        warnings.push(ConfigWarning::InvalidValue {
+            setting,
+            value,
+            expected,
+            fallback: format!("'{}'", preset.browser_view().as_str()),
+        });
+    }
+    if let Some((setting, value, expected)) = browser.type_to_search_invalid.take() {
+        warnings.push(ConfigWarning::InvalidValue {
+            setting,
+            value,
+            expected,
+            fallback: (!preset.disables_type_to_search()).to_string(),
+        });
+    }
 
     (
         Config {
@@ -518,9 +591,6 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 if let Some(value) = context_menu.show_header {
                     document.set_show_header(value);
                 }
-                if let Some(value) = context_menu.show_only_this {
-                    document.set_show_only_this(value);
-                }
                 if let Some(value) = context_menu.show_customize_row {
                     document.set_show_customize_row(value);
                 }
@@ -534,7 +604,12 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                     document.set_reorder_ms(value);
                 }
                 for warning in document.warnings() {
-                    warnings.push(ConfigWarning::UnknownSetting { setting: warning.clone() });
+                    warnings.push(ConfigWarning::InvalidValue {
+                        setting: warning.setting.clone(),
+                        value: warning.value.clone(),
+                        expected: warning.expected.clone(),
+                        fallback: warning.fallback.clone(),
+                    });
                 }
                 document
             },
@@ -612,7 +687,6 @@ struct ContextMenuLoading {
     show_icons: Option<bool>,
     show_shortcuts: Option<bool>,
     show_header: Option<bool>,
-    show_only_this: Option<bool>,
     show_customize_row: Option<bool>,
     type_ahead: Option<bool>,
     animate_reorder: Option<bool>,
@@ -646,7 +720,7 @@ fn apply_theme(
                     setting,
                     value: display_value(value),
                     expected: error.expected.to_owned(),
-                    fallback: error.fallback.to_owned(),
+                    fallback: fallback_for(*config_key, &error),
                 });
                 match config_key {
                     ConfigKey::ThemeName => *name = Some(ThemeName::default()),
@@ -718,7 +792,7 @@ fn apply_ui(
                     setting,
                     value: display_value(value),
                     expected: error.expected.to_owned(),
-                    fallback: error.fallback.to_owned(),
+                    fallback: fallback_for(*config_key, &error),
                 });
                 match config_key {
                     ConfigKey::UiStyle => *style = Some(UiStyle::default()),
@@ -792,7 +866,7 @@ fn apply_sidebar(
                 setting,
                 value: display_value(value),
                 expected: error.expected.to_owned(),
-                fallback: error.fallback.to_owned(),
+                fallback: fallback_for(*config_key, &error),
             }),
         }
     }
@@ -848,12 +922,21 @@ fn apply_browser(
                 }
             }
             Ok(_) => {}
-            Err(error) => warnings.push(ConfigWarning::InvalidValue {
-                setting,
-                value: display_value(value),
-                expected: error.expected.to_owned(),
-                fallback: error.fallback.to_owned(),
-            }),
+            Err(error) => {
+                let invalid = (setting.clone(), display_value(value), error.expected.to_owned());
+                match config_key {
+                    ConfigKey::FileView(super::schema::FileViewKey::View) => browser.view_invalid = Some(invalid),
+                    ConfigKey::FileView(super::schema::FileViewKey::TypeToSearch) => {
+                        browser.type_to_search_invalid = Some(invalid);
+                    }
+                    _ => warnings.push(ConfigWarning::InvalidValue {
+                        setting,
+                        value: display_value(value),
+                        expected: error.expected.to_owned(),
+                        fallback: fallback_for(*config_key, &error),
+                    }),
+                }
+            }
         }
     }
 }
@@ -893,7 +976,7 @@ fn apply_behavior(
                 setting,
                 value: display_value(value),
                 expected: error.expected.to_owned(),
-                fallback: error.fallback.to_owned(),
+                fallback: fallback_for(*config_key, &error),
             }),
         }
     }
@@ -918,7 +1001,7 @@ fn apply_preview(
                 setting,
                 value: display_value(value),
                 expected: error.expected.to_owned(),
-                fallback: error.fallback.to_owned(),
+                fallback: fallback_for(*config_key, &error),
             }),
         }
     }
@@ -968,7 +1051,7 @@ fn apply_status_bar(
                 setting,
                 value: display_value(value),
                 expected: error.expected.to_owned(),
-                fallback: error.fallback.to_owned(),
+                fallback: fallback_for(*config_key, &error),
             }),
         }
     }
@@ -990,7 +1073,7 @@ fn apply_advanced(
                     setting,
                     value: display_value(value),
                     expected: error.expected.to_owned(),
-                    fallback: error.fallback.to_owned(),
+                    fallback: fallback_for(*config_key, &error),
                 });
                 match config_key {
                     ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlay) => advanced.overlay = Some(false),
@@ -1035,7 +1118,7 @@ fn apply_performance(
                     setting,
                     value: display_value(value),
                     expected: error.expected.to_owned(),
-                    fallback: error.fallback.to_owned(),
+                    fallback: fallback_for(*config_key, &error),
                 });
                 match config_key {
                     ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering) => {
@@ -1078,7 +1161,7 @@ fn apply_notification(
                     setting,
                     value: display_value(value),
                     expected: error.expected.to_owned(),
-                    fallback: error.fallback.to_owned(),
+                    fallback: fallback_for(*config_key, &error),
                 });
                 match config_key {
                     ConfigKey::Notification(super::schema::NotificationKey::DurationMs) => {
@@ -1113,7 +1196,6 @@ fn apply_context_menu(
                 super::schema::ContextMenuKey::ShowIcons => context.show_icons = Some(enabled),
                 super::schema::ContextMenuKey::ShowShortcuts => context.show_shortcuts = Some(enabled),
                 super::schema::ContextMenuKey::ShowHeader => context.show_header = Some(enabled),
-                super::schema::ContextMenuKey::ShowOnlyThis => context.show_only_this = Some(enabled),
                 super::schema::ContextMenuKey::ShowCustomizeRow => context.show_customize_row = Some(enabled),
                 super::schema::ContextMenuKey::TypeAhead => context.type_ahead = Some(enabled),
                 super::schema::ContextMenuKey::AnimateReorder => context.animate_reorder = Some(enabled),
@@ -1129,7 +1211,7 @@ fn apply_context_menu(
                 setting,
                 value: display_value(value),
                 expected: error.expected.to_owned(),
-                fallback: error.fallback.to_owned(),
+                fallback: fallback_for(*config_key, &error),
             }),
         }
     }
@@ -1157,9 +1239,75 @@ fn apply_keys(
                 setting,
                 value: display_value(value),
                 expected: error.expected.to_owned(),
-                fallback: error.fallback.to_owned(),
+                fallback: fallback_for(*config_key, &error),
             }),
         }
+    }
+}
+
+fn fallback_for(key: ConfigKey, error: &super::schema::ValidationError) -> String {
+    use super::schema::{BehaviorKey, FileViewKey, StatusBarKey};
+    use crate::browser::geometry::BrowserLayout;
+    match key {
+        ConfigKey::FileView(key) => {
+            let layout = BrowserLayout::default();
+            match key {
+                FileViewKey::TileWidth => layout.tile_width().to_string(),
+                FileViewKey::TileHeight => layout.tile_height().to_string(),
+                FileViewKey::Gap => layout.gap().to_string(),
+                FileViewKey::IconSize => layout.icon_size().to_string(),
+                FileViewKey::ListRowHeight => layout.list_row_height().to_string(),
+                FileViewKey::Wrap => format!("'{}'", layout.wrap().as_str()),
+                FileViewKey::TruncatePosition => format!("'{}'", layout.truncate().as_str()),
+                FileViewKey::View
+                | FileViewKey::ShowHidden
+                | FileViewKey::Sort
+                | FileViewKey::SortDirection
+                | FileViewKey::Zoom
+                | FileViewKey::TypeToSearch
+                | FileViewKey::RecursiveSearch
+                | FileViewKey::MatchHighlight
+                | FileViewKey::HiddenMuted
+                | FileViewKey::FolderIcons => error.fallback.to_owned(),
+            }
+        }
+        ConfigKey::StatusBar(key) => {
+            let status = super::status_bar::StatusBarSettings::default();
+            match key {
+                StatusBarKey::Enabled => status.enabled().to_string(),
+                StatusBarKey::Align => format!("'{}'", status.align().as_str()),
+                StatusBarKey::Padding => status.padding().to_string(),
+                StatusBarKey::Surface => format!("'{}'", status.surface().as_str()),
+                StatusBarKey::Count => format!("'{}'", status.count().as_str()),
+                StatusBarKey::ShowSize => status.show_size().to_string(),
+                StatusBarKey::SizeFormat => format!("'{}'", status.size_format().as_str()),
+                StatusBarKey::ShowHidden => status.show_hidden().to_string(),
+                StatusBarKey::ShowBreakdown => status.show_breakdown().to_string(),
+                StatusBarKey::ShowSort => status.show_sort().to_string(),
+                StatusBarKey::ShowView => status.show_view().to_string(),
+                StatusBarKey::Click => format!("'{}'", status.click().as_str()),
+                StatusBarKey::Position => format!("'{}'", status.position().as_str()),
+                StatusBarKey::Transient => status.transient().to_string(),
+                StatusBarKey::TransientMs => status.transient_ms().to_string(),
+                StatusBarKey::TransientNavigation => status.transient_navigation().to_string(),
+            }
+        }
+        ConfigKey::Behavior(key) => {
+            let behavior = super::behavior::BehaviorSettings::default();
+            match key {
+                BehaviorKey::DoubleClickMs => behavior.double_click_ms().to_string(),
+                BehaviorKey::LoadingDelayMs => behavior.loading_delay_ms().to_string(),
+                BehaviorKey::WheelStep => format!(
+                    "{} (range {}..={})",
+                    behavior.wheel_step(),
+                    crate::config::WHEEL_STEP_RANGE.0,
+                    crate::config::WHEEL_STEP_RANGE.1
+                ),
+                BehaviorKey::SmoothScrolling => behavior.smooth_scrolling().to_string(),
+                BehaviorKey::SmoothScrollMs => behavior.smooth_scroll_ms().to_string(),
+            }
+        }
+        _ => error.fallback.to_owned(),
     }
 }
 
@@ -1492,6 +1640,31 @@ mod tests {
 
         assert_eq!(loaded.config.ui.style(), UiStyle::Solid);
         assert_eq!(loaded.warnings, vec![ConfigWarning::UnknownSetting { setting: "appearance.notAKey".to_owned() }]);
+    }
+
+    #[test]
+    fn the_removed_show_only_this_warns_once_and_still_loads() {
+        let path = TestPath::new("show-only-this");
+        let loaded = load_text(&path, "[context-menu]\nshow-only-this = true\nenabled = false\n")
+            .expect("the removed key should not stop the document");
+
+        assert!(!loaded.config.context_menu.enabled(), "the remaining keys still apply");
+        assert_eq!(
+            loaded.warnings,
+            vec![ConfigWarning::InvalidValue {
+                setting: "context-menu.show-only-this".to_owned(),
+                value: "true".to_owned(),
+                expected: "a removed setting".to_owned(),
+                fallback: "ignored".to_owned(),
+            }]
+        );
+        assert!(
+            !loaded.warnings.iter().any(|warning| matches!(
+                warning,
+                ConfigWarning::UnknownSetting { setting } if setting == "context-menu.show-only-this"
+            )),
+            "the removed key is not also reported as unknown"
+        );
     }
 
     #[test]
@@ -2020,5 +2193,110 @@ mod tests {
     fn a_valid_built_in_name_keeps_its_slug() {
         let name = ThemeName::parse("github").expect("the built-in theme should parse");
         assert_eq!(name.as_str(), "github");
+    }
+
+    #[test]
+    fn layout_and_behavior_warnings_name_the_real_defaults() {
+        let path = TestPath::new("real-fallbacks");
+        let loaded = load_text(
+            &path,
+            "[file-view]\ntile-width = 999\nwrap = \"soft\"\n[behavior]\nwheel-step = 999\n[status-bar]\nalign = \"middle\"\n",
+        )
+        .expect("the invalid values should fall back");
+        let warnings = loaded.warnings.clone();
+        let fallback = |setting: &str| {
+            warnings
+                .iter()
+                .find_map(|warning| match warning {
+                    ConfigWarning::InvalidValue { setting: path, fallback, .. } if path == setting => {
+                        Some(fallback.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no warning for {setting}: {warnings:?}"))
+        };
+        assert_eq!(fallback("file-view.tile-width"), "20", "the layout default wins over the hardcoded text");
+        assert_eq!(fallback("file-view.wrap"), "'none'");
+        assert!(fallback("behavior.wheel-step").starts_with("1 (range 1..="), "the range is named");
+        assert_eq!(fallback("status-bar.align"), "'right'", "the status default wins");
+    }
+
+    #[test]
+    fn invalid_view_and_type_search_use_the_preset_fallback() {
+        let path = TestPath::new("preset-fallback");
+        let loaded =
+            load_text(&path, "[file-view]\nview = \"mosaic\"\ntype-to-search = \"maybe\"\n[keys]\npreset = \"yazi\"\n")
+                .expect("the invalid values should fall back after the preset");
+        assert_eq!(loaded.config.browser.view(), BrowserView::List);
+        assert!(!loaded.config.browser.type_to_search());
+        assert_eq!(loaded.warnings.len(), 2);
+        for warning in &loaded.warnings {
+            let ConfigWarning::InvalidValue { fallback, .. } = warning else {
+                panic!("{warning:?}");
+            };
+            if fallback.contains("list") {
+                assert_eq!(fallback, "'list'");
+            } else {
+                assert_eq!(fallback, "false");
+            }
+        }
+    }
+
+    #[test]
+    fn context_menu_parse_warnings_name_the_setting_and_fallback() {
+        let path = TestPath::new("context-warnings");
+        let loaded = load_text(
+            &path,
+            "[context-menu.layout]\nfiles = [\"nope\", 7]\n[context-menu]\n\n[[context-menu.command]]\nid = \"x\"\nrun = \"true\"\ntargets = \"every\"\nfolder = \"here\"\nmode = \"now\"\nsurfaces = [\"files\", \"space\"]\n",
+        )
+        .expect("the document should load");
+        let invalid: Vec<(&str, &str)> = loaded
+            .warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                ConfigWarning::InvalidValue { setting, fallback, .. } => Some((setting.as_str(), fallback.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert!(invalid.iter().any(|(setting, _)| *setting == "context-menu.layout.files"), "{invalid:?}");
+        assert!(invalid.iter().any(|(setting, _)| setting.ends_with(".targets")), "{invalid:?}");
+        assert!(invalid.iter().any(|(setting, _)| setting.ends_with(".folder")), "{invalid:?}");
+        assert!(
+            invalid.iter().any(|(setting, _)| {
+                Path::new(setting).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mode"))
+            }),
+            "{invalid:?}"
+        );
+        assert!(invalid.iter().any(|(setting, _)| setting.ends_with(".surfaces")), "{invalid:?}");
+        assert!(invalid.iter().any(|(_, fallback)| *fallback == "each"));
+        assert!(invalid.iter().any(|(_, fallback)| *fallback == "parent"));
+        assert!(invalid.iter().any(|(_, fallback)| *fallback == "background"));
+    }
+
+    #[test]
+    fn a_non_table_context_layout_warns() {
+        let path = TestPath::new("context-layout");
+        let loaded = load_text(&path, "[context-menu]\nlayout = \"wide\"\n").expect("the document should load");
+        assert!(loaded.warnings.iter().any(|warning| matches!(
+            warning,
+            ConfigWarning::InvalidValue { setting, .. } if setting == "context-menu.layout"
+        )));
+    }
+
+    #[test]
+    fn a_relative_xdg_base_loads_with_a_warning() {
+        let path = TestPath::new("relative-xdg");
+        path.write("[appearance]\nname = \"github\"\n").expect("write");
+        let home = path.path.with_extension("home");
+        fs::create_dir_all(&home).expect("home");
+        let environment = ConfigEnvironment {
+            xdg_config_home: Some(PathBuf::from("relative/config")),
+            home: Some(home.clone()),
+            tfm_config: None,
+        };
+        let loaded = load_with_environment(None, &environment).expect("the home default should load");
+        assert_eq!(loaded.location.path, home.join(".config/tfm/config.toml"));
+        assert!(loaded.warnings.iter().any(|warning| warning.setting_path() == "XDG_CONFIG_HOME"));
+        let _ = fs::remove_dir_all(home);
     }
 }

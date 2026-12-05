@@ -806,6 +806,33 @@ fn the_command_editor_actions_take_clicks() -> TestResult {
 }
 
 #[test]
+fn a_stale_test_result_does_not_land_in_the_next_editor() -> TestResult {
+    let tree = Tree::new("stale-test")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    app.advance(Duration::from_millis(200));
+    show_new_command(&app);
+    app.advance(Duration::from_millis(160));
+    app.type_text("A");
+    app.press("tab");
+    app.type_text("sleep 0.5");
+    click_text(&app, "Test");
+    app.advance(Duration::from_millis(30));
+    assert!(app.render().text().contains("running..."), "the first test starts");
+    click_text(&app, "Cancel");
+    app.advance(Duration::from_millis(80));
+    show_new_command(&app);
+    app.advance(Duration::from_millis(160));
+    let text = app.render().text();
+    assert!(text.contains("New command"), "the second editor opens:\n{text}");
+    std::thread::sleep(Duration::from_millis(1_200));
+    app.advance(Duration::from_millis(200));
+    let text = app.render().text();
+    assert!(!text.contains("ok:"), "A's old result is dropped:\n{text}");
+    Ok(())
+}
+
+#[test]
 fn an_available_command_edits_from_its_edit_cell() -> TestResult {
     let tree = Tree::new("edit-command")?;
     let app = TestApp::new(120, 30);

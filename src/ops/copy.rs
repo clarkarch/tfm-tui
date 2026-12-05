@@ -17,8 +17,8 @@
 //! before the landing. A failed stash aborts and only the temp is removed.
 
 use super::{
-    Conflict, Fault, Guard, Landing, OpControls, OpEvent, OpId, ProgressUnit, check_guard, fail, identity_at, land,
-    refuse_descendant, remove_temp, split, unique_name,
+    Fault, Landing, OpControls, OpEvent, OpId, ProgressUnit, check_guard, fail, identity_at, land, refuse_descendant,
+    remove_temp, split, unique_name,
 };
 use crate::fs::name::temp_name;
 use crate::sys::{dir, file, stat};
@@ -99,12 +99,15 @@ pub(super) fn run(
         job.id,
         controls,
     );
-    if let Err(error) = landed {
-        remove_temp(&dst_parent, &temp);
-        return Err(error);
-    }
-    if let Ok(identity) = identity_at(&dst_parent, final_path) {
-        (sink)(OpEvent::Landed { id: job.id, path: dst_parent_path.join(final_path), identity });
+    let final_path = match landed {
+        Ok(path) => path,
+        Err(error) => {
+            remove_temp(&dst_parent, &temp);
+            return Err(error);
+        }
+    };
+    if let Ok(identity) = identity_at(&dst_parent, &final_path) {
+        (sink)(OpEvent::Landed { id: job.id, path: dst_parent_path.join(&final_path), identity });
     }
     Ok(())
 }
@@ -347,19 +350,4 @@ fn cache(devices: &Mutex<HashMap<(u64, u64), bool>>, pair: (u64, u64), usable: b
 
 fn progress(plan: &Plan<'_>, copied: u64, total: u64) {
     (plan.sink)(OpEvent::Progress { id: plan.id, copied, total, unit: ProgressUnit::Bytes });
-}
-
-/// Whether `conflict` needs a stash root before landing.
-pub(super) const fn _conflict_is_replace(conflict: Conflict) -> bool {
-    matches!(conflict, Conflict::Replace)
-}
-
-/// Whether `landing` picks a unique name.
-pub(super) const fn _is_unique(landing: Landing) -> bool {
-    matches!(landing, Landing::Unique)
-}
-
-/// Whether this job carries an identity guard.
-pub(super) const fn _guarded(guard: Guard) -> bool {
-    !matches!(guard, Guard::None)
 }

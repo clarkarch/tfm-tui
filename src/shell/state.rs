@@ -389,7 +389,7 @@ enum ShellMode {
         return_to: RestoreFocus,
         /// The editor.
         edit: crate::shell::inline_edit::InlineEdit,
-        /// The tile to keep mounted.
+        /// The row or tile to reveal while editing.
         path: std::path::PathBuf,
     },
 }
@@ -674,6 +674,14 @@ pub(crate) enum ShellEvent {
         /// The complete new value.
         value: String,
     },
+    /// Replace the bulk-rename stem from its Input.
+    SetBulkStem(String),
+    /// Select one bulk numbering style.
+    SetBulkStyle(crate::fs::bulk_rename::NumberStyle),
+    /// Move the bulk numbering style forward or back.
+    CycleBulkStyle(bool),
+    /// Mark that an invalid bulk plan was submitted.
+    BulkAttempt,
     /// Adjust the focused command field, forward or back.
     DialogToggle(bool),
     /// Type into the focused dialog text field.
@@ -684,13 +692,17 @@ pub(crate) enum ShellEvent {
     OpenInlineEdit {
         /// The editor.
         edit: crate::shell::inline_edit::InlineEdit,
-        /// The tile to keep mounted.
+        /// The row or tile to reveal while editing.
         path: std::path::PathBuf,
     },
-    /// Append one inline character.
+    /// Replace the whole inline draft.
+    InlineDraft(String),
+    /// Append one inline character for an unmounted editor.
     TypeInline(char),
-    /// Remove one inline character.
+    /// Remove one inline character for an unmounted editor.
     BackspaceInline,
+    /// Append pasted text for an unmounted editor.
+    PasteInline(String),
     /// Submit the inline draft.
     SubmitInline,
     /// Cancel inline editing.
@@ -1020,6 +1032,10 @@ impl ShellState {
                     editor.adjust(forward);
                 }
             }),
+            ShellEvent::SetBulkStem(stem) => self.dialog_action(|dialog| dialog.set_bulk_stem(stem)),
+            ShellEvent::SetBulkStyle(style) => self.dialog_action(|dialog| dialog.set_bulk_style(style)),
+            ShellEvent::CycleBulkStyle(backwards) => self.dialog_action(|dialog| dialog.cycle_bulk_style(backwards)),
+            ShellEvent::BulkAttempt => self.dialog_action(crate::shell::dialog::Dialog::mark_bulk_attempted),
             ShellEvent::DialogType(character) => self.dialog_action(|dialog| {
                 if let Some(editor) = dialog.editor_mut() {
                     if editor.focus.is_text() {
@@ -1039,8 +1055,10 @@ impl ShellState {
                 }
             }),
             ShellEvent::OpenInlineEdit { edit, path } => self.open_inline(edit, path),
+            ShellEvent::InlineDraft(draft) => self.inline_action(|edit| edit.set(draft)),
             ShellEvent::TypeInline(character) => self.inline_action(|edit| edit.push(character)),
             ShellEvent::BackspaceInline => self.inline_action(crate::shell::inline_edit::InlineEdit::backspace),
+            ShellEvent::PasteInline(text) => self.inline_action(move |edit| edit.push_str(&text)),
             ShellEvent::SubmitInline => self.submit_inline(),
             ShellEvent::CancelInline => self.cancel_inline(),
         }
@@ -1526,12 +1544,32 @@ impl ShellState {
         self.preview_open = !self.preview_open;
         let mut effects = self.close_toolbar();
         effects.push(ShellEffect::Layout);
-        if !self.preview_open
-            && let ShellMode::Workspace { focus, .. } = &mut self.mode
-            && *focus == WorkspaceRegion::Preview
-        {
-            *focus = WorkspaceRegion::Files;
-            effects.push(ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files)));
+        if !self.preview_open {
+            let layout =
+                ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+            match &mut self.mode {
+                ShellMode::Workspace { focus, terminal } => {
+                    if !region_is_visible(*focus, layout) {
+                        *focus = WorkspaceRegion::Files;
+                        effects.push(ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files)));
+                    }
+                    if let TerminalDrawer::Open { return_to } = terminal
+                        && !region_is_visible(*return_to, layout)
+                    {
+                        *return_to = WorkspaceRegion::Files;
+                    }
+                }
+                ShellMode::Terminal { return_to } => {
+                    if !region_is_visible(*return_to, layout) {
+                        *return_to = WorkspaceRegion::Files;
+                    }
+                }
+                ShellMode::Menu { return_to, .. }
+                | ShellMode::Toolbar { return_to, .. }
+                | ShellMode::ContextMenu { return_to, .. }
+                | ShellMode::Dialog { return_to, .. }
+                | ShellMode::InlineEdit { return_to, .. } => repair_restore(return_to, layout),
+            }
         }
         effects
     }
@@ -1785,10 +1823,9 @@ impl ShellState {
             1 => document.set_show_icons(!document.show_icons()),
             2 => document.set_show_shortcuts(!document.show_shortcuts()),
             3 => document.set_show_header(!document.show_header()),
-            4 => document.set_show_only_this(!document.show_only_this()),
-            5 => document.set_show_customize_row(!document.show_customize_row()),
-            6 => document.set_type_ahead(!document.type_ahead()),
-            7 => document.set_animate_reorder(!document.animate_reorder()),
+            4 => document.set_show_customize_row(!document.show_customize_row()),
+            5 => document.set_type_ahead(!document.type_ahead()),
+            6 => document.set_animate_reorder(!document.animate_reorder()),
             _ => {
                 let value = document.reorder_ms().saturating_add(10).min(crate::config::context_menu::REORDER_MS_MAX);
                 document.set_reorder_ms(value);
@@ -1815,10 +1852,9 @@ impl ShellState {
             1 => document.set_show_icons(up),
             2 => document.set_show_shortcuts(up),
             3 => document.set_show_header(up),
-            4 => document.set_show_only_this(up),
-            5 => document.set_show_customize_row(up),
-            6 => document.set_type_ahead(up),
-            7 => document.set_animate_reorder(up),
+            4 => document.set_show_customize_row(up),
+            5 => document.set_type_ahead(up),
+            6 => document.set_animate_reorder(up),
             _ => {
                 let next = if up {
                     document.reorder_ms().saturating_add(10).min(crate::config::context_menu::REORDER_MS_MAX)
@@ -1859,6 +1895,15 @@ impl ShellState {
     pub(crate) const fn inline_edit(&self) -> Option<&crate::shell::inline_edit::InlineEdit> {
         match &self.mode {
             ShellMode::InlineEdit { edit, .. } => Some(edit),
+            _ => None,
+        }
+    }
+
+    /// The entry the inline editor is renaming or creating.
+    #[must_use]
+    pub(crate) fn inline_path(&self) -> Option<&std::path::Path> {
+        match &self.mode {
+            ShellMode::InlineEdit { path, .. } => Some(path),
             _ => None,
         }
     }
@@ -2047,13 +2092,18 @@ impl ShellState {
                     _ => return Vec::new(),
                 };
                 let focus = self.apply_restore(return_to);
+                // The submission can open a conflict dialog, so it runs after
+                // the workspace focus is restored and wins when it does.
                 vec![
-                    ShellEffect::InlineSubmitted { edit, target },
                     ShellEffect::InlineEditClosed,
                     ShellEffect::Focus(focus),
+                    ShellEffect::InlineSubmitted { edit, target },
                 ]
             }
-            Err(_) => vec![ShellEffect::InlineEditChanged],
+            Err(error) => vec![
+                ShellEffect::InlineEditChanged,
+                ShellEffect::Notice(Some(ShellNotice { message: error, kind: ShellNoticeKind::Operation })),
+            ],
         }
     }
 
@@ -2885,6 +2935,14 @@ impl ShellState {
             | ConfigChange::DebugOverlayCorner(_) => {}
         }
         let mut effects: Vec<ShellEffect> = overlay.into_iter().collect();
+        // A preview width or visibility change moves geometry just like the
+        // keyboard toggle. A disable also repairs any focus the hide strands.
+        if matches!(&change, ConfigChange::PreviewWidth(_) | ConfigChange::PreviewEnabled(_)) {
+            effects.push(ShellEffect::Layout);
+        }
+        if matches!(&change, ConfigChange::PreviewEnabled(false)) {
+            effects.extend(self.repair_hidden_preview_focus());
+        }
         let ShellMode::Menu { settings, .. } = &self.mode else {
             effects.push(ShellEffect::ConfigChanged(change));
             return effects;
@@ -3001,6 +3059,9 @@ impl ShellState {
                 );
             }
             _ => {}
+        }
+        if matches!(&change, ConfigChange::SidebarWidth(_)) {
+            self.repair_hidden_restore_targets();
         }
     }
 
@@ -3147,51 +3208,78 @@ impl ShellState {
                     *return_to = WorkspaceRegion::Files;
                 }
             }
-            ShellMode::Menu { return_to, .. } | ShellMode::Toolbar { return_to, .. } => {
-                if let RestoreFocus::Workspace { region, terminal } = return_to {
-                    if !region_is_visible(*region, layout) {
-                        *region = WorkspaceRegion::Files;
-                    }
-                    if let TerminalDrawer::Open { return_to: target } = terminal
-                        && !region_is_visible(*target, layout)
-                    {
-                        *target = WorkspaceRegion::Files;
-                    }
-                }
-                if let RestoreFocus::Terminal { return_to: target } = return_to
-                    && !region_is_visible(*target, layout)
-                {
-                    *target = WorkspaceRegion::Files;
-                }
-            }
-            ShellMode::Dialog { return_to, .. } | ShellMode::InlineEdit { return_to, .. } => {
-                if let RestoreFocus::Workspace { region, .. } = return_to
-                    && !region_is_visible(*region, layout)
-                {
-                    *region = WorkspaceRegion::Files;
-                }
+            ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => {
+                repair_restore(return_to, layout);
             }
             ShellMode::ContextMenu { return_to, menu } => {
-                if let RestoreFocus::Workspace { region, terminal } = return_to {
-                    if !region_is_visible(*region, layout) {
-                        *region = WorkspaceRegion::Files;
-                    }
-                    if let TerminalDrawer::Open { return_to: target } = terminal
-                        && !region_is_visible(*target, layout)
-                    {
-                        *target = WorkspaceRegion::Files;
-                    }
-                }
-                if let RestoreFocus::Terminal { return_to: target } = return_to
-                    && !region_is_visible(*target, layout)
-                {
-                    *target = WorkspaceRegion::Files;
-                }
+                repair_restore(return_to, layout);
                 let (column, row) = menu.anchor();
                 menu.set_anchor(column, row, width);
             }
         }
         effects
+    }
+
+    /// Move a focused hidden preview back to Files after a live disable, and
+    /// repair every suspended restore target. Mirrors the toggle path.
+    fn repair_hidden_preview_focus(&mut self) -> Vec<ShellEffect> {
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+        let mut effects = Vec::new();
+        match &mut self.mode {
+            ShellMode::Workspace { focus, terminal } => {
+                if !region_is_visible(*focus, layout) {
+                    *focus = WorkspaceRegion::Files;
+                    effects.push(ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files)));
+                }
+                if let TerminalDrawer::Open { return_to } = terminal
+                    && !region_is_visible(*return_to, layout)
+                {
+                    *return_to = WorkspaceRegion::Files;
+                }
+            }
+            ShellMode::Terminal { return_to } => {
+                if !region_is_visible(*return_to, layout) {
+                    *return_to = WorkspaceRegion::Files;
+                }
+            }
+            ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => repair_restore(return_to, layout),
+        }
+        effects
+    }
+
+    /// Keep every suspended restore target visible after a layout-affecting
+    /// settings change. Invariant: no repair target points at a hidden region.
+    fn repair_hidden_restore_targets(&mut self) {
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+        match &mut self.mode {
+            ShellMode::Workspace { focus, terminal } => {
+                if !region_is_visible(*focus, layout) {
+                    *focus = WorkspaceRegion::Files;
+                }
+                if let TerminalDrawer::Open { return_to } = terminal
+                    && !region_is_visible(*return_to, layout)
+                {
+                    *return_to = WorkspaceRegion::Files;
+                }
+            }
+            ShellMode::Terminal { return_to } => {
+                if !region_is_visible(*return_to, layout) {
+                    *return_to = WorkspaceRegion::Files;
+                }
+            }
+            ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => repair_restore(return_to, layout),
+        }
     }
 }
 
@@ -3253,6 +3341,30 @@ fn set_selected_settings_row(view: &mut MenuView, selected: SettingsRowId) {
         SettingsPane::Row { .. } => SettingsPane::Row { selected },
         SettingsPane::NoResults => SettingsPane::NoResults,
     };
+}
+
+/// Repair every restore target hidden by `layout` without unwrapping the
+/// suspended menu chain. States: a workspace region, a terminal target, and any
+/// nested menu. Invariant: after repair every restored region is visible.
+fn repair_restore(return_to: &mut RestoreFocus, layout: ShellLayout) {
+    match return_to {
+        RestoreFocus::Workspace { region, terminal } => {
+            if !region_is_visible(*region, layout) {
+                *region = WorkspaceRegion::Files;
+            }
+            if let TerminalDrawer::Open { return_to: target } = terminal
+                && !region_is_visible(*target, layout)
+            {
+                *target = WorkspaceRegion::Files;
+            }
+        }
+        RestoreFocus::Terminal { return_to } => {
+            if !region_is_visible(*return_to, layout) {
+                *return_to = WorkspaceRegion::Files;
+            }
+        }
+        RestoreFocus::Menu(menu) => repair_restore(&mut menu.return_to, layout),
+    }
 }
 
 fn region_is_visible(region: WorkspaceRegion, layout: ShellLayout) -> bool {
@@ -3501,6 +3613,27 @@ mod tests {
         let effects = state.transition(ShellEvent::TogglePreview);
         assert!(!state.preview_open());
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::Layout));
+    }
+
+    #[test]
+    fn a_live_reload_that_disables_a_focused_preview_moves_focus_to_files() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+        let effects = state.apply_config_change(ConfigChange::PreviewEnabled(false));
+        assert!(!state.preview_open());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::Layout));
+        assert!(effects.contains(&ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files))));
+    }
+
+    #[test]
+    fn a_live_preview_width_change_asks_for_a_layout() {
+        let mut state = state(120, 24);
+        let effects = state.apply_config_change(ConfigChange::PreviewWidth(30));
+        assert_eq!(state.preview_width(), 30);
         assert!(effects.contains(&ShellEffect::Layout));
     }
 
@@ -4449,6 +4582,39 @@ mod tests {
         open_editor(&mut state);
         state.transition(ShellEvent::ViewportResized { width: 40, height: 10 });
         state.transition(ShellEvent::CloseToolbar);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn a_dialog_opened_from_the_menu_repairs_its_nested_restore_target() {
+        let mut state = state(140, 30);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b")));
+        state.transition(ShellEvent::ViewportResized { width: 80, height: 30 });
+        state.transition(ShellEvent::CloseDialog);
+        state.transition(ShellEvent::CloseMenu);
+        assert_eq!(
+            state.focus_target(),
+            FocusTarget::Workspace(WorkspaceRegion::Files),
+            "the hidden preview must be repaired through the suspended menu"
+        );
+    }
+
+    #[test]
+    fn a_sidebar_width_change_repairs_a_nested_hidden_sidebar() {
+        let mut state = state(140, 30);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b")));
+        // Simulate a viewport that landed without the normal resize path, so
+        // only the config change can repair the captured sidebar.
+        state.viewport = ShellViewport { width: 40, height: 30 };
+        state.apply_config_change(ConfigChange::SidebarWidth(16));
+        state.transition(ShellEvent::CloseDialog);
+        state.transition(ShellEvent::CloseMenu);
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
     }
 }

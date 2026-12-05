@@ -153,20 +153,66 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
 /// Runs one argv synchronously for a dialog preview test.
 #[must_use]
 pub fn run_once(argv: &[OsString], directory: &Path) -> CommandOutcome {
+    run_once_with_timeout(argv, directory, Duration::from_secs(30))
+}
+
+/// Runs one argv with a deadline, killing and reaping the child on expiry.
+#[must_use]
+pub fn run_once_with_timeout(argv: &[OsString], directory: &Path, timeout: Duration) -> CommandOutcome {
     let Some((program, rest)) = argv.split_first() else {
         return CommandOutcome { stdout: String::new(), stderr: "the command is empty".to_owned() };
     };
+    let Ok(out_fd) = proc::memfd("tfm-stdout") else {
+        return CommandOutcome { stdout: String::new(), stderr: "stdout capture failed".to_owned() };
+    };
+    let Ok(err_fd) = proc::memfd("tfm-stderr") else {
+        return CommandOutcome { stdout: String::new(), stderr: "stderr capture failed".to_owned() };
+    };
+    let (Ok(out_child), Ok(err_child)) = (proc::dup(&out_fd), proc::dup(&err_fd)) else {
+        return CommandOutcome { stdout: String::new(), stderr: "output handle failed".to_owned() };
+    };
     let mut cmd = Command::new(program);
     cmd.args(rest.iter().map(OsString::as_os_str)).current_dir(directory);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::from(File::from(out_child)));
+    cmd.stderr(Stdio::from(File::from(err_child)));
     cmd.process_group(0);
-    let output = cmd.output();
-    match output {
-        Ok(output) => CommandOutcome {
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        },
-        Err(error) => CommandOutcome { stdout: String::new(), stderr: error.to_string() },
+    let Ok(mut child) = cmd.spawn() else {
+        return CommandOutcome { stdout: String::new(), stderr: "the command did not start".to_owned() };
+    };
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() >= timeout => {
+                let _ = proc::kill_group(child.id());
+                let _ = proc::wait_child(&mut child);
+                break None;
+            }
+            Ok(None) => {
+                let _ = crate::sys::time::sleep(Duration::from_millis(10));
+            }
+            Err(error) => {
+                let _ = proc::kill_group(child.id());
+                let _ = proc::wait_child(&mut child);
+                return CommandOutcome { stdout: String::new(), stderr: error.to_string() };
+            }
+        }
+    };
+    let _ = rustix::fs::seek(&out_fd, rustix::fs::SeekFrom::Start(0));
+    let _ = rustix::fs::seek(&err_fd, rustix::fs::SeekFrom::Start(0));
+    let stdout = file::read_capped(&out_fd, STDOUT_MAX).map_or_else(
+        |error| format!("stdout read failed: {error}"),
+        |read| String::from_utf8_lossy(&read.bytes).into_owned(),
+    );
+    let stderr = file::read_capped(&err_fd, STDERR_MAX).map_or_else(
+        |error| format!("stderr read failed: {error}"),
+        |read| String::from_utf8_lossy(&read.bytes).into_owned(),
+    );
+    if status.is_none() {
+        return CommandOutcome { stdout, stderr: format!("timed out after {} ms", timeout.as_millis()) };
     }
+    CommandOutcome { stdout, stderr }
 }
 
 /// Quotes one argument as a POSIX shell word.
@@ -208,6 +254,17 @@ mod tests {
         let argv = vec![OsString::from("sh"), OsString::from("-c"), OsString::from("printf boom >&2; exit 3")];
         let outcome = run_once(&argv, Path::new("/"));
         assert_eq!(outcome.stderr, "boom");
+    }
+
+    #[test]
+    fn a_wedged_preview_is_killed_at_the_deadline() {
+        use super::run_once_with_timeout;
+        use std::time::{Duration, Instant};
+        let argv = vec![OsString::from("sh"), OsString::from("-c"), OsString::from("sleep 5")];
+        let started = Instant::now();
+        let outcome = run_once_with_timeout(&argv, Path::new("/"), Duration::from_millis(80));
+        assert!(started.elapsed() < Duration::from_secs(2), "the child is killed at the deadline");
+        assert!(outcome.stderr.contains("timed out"), "{}", outcome.stderr);
     }
 
     #[test]

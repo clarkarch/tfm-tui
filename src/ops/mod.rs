@@ -73,7 +73,7 @@ mod sweep;
 mod trash;
 mod undo;
 
-pub use command::{CommandMode, CommandOutcome, CommandSpec, run_once, shell_quote};
+pub use command::{CommandMode, CommandOutcome, CommandSpec, run_once, run_once_with_timeout, shell_quote};
 pub use undo::{HISTORY_CAP, History, UndoBatch, UndoStep};
 
 use crate::fs::identity::FileId;
@@ -554,13 +554,25 @@ impl PauseGate {
 }
 
 /// The pause and cancel handles for one submitted job.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct OpControls {
     cancel: AtomicBool,
     gate: PauseGate,
 }
 
+impl Default for OpControls {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl OpControls {
+    /// Build one idle control set for a caller outside the queue.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { cancel: AtomicBool::new(false), gate: PauseGate::default() }
+    }
+
     /// Ask the job to pause at its next checkpoint.
     pub fn pause(&self) {
         self.gate.pause();
@@ -1008,17 +1020,19 @@ pub(super) fn land(
     sink: &EventSink,
     id: OpId,
     controls: &OpControls,
-) -> Result<(), Fault> {
-    match landing {
+) -> Result<PathBuf, Fault> {
+    let landed_name: PathBuf = match landing {
         Landing::Unique => {
             controls.checkpoint()?;
             match crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, name) {
-                Ok(()) => {}
+                Ok(()) => name.to_owned(),
                 Err(rustix::io::Errno::EXIST) => {
                     // Another writer took the name after the unique scan.
                     let base = name.file_name().unwrap_or_else(|| std::ffi::OsStr::new("copy"));
                     let bumped = unique_name(dirfd, base)?;
-                    crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, std::path::Path::new(&bumped))?;
+                    let bumped = PathBuf::from(bumped);
+                    crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, &bumped)?;
+                    bumped
                 }
                 Err(error) => return Err(Fault::from(error)),
             }
@@ -1053,10 +1067,11 @@ pub(super) fn land(
                 }
                 Err(error) => return Err(Fault::from(error)),
             }
+            name.to_owned()
         }
-    }
+    };
     crate::sys::file::fsync_dir(dirfd)?;
-    Ok(())
+    Ok(landed_name)
 }
 
 /// Renames with `RENAME_NOREPLACE`, falling back to a check-then-rename on a

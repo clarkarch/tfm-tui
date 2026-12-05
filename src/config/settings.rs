@@ -165,8 +165,6 @@ pub(crate) enum SettingsRowId {
     ContextShowShortcuts,
     /// Whether menus show a target header.
     ContextShowHeader,
-    /// Whether menus offer Only this item.
-    ContextShowOnlyThis,
     /// Whether menus offer Customize this menu.
     ContextShowCustomizeRow,
     /// Whether type-ahead filters rows.
@@ -771,7 +769,6 @@ impl SettingsModel {
             | SettingsRowId::ContextShowIcons
             | SettingsRowId::ContextShowShortcuts
             | SettingsRowId::ContextShowHeader
-            | SettingsRowId::ContextShowOnlyThis
             | SettingsRowId::ContextShowCustomizeRow
             | SettingsRowId::ContextTypeAhead
             | SettingsRowId::ContextAnimateReorder => {
@@ -782,7 +779,6 @@ impl SettingsModel {
                     SettingsRowId::ContextShowIcons => document.set_show_icons(next),
                     SettingsRowId::ContextShowShortcuts => document.set_show_shortcuts(next),
                     SettingsRowId::ContextShowHeader => document.set_show_header(next),
-                    SettingsRowId::ContextShowOnlyThis => document.set_show_only_this(next),
                     SettingsRowId::ContextShowCustomizeRow => document.set_show_customize_row(next),
                     SettingsRowId::ContextTypeAhead => document.set_type_ahead(next),
                     _ => document.set_animate_reorder(next),
@@ -1174,7 +1170,6 @@ impl SettingsModel {
                 super::schema::ContextMenuKey::ShowIcons => SettingsRowId::ContextShowIcons,
                 super::schema::ContextMenuKey::ShowShortcuts => SettingsRowId::ContextShowShortcuts,
                 super::schema::ContextMenuKey::ShowHeader => SettingsRowId::ContextShowHeader,
-                super::schema::ContextMenuKey::ShowOnlyThis => SettingsRowId::ContextShowOnlyThis,
                 super::schema::ContextMenuKey::ShowCustomizeRow => SettingsRowId::ContextShowCustomizeRow,
                 super::schema::ContextMenuKey::TypeAhead => SettingsRowId::ContextTypeAhead,
                 super::schema::ContextMenuKey::AnimateReorder => SettingsRowId::ContextAnimateReorder,
@@ -1269,7 +1264,6 @@ impl SettingsModel {
             SettingsRowId::ContextShowIcons => on_off(context.context_menu().show_icons()),
             SettingsRowId::ContextShowShortcuts => on_off(context.context_menu().show_shortcuts()),
             SettingsRowId::ContextShowHeader => on_off(context.context_menu().show_header()),
-            SettingsRowId::ContextShowOnlyThis => on_off(context.context_menu().show_only_this()),
             SettingsRowId::ContextShowCustomizeRow => on_off(context.context_menu().show_customize_row()),
             SettingsRowId::ContextTypeAhead => on_off(context.context_menu().type_ahead()),
             SettingsRowId::ContextAnimateReorder => on_off(context.context_menu().animate_reorder()),
@@ -1361,7 +1355,6 @@ fn boolean_row(id: SettingsRowId, document: &super::context_menu::ContextMenuSet
         SettingsRowId::ContextShowIcons => document.show_icons(),
         SettingsRowId::ContextShowShortcuts => document.show_shortcuts(),
         SettingsRowId::ContextShowHeader => document.show_header(),
-        SettingsRowId::ContextShowOnlyThis => document.show_only_this(),
         SettingsRowId::ContextShowCustomizeRow => document.show_customize_row(),
         SettingsRowId::ContextTypeAhead => document.type_ahead(),
         SettingsRowId::ContextAnimateReorder => document.animate_reorder(),
@@ -1509,7 +1502,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 138);
+        assert_eq!(rows.len(), 137);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1568,18 +1561,17 @@ mod tests {
         assert_eq!(rows[55].id, SettingsRowId::ContextShowIcons);
         assert_eq!(rows[56].id, SettingsRowId::ContextShowShortcuts);
         assert_eq!(rows[57].id, SettingsRowId::ContextShowHeader);
-        assert_eq!(rows[58].id, SettingsRowId::ContextShowOnlyThis);
-        assert_eq!(rows[59].id, SettingsRowId::ContextShowCustomizeRow);
-        assert_eq!(rows[60].id, SettingsRowId::ContextTypeAhead);
-        assert_eq!(rows[61].id, SettingsRowId::ContextAnimateReorder);
-        assert_eq!(rows[62].id, SettingsRowId::ContextReorderMs);
-        assert_eq!(rows[63].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[64].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[65].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[66].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[67].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[68].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[137].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[58].id, SettingsRowId::ContextShowCustomizeRow);
+        assert_eq!(rows[59].id, SettingsRowId::ContextTypeAhead);
+        assert_eq!(rows[60].id, SettingsRowId::ContextAnimateReorder);
+        assert_eq!(rows[61].id, SettingsRowId::ContextReorderMs);
+        assert_eq!(rows[62].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[63].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[64].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[65].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[66].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[67].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[136].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 70);

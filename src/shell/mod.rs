@@ -14,6 +14,14 @@
 //!   workspace region to restore when it closes.
 //! - `Menu` gives focus to the floating Escape menu or Settings panel and
 //!   remembers the exact target to restore when it closes.
+//! - `Toolbar` gives focus to the path editor or search box and remembers the
+//!   exact focus target to restore when it closes.
+//! - `ContextMenu` gives focus to an anchored right-click menu and remembers
+//!   the target to restore when it closes.
+//! - `Dialog` gives focus to a modal dialog and remembers the target to
+//!   restore when it closes.
+//! - `InlineEdit` gives focus to the in-row rename or create field and
+//!   remembers the target to restore when it closes.
 //!
 //! ## Events
 //!
@@ -66,7 +74,6 @@ pub(crate) mod dialog_view;
 mod entry_cache;
 mod grid;
 pub(crate) mod inline_edit;
-pub(crate) mod inline_edit_view;
 mod label;
 mod layout;
 mod list;

@@ -7,7 +7,7 @@
 //!
 //! - A conflict Escape answers Skip.
 //! - A command Save validates first and keeps the dialog open on failure.
-//! - A bulk Apply lands only a valid plan.
+//! - A bulk Rename submits one undoable batch and lands only a valid plan.
 
 use super::notify_ops::BatchKind;
 use super::{RuntimeEvent, ShellRuntime};
@@ -18,7 +18,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-type TestJob = (u64, AppProxy, Vec<OsString>, PathBuf);
+type TestJob = (u64, AppProxy, Vec<OsString>, PathBuf, std::time::Duration);
 type TestPool = Mutex<crate::work::WorkPool<TestJob>>;
 
 fn test_pool() -> &'static TestPool {
@@ -26,9 +26,9 @@ fn test_pool() -> &'static TestPool {
     POOL.get_or_init(|| {
         Mutex::new(crate::work::WorkPool::new(
             1,
-            Arc::new(|job: (u64, AppProxy, Vec<OsString>, PathBuf)| {
-                let (generation, proxy, argv, directory) = job;
-                let outcome = crate::ops::run_once(&argv, &directory);
+            Arc::new(|job: (u64, AppProxy, Vec<OsString>, PathBuf, std::time::Duration)| {
+                let (generation, proxy, argv, directory, timeout) = job;
+                let outcome = crate::ops::run_once_with_timeout(&argv, &directory, timeout);
                 let output = if outcome.stderr.trim().is_empty() {
                     format!("ok: {}", outcome.stdout.trim())
                 } else {
@@ -102,29 +102,54 @@ impl ShellRuntime {
         let Some(dialog) = self.state.dialog().cloned() else {
             return;
         };
+        let requested = index;
         let index = if index == usize::MAX { dialog.selected() } else { index };
         match dialog.kind().clone() {
-            DialogKind::Command(_) => self.activate_editor(cx, index, dialog),
+            DialogKind::Command(editor) => {
+                // Enter in a text field is a Save shortcut. The action row
+                // keeps its own cursor for Down then Enter.
+                let index = if requested == usize::MAX && editor.focus.is_text() { 1 } else { index };
+                self.activate_editor(cx, index, dialog);
+            }
             DialogKind::BulkRename { .. } => {
-                if index == 1
-                    && let Some(plan) = dialog.bulk_plan().cloned()
-                {
-                    for pair in plan.pairs {
-                        let to = pair
-                            .from
-                            .parent()
-                            .map_or_else(|| PathBuf::from(&pair.to), |parent| parent.join(Path::new(&pair.to)));
-                        let job = crate::ops::MoveJob::new(
-                            pair.from,
-                            to,
+                if index == 1 {
+                    if let Some(plan) = dialog.bulk_plan().cloned() {
+                        let mut jobs = Vec::with_capacity(plan.pairs.len());
+                        for pair in plan.pairs {
+                            let to = pair
+                                .from
+                                .parent()
+                                .map_or_else(|| PathBuf::from(&pair.to), |parent| parent.join(Path::new(&pair.to)));
+                            let job = crate::ops::MoveJob::new(
+                                pair.from.clone(),
+                                to.clone(),
+                                false,
+                                crate::ops::Landing::Exact,
+                                crate::ops::Conflict::Fail,
+                            );
+                            jobs.push((crate::ops::Job::Move(job), pair.from, to));
+                        }
+                        let batch_id = self.next_batch;
+                        self.start_job_batch(
+                            cx.app(),
+                            "Renaming",
+                            "Rename",
+                            crate::notify::ProgressUnit::Members,
+                            true,
+                            jobs,
+                            &[],
                             false,
-                            crate::ops::Landing::Exact,
-                            crate::ops::Conflict::Fail,
+                            false,
+                            BatchKind::User,
+                            true,
                         );
-                        let _ = self.ops.submit(crate::ops::Job::Move(job), crate::work::Priority::Visible(0));
+                        if let Some(batch) = self.batches.get_mut(&batch_id) {
+                            batch.undo_rename = true;
+                        }
+                        self.close_dialog(cx);
+                    } else {
+                        self.dialog_state(cx, ShellEvent::BulkAttempt);
                     }
-                    self.close_dialog(cx);
-                    self.push_success(cx.app(), "Bulk rename", "Every pair was queued.");
                 } else if index == 0 {
                     self.close_dialog(cx);
                 }
@@ -153,9 +178,10 @@ impl ShellRuntime {
                 let generation = self.test_generation;
                 let directory = self.browser.location().as_path().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
                 let argv = editor.preview_argv();
+                let timeout = std::time::Duration::from_millis(u64::from(editor.command.timeout_ms));
                 if let Ok(pool) = test_pool().lock() {
                     pool.enqueue(
-                        (generation, self.proxy.clone(), argv, directory),
+                        (generation, self.proxy.clone(), argv, directory, timeout),
                         crate::work::Priority::Visible(0),
                         std::time::Duration::ZERO,
                     );
@@ -230,6 +256,8 @@ impl ShellRuntime {
     }
 
     pub(super) fn close_dialog(&mut self, cx: &mut Cx<'_>) {
+        // Drop any in-flight command test: its editor is going away.
+        self.test_generation = self.test_generation.wrapping_add(1);
         for effect in self.state.transition(ShellEvent::CloseDialog) {
             self.apply_effect(cx.app(), effect);
         }
@@ -239,7 +267,6 @@ impl ShellRuntime {
         let Some(answer) = answer else {
             return;
         };
-        self.pending_conflict = Some(answer);
         self.answer_conflict(cx, answer);
     }
 
@@ -307,6 +334,8 @@ impl ShellRuntime {
 
     /// Opens the command editor.
     pub(super) fn open_command_editor(&mut self, app: &App, command: Option<crate::config::CustomCommand>) {
+        // A test still running for the previous editor must not land here.
+        self.test_generation = self.test_generation.wrapping_add(1);
         let mut editor =
             command.map_or_else(crate::shell::dialog::CommandEditor::new, crate::shell::dialog::CommandEditor::edit);
         if !editor.existing
@@ -347,6 +376,7 @@ impl ShellRuntime {
         }
         self.start_job_batch(
             cx.app(),
+            "Deleting",
             "Delete forever",
             crate::notify::ProgressUnit::Members,
             true,
@@ -369,6 +399,7 @@ impl ShellRuntime {
         let job = crate::ops::EmptyTrashJob::new(roots);
         self.start_job_batch(
             cx.app(),
+            "Emptying",
             "Empty Trash",
             crate::notify::ProgressUnit::Members,
             true,
@@ -383,6 +414,7 @@ impl ShellRuntime {
 
     pub(super) fn restore_entries(&mut self, cx: &mut Cx<'_>, entries: Vec<PathBuf>) {
         let mut jobs = Vec::new();
+        let mut unreadable = 0_usize;
         for entry in entries {
             let Some(files) = entry.parent() else {
                 continue;
@@ -395,9 +427,11 @@ impl ShellRuntime {
                 continue;
             };
             let Ok(trash_info) = crate::fs::trash::read_info(&root, name) else {
+                unreadable = unreadable.saturating_add(1);
                 continue;
             };
             let Ok(original) = trash_info.original() else {
+                unreadable = unreadable.saturating_add(1);
                 continue;
             };
             let identity =
@@ -408,8 +442,30 @@ impl ShellRuntime {
             }
             jobs.push((crate::ops::Job::Restore(job), entry, original));
         }
+        if jobs.is_empty() {
+            if unreadable > 0 {
+                let subject = if unreadable == 1 { "entry has" } else { "entries have" };
+                self.push_error(
+                    cx.app(),
+                    "Restore failed",
+                    &format!("{unreadable} trash {subject} no readable .trashinfo."),
+                );
+            } else {
+                self.push_info(cx.app(), "Nothing to restore", "The selection names no trash entry.");
+            }
+            return;
+        }
+        if unreadable > 0 {
+            let subject = if unreadable == 1 { "entry has" } else { "entries have" };
+            self.push_info(
+                cx.app(),
+                "Restore skipped some",
+                &format!("{unreadable} trash {subject} no readable .trashinfo."),
+            );
+        }
         self.start_job_batch(
             cx.app(),
+            "Restoring",
             "Restore",
             crate::notify::ProgressUnit::Members,
             true,

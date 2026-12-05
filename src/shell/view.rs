@@ -87,11 +87,15 @@ struct MessageMounted {
 #[derive(Debug, Clone)]
 pub(crate) struct ShellFocusAdapter {
     target: Rc<Cell<FocusTarget>>,
+    inline_focused: Rc<Cell<bool>>,
 }
 
 impl ShellFocusAdapter {
     fn new() -> Self {
-        Self { target: Rc::new(Cell::new(FocusTarget::Workspace(WorkspaceRegion::Files))) }
+        Self {
+            target: Rc::new(Cell::new(FocusTarget::Workspace(WorkspaceRegion::Files))),
+            inline_focused: Rc::new(Cell::new(false)),
+        }
     }
 
     /// The current focus target.
@@ -101,6 +105,16 @@ impl ShellFocusAdapter {
 
     fn set(&self, target: FocusTarget) {
         self.target.set(target);
+    }
+
+    /// Whether a mounted row editor actually holds native focus.
+    pub(crate) fn inline_focused(&self) -> bool {
+        self.inline_focused.get()
+    }
+
+    /// Record whether a row editor is mounted and focused.
+    pub(crate) fn set_inline_focused(&self, focused: bool) {
+        self.inline_focused.set(focused);
     }
 }
 
@@ -145,7 +159,7 @@ impl ShellView {
         root.clear();
         root.column().bg(theme.background);
 
-        let notice_text = Text::new(app, "").fg(theme.warning).selectable(false);
+        let notice_text = Text::new(app, "").fg(theme.warning).truncate(true).selectable(false);
         let notice =
             View::new(app).row().height(1).bg(theme.background).padding_x(1).visible(false).child(&notice_text);
 
@@ -530,6 +544,13 @@ impl ShellView {
     /// The adapter used by global input routing.
     pub(crate) fn focus_adapter(&self) -> ShellFocusAdapter {
         self.focus_adapter.clone()
+    }
+
+    /// Whether one cell sits on the visible status bar.
+    pub(crate) fn status_contains_point(&self, column: u16, row: u16) -> bool {
+        self.status.enabled()
+            && self.files.status.is_visible()
+            && super::layout::point_inside(self.files.status.rect(), column, row)
     }
 }
 

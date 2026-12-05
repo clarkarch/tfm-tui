@@ -317,6 +317,45 @@ fn hover_holds_past_the_duration_and_leaving_resumes() -> TestResult {
 }
 
 #[test]
+fn an_expanded_toast_keeps_its_remainder_across_a_focus_cycle() -> TestResult {
+    let app = TestApp::new(120, 30);
+    let tree = TempTree::new("expand-focus")?;
+    let handle = build(&app, &tree, quiet())?;
+    wait_listing(&app);
+    let message = format!("start {} tail-marker", "word ".repeat(30));
+    handle.notify(Level::Error, "Freeze", &message)?;
+    app.render();
+    let frame = app.render();
+    let (x, y) = find(&frame, "Freeze")?;
+    app.click(x, y);
+    app.render();
+    assert!(find(&app.render(), "tail-marker").is_ok(), "the card is expanded");
+
+    // Expansion and focus both cancel the expiry entry. Neither hold may
+    // overwrite the frozen remainder with zero.
+    handle.set_terminal_focus(false)?;
+    app.advance(Duration::from_millis(100));
+    handle.set_terminal_focus(true)?;
+    app.render();
+    let frame = app.render();
+    let (x, y) = find(&frame, "Freeze")?;
+    app.click(x, y);
+    app.render();
+    assert!(find(&app.render(), "tail-marker").is_err(), "the card collapsed");
+    // The pointer still rests on the card; leaving releases the last hold.
+    app.hover(1, 29);
+    app.render();
+
+    app.advance(Duration::from_millis(2_500));
+    app.render();
+    assert!(find(&app.render(), "Freeze").is_ok(), "the collapse resumed the frozen remainder, not zero");
+    app.advance(Duration::from_millis(1_500));
+    app.render();
+    assert!(find(&app.render(), "Freeze").is_err(), "the resumed clock still expires the card");
+    Ok(())
+}
+
+#[test]
 fn clicking_a_cut_card_expands_it_and_clicking_again_collapses() -> TestResult {
     let app = TestApp::new(120, 30);
     let tree = TempTree::new("expand")?;

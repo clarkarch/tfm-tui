@@ -171,6 +171,9 @@ pub(crate) struct SidebarView {
 
 impl SidebarView {
     pub(crate) fn place_for_point(&self, column: u16, row: u16) -> Option<usize> {
+        if !super::layout::point_inside(self.scroll.rect(), column, row) {
+            return None;
+        }
         self.place_rows
             .iter()
             .find(|place| super::layout::point_inside(place.root.rect(), column, row))
@@ -206,8 +209,13 @@ impl SidebarView {
     }
 
     /// Fix the viewport height so scroll limits stay stable across layouts.
-    pub(crate) fn set_viewport_height(&self, height: u16) {
+    pub(crate) fn set_viewport_height(&mut self, height: u16) {
         self.scroll.height(height);
+        if let Some(index) = self.last_cursor {
+            let top = self.place_offset(index);
+            surfaces::scroll_range_into_view(&self.scroll, f64::from(top), 1.0, height);
+        }
+        self.last_cursor = None;
     }
 
     /// The presentation of one place row's icon, for tests.

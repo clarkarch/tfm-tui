@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 use tfm::ops::{
-    Conflict, CopyJob, DeleteForeverJob, EmptyTrashJob, Engine, EventSink, Job, Landing, OpEvent, Outcome, RestoreJob,
-    TrashJob,
+    Conflict, CopyJob, DeleteForeverJob, EmptyTrashJob, Engine, EventSink, Guard, Job, Landing, MoveJob, OpEvent,
+    Outcome, RestoreJob, TrashJob,
 };
 use tfm::work::Priority;
 
@@ -193,4 +193,50 @@ fn a_copy_keeps_a_symlink_as_a_link() {
     let _ = engine.submit(Job::Copy(job), Priority::Visible(0));
     assert_eq!(settle(&receiver), Outcome::Done);
     assert!(fs::symlink_metadata(tree.join("copy")).expect("copy").file_type().is_symlink());
+}
+
+#[test]
+fn a_unique_move_reports_the_landing_its_undo_can_target() {
+    let tree = Tree::new("unique-move").expect("tree");
+    fs::write(tree.join("source.txt"), b"new").expect("source");
+    fs::write(tree.join("dest.txt"), b"old").expect("victim");
+    let (engine, receiver) = engine();
+
+    let job = MoveJob::new(tree.join("source.txt"), tree.join("dest.txt"), false, Landing::Unique, Conflict::Fail);
+    let _ = engine.submit(Job::Move(job), Priority::Visible(0));
+    let mut landed = None;
+    let outcome = loop {
+        match receiver.recv_timeout(WAIT).expect("the move settles") {
+            OpEvent::Settled { outcome, .. } => break outcome,
+            OpEvent::Landed { path, identity, .. } => landed = Some((path, identity)),
+            _ => {}
+        }
+    };
+    assert_eq!(outcome, Outcome::Done);
+    let (landed_path, identity) = landed.expect("the move reports where it landed");
+    assert_eq!(landed_path, tree.join("dest (copy).txt"));
+    assert_eq!(fs::read(tree.join("dest.txt")).expect("victim stays"), b"old");
+    assert_eq!(fs::read(&landed_path).expect("the landing exists"), b"new");
+    assert!(!tree.join("source.txt").exists());
+
+    // Undo moves the reported landing back to the true original path.
+    let mut undo = MoveJob::new(landed_path.clone(), tree.join("source.txt"), false, Landing::Unique, Conflict::Fail);
+    undo.guard = Guard::Same(identity);
+    let _ = engine.submit(Job::Move(undo), Priority::Visible(0));
+    assert_eq!(settle(&receiver), Outcome::Done);
+    assert_eq!(fs::read(tree.join("source.txt")).expect("the move is undone"), b"new");
+    assert!(!landed_path.exists());
+}
+
+#[test]
+fn a_max_length_name_copies_uniquely() {
+    let tree = Tree::new("long-copy").expect("tree");
+    fs::create_dir(tree.join("dst")).expect("dst");
+    let name = "x".repeat(255);
+    fs::write(tree.join(&name), b"a").expect("source");
+    fs::write(tree.join("dst").join(&name), b"b").expect("victim");
+    let (engine, receiver) = engine();
+    let job = CopyJob::new(tree.join(&name), tree.join("dst").join(&name), false, Landing::Unique, Conflict::Fail);
+    let _ = engine.submit(Job::Copy(job), Priority::Visible(0));
+    assert_eq!(settle(&receiver), Outcome::Done, "a max-length name must still get a unique sibling");
 }

@@ -34,6 +34,9 @@ use std::time::Duration;
 /// The `[Trash Info]` header.
 const INFO_HEADER: &str = "[Trash Info]";
 
+/// The info-file extension, reserved in every claim length budget.
+const INFO_SUFFIX: &str = ".trashinfo";
+
 /// How many names to try before giving up on a collision.
 const CLAIM_ATTEMPTS: u32 = 10_000;
 
@@ -54,13 +57,16 @@ impl TrashRoot {
     }
 
     /// A per-user mount root at `mount_point`.
+    ///
+    /// `.Trash/<uid>` wins when the shared `.Trash` directory exists and is
+    /// writable; otherwise the flat `.Trash-<uid>` form is used.
     #[must_use]
     pub fn mount(mount_point: &Path, uid: u32) -> Self {
-        let candidates = [mount_point.join(format!(".Trash-{uid}")), mount_point.join(".Trash").join(uid.to_string())];
-        let root = candidates
-            .into_iter()
-            .find(|candidate| sys::stat::stat(candidate).is_ok_and(|metadata| sys::stat::is_dir(&metadata)));
-        let root = root.unwrap_or_else(|| mount_point.join(format!(".Trash-{uid}")));
+        let shared = mount_point.join(".Trash");
+        let flat = mount_point.join(format!(".Trash-{uid}"));
+        let shared_usable = sys::stat::stat(&shared).is_ok_and(|metadata| sys::stat::is_dir(&metadata))
+            && sys::stat::writable(&shared).unwrap_or(false);
+        let root = if shared_usable { shared.join(uid.to_string()) } else { flat };
         Self { files: root.join("files"), info: root.join("info") }
     }
 
@@ -204,12 +210,21 @@ impl TrashInfo {
 /// Claims a fresh entry name in `root` and writes its info body.
 ///
 /// `original` is the absolute source path. The entry itself is moved by the
-/// caller after the claim succeeds.
+/// caller after the claim succeeds. Every candidate leaves room for the
+/// `.trashinfo` suffix. A failed write removes the fresh info, and the sibling
+/// check runs again after the claim so a racing entry loses cleanly.
 ///
 /// # Errors
 ///
 /// The error of the failing open, write, or rename.
 pub fn claim(root: &TrashRoot, original: &Path, base: &OsStr) -> Result<Claim, Errno> {
+    claim_with(root, original, base, sys::file::write_all)
+}
+
+fn claim_with<W>(root: &TrashRoot, original: &Path, base: &OsStr, mut write: W) -> Result<Claim, Errno>
+where
+    W: FnMut(&OwnedFd, &[u8]) -> Result<(), Errno>,
+{
     let files = sys::dir::open_dir(&root.files)?;
     let info = sys::dir::open_dir(&root.info)?;
     let body = info_body(original);
@@ -227,9 +242,20 @@ pub fn claim(root: &TrashRoot, original: &Path, base: &OsStr) -> Result<Claim, E
         let Some(fd) = create_info(&info, &info_name)? else {
             continue;
         };
-        sys::file::write_all(&fd, body.as_bytes())?;
-        sys::file::fsync(&fd)?;
-        sys::file::fsync_dir(&info)?;
+        let written =
+            write(&fd, body.as_bytes()).and_then(|()| sys::file::fsync(&fd)).and_then(|()| sys::file::fsync_dir(&info));
+        if let Err(error) = written {
+            drop(fd);
+            let _ = sys::dir::remove_file_at(&info, Path::new(&info_name));
+            return Err(error);
+        }
+        // A sibling can appear while the info was written. Drop the claim and
+        // try the next name rather than returning a colliding pair.
+        if sys::stat::stat_at(&files, Path::new(&candidate)).is_ok() {
+            drop(fd);
+            let _ = sys::dir::remove_file_at(&info, Path::new(&info_name));
+            continue;
+        }
         return Ok(Claim { files_name: candidate, info_name });
     }
     Err(Errno::EXIST)
@@ -295,22 +321,21 @@ pub fn info_body(original: &Path) -> String {
 }
 
 fn claim_name(base: &OsStr, attempt: u32) -> OsString {
-    if attempt == 1 {
-        return base.to_os_string();
-    }
-    let suffix = format!(".{attempt}");
+    let suffix = if attempt == 1 { String::new() } else { format!(".{attempt}") };
+    let budget = NAME_MAX.saturating_sub(INFO_SUFFIX.len()).saturating_sub(suffix.len());
     let bytes = base.as_bytes();
-    let keep = NAME_MAX.saturating_sub(suffix.len());
-    let mut out = bytes.get(..bytes.len().min(keep)).unwrap_or(bytes).to_vec();
+    let mut out = bytes.get(..bytes.len().min(budget)).unwrap_or(bytes).to_vec();
     out.extend_from_slice(suffix.as_bytes());
     OsString::from_vec(out)
 }
 
 fn with_extension(name: &OsStr, extension: &str) -> OsString {
-    let mut out = name.to_os_string();
-    out.push(".");
-    out.push(extension);
-    out
+    let suffix = format!(".{extension}");
+    let budget = NAME_MAX.saturating_sub(suffix.len());
+    let bytes = name.as_bytes();
+    let mut out = bytes.get(..bytes.len().min(budget)).unwrap_or(bytes).to_vec();
+    out.extend_from_slice(suffix.as_bytes());
+    OsString::from_vec(out)
 }
 
 fn exists(dirfd: &OwnedFd, name: &OsStr) -> bool {
@@ -367,6 +392,7 @@ mod tests {
     use super::{TrashPlace, TrashRoot, claim, info_body, iso_utc, parse_info, read_info, remove_info, resolve_place};
     use crate::sys;
     use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use sys::mounts::MountTable;
@@ -488,6 +514,69 @@ mod tests {
             resolve_place(Path::new("/home/me"), &table, Path::new("/media/me/Stick/a")),
             TrashPlace::Mount(PathBuf::from("/media/me/Stick"))
         );
+    }
+
+    #[test]
+    fn a_max_length_name_can_still_claim_its_info() {
+        let tree = TempTree::new();
+        let root = tree.home();
+        root.ensure().expect("the trash should prepare");
+        let name = "x".repeat(super::NAME_MAX);
+        let claim = claim(&root, Path::new("/a/x"), OsStr::new(&name)).expect("a max-length name should claim");
+        assert_eq!(claim.files_name.as_bytes().len(), super::NAME_MAX - super::INFO_SUFFIX.len());
+        assert_eq!(claim.info_name.as_bytes().len(), super::NAME_MAX);
+        assert!(read_info(&root, &claim.files_name).is_ok(), "the truncated pair still reads");
+    }
+
+    #[test]
+    fn a_write_failure_removes_the_fresh_info() {
+        let tree = TempTree::new();
+        let root = tree.home();
+        root.ensure().expect("the trash should prepare");
+        let result = super::claim_with(&root, Path::new("/a/notes.txt"), OsStr::new("notes.txt"), |_, _| {
+            Err(rustix::io::Errno::NOSPC)
+        });
+        assert!(result.is_err(), "the failed write reports");
+        assert!(!root.info.join("notes.txt.trashinfo").exists(), "the failed claim left no info");
+        assert!(!root.files.join("notes.txt").exists());
+    }
+
+    #[test]
+    fn a_sibling_that_races_the_claim_is_dropped_and_retried() {
+        let tree = TempTree::new();
+        let root = tree.home();
+        root.ensure().expect("the trash should prepare");
+        let mut calls = 0_u32;
+        let claim = super::claim_with(&root, Path::new("/a/notes.txt"), OsStr::new("notes.txt"), |fd, body| {
+            let result = sys::file::write_all(fd, body);
+            calls = calls.saturating_add(1);
+            if calls == 1 {
+                std::fs::write(root.files.join("notes.txt"), b"raced").expect("the race writes");
+            }
+            result
+        })
+        .expect("the retry after a racing sibling should claim");
+        assert_eq!(claim.files_name, "notes.txt.2");
+        assert!(!root.info.join("notes.txt.trashinfo").exists(), "the raced claim cleaned its info");
+    }
+
+    #[test]
+    fn a_shared_trash_directory_is_preferred_over_the_flat_form() {
+        let tree = TempTree::new();
+        let mount = tree.root.join("mnt");
+        std::fs::create_dir_all(mount.join(".Trash")).expect("the shared trash exists");
+        let root = TrashRoot::mount(&mount, 1000);
+        assert_eq!(root.files, mount.join(".Trash/1000/files"));
+    }
+
+    #[test]
+    fn an_unusable_shared_trash_falls_back_to_the_flat_form() {
+        let tree = TempTree::new();
+        let mount = tree.root.join("mnt");
+        std::fs::create_dir_all(&mount).expect("the mount exists");
+        std::fs::write(mount.join(".Trash"), b"not a directory").expect("the shared path is a file");
+        let root = TrashRoot::mount(&mount, 1000);
+        assert_eq!(root.files, mount.join(".Trash-1000/files"));
     }
 
     #[test]

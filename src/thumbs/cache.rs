@@ -9,6 +9,8 @@
 //! - Every disk write lands through a temporary file and a rename.
 //! - A disk read distinguishes an absent entry from a failed one.
 //! - A disk read is capped, and a truncated read is a corrupt entry.
+//! - A disk entry also stores the reduced source ratio, so mismatched pixels
+//!   are corrupt even when the byte count divides evenly.
 //! - A disk key hashes every key field, the decoder version, and a format
 //!   version, so an old file never decodes as a new key.
 //! - The hot path index only names a key whose pixel entry is still cached, and
@@ -28,9 +30,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 /// The disk format version folded into every file name.
-const DISK_VERSION: u32 = 1;
+const DISK_VERSION: u32 = 2;
 /// The on-disk magic.
 const MAGIC: &[u8; 4] = b"TFMT";
+/// The fixed header: magic, pixel width and height, then the reduced ratio.
+const HEADER: usize = 20;
 /// The default failure-sentinel bound.
 const FAILURE_CAP: usize = 1024;
 /// The largest accepted entry file.
@@ -135,10 +139,13 @@ impl DiskTier {
         let file_name = Self::file_name(key);
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temp_name = format!("{file_name}.{}.{sequence}.tmp", std::process::id());
-        let mut bytes = Vec::with_capacity(12usize.saturating_add(pixels.bytes().len()));
+        let mut bytes = Vec::with_capacity(HEADER.saturating_add(pixels.bytes().len()));
+        let (ratio_width, ratio_height) = reduced_ratio(pixels.width(), pixels.height());
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&pixels.width().to_le_bytes());
         bytes.extend_from_slice(&pixels.height().to_le_bytes());
+        bytes.extend_from_slice(&ratio_width.to_le_bytes());
+        bytes.extend_from_slice(&ratio_height.to_le_bytes());
         bytes.extend_from_slice(pixels.bytes());
         sys::file::write_atomic(&directory, Path::new(&temp_name), Path::new(&file_name), &bytes)
             .map_err(io::Error::from)
@@ -157,7 +164,14 @@ impl DiskTier {
         let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::with_capacity(names.len());
         for entry in &names {
             let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
-            if name.extension().is_none_or(|extension| extension != "tfn") {
+            let extension = name.extension();
+            // A temp file is a write that died before its rename. It has no
+            // reader, so it can go even when the budget is already satisfied.
+            if extension.is_some_and(|extension| extension == "tmp") {
+                let _ = sys::dir::remove_file_at(&directory, name);
+                continue;
+            }
+            if extension.is_none_or(|extension| extension != "tfn") {
                 continue;
             }
             let Ok(metadata) = sys::stat::stat_at(&directory, name) else {
@@ -212,20 +226,49 @@ fn hash_key(key: &ThumbnailKey) -> u64 {
     hash
 }
 
+/// Reduce a ratio by its greatest common divisor.
+fn reduced_ratio(width: u32, height: u32) -> (u32, u32) {
+    let mut left = width;
+    let mut right = height;
+    while right != 0 {
+        let remainder = left % right;
+        left = right;
+        right = remainder;
+    }
+    let divisor = left.max(1);
+    (width / divisor, height / divisor)
+}
+
 fn parse(bytes: &[u8], key: &ThumbnailKey) -> Option<ThumbnailPixels> {
     if bytes.get(..4)? != MAGIC {
         return None;
     }
     let width = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
     let height = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
+    let ratio_width = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?);
+    let ratio_height = u32::from_le_bytes(bytes.get(16..20)?.try_into().ok()?);
     // The producer keeps the source aspect, so the stored pixels are at most
     // the requested box, often smaller. Only the box is in the key.
-    if width == 0 || height == 0 || width > key.pixels().width() || height > key.pixels().height() {
+    if width == 0
+        || height == 0
+        || ratio_width == 0
+        || ratio_height == 0
+        || width > key.pixels().width()
+        || height > key.pixels().height()
+    {
+        return None;
+    }
+    // Rounding in the fit can move the output ratio a cell away from the
+    // source ratio, so allow a small proportional mismatch.
+    let left = u64::from(width).saturating_mul(u64::from(ratio_height));
+    let right = u64::from(height).saturating_mul(u64::from(ratio_width));
+    let scale = left.max(right).max(1);
+    if left.abs_diff(right).saturating_mul(64) > scale {
         return None;
     }
     let expected = usize::try_from(width).ok()?.saturating_mul(usize::try_from(height).ok()?).saturating_mul(4);
-    let end = 12usize.saturating_add(expected);
-    let pixels = bytes.get(12..end)?;
+    let end = HEADER.saturating_add(expected);
+    let pixels = bytes.get(HEADER..end)?;
     if bytes.len() != end {
         return None;
     }
@@ -601,6 +644,32 @@ mod tests {
     }
 
     #[test]
+    fn a_tampered_ratio_is_a_corrupt_entry() {
+        let root = temp_root("ratio");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let key = ThumbnailKey::new(
+            PathBuf::from("a.png"),
+            Some(Duration::from_secs(1)),
+            10,
+            ThumbnailBox::clamped(4, 4),
+            ThumbnailKind::Image,
+        );
+        let pixels = ThumbnailPixels::from_rgba(4, 2, [1, 2, 3, 255].repeat(8)).expect("valid pixels");
+        tier.write(&key, &pixels).expect("the entry writes");
+
+        let path = tier.path_for(&key);
+        let mut bytes = std::fs::read(&path).expect("the entry reads");
+        bytes[12..16].copy_from_slice(&1_u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&2_u32.to_le_bytes());
+        std::fs::write(&path, &bytes).expect("the tampered entry writes");
+
+        let error = tier.read(&key).expect_err("the ratio no longer fits the pixels");
+        assert_eq!(error.reason, "corrupt thumbnail entry");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_fitted_output_smaller_than_the_box_round_trips() {
         let root = temp_root("fitted");
         let _ = std::fs::remove_dir_all(&root);
@@ -615,6 +684,18 @@ mod tests {
         let pixels = ThumbnailPixels::from_rgba(4, 2, [1, 2, 3, 255].repeat(8)).expect("valid pixels");
         tier.write(&key, &pixels).expect("the entry writes");
         assert_eq!(tier.read(&key).expect("the entry reads"), Some(pixels));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pruning_removes_a_stale_temp_file_even_under_budget() {
+        let root = temp_root("prune-temp");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let stale = root.join("stale.png.1.2.tmp");
+        std::fs::write(&stale, b"half").expect("the temp writes");
+        tier.prune(1024);
+        assert!(!stale.exists(), "the abandoned temp entry is gone");
         let _ = std::fs::remove_dir_all(&root);
     }
 

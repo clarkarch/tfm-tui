@@ -109,10 +109,10 @@ pub enum SymlinkKind {
 }
 
 impl Entry {
-    /// Whether the name starts with a dot.
+    /// Whether the final name component starts with a dot.
     #[must_use]
     pub fn is_hidden(&self) -> bool {
-        self.name.as_bytes().first() == Some(&b'.')
+        self.name.as_bytes().split(|byte| *byte == b'/').next_back().and_then(<[u8]>::first) == Some(&b'.')
     }
 
     /// Whether the entry is a directory or a link to one.

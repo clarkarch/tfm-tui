@@ -7,6 +7,7 @@ use super::dialog::{Dialog, DialogKind, EditorField};
 use super::runtime::RuntimeEvent;
 use super::state::ShellEvent;
 use crate::config::UiStyle;
+use crate::fs::bulk_rename::{NumberStyle, preview_names};
 use crate::icons::IconSettings;
 use crate::icons::catalog::CLOSE_ROLE;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
@@ -19,8 +20,12 @@ use opentui::prelude::{
 
 /// The panel width.
 const WIDTH: u16 = 62;
+/// The wider panel the bulk preview needs.
+const BULK_WIDTH: u16 = 76;
 /// The header close slot.
 const CLOSE_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
+/// The bulk name column label width.
+const BULK_LABEL_W: u16 = 9;
 
 /// The mounted dialog.
 pub(crate) struct DialogView {
@@ -32,11 +37,15 @@ pub(crate) struct DialogView {
     close_root: View,
     close_icon: IconView,
     editor: CommandEditorView,
+    bulk: BulkView,
     rows: View,
     action_gap: View,
     buttons: View,
     signature: Vec<String>,
     ui_style: UiStyle,
+    close_hover_surface: std::rc::Rc<std::cell::Cell<OpenColor>>,
+    close_resting_surface: std::rc::Rc<std::cell::Cell<OpenColor>>,
+    close_registered: bool,
 }
 
 /// The persistent command editor fields.
@@ -110,6 +119,88 @@ impl CommandEditorView {
     }
 }
 
+/// The bulk-rename fields: stem input, numbering chips, and live preview.
+struct BulkView {
+    root: View,
+    input: Input,
+    chips: [Text; 3],
+    labels: [Text; 3],
+    preview: View,
+    error: Text,
+}
+
+impl BulkView {
+    fn new(app: &App, proxy: &AppProxy) -> Self {
+        let root = View::new(app).column().width(Length::Percent(100.0)).grow(1.0);
+        let input_row = View::new(app).row().height(1).padding_x(1).gap(1);
+        let input = Input::new(app).height(1).grow(1.0).max_length(255).focusable(true);
+        let change = proxy.clone();
+        input.on_change(move |_, value| {
+            let _ = change.send(RuntimeEvent::DialogStem(value.to_owned()));
+        });
+        let submit = proxy.clone();
+        input.on_submit(move |_, _| {
+            let _ = submit.send(RuntimeEvent::DialogActivate(usize::MAX));
+        });
+        input.on_click(|cx, _| cx.stop_propagation());
+        let name_label = Text::new(app, "New name").width(BULK_LABEL_W).selectable(false);
+        input_row.add(&name_label);
+        input_row.add(&input);
+        let number_row = View::new(app).row().height(1).padding_x(1).gap(1);
+        let number_label = Text::new(app, "Number").width(BULK_LABEL_W).selectable(false);
+        number_row.add(&number_label);
+        let chips = NumberStyle::ALL.map(|style| {
+            let chip = Text::new(app, style.label())
+                .height(1)
+                .padding_x(1)
+                .selectable(false)
+                .mouse_pointer(MousePointer::POINTER);
+            let click = proxy.clone();
+            chip.on_click(move |cx, _| {
+                cx.stop_propagation();
+                let _ = click.send(RuntimeEvent::DialogStyle(style));
+            });
+            chip
+        });
+        for chip in &chips {
+            number_row.add(chip);
+        }
+        let gap = View::new(app).width(Length::Percent(100.0)).height(1);
+        let preview_label = Text::new(app, "Preview").height(1).padding_x(1).selectable(false);
+        let labels = [name_label, number_label, preview_label];
+        let preview = View::new(app).column().width(Length::Percent(100.0)).grow(1.0);
+        let error = Text::new(app, "").height(1).padding_x(1).truncate(true).selectable(false);
+        root.add(&input_row);
+        root.add(&number_row);
+        root.add(&gap);
+        root.add(&labels[2]);
+        root.add(&preview);
+        root.add(&error);
+        Self { root, input, chips, labels, preview, error }
+    }
+
+    fn set_visible(&self, visible: bool) {
+        self.root.visible(visible);
+    }
+
+    fn color(&self, resolved: &ResolvedTheme, surface: crate::theme::Color, style: NumberStyle) {
+        let surface = super::theme_adapter::to_open_color(surface);
+        let text = super::theme_adapter::to_open_color(resolved.text_base);
+        let selected = super::theme_adapter::to_open_color(resolved.surface_selected);
+        self.input.colors(text, surface).focused_colors(text, selected);
+        let muted = super::theme_adapter::to_open_color(resolved.text_muted);
+        for label in &self.labels {
+            label.fg(muted);
+        }
+        for chip in &self.chips {
+            let active = chip.text() == style.label();
+            chip.fg(super::theme_adapter::to_open_color(if active { resolved.accent } else { resolved.text_muted }))
+                .bg(if active { selected } else { surface });
+        }
+        self.error.fg(super::theme_adapter::to_open_color(resolved.feedback_error));
+    }
+}
+
 fn field_row(app: &App, title: &str, input: &Input) -> View {
     let row = View::new(app).row().height(1).padding_x(1).gap(1);
     row.add(&Text::new(app, title).width(8).selectable(false));
@@ -128,6 +219,7 @@ impl DialogView {
             .height(Length::Percent(100.0))
             .z_index(200)
             .bg(OpenColor::rgba(0, 0, 0, 110))
+            .fill_dims_images(true)
             .visible(false);
         let click_proxy = proxy.clone();
         scrim.on_click(move |cx, _| {
@@ -186,7 +278,10 @@ impl DialogView {
         panel.add(&header_gap);
         let editor = CommandEditorView::new(app, proxy);
         editor.set_visible(false);
+        let bulk = BulkView::new(app, proxy);
+        bulk.set_visible(false);
         panel.add(&editor.root);
+        panel.add(&bulk.root);
         panel.add(&rows);
         panel.add(&action_gap);
         panel.add(&buttons);
@@ -201,11 +296,15 @@ impl DialogView {
             close_root,
             close_icon,
             editor,
+            bulk,
             rows,
             action_gap,
             buttons,
             signature: Vec::new(),
             ui_style: UiStyle::Solid,
+            close_hover_surface: std::rc::Rc::new(std::cell::Cell::new(OpenColor::TRANSPARENT)),
+            close_resting_surface: std::rc::Rc::new(std::cell::Cell::new(OpenColor::TRANSPARENT)),
+            close_registered: false,
         };
         view.apply_ui_style(UiStyle::Solid);
         view
@@ -223,6 +322,7 @@ impl DialogView {
         self.header.bg(surface);
         self.header_gap.bg(surface);
         self.action_gap.bg(surface);
+        self.bulk.root.bg(surface);
         self.rows.bg(surface);
         self.buttons.bg(surface);
         self.close_root.bg(surface);
@@ -232,10 +332,42 @@ impl DialogView {
         self.scrim.visible(false);
         self.panel.visible(false);
         self.editor.set_visible(false);
+        self.bulk.set_visible(false);
+    }
+
+    /// The close icon's mounted presentation.
+    #[cfg(test)]
+    pub(super) fn close_icon_presentation(&self) -> crate::icons::view::IconSlotPresentation {
+        self.close_icon.presentation()
+    }
+
+    /// The selected text in the focused editor input.
+    pub(crate) fn editor_selection(&self, field: EditorField) -> Option<String> {
+        let text = match field {
+            EditorField::Label => self.editor.label.selected_text(),
+            EditorField::Command => self.editor.command.selected_text(),
+            EditorField::Icon => self.editor.icon.selected_text(),
+            _ => String::new(),
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The selected text in the bulk field.
+    pub(crate) fn bulk_selection(&self) -> Option<String> {
+        self.bulk_visible().then(|| self.bulk.input.selected_text()).filter(|text| !text.is_empty())
+    }
+
+    /// Whether the bulk field is the live body.
+    pub(crate) fn bulk_visible(&self) -> bool {
+        self.bulk.root.is_visible()
     }
 
     /// Paints the dialog.
-    #[allow(clippy::too_many_arguments, reason = "one dialog paint carries its kind, theme, size, and sink")]
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "one dialog paint carries its kind, theme, size, and sink"
+    )]
     pub(crate) fn sync(
         &mut self,
         app: &App,
@@ -251,23 +383,35 @@ impl DialogView {
         self.panel.visible(true);
         let rows = body_rows(dialog);
         let editor = dialog.editor();
+        let bulk = dialog.is_bulk();
         self.editor.set_visible(editor.is_some());
-        self.rows.visible(editor.is_none());
-        gate.set_text(editor.is_some_and(|editor| editor.focus.is_text()));
+        self.bulk.set_visible(bulk);
+        self.panel.focusable(!bulk);
+        self.rows.visible(editor.is_none() && !bulk);
+        gate.set_text(editor.is_some_and(|editor| editor.focus.is_text()) || bulk);
+        gate.set_bulk(bulk);
         let border = match self.ui_style {
             UiStyle::Solid => 0,
             UiStyle::Outline => 2,
         };
         let chrome = border + 6;
-        let content = if editor.is_some() { 8 } else { u16::try_from(rows.len()).unwrap_or(1) };
+        let content = if editor.is_some() {
+            8
+        } else if bulk {
+            let cap = u16::try_from(bulk_preview_cap(viewport.1, self.ui_style)).unwrap_or(1);
+            u16::try_from(bulk_rows(dialog).min(15)).unwrap_or(1).min(cap).saturating_add(5)
+        } else {
+            u16::try_from(rows.len()).unwrap_or(1)
+        };
         let height = content.saturating_add(chrome);
-        let left = viewport.0.saturating_sub(WIDTH) / 2;
+        let width = if bulk { BULK_WIDTH } else { WIDTH };
+        let left = viewport.0.saturating_sub(width) / 2;
         let top = viewport.1.saturating_sub(height) / 2;
         let surface = resolved.surface_raised;
         self.panel
             .position(Edge::Left, u32::from(left))
             .position(Edge::Top, u32::from(top))
-            .width(WIDTH.min(viewport.0))
+            .width(width.min(viewport.0))
             .height(height.min(viewport.1))
             .bg(super::theme_adapter::to_open_color(surface))
             .border_color(super::theme_adapter::to_open_color(resolved.border_strong))
@@ -275,6 +419,7 @@ impl DialogView {
         self.header.bg(super::theme_adapter::to_open_color(surface));
         self.header_gap.bg(super::theme_adapter::to_open_color(surface));
         self.action_gap.bg(super::theme_adapter::to_open_color(surface));
+        self.bulk.root.bg(super::theme_adapter::to_open_color(surface));
         self.rows.bg(super::theme_adapter::to_open_color(surface));
         self.buttons.bg(super::theme_adapter::to_open_color(surface));
         self.title.set_text(format!("  {}", dialog.title()));
@@ -284,28 +429,41 @@ impl DialogView {
             &mut self.close_icon,
             IconSemanticRequest::new(CLOSE_ROLE, CLOSE_SLOT, icon_settings, resolved.text_muted, surface, true),
         );
-        let close_proxy = proxy.clone();
-        self.close_root.on_click(move |cx, _| {
-            cx.stop_propagation();
-            let _ = close_proxy.send(RuntimeEvent::State(ShellEvent::CloseDialog));
-        });
         let hover_surface = super::theme_adapter::to_open_color(resolved.surface_high);
         let resting_surface = super::theme_adapter::to_open_color(surface);
-        let hover_close = self.close_root.clone();
-        self.close_root.on_hover(move |_, hovered| {
-            hover_close.bg(if hovered { hover_surface } else { resting_surface });
-        });
+        self.close_hover_surface.set(hover_surface);
+        self.close_resting_surface.set(resting_surface);
+        if !self.close_registered {
+            self.close_registered = true;
+            let close_proxy = proxy.clone();
+            self.close_root.on_click(move |cx, _| {
+                cx.stop_propagation();
+                let _ = close_proxy.send(RuntimeEvent::State(ShellEvent::CloseDialog));
+            });
+            let hover_close = self.close_root.clone();
+            let hover_cell = std::rc::Rc::clone(&self.close_hover_surface);
+            let resting_cell = std::rc::Rc::clone(&self.close_resting_surface);
+            self.close_root.on_hover(move |_, hovered| {
+                hover_close.bg(if hovered { hover_cell.get() } else { resting_cell.get() });
+            });
+        }
         self.editor.color(resolved, super::theme_adapter::to_open_color(surface));
         if let Some(editor) = editor {
             self.sync_editor(editor);
+        } else if bulk {
+            self.sync_bulk(app, dialog, resolved, surface);
         } else {
             self.panel.focus();
         }
         let mut signature: Vec<String> = rows.iter().map(|(text, _)| text.clone()).collect();
         signature.push(format!("selected:{}", dialog.selected()));
+        if let Some(editor) = editor {
+            signature.push(format!("existing:{}", editor.existing));
+        }
+        signature.extend(dialog.actions().iter().map(|action| format!("action:{action}")));
         if signature != self.signature {
             self.signature = signature;
-            if editor.is_none() {
+            if editor.is_none() && !bulk {
                 self.rows.clear();
                 for (text, kind) in &rows {
                     let row = View::new(app).row().width(Length::Percent(100.0)).height(1).padding_x(1).child(
@@ -378,6 +536,122 @@ impl DialogView {
             EditorField::Icon => self.editor.icon.focus(),
             _ => self.panel.focus(),
         }
+    }
+}
+
+impl DialogView {
+    fn sync_bulk(&self, app: &App, dialog: &Dialog, resolved: &ResolvedTheme, surface: crate::theme::Color) {
+        let stem = dialog.bulk_stem().unwrap_or_default();
+        let style = dialog.bulk_style().unwrap_or(NumberStyle::Plain);
+        if self.bulk.input.value() != stem {
+            self.bulk.input.set_value(stem);
+        }
+        self.bulk.color(resolved, surface, style);
+        self.bulk.input.focus();
+        self.bulk.preview.clear();
+        let muted = super::theme_adapter::to_open_color(resolved.text_muted);
+        let accent = super::theme_adapter::to_open_color(resolved.accent);
+        let cap = bulk_preview_cap(app.size().1, self.ui_style);
+        let paths = dialog.bulk_paths().unwrap_or_default();
+        let name_width = usize::from(BULK_WIDTH.saturating_sub(11)) / 2;
+        let mut error = None;
+        let shown = if stem.trim().is_empty() {
+            if dialog.bulk_attempted() {
+                error = dialog.preview().and_then(|preview| preview.as_ref().err()).map(ToString::to_string);
+            }
+            paths.len().min(crate::fs::bulk_rename::PREVIEW_LIMIT).min(cap)
+        } else {
+            match dialog.preview() {
+                Some(Ok(plan)) => {
+                    for pair in plan.preview().iter().take(cap) {
+                        let old =
+                            pair.from.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                        let new = pair.to.to_string_lossy();
+                        let changed = new != old;
+                        let row = View::new(app).row().height(1).padding_x(1).gap(1);
+                        row.add(&Text::new(app, truncate(&old, name_width)).height(1).fg(muted).selectable(false));
+                        row.add(&Text::new(app, "→").height(1).fg(muted).selectable(false));
+                        row.add(
+                            &Text::new(app, truncate(&new, name_width))
+                                .height(1)
+                                .fg(if changed { accent } else { muted })
+                                .selectable(false),
+                        );
+                        self.bulk.preview.add(&row);
+                    }
+                    plan.preview().len()
+                }
+                Some(Err(reason)) => {
+                    error = Some(reason.to_string());
+                    for pair in preview_names(stem.trim(), style, paths)
+                        .iter()
+                        .take(cap.min(crate::fs::bulk_rename::PREVIEW_LIMIT))
+                    {
+                        let old =
+                            pair.from.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                        let new = pair.to.to_string_lossy();
+                        let row = View::new(app).row().height(1).padding_x(1).gap(1);
+                        row.add(&Text::new(app, truncate(&old, name_width)).height(1).fg(muted).selectable(false));
+                        row.add(&Text::new(app, "→").height(1).fg(muted).selectable(false));
+                        row.add(&Text::new(app, truncate(&new, name_width)).height(1).fg(accent).selectable(false));
+                        self.bulk.preview.add(&row);
+                    }
+                    paths.len().min(crate::fs::bulk_rename::PREVIEW_LIMIT).min(cap)
+                }
+                None => 0,
+            }
+        };
+        if stem.trim().is_empty() {
+            for path in paths.iter().take(cap.min(crate::fs::bulk_rename::PREVIEW_LIMIT)) {
+                let old = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                let row = View::new(app).row().height(1).padding_x(1);
+                row.add(
+                    &Text::new(app, truncate(&old, name_width.saturating_mul(2).saturating_add(3)))
+                        .height(1)
+                        .fg(muted)
+                        .selectable(false),
+                );
+                self.bulk.preview.add(&row);
+            }
+        }
+        if paths.len() > shown {
+            let row = View::new(app).row().height(1).padding_x(1);
+            row.add(&Text::new(app, format!("… {} more", paths.len() - shown)).height(1).fg(muted).selectable(false));
+            self.bulk.preview.add(&row);
+        }
+        let showing = error.is_some() && (!stem.trim().is_empty() || dialog.bulk_attempted());
+        self.bulk.error.set_text(error.unwrap_or_default());
+        self.bulk.error.visible(showing);
+    }
+}
+
+fn bulk_preview_cap(viewport_height: u16, ui_style: UiStyle) -> usize {
+    let border = match ui_style {
+        UiStyle::Solid => 0,
+        UiStyle::Outline => 2,
+    };
+    usize::from(viewport_height.saturating_sub(border + 6 + 5))
+}
+
+fn bulk_rows(dialog: &Dialog) -> usize {
+    let count = if dialog.bulk_stem().is_some_and(|stem| stem.trim().is_empty()) {
+        dialog.bulk_len().unwrap_or(0).min(crate::fs::bulk_rename::PREVIEW_LIMIT)
+    } else {
+        match dialog.preview() {
+            Some(Ok(plan)) => plan.preview().len(),
+            Some(Err(_)) => dialog.bulk_len().unwrap_or(0).min(crate::fs::bulk_rename::PREVIEW_LIMIT),
+            None => 0,
+        }
+    };
+    let path_count = dialog.bulk_len().unwrap_or(0);
+    count + usize::from(path_count > count)
+}
+
+fn truncate(text: &str, width: usize) -> String {
+    if text.chars().count() > width {
+        format!("{}…", text.chars().take(width.saturating_sub(1)).collect::<String>())
+    } else {
+        text.to_owned()
     }
 }
 
@@ -469,31 +743,94 @@ const fn dialog_border_sides(ui_style: UiStyle) -> Sides {
 
 #[cfg(test)]
 mod tests {
-    use super::dialog_border_sides;
+    use super::{DialogGate, DialogView, bulk_preview_cap, dialog_border_sides};
     use crate::config::UiStyle;
-    use opentui::prelude::Sides;
+    use crate::icons::IconSettings;
+    use crate::icons::runtime::IconRuntime;
+    use crate::shell::dialog::Dialog;
+    use crate::shell::runtime::RuntimeEvent;
+    use opentui::prelude::{Sides, Theme};
+    use opentui::testing::TestApp;
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     #[test]
     fn a_solid_dialog_has_no_sides_and_an_outline_dialog_has_all_four() {
         assert_eq!(dialog_border_sides(UiStyle::Solid), Sides::NONE);
         assert_eq!(dialog_border_sides(UiStyle::Outline), Sides::ALL);
     }
+
+    #[test]
+    fn a_short_viewport_leaves_the_bulk_fixed_rows_room_first() {
+        assert_eq!(bulk_preview_cap(11, UiStyle::Solid), 0, "the fixed rows fill an 11-row viewport");
+        assert_eq!(bulk_preview_cap(15, UiStyle::Solid), 4);
+    }
+
+    #[test]
+    fn many_paints_register_one_close_click() {
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let dialog = Dialog::confirm("Confirm", "Body");
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let count = Rc::new(Cell::new(0_usize));
+        let counter = Rc::clone(&count);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if matches!(event, RuntimeEvent::State(crate::shell::state::ShellEvent::CloseDialog)) {
+                counter.set(counter.get().saturating_add(1));
+            }
+        });
+        let settings = IconSettings::default();
+        for _ in 0..50 {
+            view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, settings, &gate);
+        }
+        let left = (100 - super::WIDTH) / 2;
+        let top: u16 = (30 - 9) / 2;
+        app.render();
+        app.click(left.saturating_add(60), top.saturating_add(1));
+        app.advance(std::time::Duration::from_millis(40));
+        assert_eq!(count.get(), 1, "one close event per click");
+    }
 }
 
 /// Framework gate so input knows a dialog is open.
 #[derive(Debug, Clone)]
-pub(crate) struct DialogGate(std::rc::Rc<std::cell::Cell<bool>>, std::rc::Rc<std::cell::Cell<bool>>);
+pub(crate) struct DialogGate(
+    std::rc::Rc<std::cell::Cell<bool>>,
+    std::rc::Rc<std::cell::Cell<bool>>,
+    std::rc::Rc<std::cell::Cell<bool>>,
+);
 
 impl DialogGate {
     pub(crate) fn new() -> Self {
-        Self(std::rc::Rc::new(std::cell::Cell::new(false)), std::rc::Rc::new(std::cell::Cell::new(false)))
+        Self(
+            std::rc::Rc::new(std::cell::Cell::new(false)),
+            std::rc::Rc::new(std::cell::Cell::new(false)),
+            std::rc::Rc::new(std::cell::Cell::new(false)),
+        )
     }
 
     pub(crate) fn set(&self, open: bool) {
         self.0.set(open);
         if !open {
             self.1.set(false);
+            self.2.set(false);
         }
+    }
+
+    pub(crate) fn set_bulk(&self, bulk: bool) {
+        self.2.set(bulk);
+    }
+
+    pub(crate) fn bulk(&self) -> bool {
+        self.2.get()
     }
 
     pub(crate) fn open(&self) -> bool {

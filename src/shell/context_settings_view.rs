@@ -315,7 +315,8 @@ impl ContextSettingsView {
         let rows = page.rows(document);
         // Absolute rows contribute no flow height, so the canvas declares it.
         self.canvas.height(u16::try_from(rows.len()).unwrap_or(u16::MAX));
-        let signature: Vec<String> = rows.iter().map(|row| row_signature(row, document, page)).collect();
+        let mut signature: Vec<String> = rows.iter().map(|row| row_signature(row, document, page)).collect();
+        signature.push(format!("w:{}", self.content_width));
         if signature != self.signature {
             let old = std::mem::take(&mut self.positions);
             self.signature = signature;
@@ -767,12 +768,11 @@ impl ContextSettingsView {
 }
 
 /// The Extras labels.
-pub(crate) const EXTRA_LABELS: [&str; 9] = [
+pub(crate) const EXTRA_LABELS: [&str; 8] = [
     "Enable right-click menus",
     "Show icons in menus",
     "Show shortcut hints",
     "Show target header",
-    "Show \"Only this item\" row",
     "Show \"Customize this menu\" row",
     "Type-ahead",
     "Animate reordering",
@@ -785,10 +785,9 @@ fn extra_value(index: u8, document: &ContextMenuSettings) -> String {
         1 => document.show_icons(),
         2 => document.show_shortcuts(),
         3 => document.show_header(),
-        4 => document.show_only_this(),
-        5 => document.show_customize_row(),
-        6 => document.type_ahead(),
-        7 => document.animate_reorder(),
+        4 => document.show_customize_row(),
+        5 => document.type_ahead(),
+        6 => document.animate_reorder(),
         _ => return format!("{} ms", document.reorder_ms()),
     };
     if on { "On".to_owned() } else { "Off".to_owned() }
@@ -875,6 +874,7 @@ mod tests {
     use opentui::prelude::Container;
     use opentui::prelude::Theme;
     use opentui::testing::TestApp;
+    use opentui::widget::Widget;
 
     #[test]
     fn the_page_paints_its_tabs() {
@@ -897,5 +897,32 @@ mod tests {
         let text = app.render().text();
         assert!(text.contains("Layout"), "{text}");
         assert!(text.contains("Extras"), "{text}");
+    }
+
+    #[test]
+    fn widening_the_page_rewidths_the_rows() {
+        let app = TestApp::new(140, 40);
+        let proxy = app.proxy();
+        let mut view = ContextSettingsView::new(&app, &proxy, &Theme::dark());
+        app.root().add(view.root());
+        view.set_visible(true);
+        let page = ContextPage::new();
+        let document = ContextMenuSettings::default();
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        view.apply_layout(24, 4, 60, 30);
+        view.sync(&app, &page, &document, &resolved, &proxy, true);
+        app.render();
+        let narrow = view.rows.first().map_or(0.0, |row| row.rect().width);
+        view.apply_layout(24, 4, 100, 30);
+        view.sync(&app, &page, &document, &resolved, &proxy, true);
+        app.render();
+        let wide = view.rows.first().map_or(0.0, |row| row.rect().width);
+        assert!(wide > narrow, "the rows follow the wider content box: {narrow} then {wide}");
+        assert_eq!(wide, f32::from(view.content_width.saturating_sub(super::SCROLLBAR)));
     }
 }

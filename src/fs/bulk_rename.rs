@@ -33,6 +33,31 @@ pub enum NumberStyle {
     Parenthesized,
 }
 
+impl NumberStyle {
+    /// Every style, in picker order.
+    pub const ALL: [Self; 3] = [Self::Plain, Self::Padded, Self::Parenthesized];
+
+    /// The picker label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Plain => "1",
+            Self::Padded => "01",
+            Self::Parenthesized => "(1)",
+        }
+    }
+
+    /// The next style in the picker, wrapping.
+    #[must_use]
+    pub const fn next(self, backwards: bool) -> Self {
+        match (self, backwards) {
+            (Self::Plain, false) | (Self::Parenthesized, true) => Self::Padded,
+            (Self::Padded, false) | (Self::Plain, true) => Self::Parenthesized,
+            (Self::Parenthesized, false) | (Self::Padded, true) => Self::Plain,
+        }
+    }
+}
+
 /// The most pairs a preview shows.
 pub const PREVIEW_LIMIT: usize = 14;
 
@@ -92,7 +117,12 @@ impl std::fmt::Display for BulkError {
             Self::EmptySelection => formatter.write_str("select at least one file"),
             Self::InvalidName { name } => write!(formatter, "'{name}' is not a legal name"),
             Self::Duplicate { name } => write!(formatter, "two files would be named '{name}'"),
-            Self::Existing { path } => write!(formatter, "'{}' already exists", path.display()),
+            Self::Existing { path } => {
+                let name = path
+                    .file_name()
+                    .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+                write!(formatter, "'{name}' already exists")
+            }
         }
     }
 }
@@ -128,8 +158,9 @@ pub fn plan(stem: &str, style: NumberStyle, entries: &[PathBuf]) -> Result<BulkP
             })
         };
         let number = index + 1;
+        let width = width.max(2);
         let mut name = match style {
-            NumberStyle::Plain => stem.to_owned(),
+            NumberStyle::Plain => format!("{stem} {number}"),
             NumberStyle::Padded => format!("{stem}-{number:0width$}"),
             NumberStyle::Parenthesized => format!("{stem} ({number})"),
         };
@@ -146,12 +177,46 @@ pub fn plan(stem: &str, style: NumberStyle, entries: &[PathBuf]) -> Result<BulkP
             return Err(BulkError::Duplicate { name });
         }
         let target = from.parent().unwrap_or_else(|| Path::new(".")).join(&name);
-        if crate::sys::stat::lstat(&target).is_ok() {
+        if target != *from && crate::sys::stat::lstat(&target).is_ok() {
             return Err(BulkError::Existing { path: target });
         }
         pairs.push(RenamePair { from: from.clone(), to: OsString::from_vec(bytes) });
     }
     Ok(BulkPlan { pairs })
+}
+
+/// The names a plan would generate, without validating the filesystem.
+///
+/// This keeps an invalid preview useful: the reason row sits above the same
+/// old-to-new pairs a valid plan would show.
+#[must_use]
+pub fn preview_names(stem: &str, style: NumberStyle, entries: &[PathBuf]) -> Vec<RenamePair> {
+    let width = entries.len().to_string().len().max(2);
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, from)| {
+            let extension = if crate::sys::stat::lstat(from).is_ok_and(|metadata| crate::sys::stat::is_dir(&metadata)) {
+                None
+            } else {
+                from.extension().map(|extension| {
+                    let mut with_dot = OsString::from(".");
+                    with_dot.push(extension);
+                    with_dot
+                })
+            };
+            let number = index + 1;
+            let mut name = match style {
+                NumberStyle::Plain => format!("{stem} {number}"),
+                NumberStyle::Padded => format!("{stem}-{number:0width$}"),
+                NumberStyle::Parenthesized => format!("{stem} ({number})"),
+            };
+            if let Some(extension) = extension {
+                name.push_str(&extension.to_string_lossy());
+            }
+            RenamePair { from: from.clone(), to: OsString::from(name) }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -188,15 +253,15 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_plan_keeps_each_extension() {
+    fn a_plain_plan_numbers_and_keeps_each_extension() {
         let tree = TempTree::new();
         let entries = [tree.file("a.txt"), tree.file("b.md")];
         let plan = plan("trip", NumberStyle::Plain, &entries).expect("the plan should build");
         if let Some(first) = plan.pairs.first() {
-            assert_eq!(first.to, "trip.txt");
+            assert_eq!(first.to, "trip 1.txt");
         }
         if let Some(second) = plan.pairs.get(1) {
-            assert_eq!(second.to, "trip.md");
+            assert_eq!(second.to, "trip 2.md");
         }
     }
 
@@ -210,6 +275,16 @@ mod tests {
     }
 
     #[test]
+    fn styles_cycle_both_ways_and_wrap() {
+        use super::NumberStyle;
+        assert_eq!(NumberStyle::Plain.next(false), NumberStyle::Padded);
+        assert_eq!(NumberStyle::Padded.next(false), NumberStyle::Parenthesized);
+        assert_eq!(NumberStyle::Parenthesized.next(false), NumberStyle::Plain);
+        assert_eq!(NumberStyle::Plain.next(true), NumberStyle::Parenthesized);
+        assert_eq!(NumberStyle::Parenthesized.next(true), NumberStyle::Padded);
+    }
+
+    #[test]
     fn parenthesized_numbers_are_offered() {
         let tree = TempTree::new();
         let entries = [tree.file("a.txt")];
@@ -218,20 +293,37 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_generated_names_are_rejected() {
+    fn repeated_names_get_distinct_plain_numbers() {
         let tree = TempTree::new();
         let entries = [tree.file("a.txt"), tree.file("b.txt")];
-        let error = plan("same", NumberStyle::Plain, &entries).expect_err("the names are not equal");
-        assert_eq!(error, BulkError::Duplicate { name: "same.txt".to_owned() });
+        let plan = plan("same", NumberStyle::Plain, &entries).expect("numbering keeps the names apart");
+        assert_eq!(plan.pairs[0].to, "same 1.txt");
+        assert_eq!(plan.pairs[1].to, "same 2.txt");
+    }
+
+    #[test]
+    fn padding_has_a_minimum_width_of_two() {
+        let tree = TempTree::new();
+        let entry = tree.file("a.txt");
+        let plan = plan("photo", NumberStyle::Padded, &[entry]).expect("the plan should build");
+        assert_eq!(plan.pairs[0].to, "photo-01.txt");
     }
 
     #[test]
     fn an_existing_target_rejects_a_swap_or_chain() {
         let tree = TempTree::new();
-        let first = tree.file("a.txt");
+        let first = tree.file("a 1.txt");
         let second = tree.file("b.txt");
-        let error = plan("a", NumberStyle::Plain, std::slice::from_ref(&second)).expect_err("a.txt exists");
+        let error = plan("a", NumberStyle::Plain, std::slice::from_ref(&second)).expect_err("a 1.txt exists");
         assert!(matches!(error, BulkError::Existing { path } if path == first));
+    }
+
+    #[test]
+    fn a_style_that_keeps_a_name_counts_as_free() {
+        let tree = TempTree::new();
+        let entry = tree.file("holiday-01.jpg");
+        let plan = plan("holiday", NumberStyle::Padded, &[entry]).expect("the unchanged name is free");
+        assert_eq!(plan.pairs[0].to, "holiday-01.jpg");
     }
 
     #[test]
@@ -264,7 +356,7 @@ mod tests {
         let dir = tree.root.join("folder.old");
         std::fs::create_dir(&dir).expect("the directory should be created");
         let plan = plan("name", NumberStyle::Plain, &[dir]).expect("the plan should build");
-        assert_eq!(plan.pairs[0].to, "name");
+        assert_eq!(plan.pairs[0].to, "name 1");
         assert!(Path::new(&plan.pairs[0].to).extension().is_none());
     }
 }

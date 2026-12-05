@@ -220,7 +220,7 @@ fn eq_ignore_case(left: &[u8], right: &[u8]) -> bool {
 }
 
 const fn is_separator(byte: u8) -> bool {
-    matches!(byte, b'.' | b'-' | b'_' | b' ')
+    matches!(byte, b'.' | b'-' | b'_' | b' ' | b'/')
 }
 
 /// Compare two ranks without the active sort comparator.

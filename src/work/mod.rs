@@ -16,10 +16,13 @@
 //! ## Invariants
 //!
 //! - A `Visible` job outranks every `Backlog` job.
+//! - Ready jobs outrank delayed jobs; a delayed job's `not_before` is absolute.
 //! - Jobs of the same rank keep their enqueue order.
 //! - A stopped pool refuses work.
-//! - A job's delay is slept off the lock, after its worker pops it.
-//! - A worker that pops a job is counted in flight until the processor returns.
+//! - A worker that finds only delayed jobs sleeps until the earliest one is due,
+//!   without popping it, so a newly enqueued ready job still wins.
+//! - A worker that pops a job is counted in flight until the processor returns,
+//!   even when the processor panics.
 //! - The phase returns to `Idle` only when no job is queued and none is in
 //!   flight.
 //! - The pool is shared behind an `Arc`, so `enqueue` takes `&self` and the
@@ -30,12 +33,12 @@
 pub mod cpu;
 pub mod gate;
 
-use crate::sys;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How soon a job should run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,7 +80,13 @@ struct Queued<J> {
     seq: u64,
     job: J,
     priority: Priority,
-    delay: Duration,
+    not_before: Instant,
+}
+
+impl<J> Queued<J> {
+    fn ready(&self, now: Instant) -> bool {
+        self.not_before <= now
+    }
 }
 
 impl<J> PartialEq for Queued<J> {
@@ -96,7 +105,12 @@ impl<J> PartialOrd for Queued<J> {
 
 impl<J> Ord for Queued<J> {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.priority.rank().cmp(&other.priority.rank()).then_with(|| other.seq.cmp(&self.seq))
+        let now = Instant::now();
+        self.ready(now)
+            .cmp(&other.ready(now))
+            .then_with(|| self.priority.rank().cmp(&other.priority.rank()))
+            .then_with(|| other.not_before.cmp(&self.not_before))
+            .then_with(|| other.seq.cmp(&self.seq))
     }
 }
 
@@ -178,7 +192,7 @@ impl<J: Send + 'static> WorkPool<J> {
             return;
         }
         let seq = self.next_seq.fetch_add(1, AtomicOrdering::Relaxed);
-        queue.jobs.push(Queued { seq, job, priority, delay });
+        queue.jobs.push(Queued { seq, job, priority, not_before: Instant::now() + delay });
         queue.phase = Phase::Running;
         drop(queue);
         self.shared.wake.notify_one();
@@ -233,7 +247,7 @@ impl<J: Send + 'static> Drop for WorkPool<J> {
 
 fn work<J: Send + 'static>(shared: &Arc<Shared<J>>, processor: &Arc<dyn Fn(J) + Send + Sync>) {
     loop {
-        let (job, delay) = {
+        let job = {
             let Ok(mut queue) = shared.queue.lock() else {
                 return;
             };
@@ -241,9 +255,23 @@ fn work<J: Send + 'static>(shared: &Arc<Shared<J>>, processor: &Arc<dyn Fn(J) + 
                 if queue.phase == Phase::Stopped {
                     return;
                 }
-                if let Some(queued) = queue.jobs.pop() {
-                    queue.working = queue.working.saturating_add(1);
-                    break (queued.job, queued.delay);
+                let now = Instant::now();
+                if let Some(top) = queue.jobs.peek() {
+                    if top.ready(now) {
+                        let Some(queued) = queue.jobs.pop() else {
+                            continue;
+                        };
+                        queue.working = queue.working.saturating_add(1);
+                        break queued.job;
+                    }
+                    // Keep the delayed job queued and sleep until the earliest
+                    // one is due, so a ready job enqueued meanwhile still wins.
+                    let wait = top.not_before.saturating_duration_since(now);
+                    match shared.wake.wait_timeout(queue, wait) {
+                        Ok((next, _)) => queue = next,
+                        Err(poisoned) => queue = poisoned.into_inner().0,
+                    }
+                    continue;
                 }
                 if queue.working == 0 {
                     queue.phase = Phase::Idle;
@@ -254,10 +282,9 @@ fn work<J: Send + 'static>(shared: &Arc<Shared<J>>, processor: &Arc<dyn Fn(J) + 
                 queue = next;
             }
         };
-        if !delay.is_zero() {
-            let _ = sys::time::sleep(delay);
-        }
-        (processor)(job);
+        // A panicking job must not poison the worker or leave its in-flight
+        // slot and phase stuck.
+        let _ = catch_unwind(AssertUnwindSafe(|| (processor)(job)));
         let finished;
         if let Ok(mut queue) = shared.queue.lock() {
             queue.working = queue.working.saturating_sub(1);
@@ -274,6 +301,24 @@ fn work<J: Send + 'static>(shared: &Arc<Shared<J>>, processor: &Arc<dyn Fn(J) + 
     }
 }
 
+impl<J: Send + 'static> WorkPool<J> {
+    /// Wait until idle or `limit` elapses.
+    ///
+    /// The condition is polled so a panicking job cannot leave the caller
+    /// waiting on a missed wake.
+    #[cfg(test)]
+    fn wait_idle_until(&self, limit: Duration) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < limit {
+            if self.phase() == PhaseView::Idle {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PhaseView, Priority, Queued, WorkPool};
@@ -283,8 +328,9 @@ mod tests {
 
     fn drain(jobs: Vec<(u64, Priority)>) -> Vec<u64> {
         let mut heap = BinaryHeap::new();
+        let now = std::time::Instant::now();
         for (seq, (job, priority)) in jobs.into_iter().enumerate() {
-            heap.push(Queued { seq: u64::try_from(seq).expect("small"), job, priority, delay: Duration::ZERO });
+            heap.push(Queued { seq: u64::try_from(seq).expect("small"), job, priority, not_before: now });
         }
         let mut order = Vec::new();
         while let Some(queued) = heap.pop() {
@@ -319,17 +365,22 @@ mod tests {
 
     #[test]
     fn in_flight_work_holds_the_phase_at_running() {
-        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(|_: u64| {});
-        let mut pool = WorkPool::new(1, processor);
-        pool.enqueue(1, Priority::Visible(0), Duration::from_millis(150));
-        for _ in 0..500 {
-            if pool.queued() == 0 && pool.phase() == PhaseView::Running {
-                break;
+        let (started, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |_: u64| {
+            let _ = started.send(());
+            if let Ok(release_rx) = release_rx.lock() {
+                let _ = release_rx.recv();
             }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        });
+        let mut pool = WorkPool::new(1, processor);
+        pool.enqueue(1, Priority::Visible(0), Duration::ZERO);
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("the worker starts the job");
         assert_eq!(pool.queued(), 0, "the worker popped the job");
         assert_eq!(pool.phase(), PhaseView::Running, "a popped job is still in flight");
+        release.send(()).expect("release");
+        pool.wait_idle();
         pool.shutdown();
     }
 
@@ -351,5 +402,34 @@ mod tests {
     fn the_same_rank_stays_stable() {
         let order = drain(vec![(1, Priority::Visible(2)), (2, Priority::Visible(2)), (3, Priority::Visible(2))]);
         assert_eq!(order, vec![1, 2, 3], "equal ranks keep enqueue order");
+    }
+
+    #[test]
+    fn a_panicking_job_does_not_stick_the_pool_or_the_phase() {
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(|job: u64| {
+            assert_ne!(job, 1, "the first job panics");
+        });
+        let mut pool = WorkPool::new(1, processor);
+        pool.enqueue(1, Priority::Visible(0), Duration::ZERO);
+        pool.enqueue(2, Priority::Visible(0), Duration::ZERO);
+        assert!(pool.wait_idle_until(Duration::from_secs(2)), "the good job after the panic still runs");
+        assert_eq!(pool.phase(), PhaseView::Idle, "the panic restored the phase");
+        assert_eq!(pool.queued(), 0);
+        pool.shutdown();
+    }
+
+    #[test]
+    fn a_ready_visible_job_overtakes_an_earlier_delayed_backlog_job() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |job: u64| {
+            let _ = sender.send(job);
+        });
+        let mut pool = WorkPool::new(1, processor);
+        pool.enqueue(1, Priority::Backlog, Duration::from_millis(200));
+        pool.enqueue(2, Priority::Visible(0), Duration::ZERO);
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(2)), Ok(2), "the ready job settles first");
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(2)), Ok(1), "the delayed job still runs");
+        pool.wait_idle();
+        pool.shutdown();
     }
 }

@@ -9,7 +9,7 @@
 //! ## Invariants
 //!
 //! - An invalid command keeps the editor open and names the field.
-//! - Apply is unavailable while a bulk preview is invalid.
+//! - Rename is unavailable while a bulk preview is invalid.
 //! - Escape on a conflict answers Skip, not Cancel.
 
 #![allow(
@@ -395,6 +395,7 @@ pub struct Dialog {
     kind: DialogKind,
     selected: usize,
     preview: Option<Result<BulkPlan, BulkError>>,
+    bulk_attempted: bool,
 }
 
 impl Dialog {
@@ -403,24 +404,31 @@ impl Dialog {
     pub fn confirm(title: &str, body: &str) -> Self {
         Self {
             kind: DialogKind::Confirm { title: title.to_owned(), body: body.to_owned() },
-            selected: 1,
+            selected: 0,
             preview: None,
+            bulk_attempted: false,
         }
     }
 
     /// A conflict.
     #[must_use]
     pub fn conflict(name: &str, more: bool) -> Self {
-        Self { kind: DialogKind::Conflict { name: name.to_owned(), more }, selected: 1, preview: None }
+        Self {
+            kind: DialogKind::Conflict { name: name.to_owned(), more },
+            selected: 1,
+            preview: None,
+            bulk_attempted: false,
+        }
     }
 
     /// A bulk rename.
     #[must_use]
     pub fn bulk(paths: Vec<std::path::PathBuf>) -> Self {
         let mut dialog = Self {
-            kind: DialogKind::BulkRename { stem: String::new(), style: NumberStyle::Padded, paths },
-            selected: 0,
+            kind: DialogKind::BulkRename { stem: String::new(), style: NumberStyle::Plain, paths },
+            selected: 1,
             preview: None,
+            bulk_attempted: false,
         };
         dialog.refresh_preview();
         dialog
@@ -429,7 +437,8 @@ impl Dialog {
     /// A command editor.
     #[must_use]
     pub fn command(editor: CommandEditor) -> Self {
-        Self { kind: DialogKind::Command(editor), selected: 0, preview: None }
+        // Save is the Enter default; Test stays first in the action row.
+        Self { kind: DialogKind::Command(editor), selected: 0, preview: None, bulk_attempted: false }
     }
 
     /// The kind.
@@ -444,7 +453,7 @@ impl Dialog {
         match &self.kind {
             DialogKind::Confirm { title, .. } => title.clone(),
             DialogKind::Conflict { .. } => "Replace the existing item?".to_owned(),
-            DialogKind::BulkRename { .. } => "Bulk rename".to_owned(),
+            DialogKind::BulkRename { paths, .. } => format!("Rename {} items", paths.len()),
             DialogKind::Command(editor) => if editor.existing { "Edit command" } else { "New command" }.to_owned(),
         }
     }
@@ -478,7 +487,7 @@ impl Dialog {
                 }
                 actions
             }
-            DialogKind::BulkRename { .. } => vec!["Cancel", "Apply"],
+            DialogKind::BulkRename { .. } => vec!["Cancel", "Rename"],
             DialogKind::Command(editor) => {
                 if editor.existing {
                     vec!["Test", "Save", "Delete", "Cancel"]
@@ -497,8 +506,85 @@ impl Dialog {
 
     fn refresh_preview(&mut self) {
         if let DialogKind::BulkRename { stem, style, paths } = &self.kind {
-            self.preview = Some(plan(stem, *style, paths));
+            self.preview = Some(plan(stem.trim(), *style, paths));
         }
+    }
+
+    /// Whether this is a bulk rename.
+    #[must_use]
+    pub fn is_bulk(&self) -> bool {
+        matches!(self.kind, DialogKind::BulkRename { .. })
+    }
+
+    /// The bulk stem field.
+    #[must_use]
+    pub fn bulk_stem(&self) -> Option<&str> {
+        match &self.kind {
+            DialogKind::BulkRename { stem, .. } => Some(stem),
+            _ => None,
+        }
+    }
+
+    /// The bulk numbering style.
+    #[must_use]
+    pub fn bulk_style(&self) -> Option<NumberStyle> {
+        match &self.kind {
+            DialogKind::BulkRename { style, .. } => Some(*style),
+            _ => None,
+        }
+    }
+
+    /// The bulk selection size.
+    #[must_use]
+    pub fn bulk_len(&self) -> Option<usize> {
+        match &self.kind {
+            DialogKind::BulkRename { paths, .. } => Some(paths.len()),
+            _ => None,
+        }
+    }
+
+    /// The bulk selection paths.
+    #[must_use]
+    pub fn bulk_paths(&self) -> Option<&[std::path::PathBuf]> {
+        match &self.kind {
+            DialogKind::BulkRename { paths, .. } => Some(paths),
+            _ => None,
+        }
+    }
+
+    /// Whether the invalid bulk stem was submitted.
+    #[must_use]
+    pub fn bulk_attempted(&self) -> bool {
+        self.bulk_attempted
+    }
+
+    /// Marks that the user tried to apply the bulk plan.
+    pub fn mark_bulk_attempted(&mut self) {
+        self.bulk_attempted = true;
+    }
+
+    /// Replaces the bulk stem from its input.
+    pub fn set_bulk_stem(&mut self, stem: String) {
+        if let DialogKind::BulkRename { stem: current, .. } = &mut self.kind {
+            *current = stem;
+        }
+        self.refresh_preview();
+    }
+
+    /// Selects a numbering style.
+    pub fn set_bulk_style(&mut self, style: NumberStyle) {
+        if let DialogKind::BulkRename { style: current, .. } = &mut self.kind {
+            *current = style;
+        }
+        self.refresh_preview();
+    }
+
+    /// Cycles the numbering style.
+    pub fn cycle_bulk_style(&mut self, backwards: bool) {
+        if let DialogKind::BulkRename { style, .. } = &mut self.kind {
+            *style = style.next(backwards);
+        }
+        self.refresh_preview();
     }
 
     /// Edits the bulk stem.
@@ -526,7 +612,7 @@ impl Dialog {
         }
     }
 
-    /// Whether Apply is allowed.
+    /// Whether the confirming action is allowed.
     #[must_use]
     pub fn apply_enabled(&self) -> bool {
         !matches!(self.kind, DialogKind::BulkRename { .. }) || self.bulk_plan().is_some()
@@ -579,13 +665,13 @@ pub fn save_command(document: &mut ContextMenuSettings, command: CustomCommand) 
 
 #[cfg(test)]
 mod tests {
-    use super::{CommandEditor, ConflictChoice, Dialog, EditorField};
+    use super::{CommandEditor, ConflictChoice, Dialog, EditorField, NumberStyle};
 
     #[test]
     fn a_destructive_confirm_starts_on_cancel() {
         let dialog = Dialog::confirm("Delete", "Permanent?");
-        assert_eq!(dialog.selected(), 1);
-        assert_eq!(dialog.actions()[1], "Confirm");
+        assert_eq!(dialog.selected(), 0);
+        assert_eq!(dialog.actions()[dialog.selected()], "Cancel");
     }
 
     #[test]
@@ -600,6 +686,15 @@ mod tests {
     fn apply_to_rest_is_offered_only_when_more_remain() {
         assert_eq!(Dialog::conflict("a", false).actions().len(), 3);
         assert_eq!(Dialog::conflict("a", true).actions().len(), 6);
+    }
+
+    #[test]
+    fn a_bulk_dialog_starts_on_rename_with_the_selection_title() {
+        let dialog = Dialog::bulk(vec![std::path::PathBuf::from("/a.txt"), std::path::PathBuf::from("/b.txt")]);
+        assert_eq!(dialog.title(), "Rename 2 items");
+        assert_eq!(dialog.selected(), 1);
+        assert_eq!(dialog.actions(), vec!["Cancel", "Rename"]);
+        assert_eq!(dialog.bulk_style(), Some(NumberStyle::Plain));
     }
 
     #[test]

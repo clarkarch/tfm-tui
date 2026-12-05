@@ -301,7 +301,9 @@ impl IconRecipe {
     #[must_use]
     pub fn identity(&self) -> RecipeIdentity {
         match self {
-            Self::Glyph { role, style, .. } => RecipeIdentity::Glyph { role: role.clone(), style: *style },
+            Self::Glyph { role, codepoint, style, .. } => {
+                RecipeIdentity::Glyph { role: role.clone(), codepoint: *codepoint, style: *style }
+            }
             Self::ProceduralFile { extension, category } => {
                 RecipeIdentity::Procedural { extension: extension.clone(), category: *category }
             }
@@ -327,6 +329,8 @@ pub enum RecipeIdentity {
     Glyph {
         /// The semantic role.
         role: SemanticIcon,
+        /// The rendered codepoint.
+        codepoint: char,
         /// The artwork style.
         style: IconStyle,
     },
@@ -342,7 +346,9 @@ pub enum RecipeIdentity {
 impl fmt::Display for RecipeIdentity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Glyph { role, style } => write!(formatter, "{}:{}", role.as_str(), style.as_str()),
+            Self::Glyph { role, codepoint, style } => {
+                write!(formatter, "{}:{:x}:{}", role.as_str(), u32::from(*codepoint), style.as_str())
+            }
             Self::Procedural { extension, category } => write!(formatter, "procedural:{extension}:{category:?}"),
         }
     }

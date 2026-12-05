@@ -170,8 +170,6 @@ pub enum BuiltinCommand {
     Disconnect,
     /// Copy the path text.
     CopyPath,
-    /// The `Only this item` row.
-    OnlyThis,
     /// The header text row.
     Header,
     /// The fallback `No actions` row.
@@ -182,7 +180,7 @@ pub enum BuiltinCommand {
 
 impl BuiltinCommand {
     /// Every built-in command.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 31] = [
         Self::Open,
         Self::Copy,
         Self::Cut,
@@ -211,7 +209,6 @@ impl BuiltinCommand {
         Self::Eject,
         Self::Disconnect,
         Self::CopyPath,
-        Self::OnlyThis,
         Self::Header,
         Self::NoActions,
         Self::Customize,
@@ -249,7 +246,6 @@ impl BuiltinCommand {
             Self::Eject => "eject",
             Self::Disconnect => "disconnect",
             Self::CopyPath => "copy-path",
-            Self::OnlyThis => "only-this",
             Self::Header => "header",
             Self::NoActions => "no-actions",
             Self::Customize => "customize",
@@ -294,7 +290,6 @@ impl BuiltinCommand {
             Self::Eject => "Eject",
             Self::Disconnect => "Disconnect",
             Self::CopyPath => "Copy Path",
-            Self::OnlyThis => "Only this item",
             Self::Header => "",
             Self::NoActions => "No actions",
             Self::Customize => "Customize this menu...",
@@ -325,7 +320,7 @@ impl BuiltinCommand {
             Self::Compress | Self::Extract => "archive",
             Self::Eject => "eject",
             Self::Disconnect => "network",
-            Self::OnlyThis | Self::Header | Self::NoActions => "",
+            Self::Header | Self::NoActions => "",
             Self::Customize => "cog",
         }
     }
@@ -355,7 +350,6 @@ impl BuiltinCommand {
                 | Self::NewFolder
                 | Self::SelectAll
                 | Self::Mount
-                | Self::OnlyThis
                 | Self::Header
                 | Self::NoActions
                 | Self::Customize
@@ -390,7 +384,7 @@ impl BuiltinCommand {
             | Self::Eject
             | Self::Disconnect
             | Self::CopyPath => matches!(surface, MenuSurface::Files | MenuSurface::Sidebar),
-            Self::Mount | Self::OnlyThis | Self::Header | Self::NoActions | Self::Customize => true,
+            Self::Mount | Self::Header | Self::NoActions | Self::Customize => true,
         }
     }
 }
@@ -805,6 +799,19 @@ impl MenuLayout {
     }
 }
 
+/// One document parse warning with the setting path and the fallback used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextWarning {
+    /// The dotted setting path.
+    pub setting: String,
+    /// The invalid value text.
+    pub value: String,
+    /// The expected form.
+    pub expected: String,
+    /// What was used instead.
+    pub fallback: String,
+}
+
 /// The complete context-menu document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextMenuSettings {
@@ -812,7 +819,6 @@ pub struct ContextMenuSettings {
     show_icons: bool,
     show_shortcuts: bool,
     show_header: bool,
-    show_only_this: bool,
     show_customize_row: bool,
     type_ahead: bool,
     animate_reorder: bool,
@@ -820,7 +826,7 @@ pub struct ContextMenuSettings {
     layout: MenuLayout,
     submenus: Vec<Submenu>,
     commands: Vec<CustomCommand>,
-    warnings: Vec<String>,
+    warnings: Vec<ContextWarning>,
 }
 
 impl Default for ContextMenuSettings {
@@ -830,7 +836,6 @@ impl Default for ContextMenuSettings {
             show_icons: true,
             show_shortcuts: false,
             show_header: false,
-            show_only_this: true,
             show_customize_row: false,
             type_ahead: true,
             animate_reorder: true,
@@ -872,12 +877,6 @@ impl ContextMenuSettings {
     #[must_use]
     pub const fn show_header(&self) -> bool {
         self.show_header
-    }
-
-    /// Whether the `Only this item` row shows.
-    #[must_use]
-    pub const fn show_only_this(&self) -> bool {
-        self.show_only_this
     }
 
     /// Whether the customize row shows.
@@ -946,7 +945,7 @@ impl ContextMenuSettings {
 
     /// The parse warnings.
     #[must_use]
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[ContextWarning] {
         &self.warnings
     }
 
@@ -968,11 +967,6 @@ impl ContextMenuSettings {
     /// Sets the header flag.
     pub fn set_show_header(&mut self, value: bool) {
         self.show_header = value;
-    }
-
-    /// Sets the only-this flag.
-    pub fn set_show_only_this(&mut self, value: bool) {
-        self.show_only_this = value;
     }
 
     /// Sets the customize flag.
@@ -1053,14 +1047,13 @@ impl ContextMenuSettings {
     pub fn from_toml(table: &Value) -> Self {
         let mut settings = Self::default();
         let Some(table) = table.as_table() else {
-            settings.warnings.push("context-menu: the section is not a table".to_owned());
+            settings.warn("context-menu", "the section", "a table", "the context menu defaults");
             return settings;
         };
         settings.enabled = boolean(table, "enabled", true);
         settings.show_icons = boolean(table, "show-icons", true);
         settings.show_shortcuts = boolean(table, "show-shortcuts", false);
         settings.show_header = boolean(table, "show-header", false);
-        settings.show_only_this = boolean(table, "show-only-this", true);
         settings.show_customize_row = boolean(table, "show-customize-row", false);
         settings.type_ahead = boolean(table, "type-ahead", true);
         settings.animate_reorder = boolean(table, "animate-reorder", true);
@@ -1080,34 +1073,65 @@ impl ContextMenuSettings {
         };
         for value in commands {
             let Some(command) = value.as_table() else {
-                self.warnings.push("context-menu.command: a row is not a table".to_owned());
+                self.warn("context-menu.command", display(value), "a table", "the row is skipped");
                 continue;
             };
             let Some(id) = command.get("id").and_then(Value::as_str) else {
-                self.warnings.push("context-menu.command: a row has no id".to_owned());
+                self.warn("context-menu.command", "a row", "a string id", "the row is skipped");
                 continue;
             };
             if !valid_id(id) || self.commands.iter().any(|command| command.id == id) {
-                self.warnings.push(format!("context-menu.command.{id}: the id is invalid or repeated"));
+                let expected = "1 to 48 lowercase letters, digits, or dashes, once";
+                self.warn(format!("context-menu.command.{id}"), id, expected, "the row is skipped");
                 continue;
             }
             let label = command.get("label").and_then(Value::as_str).unwrap_or(id).to_owned();
             let run = command.get("run").and_then(Value::as_str).unwrap_or_default().to_owned();
             let mut parsed = CustomCommand::new(id.to_owned(), label, run);
-            if let Some(surfaces) = parse_surfaces(command.get("surfaces")) {
+            if let Some(surfaces) = command.get("surfaces")
+                && let Some(surfaces) =
+                    parse_surfaces(Some(surfaces), "context-menu.command.surfaces", &mut self.warnings)
+            {
                 parsed.surfaces = surfaces;
             }
             if let Some(icon) = command.get("icon").and_then(Value::as_str) {
                 icon.clone_into(&mut parsed.icon);
             }
-            if let Some(targets) = command.get("targets").and_then(Value::as_str).and_then(CommandTargets::parse) {
-                parsed.targets = targets;
+            if let Some(targets) = command.get("targets") {
+                if let Some(targets) = targets.as_str().and_then(CommandTargets::parse) {
+                    parsed.targets = targets;
+                } else {
+                    self.warn(
+                        format!("context-menu.command.{id}.targets"),
+                        display(targets),
+                        "one of each, all, folder, none",
+                        "each",
+                    );
+                }
             }
-            if let Some(folder) = command.get("folder").and_then(Value::as_str).and_then(CommandFolder::parse) {
-                parsed.folder = folder;
+            if let Some(folder) = command.get("folder") {
+                if let Some(folder) = folder.as_str().and_then(CommandFolder::parse) {
+                    parsed.folder = folder;
+                } else {
+                    self.warn(
+                        format!("context-menu.command.{id}.folder"),
+                        display(folder),
+                        "one of cwd, parent, home",
+                        "parent",
+                    );
+                }
             }
-            if let Some(mode) = command.get("mode").and_then(Value::as_str).and_then(CommandMode::parse) {
-                parsed.mode = mode;
+            if let Some(mode) = command.get("mode") {
+                if let Some(mode) = mode.as_str().and_then(CommandMode::parse) {
+                    parsed.mode = mode;
+                } else {
+                    self.warn(
+                        format!("context-menu.command.{id}.mode"),
+                        display(mode),
+                        "one of background, capture, detached",
+                        "background",
+                    );
+                }
             }
             parsed.confirm = boolean(command, "confirm", false);
             parsed.refresh = boolean(command, "refresh", true);
@@ -1117,7 +1141,12 @@ impl ContextMenuSettings {
                     .unwrap_or(TIMEOUT_MS_DEFAULT);
             }
             if let Some(problem) = parsed.validate() {
-                self.warnings.push(format!("context-menu.command.{id}: {problem}"));
+                self.warn(
+                    format!("context-menu.command.{id}"),
+                    "the row",
+                    "a valid command",
+                    &format!("the row is skipped: {problem}"),
+                );
                 continue;
             }
             self.commands.push(parsed);
@@ -1130,15 +1159,16 @@ impl ContextMenuSettings {
         };
         for value in submenus {
             let Some(submenu) = value.as_table() else {
-                self.warnings.push("context-menu.submenu: a row is not a table".to_owned());
+                self.warn("context-menu.submenu", display(value), "a table", "the row is skipped");
                 continue;
             };
             let Some(id) = submenu.get("id").and_then(Value::as_str) else {
-                self.warnings.push("context-menu.submenu: a row has no id".to_owned());
+                self.warn("context-menu.submenu", "a row", "a string id", "the row is skipped");
                 continue;
             };
             if !valid_id(id) || self.submenu_slug(id).is_some() {
-                self.warnings.push(format!("context-menu.submenu.{id}: the id is invalid or repeated"));
+                let expected = "1 to 48 lowercase letters, digits, or dashes, once";
+                self.warn(format!("context-menu.submenu.{id}"), id, expected, "the row is skipped");
                 continue;
             }
             let label = submenu.get("label").and_then(Value::as_str).unwrap_or(id).to_owned();
@@ -1146,7 +1176,10 @@ impl ContextMenuSettings {
             if let Some(icon) = submenu.get("icon").and_then(Value::as_str) {
                 icon.clone_into(&mut parsed.icon);
             }
-            if let Some(surfaces) = parse_surfaces(submenu.get("surfaces")) {
+            if let Some(surfaces) = submenu.get("surfaces")
+                && let Some(surfaces) =
+                    parse_surfaces(Some(surfaces), &format!("context-menu.submenu.{id}.surfaces"), &mut self.warnings)
+            {
                 parsed.surfaces = surfaces;
             }
             if let Some(entries) = submenu.get("entries").and_then(Value::as_array) {
@@ -1157,23 +1190,38 @@ impl ContextMenuSettings {
     }
 
     fn parse_layout(&mut self, table: &toml::Table) {
-        let Some(layout) = table.get("layout").and_then(Value::as_table) else {
+        let Some(layout) = table.get("layout") else {
+            return;
+        };
+        let Some(layout) = layout.as_table() else {
+            self.warn("context-menu.layout", display(layout), "a table of surface arrays", "the default layout");
             return;
         };
         for surface in MenuSurface::ALL {
-            let Some(values) = layout.get(surface.key()).and_then(Value::as_array) else {
+            let Some(values) = layout.get(surface.key()) else {
                 continue;
             };
-            let parsed = self.parse_tokens(values, MAX_SURFACE_ENTRIES, surface.key());
+            let Some(values) = values.as_array() else {
+                self.warn(
+                    format!("context-menu.layout.{}", surface.key()),
+                    display(values),
+                    "an array of command tokens",
+                    "the default surface",
+                );
+                continue;
+            };
+            let parsed = self.parse_tokens(values, MAX_SURFACE_ENTRIES, &format!("layout.{}", surface.key()));
             *self.layout.surface_mut(surface) = parsed;
         }
     }
 
-    fn parse_tokens(&self, values: &[Value], max: usize, where_: &str) -> Vec<MenuEntry> {
+    fn parse_tokens(&mut self, values: &[Value], max: usize, where_: &str) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
         let mut commands: Vec<MenuCommand> = Vec::new();
         for value in values.iter().take(max) {
             let Some(token) = value.as_str() else {
+                let setting = format!("context-menu.{where_}");
+                self.warn(setting, display(value), "a command token", "it is skipped");
                 continue;
             };
             let entry = if token == "sep" {
@@ -1188,7 +1236,8 @@ impl ContextMenuSettings {
                 BuiltinCommand::parse(token).map(MenuEntry::builtin)
             };
             let Some(entry) = entry else {
-                // Warnings are collected later through a mutable pass.
+                let setting = format!("context-menu.{where_}");
+                self.warn(setting, format!("'{token}'"), "a known command token", "it is skipped");
                 continue;
             };
             if let Some(command) = entry.command()
@@ -1201,8 +1250,16 @@ impl ContextMenuSettings {
             }
             entries.push(entry);
         }
-        let _ = where_;
         entries
+    }
+
+    fn warn(&mut self, setting: impl Into<String>, value: impl Into<String>, expected: &str, fallback: &str) {
+        self.warnings.push(ContextWarning {
+            setting: setting.into(),
+            value: value.into(),
+            expected: expected.to_owned(),
+            fallback: fallback.to_owned(),
+        });
     }
 
     fn command_by_slug(&self, slug: &str) -> Option<&CustomCommand> {
@@ -1227,7 +1284,6 @@ impl ContextMenuSettings {
         table.insert("show-icons".to_owned(), Value::Boolean(self.show_icons));
         table.insert("show-shortcuts".to_owned(), Value::Boolean(self.show_shortcuts));
         table.insert("show-header".to_owned(), Value::Boolean(self.show_header));
-        table.insert("show-only-this".to_owned(), Value::Boolean(self.show_only_this));
         table.insert("show-customize-row".to_owned(), Value::Boolean(self.show_customize_row));
         table.insert("type-ahead".to_owned(), Value::Boolean(self.type_ahead));
         table.insert("animate-reorder".to_owned(), Value::Boolean(self.animate_reorder));
@@ -1240,48 +1296,44 @@ impl ContextMenuSettings {
             );
         }
         table.insert("layout".to_owned(), Value::Table(layout));
-        if !self.submenus.is_empty() {
-            let rows = self
-                .submenus
-                .iter()
-                .map(|submenu| {
-                    let mut row = toml::Table::new();
-                    row.insert("id".to_owned(), Value::String(submenu.id.clone()));
-                    row.insert("label".to_owned(), Value::String(submenu.label.clone()));
-                    row.insert("icon".to_owned(), Value::String(submenu.icon.clone()));
-                    row.insert("surfaces".to_owned(), Value::Array(surface_values(&submenu.surfaces)));
-                    row.insert(
-                        "entries".to_owned(),
-                        Value::Array(submenu.entries.iter().map(|entry| Value::String(entry.token(self))).collect()),
-                    );
-                    Value::Table(row)
-                })
-                .collect();
-            table.insert("submenu".to_owned(), Value::Array(rows));
-        }
-        if !self.commands.is_empty() {
-            let rows = self
-                .commands
-                .iter()
-                .map(|command| {
-                    let mut row = toml::Table::new();
-                    row.insert("id".to_owned(), Value::String(command.id.clone()));
-                    row.insert("label".to_owned(), Value::String(command.label.clone()));
-                    row.insert("icon".to_owned(), Value::String(command.icon.clone()));
-                    row.insert("surfaces".to_owned(), Value::Array(surface_values(&command.surfaces)));
-                    row.insert("targets".to_owned(), Value::String(command.targets.as_str().to_owned()));
-                    row.insert("folder".to_owned(), Value::String(command.folder.as_str().to_owned()));
-                    row.insert("mode".to_owned(), Value::String(command.mode.as_str().to_owned()));
-                    row.insert("confirm".to_owned(), Value::Boolean(command.confirm));
-                    row.insert("refresh".to_owned(), Value::Boolean(command.refresh));
-                    row.insert("shell".to_owned(), Value::Boolean(command.shell));
-                    row.insert("timeout-ms".to_owned(), Value::Integer(i64::from(command.timeout_ms)));
-                    row.insert("run".to_owned(), Value::String(command.run.clone()));
-                    Value::Table(row)
-                })
-                .collect();
-            table.insert("command".to_owned(), Value::Array(rows));
-        }
+        let rows = self
+            .submenus
+            .iter()
+            .map(|submenu| {
+                let mut row = toml::Table::new();
+                row.insert("id".to_owned(), Value::String(submenu.id.clone()));
+                row.insert("label".to_owned(), Value::String(submenu.label.clone()));
+                row.insert("icon".to_owned(), Value::String(submenu.icon.clone()));
+                row.insert("surfaces".to_owned(), Value::Array(surface_values(&submenu.surfaces)));
+                row.insert(
+                    "entries".to_owned(),
+                    Value::Array(submenu.entries.iter().map(|entry| Value::String(entry.token(self))).collect()),
+                );
+                Value::Table(row)
+            })
+            .collect();
+        table.insert("submenu".to_owned(), Value::Array(rows));
+        let rows = self
+            .commands
+            .iter()
+            .map(|command| {
+                let mut row = toml::Table::new();
+                row.insert("id".to_owned(), Value::String(command.id.clone()));
+                row.insert("label".to_owned(), Value::String(command.label.clone()));
+                row.insert("icon".to_owned(), Value::String(command.icon.clone()));
+                row.insert("surfaces".to_owned(), Value::Array(surface_values(&command.surfaces)));
+                row.insert("targets".to_owned(), Value::String(command.targets.as_str().to_owned()));
+                row.insert("folder".to_owned(), Value::String(command.folder.as_str().to_owned()));
+                row.insert("mode".to_owned(), Value::String(command.mode.as_str().to_owned()));
+                row.insert("confirm".to_owned(), Value::Boolean(command.confirm));
+                row.insert("refresh".to_owned(), Value::Boolean(command.refresh));
+                row.insert("shell".to_owned(), Value::Boolean(command.shell));
+                row.insert("timeout-ms".to_owned(), Value::Integer(i64::from(command.timeout_ms)));
+                row.insert("run".to_owned(), Value::String(command.run.clone()));
+                Value::Table(row)
+            })
+            .collect();
+        table.insert("command".to_owned(), Value::Array(rows));
         table
     }
 }
@@ -1290,10 +1342,53 @@ fn boolean(table: &toml::Table, key: &str, fallback: bool) -> bool {
     table.get(key).and_then(Value::as_bool).unwrap_or(fallback)
 }
 
-fn parse_surfaces(value: Option<&Value>) -> Option<Vec<MenuSurface>> {
-    let list = value?.as_array()?;
-    let surfaces: Vec<MenuSurface> = list.iter().filter_map(Value::as_str).filter_map(MenuSurface::parse).collect();
+fn parse_surfaces(
+    value: Option<&Value>,
+    setting: &str,
+    warnings: &mut Vec<ContextWarning>,
+) -> Option<Vec<MenuSurface>> {
+    let value = value?;
+    let list = value.as_array().or_else(|| {
+        warnings.push(ContextWarning {
+            setting: setting.to_owned(),
+            value: display(value),
+            expected: "an array of files, background, trash, sidebar".to_owned(),
+            fallback: "the default surface".to_owned(),
+        });
+        None
+    })?;
+    let mut surfaces = Vec::new();
+    for item in list {
+        let Some(token) = item.as_str() else {
+            warnings.push(ContextWarning {
+                setting: setting.to_owned(),
+                value: display(item),
+                expected: "one of files, background, trash, sidebar".to_owned(),
+                fallback: "it is skipped".to_owned(),
+            });
+            continue;
+        };
+        let Some(surface) = MenuSurface::parse(token) else {
+            warnings.push(ContextWarning {
+                setting: setting.to_owned(),
+                value: format!("'{token}'"),
+                expected: "one of files, background, trash, sidebar".to_owned(),
+                fallback: "it is skipped".to_owned(),
+            });
+            continue;
+        };
+        if !surfaces.contains(&surface) {
+            surfaces.push(surface);
+        }
+    }
     if surfaces.is_empty() { None } else { Some(surfaces) }
+}
+
+fn display(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("'{text}'"),
+        other => other.to_string(),
+    }
 }
 
 fn surface_values(surfaces: &[MenuSurface]) -> Vec<Value> {

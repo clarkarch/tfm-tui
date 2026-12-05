@@ -10,7 +10,8 @@
 //! ## Invariants
 //!
 //! - A destination that already exists is a conflict; `Conflict::Replace`
-//!   stashes it first.
+//!   stashes it first. A unique landing retries a fresh name when another
+//!   writer claims the chosen one, bounded so a permanent fault cannot spin.
 //! - A cancelled copy keeps the source, even when the last chunk had already
 //!   landed. A duplicate is safer than a lost file.
 //! - A complete destination is kept when the source delete fails; the job
@@ -22,11 +23,13 @@ use super::{
     identity_at, refuse_descendant, rename_noreplace, split, stash_victim, unique_name,
 };
 use crate::sys::{dir, stat};
-use rustix::fd::OwnedFd;
 use rustix::io::Errno;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
+
+/// How many name-race retries a unique landing may spend before giving up.
+const UNIQUE_ATTEMPTS: u16 = 16;
 
 /// How a move runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,36 +104,66 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
     let Some(base) = to_name.file_name() else {
         return Err(Fault::Failed(format!("no name in {}", to_name.display())));
     };
-    let final_name = match job.landing {
+    let mut final_name = match job.landing {
         Landing::Unique => unique_name(&to_parent, base)?,
         Landing::Exact => base.to_os_string(),
     };
-    if stat::stat_at(&to_parent, Path::new(&final_name)).is_ok() {
-        match job.conflict {
-            Conflict::Fail => return Err(Fault::Failed(format!("{} already exists", final_name.to_string_lossy()))),
-            Conflict::Replace => {
-                let Some(root) = job.trash_root.as_ref() else {
-                    return Err(Fault::Failed("no trash root for a replace landing".to_owned()));
-                };
-                stash_victim(&to_parent, &final_name, &job.to, root, sink, job.id, controls)?;
+    let mut attempts = 0_u16;
+    let landing_path = loop {
+        attempts = attempts.saturating_add(1);
+        if attempts > UNIQUE_ATTEMPTS {
+            return Err(Fault::Failed(format!("could not claim a landing for {}", base.to_string_lossy())));
+        }
+        let landing_path = to_parent_path.join(&final_name);
+        if stat::stat_at(&to_parent, Path::new(&final_name)).is_ok() {
+            match (job.landing, job.conflict) {
+                // A unique name is only a hint; another writer can take it
+                // before the rename. Pick a fresh sibling and check again.
+                (Landing::Unique, Conflict::Fail) => {
+                    final_name = unique_name(&to_parent, base)?;
+                    continue;
+                }
+                (_, Conflict::Fail) => {
+                    return Err(Fault::Failed(format!("{} already exists", final_name.to_string_lossy())));
+                }
+                (_, Conflict::Replace) => {
+                    let Some(root) = job.trash_root.as_ref() else {
+                        return Err(Fault::Failed("no trash root for a replace landing".to_owned()));
+                    };
+                    stash_victim(&to_parent, &final_name, &landing_path, root, sink, job.id, controls)?;
+                }
             }
         }
-    }
-    controls.checkpoint()?;
-    match rename_noreplace(&from_parent, &from_name, &to_parent, Path::new(&final_name)) {
-        Ok(()) => {}
-        Err(Fault::Failed(_)) if job.conflict == Conflict::Replace => {
-            let Some(root) = job.trash_root.as_ref() else {
-                return Err(Fault::Failed(format!("{} already exists", final_name.to_string_lossy())));
-            };
-            stash_victim(&to_parent, &final_name, &job.to, root, sink, job.id, controls)?;
-            rename_noreplace(&from_parent, &from_name, &to_parent, Path::new(&final_name))?;
+        controls.checkpoint()?;
+        match rename_noreplace(&from_parent, &from_name, &to_parent, Path::new(&final_name)) {
+            Ok(()) => break landing_path,
+            // Another writer took the unique name after the scan. Only retry when the
+            // name is actually occupied now; a permanent fault (EACCES, ENOENT)
+            // must not spin forever.
+            Err(Fault::Failed(_))
+                if job.landing == Landing::Unique && stat::stat_at(&to_parent, Path::new(&final_name)).is_ok() =>
+            {
+                final_name = unique_name(&to_parent, base)?;
+            }
+            Err(Fault::Failed(_))
+                if job.conflict == Conflict::Replace && stat::stat_at(&to_parent, Path::new(&final_name)).is_ok() =>
+            {
+                // The target reappeared after the first stash (or was taken
+                // between attempts). Stash that one; when the name is free the
+                // failure was not a conflict, so keep the original error.
+                let Some(root) = job.trash_root.as_ref() else {
+                    return Err(Fault::Failed(format!("{} already exists", final_name.to_string_lossy())));
+                };
+                stash_victim(&to_parent, &final_name, &landing_path, root, sink, job.id, controls)?;
+                rename_noreplace(&from_parent, &from_name, &to_parent, Path::new(&final_name))?;
+                break landing_path;
+            }
+            Err(error) => return Err(error),
         }
-        Err(error) => return Err(error),
-    }
+    };
     crate::sys::file::fsync_dir(&to_parent)?;
     if let Ok(identity) = identity_at(&to_parent, Path::new(&final_name)) {
-        (sink)(OpEvent::Landed { id: job.id, path: job.to.clone(), identity });
+        (sink)(OpEvent::Landed { id: job.id, path: landing_path, identity });
     }
     (sink)(OpEvent::Progress { id: job.id, copied: 1, total: 1, unit: ProgressUnit::Members });
     Ok(())
@@ -163,9 +196,42 @@ fn copy_then_delete(
     }
 }
 
-/// The helper a caller uses to open both parents before a rename.
-pub(super) fn _open_pair(from: &Path, to: &Path) -> Result<(OwnedFd, OwnedFd), Fault> {
-    let (from_parent, _) = split(from)?;
-    let (to_parent, _) = split(to)?;
-    Ok((dir::open_dir(&from_parent)?, dir::open_dir(&to_parent)?))
+#[cfg(test)]
+mod tests {
+    use super::{Conflict, Fault, Landing, MoveJob, OpControls, rename};
+    use crate::fs::trash::TrashRoot;
+    use crate::ops::EventSink;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_root() -> PathBuf {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tfm-move-replace-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture root");
+        root
+    }
+
+    #[test]
+    fn a_replace_does_not_stash_twice_when_the_source_is_gone() {
+        let root = temp_root();
+        let target = root.join("target.txt");
+        std::fs::write(&target, b"victim").expect("the victim");
+        let trash = TrashRoot { files: root.join("files"), info: root.join("info") };
+        // The source is missing, so the guard is skipped and the rename still
+        // fails after the victim was stashed.
+        let mut job = MoveJob::new(root.join("missing.txt"), target.clone(), false, Landing::Exact, Conflict::Replace);
+        job.trash_root = Some(trash);
+        let sink: EventSink = Arc::new(|_| {});
+        let controls = OpControls::new();
+
+        assert!(matches!(rename(&sink, &controls, &job), Err(Fault::Failed(_))));
+        assert!(!target.exists(), "the victim was stashed");
+        let infos = std::fs::read_dir(root.join("info")).expect("the info dir").count();
+        assert_eq!(infos, 1, "a free name is not stashed a second time");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

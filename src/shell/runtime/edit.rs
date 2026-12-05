@@ -15,17 +15,99 @@ impl ShellRuntime {
     }
 
     pub(super) fn sync_inline(&mut self, app: &App) {
-        let Some(edit) = self.state.inline_edit().cloned() else {
-            self.inline_view.hide();
-            return;
-        };
-        let resolved = self.published_theme;
-        let viewport = app.size();
-        self.inline_view.sync(app, &edit, &resolved, viewport);
+        self.sync_file_view(app);
+        let moved = self.reveal_inline();
+        if moved {
+            self.sync_file_view(app);
+        }
+        self.focus_inline();
     }
 
-    pub(super) fn hide_inline(&mut self) {
-        self.inline_view.hide();
+    /// Bring the edited entry back if it scrolled out of view.
+    fn reveal_inline(&mut self) -> bool {
+        let Some(path) = self.state.inline_path().map(std::path::Path::to_path_buf) else {
+            return false;
+        };
+        let index = self
+            .browser
+            .visible_entries()
+            .iter()
+            .position(|entry| entry.path == path)
+            .and_then(|index| u32::try_from(index).ok());
+        let Some(index) = index else {
+            return false;
+        };
+        match self.browser.preferences().view {
+            crate::browser::ViewMode::Grid => self.grid.reveal(index),
+            crate::browser::ViewMode::List => self.list.reveal(index),
+        }
+    }
+
+    /// Focus the mounted row editor, if its entry is on screen.
+    pub(super) fn focus_inline(&mut self) -> bool {
+        let path = self.state.inline_path().map(std::path::Path::to_path_buf);
+        // The pool can still hold the previous location's rows for a frame, so
+        // a mount only counts while the path is in the live listing.
+        let present = path.as_deref().is_some_and(|path| {
+            let in_location = match self.browser.location() {
+                crate::fs::location::Location::Directory(directory) => path.parent() == Some(directory.as_path()),
+                _ => true,
+            };
+            in_location && self.browser.visible_entries().iter().any(|entry| entry.path == path)
+        });
+        let focused = present
+            && match self.browser.preferences().view {
+                crate::browser::ViewMode::Grid => self.grid.focus_inline(path.as_deref()),
+                crate::browser::ViewMode::List => self.list.focus_inline(path.as_deref()),
+            };
+        self.view.focus_adapter().set_inline_focused(focused);
+        focused
+    }
+
+    /// Copy the focused row editor's selection.
+    pub(super) fn copy_inline(&mut self, app: &App) {
+        let path = self.state.inline_path().map(std::path::Path::to_path_buf);
+        let selected = match self.browser.preferences().view {
+            crate::browser::ViewMode::Grid => self.grid.inline_selection(path.as_deref()),
+            crate::browser::ViewMode::List => self.list.inline_selection(path.as_deref()),
+        };
+        if let Some(text) = selected {
+            app.copy_to_clipboard(&text);
+        }
+    }
+
+    pub(super) fn hide_inline(&mut self, app: &App) {
+        self.view.focus_adapter().set_inline_focused(false);
+        self.sync_file_view(app);
+    }
+
+    /// Cancel an open inline editor, dropping a create placeholder once.
+    pub(super) fn cancel_inline(&mut self, app: &App) {
+        if self.state.inline_edit().is_none() {
+            return;
+        }
+        for effect in self.state.transition(ShellEvent::CancelInline) {
+            self.apply_effect(app, effect);
+        }
+    }
+
+    /// Settle the editor before the location changes.
+    ///
+    /// A rename commits so its outcome cannot chase an invisible row; a create
+    /// cancels and releases its placeholder. A rejected name is cancelled
+    /// instead of following the navigation.
+    pub(super) fn settle_inline_before_navigation(&mut self, app: &App) {
+        let Some(edit) = self.state.inline_edit().cloned() else {
+            return;
+        };
+        if edit.placeholder().is_some() {
+            self.cancel_inline(app);
+            return;
+        }
+        for effect in self.state.transition(ShellEvent::SubmitInline) {
+            self.apply_effect(app, effect);
+        }
+        self.cancel_inline(app);
     }
 
     pub(super) fn cancel_inline_effect(&mut self, app: &App, placeholder: &std::path::Path) {

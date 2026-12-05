@@ -203,6 +203,9 @@ impl ShellRuntime {
         let Some(path) = self.browser.visible_entries().get(index).map(|entry| entry.path.clone()) else {
             return;
         };
+        if self.state.inline_path().is_some_and(|editing| editing != path) {
+            self.settle_inline_before_navigation(cx.app());
+        }
         // A tile click stops propagation, so the file region must claim focus
         // itself or a later bare key never reaches type-to-search.
         self.apply_state_event(
@@ -301,6 +304,7 @@ impl ShellRuntime {
         );
         self.grid.set_viewport_height(content_height);
         self.list.set_viewport_height(content_height);
+        let inline = self.state.inline_edit().cloned();
         match mode {
             ViewMode::Grid => {
                 let mut paint = GridPaint {
@@ -318,7 +322,14 @@ impl ShellRuntime {
                     smooth_scroll_ms: self.state.smooth_scroll_ms(),
                     thumbs: &mut self.thumbs,
                 };
-                self.grid.sync(&self.browser, layout, self.hovered, (content_width, content_height), &mut paint);
+                self.grid.sync(
+                    &self.browser,
+                    layout,
+                    self.hovered,
+                    (content_width, content_height),
+                    inline.as_ref(),
+                    &mut paint,
+                );
             }
             ViewMode::List => {
                 let mut paint = ListPaint {
@@ -341,10 +352,14 @@ impl ShellRuntime {
                     layout,
                     self.hovered,
                     (content_width, content_height),
+                    inline.as_ref(),
                     &mut paint,
                     SystemTime::now(),
                 );
             }
+        }
+        if inline.is_some() {
+            self.focus_inline();
         }
     }
 

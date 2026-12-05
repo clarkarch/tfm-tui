@@ -442,6 +442,9 @@ impl ShellRuntime {
                     &format!("Could not open {}: not a file or directory", path_display::encode_path(&path)),
                 );
             }
+            BrowserEffect::Error(message) | BrowserEffect::ErrorThen { message, .. } => {
+                self.push_error(app, "Folder failed", &message);
+            }
             BrowserEffect::None
             | BrowserEffect::ScheduleSearch { .. }
             | BrowserEffect::Walk { .. }
@@ -467,6 +470,9 @@ impl ShellRuntime {
     }
 
     fn navigate_with(&mut self, app: &App, location: Location, selected: Option<PathBuf>, focus: FreshFocus) {
+        // The visible row will unmount, so typing must go to the model until
+        // the listing decides whether the edited path is mounted again.
+        self.view.focus_adapter().set_inline_focused(false);
         for effect in self.state.transition(ShellEvent::CloseToolbar) {
             self.apply_effect(app, effect);
         }
@@ -502,6 +508,7 @@ impl ShellRuntime {
         let HistoryEffect::Navigate { location, selected } = self.history.transition(event) else {
             return;
         };
+        self.view.focus_adapter().set_inline_focused(false);
         for effect in self.state.transition(ShellEvent::CloseToolbar) {
             self.apply_effect(app, effect);
         }

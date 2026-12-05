@@ -10,6 +10,7 @@ use tfm::launch::Target;
 
 mod shot;
 
+#[allow(clippy::too_many_lines, reason = "one throwaway review sequence")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join("tfm-screenshot");
     let _ = fs::remove_dir_all(&root);
@@ -56,6 +57,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target = Target { directory: root.clone(), selected: None, explicit: false };
     let _shell = tfm::shell::build_with_places(&app, &target, places.clone());
     shot::save(&app, "/tmp/opencode/shot-grid.ppm")?;
+    app.press("f2");
+    app.advance(Duration::from_millis(50));
+    shot::save(&app, "/tmp/opencode/shot-rename.ppm")?;
+    app.press("escape");
 
     app.press("tab");
     app.press("down");
@@ -115,6 +120,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         short.press("down");
     }
     shot::save(&short, "/tmp/opencode/shot-settings-short.ppm")?;
+
+    let bulk = TestApp::new(120, 24);
+    let _bulk_shell = tfm::shell::build_with_places(&bulk, &target, places.clone());
+    bulk.press("ctrl+a");
+    bulk.press("f2");
+    bulk.type_text("trip");
+    bulk.advance(Duration::from_millis(50));
+    shot::save(&bulk, "/tmp/opencode/shot-bulk-rename.ppm")?;
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&places_home);

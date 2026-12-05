@@ -271,6 +271,7 @@ pub struct Toast {
     count: u32,
     phase: Phase,
     kind: ToastKind,
+    collapse_generation: u64,
 }
 
 impl Toast {
@@ -651,6 +652,14 @@ impl ToastModel {
                     effects.push(Effect::CancelExpiry(toast.id));
                 }
             }
+            if toast.expanded() {
+                toast.collapse_generation = toast.collapse_generation.wrapping_add(1);
+                effects.push(Effect::ArmCollapse {
+                    id: toast.id,
+                    generation: toast.collapse_generation,
+                    after_ms: Self::COLLAPSE_MS,
+                });
+            }
             effects.push(self.bump());
             return effects;
         }
@@ -679,6 +688,7 @@ impl ToastModel {
             count: 1,
             phase: Phase::Visible { lifetime, holds },
             kind,
+            collapse_generation: 0,
         });
         if !draft.sticky && self.focused {
             effects.push(Effect::ArmExpiry { id, generation: 1, after_ms: self.duration_ms });
@@ -743,16 +753,12 @@ impl ToastModel {
         if toast.expanded() {
             return self.collapse(id, None);
         }
-        let Phase::Visible { lifetime, holds } = &mut toast.phase else {
+        toast.collapse_generation = toast.collapse_generation.wrapping_add(1);
+        let generation = toast.collapse_generation;
+        let Phase::Visible { holds, .. } = &mut toast.phase else {
             return Vec::new();
         };
         holds.insert(HoldReason::Expanded);
-        let generation = if let Lifetime::Timed { generation, .. } = lifetime {
-            *generation = generation.wrapping_add(1);
-            *generation
-        } else {
-            1
-        };
         vec![
             Effect::CancelExpiry(id),
             Effect::CancelCollapse(id),
@@ -769,7 +775,7 @@ impl ToastModel {
         let Some(toast) = self.toasts.get_mut(index) else {
             return Vec::new();
         };
-        if generation.is_some_and(|generation| toast.timed_generation() != Some(generation)) {
+        if generation.is_some_and(|generation| toast.collapse_generation != generation) {
             return Vec::new();
         }
         let Phase::Visible { lifetime, holds } = &mut toast.phase else {
@@ -866,6 +872,7 @@ impl ToastModel {
         }
         self.width = width;
         self.height = height;
+        let mut effects = self.evict_for_capacity();
         let mut bodies = Vec::with_capacity(self.toasts.len());
         for toast in &self.toasts {
             bodies.push(self.body(&toast.message, measure));
@@ -873,11 +880,15 @@ impl ToastModel {
         for (toast, body) in self.toasts.iter_mut().zip(bodies) {
             toast.body = body;
         }
-        vec![self.bump()]
+        effects.push(self.bump());
+        effects
     }
 
     /// Hold or release every visible toast for a focus change.
-    pub fn focus_changed(&mut self, focused: bool) -> Vec<Effect> {
+    ///
+    /// `remaining` supplies the live remainder for each toast so an unfocus
+    /// after time passed freezes the real clock, not the original duration.
+    pub fn focus_changed(&mut self, focused: bool, remaining: &dyn Fn(ToastId) -> u64) -> Vec<Effect> {
         self.focused = focused;
         let ids: Vec<ToastId> = self.toasts.iter().filter(|toast| toast.visible()).map(|toast| toast.id).collect();
         let mut effects = Vec::new();
@@ -885,8 +896,7 @@ impl ToastModel {
             effects.extend(if focused {
                 self.release(id, HoldReason::Unfocused)
             } else {
-                let remaining = self.remaining_ms(id).unwrap_or(self.duration_ms);
-                self.hold(id, HoldReason::Unfocused, remaining)
+                self.hold(id, HoldReason::Unfocused, remaining(id))
             });
         }
         effects
@@ -931,6 +941,7 @@ impl ToastModel {
             count: 1,
             phase: Phase::Visible { lifetime: Lifetime::Sticky, holds: std::collections::BTreeSet::new() },
             kind: ToastKind::Progress { verb, done: 0, total, unit, status: ProgressStatus::Running, control },
+            collapse_generation: 0,
         });
         (id, {
             effects.push(self.bump());
@@ -973,15 +984,19 @@ impl ToastModel {
                     ProgressOutcome::Cancelled => ProgressStatus::Cancelled,
                 };
                 if matches!(outcome, ProgressOutcome::Done | ProgressOutcome::Cancelled) {
-                    let mut holds = std::collections::BTreeSet::new();
+                    // Keep pointer and expansion holds; only the focus hold is
+                    // rebuilt for the new timed phase.
+                    let mut holds = match &toast.phase {
+                        Phase::Visible { holds, .. } => holds.clone(),
+                        Phase::Fading { .. } => std::collections::BTreeSet::new(),
+                    };
+                    let _ = holds.remove(&HoldReason::Unfocused);
                     if !self.focused {
                         let _ = holds.insert(HoldReason::Unfocused);
                     }
-                    if let Some(toast) = self.toasts.get_mut(index) {
-                        toast.phase =
-                            Phase::Visible { lifetime: Lifetime::Timed { remaining_ms: 1000, generation: 1 }, holds };
-                    }
-                    if self.focused {
+                    toast.phase =
+                        Phase::Visible { lifetime: Lifetime::Timed { remaining_ms: 1000, generation: 1 }, holds };
+                    if self.focused && !toast.expanded() {
                         effects.push(Effect::ArmExpiry { id, generation: 1, after_ms: 1000 });
                     }
                 }
@@ -1271,6 +1286,32 @@ mod tests {
     }
 
     #[test]
+    fn coalescing_an_expanded_toast_rearms_its_collapse() {
+        let mut model = ToastModel::default();
+        let _ = model.push(ToastDraft::new(Level::Info, "Copy failed", "word ".repeat(80)), 80, 24, &width);
+        let id = model.toasts()[0].id();
+        let first = model
+            .toggle_expand(id)
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::ArmCollapse { generation, .. } => Some(generation),
+                _ => None,
+            })
+            .expect("the first expansion arms a collapse");
+        let effects = model.push(ToastDraft::new(Level::Info, "Copy failed", "word ".repeat(80)), 80, 24, &width);
+        let second = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::ArmCollapse { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("coalescing rearmed the collapse");
+        assert!(second > first, "the old collapse generation is retired");
+        assert!(model.collapse(id, Some(first)).is_empty(), "the old timer cannot fold it");
+        assert!(!model.collapse(id, Some(second)).is_empty(), "the new timer folds it");
+    }
+
+    #[test]
     fn duration_defaults_and_sticky_has_no_clock() {
         let mut model = ToastModel::default();
         let effect = model.push(ToastDraft::new(Level::Info, "a", "a"), 80, 24, &width);
@@ -1310,7 +1351,7 @@ mod tests {
     fn unfocus_holds_every_toast_and_focus_resumes_it() {
         let mut model = ToastModel::default();
         let id = push(&mut model, "a", "a");
-        model.focus_changed(false);
+        model.focus_changed(false, &|_| 1234);
         assert!(
             matches!(
                 model.toasts()[0].phase(),
@@ -1319,9 +1360,10 @@ mod tests {
             "the unfocused hold is present"
         );
         let remaining = model.remaining_ms(id).expect("the timer is frozen");
+        assert_eq!(remaining, 1234, "the real remainder is frozen, not the full duration");
         model.expire(id, 1);
         assert!(matches!(model.toasts()[0].phase(), Phase::Visible { .. }));
-        let resume = model.focus_changed(true);
+        let resume = model.focus_changed(true, &|_| 1234);
         assert!(matches!(model.toasts()[0].phase(), Phase::Visible { holds, .. } if holds.is_empty()));
         assert!(
             resume.iter().any(|effect| matches!(effect, Effect::ArmExpiry { after_ms, .. } if *after_ms == remaining))
@@ -1351,6 +1393,28 @@ mod tests {
         let collapse = model.toggle_expand(id);
         assert!(collapse.iter().any(|effect| matches!(effect, Effect::CancelCollapse(_))));
         assert!(!model.toasts()[0].expanded());
+    }
+
+    #[test]
+    fn a_sticky_toast_still_folds_on_its_collapse_timer() {
+        let mut model = ToastModel::default();
+        let _ = model.push(ToastDraft::new(Level::Error, "sticky", "word ".repeat(80)).sticky(), 80, 24, &width);
+        let id = model.toasts()[0].id();
+        let expand = model.toggle_expand(id);
+        let generation = expand
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::ArmCollapse { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("a sticky expansion still arms a collapse");
+        let collapse = model.collapse(id, Some(generation));
+        assert!(collapse.iter().any(|effect| matches!(effect, Effect::CancelCollapse(_))));
+        assert!(!model.toasts()[0].expanded(), "the sticky toast folds back");
+        assert!(
+            !collapse.iter().any(|effect| matches!(effect, Effect::ArmExpiry { .. })),
+            "a folded sticky toast has no expiry clock"
+        );
     }
 
     #[test]
@@ -1424,6 +1488,20 @@ mod tests {
         assert_eq!(effects.iter().filter(|effect| matches!(effect, Effect::CancelExpiry(_))).count(), 2);
         assert!(effects.iter().any(|effect| matches!(effect, Effect::Removed(_))));
         assert!(!model.is_visible());
+    }
+
+    #[test]
+    fn a_shorter_relayout_evicts_to_the_new_cap() {
+        let mut model = ToastModel::default();
+        for index in 0..3 {
+            model.push(ToastDraft::new(Level::Info, format!("a{index}"), "a"), 80, 40, &width);
+        }
+        assert_eq!(model.toasts().len(), 3);
+        let effects = model.relayout(80, 6, &width);
+        assert!(model.toasts().len() <= 1, "the shorter viewport keeps at most one card");
+        assert!(model.overflow() >= 2, "the evicted toasts join the overflow row");
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::OverflowChanged)));
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::Removed(_))));
     }
 
     #[test]

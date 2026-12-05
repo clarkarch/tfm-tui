@@ -11,6 +11,8 @@
 //! - A submenu flips left when it would clip and clamps vertically.
 //! - Rows keep one cell height; dividers print a muted rule.
 //! - The close button and every row forward an index, never a widget handle.
+//! - Only an enabled row activates; a divider, blank, chrome, or disabled row
+//!   swallows the click and keeps the menu open.
 
 #![allow(
     unreachable_pub,
@@ -71,8 +73,8 @@ pub(crate) fn menu_contains(
     column: u16,
     row: u16,
 ) -> bool {
-    let (left, top, width, height) = panel_bounds(menu, settings, ui_style, viewport);
-    if inside(left, top, width, height, column, row) {
+    let (panel_left, panel_top, width, height) = panel_bounds(menu, settings, ui_style, viewport);
+    if inside(panel_left, panel_top, width, height, column, row) {
         return true;
     }
     let Some(submenu) = menu.submenu() else {
@@ -84,7 +86,9 @@ pub(crate) fn menu_contains(
     };
     let height = u16::try_from(submenu.rows().len()).unwrap_or(u16::MAX).saturating_add(border + 2);
     let width = ContextMenu::submenu_width().min(viewport.0);
-    let (left, top) = submenu_anchor(menu.anchor().0, menu.anchor().1, submenu.parent(), width, height, viewport);
+    // Anchor from the clamped panel, not the raw pointer, so hit testing
+    // follows the painted submenu near the right or bottom edge.
+    let (left, top) = submenu_anchor(panel_left, panel_top, submenu.parent(), width, height, viewport);
     inside(left, top, width, height, column, row)
 }
 
@@ -138,6 +142,9 @@ pub(crate) struct ContextMenuView {
     signature: Vec<String>,
     submenu_signature: Vec<String>,
     ui_style: UiStyle,
+    close_hover_surface: Rc<Cell<OpenColor>>,
+    close_resting_surface: Rc<Cell<OpenColor>>,
+    close_registered: bool,
 }
 
 impl ContextMenuView {
@@ -198,6 +205,11 @@ impl ContextMenuView {
         panel.add(&header);
         panel.add(&header_gap);
         panel.add(&rows_root);
+        // A click on the panel chrome, padding, or a non-actionable row must
+        // not fall through to the outside handler and dismiss the menu. A
+        // right click on the chrome still reaches the outside handler.
+        panel.on_click(|cx, _| cx.stop_propagation());
+        submenu_root.on_click(|cx, _| cx.stop_propagation());
         root.add(&panel);
         root.add(&submenu_root);
         app.root().add(&root);
@@ -219,6 +231,9 @@ impl ContextMenuView {
             submenu_signature: Vec::new(),
             panel_width: 0,
             ui_style: UiStyle::Solid,
+            close_hover_surface: Rc::new(Cell::new(theme.highlight_bg)),
+            close_resting_surface: Rc::new(Cell::new(theme.surface)),
+            close_registered: false,
         }
     }
 
@@ -284,17 +299,24 @@ impl ContextMenuView {
                 true,
             ),
         );
-        let sync_proxy = proxy.clone();
-        self.close_root.on_click(move |cx, _| {
-            cx.stop_propagation();
-            let _ = sync_proxy.send(RuntimeEvent::CloseContextMenu);
-        });
         let hover_surface = open(resolved.surface_high);
         let resting_surface = open(resolved.surface_raised);
-        let hover_close = self.close_root.clone();
-        self.close_root.on_hover(move |_, hovered| {
-            hover_close.bg(if hovered { hover_surface } else { resting_surface });
-        });
+        self.close_hover_surface.set(hover_surface);
+        self.close_resting_surface.set(resting_surface);
+        if !self.close_registered {
+            self.close_registered = true;
+            let sync_proxy = proxy.clone();
+            self.close_root.on_click(move |cx, _| {
+                cx.stop_propagation();
+                let _ = sync_proxy.send(RuntimeEvent::CloseContextMenu);
+            });
+            let hover_close = self.close_root.clone();
+            let hover_cell = Rc::clone(&self.close_hover_surface);
+            let resting_cell = Rc::clone(&self.close_resting_surface);
+            self.close_root.on_hover(move |_, hovered| {
+                hover_close.bg(if hovered { hover_cell.get() } else { resting_cell.get() });
+            });
+        }
         let signature = signature(menu, settings);
         if signature != self.signature {
             self.signature = signature;
@@ -403,17 +425,6 @@ impl ContextMenuView {
                     text.fg(open(resolved.text_muted));
                     root.add(&text);
                 }
-                let hover_proxy = proxy.clone();
-                root.on_hover(move |_, hovered| {
-                    let _ = hover_proxy.send(RuntimeEvent::ContextMenuHover { area, index: hovered.then_some(index) });
-                });
-                if *enabled {
-                    let click_proxy = proxy.clone();
-                    root.on_click(move |cx, _| {
-                        cx.stop_propagation();
-                        let _ = click_proxy.send(RuntimeEvent::ContextMenuActivate { area, index: Some(index) });
-                    });
-                }
             }
             MenuRow::Submenu { label, icon, enabled, reason, .. } => {
                 if settings.show_icons() && !icon.is_empty() {
@@ -441,27 +452,34 @@ impl ContextMenuView {
                     arrow.fg(open(resolved.text_muted));
                     root.add(&arrow);
                 }
-                let hover_proxy = proxy.clone();
-                root.on_hover(move |_, hovered| {
-                    let _ = hover_proxy.send(RuntimeEvent::ContextMenuHover { area, index: hovered.then_some(index) });
-                });
-                if *enabled {
-                    let click_proxy = proxy.clone();
-                    root.on_click(move |cx, _| {
-                        cx.stop_propagation();
-                        let _ = click_proxy.send(RuntimeEvent::ContextMenuActivate { area, index: Some(index) });
-                    });
-                }
             }
         }
+        let actionable = matches!(row, MenuRow::Command { enabled: true, .. } | MenuRow::Submenu { enabled: true, .. });
+        // Only an interactive row gets a pointer and a hover highlight, so a
+        // divider or a blank row never looks clickable.
+        root.mouse_pointer(if actionable { MousePointer::POINTER } else { MousePointer::DEFAULT });
+        if !matches!(row, MenuRow::Divider | MenuRow::Blank) {
+            let hover_proxy = proxy.clone();
+            root.on_hover(move |_, hovered| {
+                let _ = hover_proxy.send(RuntimeEvent::ContextMenuHover { area, index: hovered.then_some(index) });
+            });
+        }
+        // Every row stops an interior click so it cannot reach the outside
+        // pass-through and dismiss the menu. Only an actionable row activates.
+        let click_proxy = proxy.clone();
+        root.on_click(move |cx, _| {
+            cx.stop_propagation();
+            if actionable {
+                let _ = click_proxy.send(RuntimeEvent::ContextMenuActivate { area, index: Some(index) });
+            }
+        });
         // A right click on a row runs it, like the old menu. It also keeps
         // the menu open over a divider or a disabled row.
-        let enabled = matches!(row, MenuRow::Command { enabled: true, .. } | MenuRow::Submenu { enabled: true, .. });
         let right_proxy = proxy.clone();
         root.on_mouse(move |cx, event| {
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {
                 cx.stop_propagation();
-                if enabled {
+                if actionable {
                     let _ = right_proxy.send(RuntimeEvent::ContextMenuActivate { area, index: Some(index) });
                 }
             }
@@ -711,8 +729,18 @@ pub(crate) fn attach_outside(root: &View, proxy: &AppProxy) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_anchor, divider_width, submenu_anchor};
+    use super::super::context_menu::{Build, ContextMenu, MenuTargets};
+    use super::{ContextMenuView, clamp_anchor, divider_width, menu_contains, panel_bounds, submenu_anchor};
     use crate::config::UiStyle;
+    use crate::config::context_menu::{BuiltinCommand, ContextMenuSettings, MenuEntry, MenuSurface, Submenu};
+    use crate::icons::runtime::IconRuntime;
+    use crate::keys::config::KeyConfig;
+    use crate::shell::runtime::RuntimeEvent;
+    use opentui::prelude::Theme;
+    use opentui::testing::TestApp;
+    use std::cell::Cell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
 
     #[test]
     fn a_divider_fills_the_row_between_equal_side_gaps() {
@@ -737,5 +765,85 @@ mod tests {
     fn a_submenu_clamps_vertically() {
         let (_, top) = submenu_anchor(5, 24, 4, 20, 10, (80, 30));
         assert_eq!(top, 20);
+    }
+
+    #[test]
+    fn a_clamped_submenu_is_hit_where_it_is_painted() {
+        let mut document = ContextMenuSettings::default();
+        let mut submenu = Submenu::new("open-with".to_owned(), "Open with".to_owned());
+        submenu.entries = vec![MenuEntry::builtin(BuiltinCommand::Open)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.insert(0, MenuEntry::Submenu(id));
+        let viewport = (80, 24);
+        let mut menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (60, 20),
+            viewport,
+            clipboard_len: 0,
+        })
+        .menu;
+        menu.open_submenu(id);
+        let submenu_height =
+            menu.submenu().and_then(|open| u16::try_from(open.rows().len()).ok()).unwrap_or(1).saturating_add(2);
+        let (left, top, _, _) = panel_bounds(&menu, &document, UiStyle::Solid, viewport);
+        let (painted_left, painted_top) =
+            submenu_anchor(left, top, 0, ContextMenu::submenu_width(), submenu_height, viewport);
+        assert!(
+            menu_contains(&menu, &document, UiStyle::Solid, viewport, painted_left, painted_top),
+            "the painted submenu cell is inside the menu"
+        );
+    }
+
+    #[test]
+    fn many_paints_register_one_close_click() {
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = ContextMenuView::new(app.app(), &Theme::dark());
+        let mut document = ContextMenuSettings::default();
+        document.set_enabled(true);
+        document.set_show_header(true);
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (30, 3),
+            viewport: (100, 30),
+            clipboard_len: 0,
+        })
+        .menu;
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let mut icons = IconRuntime::new();
+        let count = Rc::new(Cell::new(0_usize));
+        let counter = Rc::clone(&count);
+        app.app().on_message(move |_, event: &RuntimeEvent| {
+            if matches!(event, RuntimeEvent::CloseContextMenu) {
+                counter.set(counter.get().saturating_add(1));
+            }
+        });
+        let settings = crate::icons::IconSettings::default();
+        for _ in 0..50 {
+            view.sync(app.app(), &menu, &document, &resolved, &mut icons, settings, &proxy, (100, 30));
+        }
+        let (left, top, width, _) = panel_bounds(&menu, &document, UiStyle::Solid, (100, 30));
+        app.render();
+        app.click(left.saturating_add(width).saturating_sub(2), top.saturating_add(1));
+        app.advance(std::time::Duration::from_millis(40));
+        assert_eq!(count.get(), 1, "one close event per click");
     }
 }

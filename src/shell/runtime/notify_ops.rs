@@ -34,6 +34,7 @@ use crate::work::Priority;
 use opentui::app::TimerId;
 use opentui::prelude::{App, Cx};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -191,7 +192,6 @@ pub(super) struct Batch {
     unit: ProgressUnit,
     moving: bool,
     kind: BatchKind,
-    landed: HashMap<OpId, (PathBuf, crate::fs::identity::FileId)>,
     destination: PathBuf,
     total: usize,
     settled: usize,
@@ -204,7 +204,12 @@ pub(super) struct Batch {
     control: Arc<BatchControl>,
     handles: HashMap<OpId, OpHandle>,
     paths: HashMap<OpId, PathBuf>,
+    planned: Vec<PathBuf>,
     history_generation: u64,
+    /// The fork epoch captured by the undo that started this replay.
+    redo_epoch: u64,
+    /// The replay epoch captured when a fresh batch was submitted.
+    replay_epoch: u64,
     job_totals: HashMap<OpId, u64>,
     job_done: HashMap<OpId, u64>,
     successes: Vec<PathBuf>,
@@ -215,14 +220,55 @@ pub(super) struct Batch {
     trash: bool,
     no_undo: bool,
     landed_order: Vec<(OpId, PathBuf, crate::fs::identity::FileId)>,
-    redo_order: Vec<UndoStep>,
-    replay: HashMap<OpId, UndoStep>,
+    /// Each job's planned inverse, paired by job index.
+    pub(super) replay: Vec<(OpId, UndoStep)>,
     warnings: Vec<String>,
     stashes: Vec<(PathBuf, PathBuf)>,
     clipboard_generation: Option<u64>,
 }
 
+impl Batch {
+    /// Cancel the delayed progress toast timer, when one is armed.
+    pub(super) fn cancel_timer(&mut self, app: &App) {
+        if let Some(timer) = self.timer.take() {
+            app.cancel_timer(timer);
+        }
+    }
+
+    /// Pause every job in the batch.
+    #[cfg(test)]
+    pub(super) fn pause(&self) {
+        self.control.pause();
+    }
+
+    /// Resume every job in the batch.
+    #[cfg(test)]
+    pub(super) fn resume(&self) {
+        self.control.resume();
+    }
+
+    /// The progress counters, for direct invariant checks.
+    #[cfg(test)]
+    pub(super) const fn units(&self) -> (u64, u64) {
+        (self.done, self.total_units)
+    }
+
+    /// Any live job id, for direct progress checks.
+    #[cfg(test)]
+    pub(super) fn any_handle(&self) -> Option<OpId> {
+        self.handles.keys().next().copied()
+    }
+}
+
 impl ShellRuntime {
+    /// Cancel every running batch, as the progress toast cancel control does.
+    #[cfg(test)]
+    pub(super) fn cancel_all_batches(&mut self) {
+        for batch in self.batches.values() {
+            batch.control.cancel();
+        }
+    }
+
     /// Trash outside the Trash, or delete forever inside it.
     pub(super) fn trash_or_delete(&mut self, cx: &mut Cx<'_>) {
         match self.operation_place() {
@@ -277,7 +323,7 @@ impl ShellRuntime {
             app,
             if moving { "Moving" } else { "Copying" },
             if moving { "Move" } else { "Copy" },
-            ProgressUnit::Bytes,
+            if moving { ProgressUnit::Members } else { ProgressUnit::Bytes },
             moving,
             destination,
             entries,
@@ -345,6 +391,7 @@ impl ShellRuntime {
         let destination =
             batches.first().map_or_else(|| data_home.join("Trash").join("files"), |(root, _)| root.files.clone());
         let history_generation = self.undo_history.fork();
+        let replay_epoch = self.undo_history.replay_epoch();
         let batch_id = self.next_batch;
         self.next_batch = self.next_batch.wrapping_add(1);
         let control = Arc::new(BatchControl::default());
@@ -361,20 +408,22 @@ impl ShellRuntime {
             unit: ProgressUnit::Members,
             moving: true,
             kind: BatchKind::User,
-            landed: HashMap::new(),
             destination,
             total: batches.len(),
             settled: 0,
             cancelled: false,
             done: 0,
-            total_units: 0,
+            total_units: u64::try_from(batches.len()).unwrap_or(u64::MAX),
             toast: None,
             timer: None,
             generation,
             control: Arc::clone(&control),
             handles: HashMap::new(),
             paths: HashMap::new(),
+            planned: Vec::new(),
             history_generation,
+            redo_epoch: 0,
+            replay_epoch,
             job_totals: HashMap::new(),
             job_done: HashMap::new(),
             successes: Vec::new(),
@@ -384,8 +433,7 @@ impl ShellRuntime {
             trash: true,
             no_undo: false,
             landed_order: Vec::new(),
-            redo_order: Vec::new(),
-            replay: HashMap::new(),
+            replay: Vec::new(),
             clipboard_generation: None,
             failures: Vec::new(),
             warnings: Vec::new(),
@@ -417,7 +465,11 @@ impl ShellRuntime {
         destination: PathBuf,
         entries: Vec<(PathBuf, PathBuf)>,
     ) {
-        let mut claimed = Vec::new();
+        let mut claimed: Vec<PathBuf> = self.batches.values().flat_map(|batch| batch.planned.iter().cloned()).collect();
+        if let Some(PendingConflict::Transfer(prep)) = &self.pending_entries {
+            claimed.extend(prep.claimed.iter().cloned());
+            claimed.extend(prep.entries.iter().map(|entry| entry.to.clone()));
+        }
         let mut prepared = Vec::with_capacity(entries.len());
         for (from, to) in entries {
             let (to, mode) = if !moving && from == to {
@@ -652,6 +704,7 @@ impl ShellRuntime {
         entries: Vec<PreparedEntry>,
     ) {
         let history_generation = self.undo_history.fork();
+        let replay_epoch = self.undo_history.replay_epoch();
         let batch_id = self.next_batch;
         self.next_batch = self.next_batch.wrapping_add(1);
         let control = Arc::new(BatchControl::default());
@@ -669,20 +722,26 @@ impl ShellRuntime {
             unit,
             moving,
             kind: BatchKind::User,
-            landed: HashMap::new(),
             destination,
             total: entries.len(),
             settled: 0,
             cancelled: false,
             done: 0,
-            total_units: 0,
+            total_units: if unit == ProgressUnit::Members {
+                u64::try_from(entries.len()).unwrap_or(u64::MAX)
+            } else {
+                0
+            },
             toast: None,
             timer: None,
             generation,
             control: Arc::clone(&control),
             handles: HashMap::new(),
             paths: HashMap::new(),
+            planned: Vec::new(),
             history_generation,
+            redo_epoch: 0,
+            replay_epoch,
             job_totals: HashMap::new(),
             job_done: HashMap::new(),
             successes: Vec::new(),
@@ -692,8 +751,7 @@ impl ShellRuntime {
             trash: false,
             no_undo: false,
             landed_order: Vec::new(),
-            redo_order: Vec::new(),
-            replay: HashMap::new(),
+            replay: Vec::new(),
             clipboard_generation,
             failures: Vec::new(),
             warnings: Vec::new(),
@@ -705,6 +763,7 @@ impl ShellRuntime {
             .map(|environment| crate::fs::trash::TrashRoot::home(environment.data_home()));
         for entry in entries {
             let PreparedEntry { from, to, mode } = entry;
+            batch.planned.push(to.clone());
             let (landing, conflict) = match mode {
                 EntryMode::Unique => (Landing::Unique, Conflict::Fail),
                 EntryMode::Replace => (Landing::Exact, Conflict::Replace),
@@ -740,6 +799,7 @@ impl ShellRuntime {
     pub(super) fn start_job_batch(
         &mut self,
         app: &App,
+        verb: &str,
         label: &str,
         unit: ProgressUnit,
         moving: bool,
@@ -754,6 +814,7 @@ impl ShellRuntime {
             return;
         }
         let history_generation = if fork_history { self.undo_history.fork() } else { self.undo_history.generation() };
+        let replay_epoch = self.undo_history.replay_epoch();
         let batch_id = self.next_batch;
         self.next_batch = self.next_batch.wrapping_add(1);
         let control = Arc::new(BatchControl::default());
@@ -765,25 +826,27 @@ impl ShellRuntime {
             })
         };
         let mut batch = Batch {
-            verb: "Deleting".to_owned(),
+            verb: verb.to_owned(),
             label: label.to_owned(),
             unit,
             moving,
             kind,
-            landed: HashMap::new(),
             destination: PathBuf::new(),
             total: jobs.len(),
             settled: 0,
             cancelled: false,
             done: 0,
-            total_units: 0,
+            total_units: if unit == ProgressUnit::Members { u64::try_from(jobs.len()).unwrap_or(u64::MAX) } else { 0 },
             toast: None,
             timer: None,
             generation,
             control: Arc::clone(&control),
             handles: HashMap::new(),
             paths: HashMap::new(),
+            planned: Vec::new(),
             history_generation,
+            redo_epoch: 0,
+            replay_epoch,
             job_totals: HashMap::new(),
             job_done: HashMap::new(),
             successes: Vec::new(),
@@ -793,18 +856,18 @@ impl ShellRuntime {
             trash: false,
             no_undo,
             landed_order: Vec::new(),
-            redo_order: Vec::new(),
-            replay: HashMap::new(),
+            replay: Vec::new(),
             clipboard_generation: None,
             failures: Vec::new(),
             warnings: Vec::new(),
             stashes: Vec::new(),
         };
-        for (index, (job, from, _to)) in jobs.into_iter().enumerate() {
+        for (index, (job, from, to)) in jobs.into_iter().enumerate() {
+            batch.planned.push(to);
             let handle = self.ops.submit(job, Priority::Visible(0));
             control.push(handle.controls());
             if let Some(step) = plan.get(index) {
-                batch.replay.insert(handle.id(), step.clone());
+                batch.replay.push((handle.id(), step.clone()));
             }
             batch.paths.insert(handle.id(), from);
             batch.handles.insert(handle.id(), handle);
@@ -816,9 +879,9 @@ impl ShellRuntime {
     /// Handle one operation event.
     pub(super) fn handle_op(&mut self, app: &App, event: &OpEvent) {
         match event {
-            OpEvent::Progress { id, copied, total, .. } => {
+            OpEvent::Progress { id, copied, total, unit } => {
                 if !self.command_jobs.contains_key(id) {
-                    self.batch_progress(app, *id, *copied, *total);
+                    self.batch_progress(app, *id, *copied, *total, *unit);
                 }
             }
             OpEvent::Settled { id, outcome } => {
@@ -840,7 +903,6 @@ impl ShellRuntime {
                 if let Some(batch_id) = id_batch(&self.batches, *id).ok()
                     && let Some(batch) = self.batches.get_mut(&batch_id)
                 {
-                    batch.landed.insert(*id, (path.clone(), *identity));
                     batch.landed_order.push((*id, path.clone(), *identity));
                 }
             }
@@ -899,16 +961,14 @@ impl ShellRuntime {
             &measure,
         );
         batch.toast = Some(toast);
-        if batch.done > 0 {
-            let effects = {
-                let mut next = effects;
-                next.extend(self.notify.progress(toast, ProgressEvent::Counted { done: batch.done, total }, &measure));
-                next
-            };
-            self.apply_toast_effects(app, effects);
-        } else {
-            self.apply_toast_effects(app, effects);
-        }
+        // Paint the starting count too, so the bar always names its total even
+        // before the first member settles.
+        let effects = {
+            let mut next = effects;
+            next.extend(self.notify.progress(toast, ProgressEvent::Counted { done: batch.done, total }, &measure));
+            next
+        };
+        self.apply_toast_effects(app, effects);
     }
 
     #[allow(clippy::needless_pass_by_value, reason = "one settled outcome owns its message")]
@@ -918,6 +978,9 @@ impl ShellRuntime {
         };
         match outcome {
             Outcome::Done => {
+                // The placeholder is new on disk, so the projection must read it
+                // before the row can carry the editor.
+                self.apply_browser_event(app, crate::browser::Event::Refresh);
                 let edit = InlineEdit::create(
                     placeholder.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf),
                     kind,
@@ -932,14 +995,31 @@ impl ShellRuntime {
         }
     }
 
-    fn batch_progress(&mut self, app: &App, id: OpId, copied: u64, total: u64) {
+    pub(super) fn batch_progress(
+        &mut self,
+        app: &App,
+        id: OpId,
+        copied: u64,
+        total: u64,
+        op_unit: crate::ops::ProgressUnit,
+    ) {
         let measure = |text: &str| super::super::label::width_of(app, text);
+        let unit = match op_unit {
+            crate::ops::ProgressUnit::Bytes => ProgressUnit::Bytes,
+            crate::ops::ProgressUnit::Members => ProgressUnit::Members,
+        };
         let Some(batch_id) = id_batch(&self.batches, id).ok() else {
             return;
         };
         let Some(batch) = self.batches.get_mut(&batch_id) else {
             return;
         };
+        // A member batch already totals its members and counts each once when
+        // it settles, so a job's own progress (bytes or a repeated member)
+        // must not count it again.
+        if unit != batch.unit || batch.unit == ProgressUnit::Members {
+            return;
+        }
         let previous_total = batch.job_totals.get(&id).copied().unwrap_or(0);
         if total > previous_total {
             batch.total_units = batch.total_units.saturating_add(total - previous_total);
@@ -969,18 +1049,25 @@ impl ShellRuntime {
         batch.handles.remove(&id);
         batch.settled = batch.settled.saturating_add(1);
         let path = batch.paths.get(&id).cloned().unwrap_or_default();
+        // Select where the job actually landed. A unique landing differs from
+        // the planned source path, and only the landing exists after refresh.
+        let kept = batch
+            .landed_order
+            .iter()
+            .rev()
+            .find(|(landed_id, ..)| *landed_id == id)
+            .map_or_else(|| path.clone(), |(_, landed, _)| landed.clone());
         match outcome {
             Outcome::Done => {
-                batch.successes.push(path.clone());
+                batch.successes.push(kept);
                 if batch.unit == ProgressUnit::Members {
                     batch.done = batch.done.saturating_add(1);
-                    batch.total_units = batch.total_units.saturating_add(1);
                 }
             }
             Outcome::Cancelled => batch.cancelled = true,
             Outcome::Skipped => {}
             Outcome::Partial(message) => {
-                batch.successes.push(path.clone());
+                batch.successes.push(kept);
                 batch.warnings.push(message);
             }
             Outcome::TimedOut => batch.failures.push((path, "the operation timed out".to_owned())),
@@ -999,95 +1086,119 @@ impl ShellRuntime {
         let Some(mut batch) = self.batches.remove(&batch_id) else {
             return;
         };
-        if !batch.cancelled && !batch.no_undo && !batch.landed_order.is_empty() {
-            let mut steps = Vec::new();
-            let mut stashes = std::mem::take(&mut batch.stashes);
-            for (id, path, identity) in &batch.landed_order {
-                // A replaced entry records its stash before the landing. Undo walks the
-                // steps backwards, so the copy is deleted before the victim returns to
-                // the same name.
-                if let Some(index) = stashes.iter().position(|(original, _)| original == path) {
-                    let (original, trashed) = stashes.remove(index);
-                    if let Ok(stat) = sys::stat::lstat(&trashed) {
-                        steps.push(UndoStep::VictimStashed {
-                            trash_name: trashed,
-                            original,
-                            identity: crate::fs::identity::FileId::from_stat(&stat),
-                        });
-                    }
-                }
-                let source = batch.paths.get(id).cloned().unwrap_or_default();
-                let step = if batch.restore {
-                    UndoStep::Restored { original: path.clone(), trash_name: source, identity: *identity }
-                } else if batch.trash {
-                    UndoStep::Trashed { original: source, trash_name: path.clone(), identity: *identity }
-                } else if batch.undo_create {
-                    UndoStep::Created { path: path.clone(), identity: *identity }
-                } else if batch.undo_rename {
-                    UndoStep::Renamed { from: source, to: path.clone(), identity: *identity }
-                } else if batch.moving {
-                    UndoStep::MoveLanded { from: source, to: path.clone(), identity: *identity }
-                } else {
-                    let source_identity =
-                        sys::stat::lstat(&source).ok().map(|stat| crate::fs::identity::FileId::from_stat(&stat));
-                    UndoStep::CopyLanded { from: source, path: path.clone(), identity: *identity, source_identity }
-                };
-                steps.push(step);
-            }
-            // A stash whose landing never happened still restores.
-            for (original, trashed) in &stashes {
-                if let Ok(stat) = sys::stat::lstat(trashed) {
-                    steps.push(UndoStep::VictimStashed {
-                        trash_name: trashed.clone(),
-                        original: original.clone(),
-                        identity: crate::fs::identity::FileId::from_stat(&stat),
-                    });
-                }
-            }
+        if !batch.no_undo {
             match batch.kind {
                 BatchKind::User => {
-                    let _ = self.undo_history.register(batch.history_generation, crate::ops::UndoBatch::new(steps));
-                }
-                BatchKind::Undo => {
-                    for step in steps {
-                        // The copy/create redo step recreates the destination itself, so
-                        // the delete that undo ran there needs no redo twin. A victim
-                        // restore is likewise re-covered by the copy's replace.
-                        let covered = match &step {
-                            UndoStep::MoveLanded { to, .. } => batch.redo_order.iter().any(|pending| match pending {
-                                UndoStep::CopyLanded { path, .. } | UndoStep::Created { path, .. } => path == to,
-                                _ => false,
-                            }),
-                            _ => false,
-                        };
-                        if !covered {
-                            batch.redo_order.push(inverse_step(step));
-                        }
-                    }
-                    let mut redo = std::mem::take(&mut batch.redo_order);
-                    redo.reverse();
-                    let _ = self.undo_history.register_redo(batch.history_generation, crate::ops::UndoBatch::new(redo));
-                }
-                BatchKind::Redo => {
-                    // The replay plan names the semantic step; the landed event carries
-                    // the fresh identity the next undo must prove.
-                    let mut victims: Vec<UndoStep> =
-                        steps.into_iter().filter(|step| matches!(step, UndoStep::VictimStashed { .. })).collect();
-                    let mut next = Vec::new();
+                    let mut steps = Vec::new();
+                    let mut stashes = std::mem::take(&mut batch.stashes);
                     for (id, path, identity) in &batch.landed_order {
-                        if let Some(index) = victims.iter().position(
-                            |victim| matches!(victim, UndoStep::VictimStashed { original, .. } if original == path),
-                        ) {
-                            next.push(victims.remove(index));
+                        // A replaced entry records its stash before the landing. Undo walks the
+                        // steps backwards, so the copy is deleted before the victim returns to
+                        // the same name.
+                        if let Some(index) = stashes.iter().position(|(original, _)| original == path) {
+                            let (original, trashed) = stashes.remove(index);
+                            if let Ok(stat) = sys::stat::lstat(&trashed) {
+                                steps.push(UndoStep::VictimStashed {
+                                    trash_name: trashed,
+                                    original,
+                                    identity: crate::fs::identity::FileId::from_stat(&stat),
+                                });
+                            }
                         }
-                        if let Some(planned) = batch.replay.remove(id) {
-                            next.push(refresh_step(planned, path.clone(), *identity));
+                        let source = batch.paths.get(id).cloned().unwrap_or_default();
+                        let step = if batch.restore {
+                            UndoStep::Restored { original: path.clone(), trash_name: source, identity: *identity }
+                        } else if batch.trash {
+                            UndoStep::Trashed { original: source, trash_name: path.clone(), identity: *identity }
+                        } else if batch.undo_create {
+                            let kind = match sys::stat::lstat(path) {
+                                Ok(stat) if sys::stat::is_dir(&stat) => OpCreateKind::Folder,
+                                _ => OpCreateKind::File,
+                            };
+                            UndoStep::Created { path: path.clone(), identity: *identity, kind }
+                        } else if batch.undo_rename {
+                            UndoStep::Renamed { from: source, to: path.clone(), identity: *identity }
+                        } else if batch.moving {
+                            UndoStep::MoveLanded { from: source, to: path.clone(), identity: *identity }
+                        } else {
+                            let source_identity = sys::stat::lstat(&source)
+                                .ok()
+                                .map(|stat| crate::fs::identity::FileId::from_stat(&stat));
+                            UndoStep::CopyLanded {
+                                from: source,
+                                path: path.clone(),
+                                identity: *identity,
+                                source_identity,
+                            }
+                        };
+                        steps.push(step);
+                    }
+                    // A stash whose landing never happened still restores.
+                    for (original, trashed) in &stashes {
+                        if let Ok(stat) = sys::stat::lstat(trashed) {
+                            steps.push(UndoStep::VictimStashed {
+                                trash_name: trashed.clone(),
+                                original: original.clone(),
+                                identity: crate::fs::identity::FileId::from_stat(&stat),
+                            });
                         }
                     }
-                    next.extend(victims);
-                    let _ = self.undo_history.register(batch.history_generation, crate::ops::UndoBatch::new(next));
+                    if !steps.is_empty() {
+                        let _ = self.undo_history.register_at(
+                            batch.history_generation,
+                            crate::ops::UndoBatch::new(steps),
+                            batch.replay_epoch,
+                        );
+                    }
+                }
+                BatchKind::Undo | BatchKind::Redo => {
+                    // The replay plan survives even when no entry landed, so a
+                    // fully failed replay can still register its inverse. A landing
+                    // refreshes the planned path and identity with what settled.
+                    let landed: HashMap<OpId, (PathBuf, crate::fs::identity::FileId)> = batch
+                        .landed_order
+                        .iter()
+                        .map(|(id, path, identity)| (*id, (path.clone(), *identity)))
+                        .collect();
+                    let mut replay: Vec<UndoStep> = batch
+                        .replay
+                        .iter()
+                        .filter_map(|(id, planned)| {
+                            if batch.cancelled && !landed.contains_key(id) {
+                                return None;
+                            }
+                            Some(match landed.get(id) {
+                                Some((path, identity)) => {
+                                    if batch.kind == BatchKind::Undo {
+                                        refresh_undo_plan(planned.clone(), path.clone(), *identity)
+                                    } else {
+                                        refresh_step(planned.clone(), path.clone(), *identity)
+                                    }
+                                }
+                                None => planned.clone(),
+                            })
+                        })
+                        .collect();
+                    if batch.kind == BatchKind::Undo {
+                        replay.reverse();
+                        let _ = self.undo_history.register_redo(
+                            batch.history_generation,
+                            crate::ops::UndoBatch::new(replay),
+                            batch.redo_epoch,
+                        );
+                    } else {
+                        let _ =
+                            self.undo_history.register(batch.history_generation, crate::ops::UndoBatch::new(replay));
+                    }
                 }
             }
+        }
+        // A settled batch reloads the projection and carries the selection to the
+        // landed destinations, including the survivors of a cancel.
+        if !batch.successes.is_empty() {
+            let landed = batch.successes.clone();
+            self.apply_browser_event(app, crate::browser::Event::Refresh);
+            self.apply_browser_event(app, crate::browser::Event::SetSelection(landed));
         }
         if let Some(timer) = batch.timer.take() {
             app.cancel_timer(timer);
@@ -1118,11 +1229,16 @@ impl ShellRuntime {
         } else if failed == 0 {
             let motion = if batch.moving { "moved" } else { "copied" };
             let warning = batch.warnings.first().map_or_else(String::new, |warning| format!(" {warning}"));
+            let message = if batch.destination.as_os_str().is_empty() {
+                format!("{} completed.{warning}", items(succeeded))
+            } else {
+                format!("{} {motion} to {}.{warning}", items(succeeded), batch.destination.display())
+            };
             (
                 if batch.warnings.is_empty() { Level::Success } else { Level::Info },
                 DesktopOutcome::Done,
                 format!("{} complete", batch.label),
-                format!("{} {motion} to {}.{warning}", items(succeeded), batch.destination.display()),
+                message,
             )
         } else {
             let first = batch.successes.first().map(|path| format!("{} stays; ", path.display())).unwrap_or_default();
@@ -1198,37 +1314,33 @@ impl ShellRuntime {
     }
 }
 
-fn inverse_step(step: UndoStep) -> UndoStep {
-    match step {
-        UndoStep::MoveLanded { from, to, identity } | UndoStep::Renamed { from, to, identity } => {
-            UndoStep::MoveLanded { from: to, to: from, identity }
-        }
-        UndoStep::CopyLanded { from, path, identity, source_identity } => {
+fn refresh_undo_plan(planned: UndoStep, path: PathBuf, identity: crate::fs::identity::FileId) -> UndoStep {
+    match planned {
+        UndoStep::CopyLanded { from, source_identity, .. } => {
             UndoStep::CopyLanded { from, path, identity, source_identity }
         }
-        UndoStep::Created { path, identity } => UndoStep::Created { path, identity },
-        UndoStep::Trashed { original, trash_name, identity } => UndoStep::Restored { original, trash_name, identity },
-        UndoStep::Restored { original, trash_name, identity } => UndoStep::Trashed { original, trash_name, identity },
-        UndoStep::VictimStashed { trash_name, original, identity } => {
-            UndoStep::VictimStashed { trash_name, original, identity }
-        }
-        UndoStep::Untrashed { path, trash_name, identity } => UndoStep::Untrashed { path, trash_name, identity },
+        UndoStep::Created { kind, .. } => UndoStep::Created { path, identity, kind },
+        UndoStep::MoveLanded { to, .. } => UndoStep::MoveLanded { from: path, to, identity },
+        UndoStep::Renamed { to, .. } => UndoStep::Renamed { from: path, to, identity },
+        UndoStep::Trashed { original, .. } => UndoStep::Trashed { original, trash_name: path, identity },
+        UndoStep::Restored { original, .. } => UndoStep::Restored { original, trash_name: path, identity },
+        UndoStep::VictimStashed { original, .. } => UndoStep::VictimStashed { trash_name: path, original, identity },
     }
 }
 
-/// Rebuilds a replay step with the path and identity it actually landed.
+/// Rebuilds a planned undo step with the path and identity it actually
+/// landed while redoing: the landing is the new destination.
 fn refresh_step(planned: UndoStep, path: PathBuf, identity: crate::fs::identity::FileId) -> UndoStep {
     match planned {
         UndoStep::CopyLanded { from, source_identity, .. } => {
             UndoStep::CopyLanded { from, path, identity, source_identity }
         }
-        UndoStep::Created { .. } => UndoStep::Created { path, identity },
+        UndoStep::Created { kind, .. } => UndoStep::Created { path, identity, kind },
         UndoStep::MoveLanded { from, .. } => UndoStep::MoveLanded { from, to: path, identity },
         UndoStep::Renamed { from, .. } => UndoStep::Renamed { from, to: path, identity },
         UndoStep::Trashed { original, .. } => UndoStep::Trashed { original, trash_name: path, identity },
         UndoStep::Restored { original, trash_name, .. } => UndoStep::Restored { original, trash_name, identity },
         UndoStep::VictimStashed { original, .. } => UndoStep::VictimStashed { trash_name: path, original, identity },
-        UndoStep::Untrashed { trash_name, .. } => UndoStep::Untrashed { path, trash_name, identity },
     }
 }
 
@@ -1249,13 +1361,9 @@ pub(super) fn unique_path_claimed(path: &Path, claimed: &[PathBuf]) -> PathBuf {
         return path.to_owned();
     }
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let name = path.file_name().unwrap_or_else(|| OsStr::new(""));
     for index in 1.. {
-        let candidate = if index == 1 {
-            parent.join(format!("{name} (copy)"))
-        } else {
-            parent.join(format!("{name} (copy {index})"))
-        };
+        let candidate = parent.join(crate::fs::name::copy_name(name, index));
         if sys::stat::lstat(&candidate).is_err() && !claimed.iter().any(|claimed| claimed == &candidate) {
             return candidate;
         }
@@ -1264,22 +1372,7 @@ pub(super) fn unique_path_claimed(path: &Path, claimed: &[PathBuf]) -> PathBuf {
 }
 
 pub(super) fn unique_path(path: &Path, _kind: &str) -> PathBuf {
-    if sys::stat::lstat(path).is_err() {
-        return path.to_owned();
-    }
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    for index in 1.. {
-        let candidate = if index == 1 {
-            parent.join(format!("{name} (copy)"))
-        } else {
-            parent.join(format!("{name} (copy {index})"))
-        };
-        if sys::stat::lstat(&candidate).is_err() {
-            return candidate;
-        }
-    }
-    path.to_owned()
+    unique_path_claimed(path, &[])
 }
 
 impl ShellRuntime {
@@ -1375,11 +1468,22 @@ impl ShellRuntime {
             CreateKind::File => "Untitled.txt",
             CreateKind::Folder => "Untitled folder",
         };
+        // A quick second press while the placeholder or its job is pending
+        // reuses the editor already running, so a stray placeholder can never
+        // be orphaned.
+        if self.pending_create.is_some() {
+            return;
+        }
+        if self.state.inline_edit().is_some() {
+            if self.state.inline_edit().and_then(InlineEdit::placeholder).is_some() {
+                return;
+            }
+            self.cancel_inline(cx.app());
+        }
         let mut candidate = parent.join(base);
-        let mut index = 2_u32;
+        let mut index = 1_u32;
         while sys::stat::lstat(&candidate).is_ok() {
-            candidate =
-                parent.join(if index == 2 { format!("{base} (copy)") } else { format!("{base} (copy {index})") });
+            candidate = parent.join(crate::fs::name::copy_name(OsStr::new(base), index));
             index = index.saturating_add(1);
         }
         let job = CreateJob::new(
@@ -1407,45 +1511,44 @@ impl ShellRuntime {
 
     /// Undo one batch.
     pub(super) fn undo_batch(&mut self, cx: &mut Cx<'_>) {
-        let Some(batch) = self.undo_history.undo() else {
+        let Some((batch, redo_epoch)) = self.undo_history.undo() else {
             self.push_info(cx.app(), "Nothing to undo", "The undo history is empty.");
             return;
         };
         let generation = self.undo_history.generation();
         let mut jobs = Vec::new();
+        // The redo plan stays in lockstep with `jobs`: a step with no resolved
+        // root pushes neither, so the plan index always names the same twin.
         let mut pending = Vec::new();
         for step in batch.steps.into_iter().rev() {
-            match step {
-                UndoStep::CopyLanded { from, path, identity, source_identity } => {
-                    pending.push(UndoStep::CopyLanded { from, path: path.clone(), identity, source_identity });
-                    jobs.push(Self::delete_job(path, identity));
-                }
-                UndoStep::Created { path, identity } => {
-                    pending.push(UndoStep::Created { path: path.clone(), identity });
-                    jobs.push(Self::delete_job(path, identity));
+            match &step {
+                UndoStep::CopyLanded { path, identity, .. } | UndoStep::Created { path, identity, .. } => {
+                    jobs.push(Self::delete_job(path.clone(), *identity));
                 }
                 UndoStep::MoveLanded { from, to, identity } | UndoStep::Renamed { from, to, identity } => {
-                    jobs.push(Self::move_job(to, from, identity, false));
+                    jobs.push(Self::move_job(to.clone(), from.clone(), *identity, false));
                 }
                 UndoStep::Trashed { trash_name, identity, .. }
                 | UndoStep::VictimStashed { trash_name, original: _, identity } => {
-                    if let Some((root, name)) = Self::trash_root_of(&trash_name) {
-                        let mut job = RestoreJob::new(root, name);
-                        job.guard = Guard::Same(identity);
-                        jobs.push((Job::Restore(job), trash_name.clone(), trash_name));
-                    }
+                    let Some((root, name)) = Self::trash_root_of(trash_name) else {
+                        continue;
+                    };
+                    let mut job = RestoreJob::new(root, name);
+                    job.guard = Guard::Same(*identity);
+                    jobs.push((Job::Restore(job), trash_name.clone(), trash_name.clone()));
                 }
                 UndoStep::Restored { original, identity, .. } => {
-                    if let Some(root) = self.root_for(&original) {
-                        let mut job = TrashJob::new(original.clone(), root);
-                        job.guard = Guard::Same(identity);
-                        jobs.push((Job::Trash(job), original.clone(), original));
-                    }
+                    let Some(root) = self.root_for(original) else {
+                        continue;
+                    };
+                    let mut job = TrashJob::new(original.clone(), root);
+                    job.guard = Guard::Same(*identity);
+                    jobs.push((Job::Trash(job), original.clone(), original.clone()));
                 }
-                UndoStep::Untrashed { path, identity, .. } => jobs.push(Self::delete_job(path, identity)),
             }
+            pending.push(step);
         }
-        self.finish_replay(cx, "Undo", jobs, pending, generation, BatchKind::Undo);
+        self.finish_replay(cx, "Undo", jobs, &pending, generation, BatchKind::Undo, redo_epoch);
     }
 
     /// Redo one batch.
@@ -1456,46 +1559,50 @@ impl ShellRuntime {
         };
         let generation = self.undo_history.generation();
         let mut jobs = Vec::new();
-        let mut pending = batch.steps.clone();
+        // The new undo plan stays in lockstep with `jobs`: a step with no
+        // resolved root pushes neither, so a skipped step cannot shift the
+        // refreshed twin for every later job.
+        let mut pending = Vec::new();
         for step in batch.steps {
-            match step {
+            match &step {
                 UndoStep::CopyLanded { from, path, identity: _, source_identity } => {
                     // Undo restored the victim first, so redo replaces it again.
-                    let mut job = CopyJob::new(from, path.clone(), false, Landing::Exact, Conflict::Replace);
+                    let mut job = CopyJob::new(from.clone(), path.clone(), false, Landing::Exact, Conflict::Replace);
                     job.guard = source_identity.map_or(Guard::None, Guard::Same);
                     job.trash_root = self
                         .places_environment
                         .as_ref()
                         .map(|environment| crate::fs::trash::TrashRoot::home(environment.data_home()));
-                    jobs.push((Job::Copy(job), path.clone(), path));
+                    jobs.push((Job::Copy(job), path.clone(), path.clone()));
                 }
-                UndoStep::Created { path, identity } => {
-                    let kind = if path.extension().is_some() { OpCreateKind::File } else { OpCreateKind::Folder };
-                    pending.push(UndoStep::Created { path: path.clone(), identity });
-                    jobs.push((Job::Create(CreateJob::new(path.clone(), kind)), path.clone(), path));
+                UndoStep::Created { path, kind, .. } => {
+                    jobs.push((Job::Create(CreateJob::new(path.clone(), *kind)), path.clone(), path.clone()));
                 }
                 UndoStep::MoveLanded { from, to, identity } | UndoStep::Renamed { from, to, identity } => {
-                    jobs.push(Self::move_job(from, to, identity, false));
+                    jobs.push(Self::move_job(from.clone(), to.clone(), *identity, false));
                 }
-                UndoStep::Trashed { original, trash_name, identity }
-                | UndoStep::VictimStashed { trash_name, original, identity } => {
-                    if let Some((root, name)) = Self::trash_root_of(&trash_name) {
-                        let mut job = RestoreJob::new(root, name);
-                        job.guard = Guard::Same(identity);
-                        jobs.push((Job::Restore(job), trash_name.clone(), original));
-                    }
+                // A redo of a trash (or of a stashed replacement victim) trashes
+                // again through the trash writer, so its info file is recreated.
+                UndoStep::Trashed { original, identity, .. } | UndoStep::VictimStashed { original, identity, .. } => {
+                    let Some(root) = self.root_for(original) else {
+                        continue;
+                    };
+                    let mut job = TrashJob::new(original.clone(), root);
+                    job.guard = Guard::Same(*identity);
+                    jobs.push((Job::Trash(job), original.clone(), original.clone()));
                 }
-                UndoStep::Restored { original, identity, .. } => {
-                    if let Some(root) = self.root_for(&original) {
-                        let mut job = TrashJob::new(original.clone(), root);
-                        job.guard = Guard::Same(identity);
-                        jobs.push((Job::Trash(job), original.clone(), original));
-                    }
+                UndoStep::Restored { original, trash_name, identity } => {
+                    let Some((root, name)) = Self::trash_root_of(trash_name) else {
+                        continue;
+                    };
+                    let mut job = RestoreJob::new(root, name);
+                    job.guard = Guard::Same(*identity);
+                    jobs.push((Job::Restore(job), trash_name.clone(), original.clone()));
                 }
-                UndoStep::Untrashed { path, identity, .. } => jobs.push(Self::delete_job(path, identity)),
             }
+            pending.push(step);
         }
-        self.finish_replay(cx, "Redo", jobs, pending, generation, BatchKind::Redo);
+        self.finish_replay(cx, "Redo", jobs, &pending, generation, BatchKind::Redo, 0);
     }
 
     fn delete_job(path: PathBuf, identity: crate::fs::identity::FileId) -> (Job, PathBuf, PathBuf) {
@@ -1530,14 +1637,16 @@ impl ShellRuntime {
         Some(crate::fs::trash::resolve_root(environment.data_home(), &place))
     }
 
+    #[allow(clippy::too_many_arguments, reason = "one replay carries its batch, steps, epoch, and label")]
     fn finish_replay(
         &mut self,
         cx: &mut Cx<'_>,
         label: &str,
         jobs: Vec<(Job, PathBuf, PathBuf)>,
-        pending: Vec<UndoStep>,
+        pending: &[UndoStep],
         generation: u64,
         kind: BatchKind,
+        redo_epoch: u64,
     ) {
         if jobs.is_empty() {
             self.push_info(cx.app(), "Nothing to replay", "The batch had no reversible step.");
@@ -1545,10 +1654,22 @@ impl ShellRuntime {
         }
         let count = jobs.len();
         let batch_id = self.next_batch;
-        self.start_job_batch(cx.app(), label, ProgressUnit::Members, true, jobs, &pending, false, false, kind, false);
+        self.start_job_batch(
+            cx.app(),
+            label,
+            label,
+            ProgressUnit::Members,
+            true,
+            jobs,
+            pending,
+            false,
+            false,
+            kind,
+            false,
+        );
         if let Some(batch) = self.batches.get_mut(&batch_id) {
             batch.history_generation = generation;
-            batch.redo_order = pending;
+            batch.redo_epoch = redo_epoch;
         }
         self.push_success(cx.app(), label, &format!("{count} steps queued."));
     }

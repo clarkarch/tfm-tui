@@ -250,7 +250,19 @@ fn a_unique_landing_bumps_the_name() {
     let job = Job::Copy(CopyJob::new(tree.join("source"), tree.join("dest"), false, Landing::Unique, Conflict::Fail));
     let _ = engine.submit(job, Priority::Visible(0));
 
-    assert_eq!(wait_settle(&receiver), Outcome::Done);
+    let mut landed = None;
+    let outcome = loop {
+        let Ok(event) = receiver.recv_timeout(WAIT) else {
+            panic!("the job settles");
+        };
+        match event {
+            OpEvent::Landed { path, .. } => landed = Some(path),
+            OpEvent::Settled { outcome, .. } => break outcome,
+            _ => {}
+        }
+    };
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(landed, Some(tree.join("dest (copy)")), "the landed event reports the bumped name");
     assert_eq!(std::fs::read(tree.join("dest")).expect("the old destination should stay"), b"old");
     assert_eq!(std::fs::read(tree.join("dest (copy)")).expect("the copy should land"), b"new");
 }

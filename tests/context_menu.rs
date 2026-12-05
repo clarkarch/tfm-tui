@@ -121,7 +121,7 @@ fn a_disabled_right_click_changes_nothing() -> TestResult {
     app.press("down");
     app.advance(Duration::from_millis(80));
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
-    app.advance(Duration::from_millis(120));
+    let _ = app.wait_until(Duration::from_millis(400), || false);
     let text = app.render().text();
     assert!(!text.contains("Copy"), "no menu row appears:\n{text}");
     assert!(text.contains("1 selected"), "the right click does not re-select:\n{text}");
@@ -293,6 +293,174 @@ fn a_right_click_on_a_menu_row_runs_it() -> TestResult {
     Ok(())
 }
 
+/// The first painted divider cell inside the menu.
+fn divider_cell(app: &TestApp) -> (u16, u16) {
+    let text = app.render().text();
+    let line = text
+        .lines()
+        .position(|line| line.matches('─').count() >= 10)
+        .unwrap_or_else(|| panic!("a divider is visible:\n{text}"));
+    let source = text.lines().nth(line).unwrap_or_else(|| panic!("divider line:\n{text}"));
+    let byte = source.find('─').unwrap_or_else(|| panic!("divider column:\n{text}"));
+    let column = u16::try_from(source[..byte].chars().count()).unwrap_or(0);
+    (column + 3, u16::try_from(line).unwrap_or(0))
+}
+
+#[test]
+fn a_left_click_on_a_divider_keeps_the_menu_open() -> TestResult {
+    let tree = Tree::new("divider")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
+    assert!(wait(&app, "Copy"), "the menu opens");
+    let (column, row) = divider_cell(&app);
+    app.click(column, row);
+    app.advance(Duration::from_millis(80));
+    assert!(app.render().text().contains("Move to Trash"), "the menu stays open after a divider click");
+    Ok(())
+}
+
+#[test]
+fn a_right_click_on_a_divider_keeps_the_menu_open() -> TestResult {
+    let tree = Tree::new("right-divider")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
+    assert!(wait(&app, "Copy"), "the menu opens");
+    let (column, row) = divider_cell(&app);
+    app.mouse(MouseEventKind::Down(MouseButton::Right), column, row);
+    app.advance(Duration::from_millis(80));
+    assert!(app.render().text().contains("Move to Trash"), "the menu stays open after a divider right click");
+    Ok(())
+}
+
+#[test]
+fn a_right_click_on_the_menu_padding_closes_the_menu() -> TestResult {
+    let tree = Tree::new("padding")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
+    assert!(wait(&app, "New File"), "the menu opens");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 62, 10);
+    app.advance(Duration::from_millis(80));
+    assert!(!app.render().text().contains("New File"), "the menu closes after a padding right click");
+    Ok(())
+}
+
+#[test]
+fn a_left_click_on_a_disabled_row_keeps_the_menu_open() -> TestResult {
+    let tree = Tree::new("disabled-row")?;
+    fs::create_dir_all(tree.root.join("folder"))?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "folder"), "the listing settles");
+    let (folder_column, folder_row) = cell_of(&app, "folder");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), folder_column + 1, folder_row);
+    assert!(wait(&app, "Copy or cut"), "the menu opens with a disabled Paste row");
+    click_text(&app, "Paste");
+    app.advance(Duration::from_millis(80));
+    assert!(app.render().text().contains("Move to Trash"), "the menu stays open after a disabled row click");
+    Ok(())
+}
+
+#[test]
+fn a_left_click_on_a_submenu_blank_keeps_it_open() -> TestResult {
+    let tree = Tree::new("blank")?;
+    let app = TestApp::new(100, 30);
+    let mut loaded = tree.loaded();
+    let mut submenu = tfm::config::context_menu::Submenu::new("open-with".to_owned(), "Open with".to_owned());
+    submenu.entries.push(tfm::config::MenuEntry::blank());
+    submenu.entries.push(tfm::config::MenuEntry::builtin(tfm::config::context_menu::BuiltinCommand::NewFile));
+    submenu.surfaces = vec![tfm::config::MenuSurface::Background];
+    let id = submenu.session;
+    loaded.config.context_menu.add_submenu(submenu);
+    loaded.config.context_menu.layout_mut().files.insert(0, tfm::config::MenuEntry::Submenu(id));
+    loaded.config.context_menu.layout_mut().background.insert(0, tfm::config::MenuEntry::Submenu(id));
+    support::no_open();
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 95, 14);
+    app.mouse(MouseEventKind::Up(MouseButton::Right), 95, 14);
+    assert!(wait(&app, "Open with"), "the menu opens");
+    let (column, row) = cell_of(&app, "Open with");
+    app.hover(column, row.saturating_sub(2));
+    app.advance(Duration::from_millis(40));
+    app.hover(column, row);
+    let _ = app.wait_until(Duration::from_millis(400), || false);
+    let opened = app.render().text();
+    assert!(opened.lines().filter(|line| line.contains("New File")).count() > 1, "the submenu opens:\n{opened}");
+    let (blank_column, blank) = {
+        let text = app.render().text();
+        let (position, line) = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains("New File"))
+            .last()
+            .unwrap_or_else(|| panic!("the submenu New File row:\n{text}"));
+        let byte = line.rfind("New File").unwrap_or_default();
+        (u16::try_from(line[..byte].chars().count()).unwrap_or(0), u16::try_from(position).unwrap_or(0) - 1)
+    };
+    app.click(blank_column, blank);
+    app.advance(Duration::from_millis(80));
+    let text = app.render().text();
+    assert!(text.matches("New File").count() > 1, "the submenu stays open:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_click_on_a_submenu_painted_near_the_edge_keeps_it_open() -> TestResult {
+    let tree = Tree::new("edge-submenu")?;
+    let app = TestApp::new(100, 20);
+    let mut loaded = tree.loaded();
+    let mut submenu = tfm::config::context_menu::Submenu::new("open-with".to_owned(), "Open with".to_owned());
+    submenu.entries.push(tfm::config::MenuEntry::blank());
+    submenu.entries.push(tfm::config::MenuEntry::builtin(tfm::config::context_menu::BuiltinCommand::NewFile));
+    submenu.surfaces = vec![tfm::config::MenuSurface::Background];
+    let id = submenu.session;
+    loaded.config.context_menu.add_submenu(submenu);
+    loaded.config.context_menu.layout_mut().files.insert(0, tfm::config::MenuEntry::Submenu(id));
+    loaded.config.context_menu.layout_mut().background.insert(0, tfm::config::MenuEntry::Submenu(id));
+    support::no_open();
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    // Open near the bottom right so the panel clamps and the submenu paints
+    // away from the raw pointer.
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 95, 14);
+    app.mouse(MouseEventKind::Up(MouseButton::Right), 95, 14);
+    assert!(wait(&app, "Open with"), "the menu opens:\n{}", app.render().text());
+    let (column, row) = cell_of(&app, "Open with");
+    app.hover(column.saturating_add(2), row.saturating_sub(2));
+    app.advance(Duration::from_millis(40));
+    app.hover(column.saturating_add(2), row);
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().matches("New File").count() > 1),
+        "the submenu opens:\n{}",
+        app.render().text()
+    );
+    let (submenu_column, submenu_row) = {
+        let text = app.render().text();
+        let (row, line) = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains("New File"))
+            .last()
+            .unwrap_or_else(|| panic!("the submenu New File row:\n{text}"));
+        // The row line can contain both panels. The submenu is the last
+        // occurrence when it paints left of the clamped panel. The entry above
+        // the command is the blank row this test clicks.
+        let byte = line.rfind("New File").unwrap_or_default();
+        (u16::try_from(line[..byte].chars().count()).unwrap_or(0), u16::try_from(row).unwrap_or(0).saturating_sub(1))
+    };
+    app.click(submenu_column, submenu_row);
+    app.advance(Duration::from_millis(80));
+    let text = app.render().text();
+    assert!(text.matches("New File").count() > 1, "the submenu stays open:\n{text}");
+    Ok(())
+}
+
 #[test]
 fn right_clicking_the_background_keeps_the_selection() -> TestResult {
     let tree = Tree::new("keep")?;
@@ -316,9 +484,68 @@ fn a_left_click_outside_the_menu_also_acts() -> TestResult {
     app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
     assert!(wait(&app, "New File"), "the menu opens");
     app.click(5, 1);
-    app.advance(Duration::from_millis(120));
+    let _ = app.wait_until(Duration::from_millis(400), || false);
     let first = app.render().text().lines().next().unwrap_or_default().to_owned();
     assert!(first.contains("Home"), "the Home place opened: {first}");
+    Ok(())
+}
+
+#[test]
+fn an_outside_click_on_back_still_navigates() -> TestResult {
+    let tree = Tree::new("pass-back")?;
+    fs::create_dir_all(tree.root.join("child"))?;
+    let app = TestApp::new(100, 24);
+    let shell = build(&app, &tree);
+    assert!(wait(&app, "child"), "the listing settles");
+    let settled = shell.settled_count();
+    app.press("enter");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the child loads");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 15);
+    assert!(wait(&app, "New File"), "the background menu opens");
+    let settled = shell.settled_count();
+    app.click(25, 0);
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "back loads the root");
+    let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+    assert!(app.render().row(0).contains(&base), "the root crumb returns:\n{}", app.render().text());
+    Ok(())
+}
+
+#[test]
+fn an_outside_click_on_the_status_bar_applies_its_action() -> TestResult {
+    let tree = Tree::new("pass-status")?;
+    let app = TestApp::new(100, 24);
+    let mut loaded = tree.loaded();
+    let defaults = tfm::config::StatusBarSettings::default();
+    loaded.config.status_bar = tfm::config::StatusBarSettings::new(
+        defaults.enabled(),
+        defaults.align(),
+        defaults.padding(),
+        defaults.surface(),
+        defaults.count(),
+        defaults.show_size(),
+        defaults.size_format(),
+        defaults.show_hidden(),
+        defaults.show_breakdown(),
+        defaults.show_sort(),
+        defaults.show_view(),
+        tfm::config::StatusClick::ClearSelection,
+        defaults.position(),
+        defaults.transient(),
+        defaults.transient_ms(),
+        defaults.transient_navigation(),
+    );
+    support::no_open();
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.press("ctrl+a");
+    app.render();
+    assert!(app.render().text().contains("2 selected"), "the selection is visible");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 15);
+    assert!(wait(&app, "New File"), "the background menu opens");
+    let (column, row) = cell_of(&app, "2 selected");
+    app.click(column, row);
+    let _ = app.wait_until(Duration::from_millis(400), || false);
+    assert!(app.render().text().contains("0 selected"), "the status click clears the selection");
     Ok(())
 }
 
@@ -331,10 +558,32 @@ fn a_right_click_cancels_an_inline_rename() -> TestResult {
     app.click(30, 3);
     app.press("f2");
     app.advance(Duration::from_millis(40));
-    assert!(app.render().text().contains('▏'), "the editor opens");
+    app.press("x");
+    app.advance(Duration::from_millis(40));
+    assert!(app.render().text().contains("alpha.txtx"), "the editor opens");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
     assert!(wait(&app, "New File"), "the menu opens");
-    assert!(!app.render().text().contains('▏'), "the editor is gone");
+    assert!(!app.render().text().contains("alpha.txtx"), "the editor is gone");
+    Ok(())
+}
+
+#[test]
+fn a_left_click_on_empty_area_cancels_an_inline_rename() -> TestResult {
+    let tree = Tree::new("cancel-empty")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.click(30, 3);
+    app.press("f2");
+    app.advance(Duration::from_millis(40));
+    app.press("x");
+    app.advance(Duration::from_millis(40));
+    assert!(app.render().text().contains("alpha.txtx"), "the editor opens");
+    app.click(60, 25);
+    app.advance(Duration::from_millis(40));
+    assert!(!app.render().text().contains("alpha.txtx"), "the editor is gone");
+    assert!(tree.root.join("alpha.txt").exists(), "the rename was cancelled");
+    assert!(!tree.root.join("alpha.txtx").exists());
     Ok(())
 }
 

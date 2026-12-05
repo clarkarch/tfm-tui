@@ -310,7 +310,7 @@ impl ContextPage {
         match self.tab {
             ContextTab::Layout => self.layout_rows(document),
             ContextTab::Extras => {
-                let mut rows: Vec<ContextRow> = (0..9).map(ContextRow::Extra).collect();
+                let mut rows: Vec<ContextRow> = (0..8).map(ContextRow::Extra).collect();
                 rows.push(ContextRow::GapBeforeResetAll);
                 rows.push(ContextRow::ResetAll);
                 rows
@@ -631,13 +631,10 @@ impl ContextPage {
                 ("Show target header".to_owned(), "Name the clicked target above the rows.".to_owned())
             }
             ContextRow::Extra(4) => {
-                ("Show Only this item".to_owned(), "Offer the single item beside a selection.".to_owned())
-            }
-            ContextRow::Extra(5) => {
                 ("Show Customize this menu".to_owned(), "Put the editor shortcut at the bottom.".to_owned())
             }
-            ContextRow::Extra(6) => ("Type-ahead".to_owned(), "Filter rows by typed label text.".to_owned()),
-            ContextRow::Extra(7) => ("Animate reordering".to_owned(), "Slide displaced rows.".to_owned()),
+            ContextRow::Extra(5) => ("Type-ahead".to_owned(), "Filter rows by typed label text.".to_owned()),
+            ContextRow::Extra(6) => ("Animate reordering".to_owned(), "Slide displaced rows.".to_owned()),
             ContextRow::Extra(_) => (
                 format!("Reorder length: {} ms", document.reorder_ms()),
                 "Left and Right adjust the animation, from 0 to 400 ms.".to_owned(),
@@ -901,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn extras_lists_nine_rows_and_a_reset_behind_a_gap() {
+    fn extras_lists_eight_rows_and_a_reset_behind_a_gap() {
         let page = ContextPage { tab: ContextTab::Extras, ..ContextPage::new() };
         let rows = page.rows(&ContextMenuSettings::default());
         let reset = rows.iter().position(|row| *row == ContextRow::ResetAll).expect("a reset row");
@@ -913,7 +910,7 @@ mod tests {
             format!("{:?}", ContextRow::GapBeforeResetAll),
             "distinct projection keys keep the reorder animation apart"
         );
-        assert_eq!(rows.iter().filter(|row| matches!(row, ContextRow::Extra(_))).count(), 9);
+        assert_eq!(rows.iter().filter(|row| matches!(row, ContextRow::Extra(_))).count(), 8);
     }
 }
 
@@ -941,7 +938,7 @@ mod footer_tests {
             ContextRow::Reset,
             ContextRow::ResetAll,
             ContextRow::Extra(0),
-            ContextRow::Extra(8),
+            ContextRow::Extra(7),
         ] {
             page.set_focus(Some(row));
             let footer = page.footer(&document);
@@ -949,7 +946,7 @@ mod footer_tests {
             assert!(!footer.help.is_empty());
         }
         let mut page = ContextPage { tab: ContextTab::Extras, ..ContextPage::new() };
-        page.set_focus(Some(ContextRow::Extra(8)));
+        page.set_focus(Some(ContextRow::Extra(7)));
         let footer = page.footer(&document);
         assert!(footer.label.contains("120 ms"));
         assert!(footer.help.contains("400"));

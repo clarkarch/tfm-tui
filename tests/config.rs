@@ -183,6 +183,37 @@ fn the_shell_keeps_all_warnings_and_shows_the_first() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn the_removed_show_only_this_key_warns_once_and_still_loads() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("show-only-this");
+    file.write("[context-menu]\nshow-only-this = true\nenabled = false\n")?;
+    let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
+
+    assert!(!loaded.config.context_menu.enabled(), "the remaining keys still apply");
+    let matching: Vec<_> = loaded
+        .warnings
+        .iter()
+        .filter(|warning| warning.setting_path() == "context-menu.show-only-this")
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        matching,
+        vec![
+            "config warning: invalid value for 'context-menu.show-only-this': true; expected a removed setting; using ignored"
+                .to_owned()
+        ],
+        "the removed key warns exactly once"
+    );
+    assert!(
+        !loaded.warnings.iter().any(|warning| matches!(
+            warning,
+            tfm::config::ConfigWarning::UnknownSetting { setting } if setting == "context-menu.show-only-this"
+        )),
+        "the removed key is not also reported as unknown"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_missing_command_line_config_fails_before_opentui_starts() -> Result<(), Box<dyn std::error::Error>> {
     let file = TempFile::new("missing-cli");
     let path = path_text(&file.path)?;

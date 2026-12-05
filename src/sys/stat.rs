@@ -129,6 +129,12 @@ pub fn is_file(stat: &Stat) -> bool {
     FileType::from_raw_mode(stat.st_mode).is_file()
 }
 
+/// Reports whether `stat` describes a symlink.
+#[must_use]
+pub fn is_symlink(stat: &Stat) -> bool {
+    FileType::from_raw_mode(stat.st_mode).is_symlink()
+}
+
 /// Reports whether the effective user can write and enter `name` relative to an
 /// open directory, following a final symlink.
 ///

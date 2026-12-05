@@ -234,7 +234,16 @@ fn clicking_a_place_navigates_and_focuses_the_sidebar() -> TestResult {
 
     let (x, y) = find(&startup, "Documents")?;
     app.click(x, y);
-    app.advance(Duration::from_millis(2600));
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            let frame = app.render();
+            frame.row(0).contains("Documents") && frame.text().contains("one.txt")
+        }),
+        "the click navigation settles:\n{}",
+        app.render().text()
+    );
+    // The navigation transient owns the status line until its timer expires.
+    app.advance(Duration::from_millis(3000));
 
     let frame = app.render();
     let text = frame.text();

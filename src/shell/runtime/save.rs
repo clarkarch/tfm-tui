@@ -9,16 +9,28 @@
 //! ## Events
 //!
 //! - `submit` stamps one change and queues it.
-//! - `settle` applies the result of the newest generation only.
+//! - `submit_reset` queues a whole-file reset that supersedes pending changes.
+//! - `settle` applies the result of one generation.
+//! - `retry` queues every pending change again for its writer.
 //! - `flush` waits for the queue to drain before shutdown.
 //!
 //! ## Invariants
 //!
 //! - One worker, so the file sees changes in submission order.
 //! - A save never runs on the event thread.
-//! - Only the newest settle applies; a stale settle is dropped whole, so an
-//!   old failure never clears a newer success.
-//! - `flush` joins a held save, so a queued write still lands before quit.
+//! - Every queued change stays pending until a write that includes it succeeds,
+//!   so a failed change is retried by the next save instead of being lost.
+//! - A failed settle leaves the change pending, and `retry` re-queues the whole
+//!   pending set so a transient failure recovers without another change.
+//! - A job rewrites every pending change that shares its writer, oldest first,
+//!   and continues after a failure so a later change still lands.
+//! - `last_error` stays set until a successful write clears every failed
+//!   change, or until a reset, so a failure cannot disappear behind a newer
+//!   success that did not include it.
+//! - Only the newest settle is returned to the runtime; an older settle still
+//!   updates the pending set and the sticky error, but never the visible result.
+//! - `flush` joins a held save, so a queued write still lands before quit, and
+//!   `Drop` runs the same flush when the owner forgot.
 //! - The injected processor may only change before the first save creates the
 //!   pool.
 
@@ -26,6 +38,7 @@ use super::RuntimeEvent;
 use crate::config::writer::{ConfigChange, ConfigWriter};
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::AppProxy;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,11 +51,18 @@ enum SaveWork {
     Reset,
 }
 
-/// One queued save.
-pub(crate) struct SaveJob {
+/// One pending change and the writer it belongs to.
+#[derive(Clone)]
+struct SaveEntry {
     generation: u64,
     writer: Option<Arc<ConfigWriter>>,
     work: SaveWork,
+}
+
+/// One queued save. It carries every pending entry for its writer.
+pub(crate) struct SaveJob {
+    generation: u64,
+    entries: Vec<SaveEntry>,
 }
 
 impl std::fmt::Debug for SaveJob {
@@ -50,32 +70,47 @@ impl std::fmt::Debug for SaveJob {
         formatter
             .debug_struct("SaveJob")
             .field("generation", &self.generation)
-            .field("work", &self.work)
+            .field("entries", &self.entries.len())
             .finish_non_exhaustive()
     }
 }
 
 impl SaveJob {
     /// The stamped generation.
-    #[cfg(test)]
     pub(crate) const fn generation(&self) -> u64 {
         self.generation
     }
 
-    /// Run this job against its writer.
+    /// Run every entry this job covers.
+    ///
+    /// A failure in an older pending entry never stops a later one, so the job
+    /// reports an error only when any covered entry failed while still writing
+    /// the rest.
     ///
     /// # Errors
     ///
-    /// Return the failure text when no writer exists or the write fails.
+    /// Return the first failure text when an entry could not be written.
     pub(crate) fn run(&self) -> Result<(), String> {
-        let Some(writer) = &self.writer else {
-            return Err("no config path was selected".to_owned());
-        };
-        match &self.work {
-            SaveWork::Change(change) => writer.save(change),
-            SaveWork::Reset => writer.reset(),
+        let mut first_error: Option<String> = None;
+        for entry in &self.entries {
+            let result = match &entry.writer {
+                None => Err("no config path was selected".to_owned()),
+                Some(writer) => match &entry.work {
+                    SaveWork::Change(change) => writer.save(change),
+                    SaveWork::Reset => writer.reset(),
+                }
+                .map_err(|error| error.to_string()),
+            };
+            if let Err(error) = result
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
         }
-        .map_err(|error| error.to_string())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -85,7 +120,7 @@ pub(crate) type SaveProcessor = Arc<dyn Fn(SaveJob) + Send + Sync>;
 fn default_processor(proxy: AppProxy) -> SaveProcessor {
     Arc::new(move |job| {
         let result = job.run();
-        let _ = proxy.send(RuntimeEvent::ConfigSaved { generation: job.generation, result });
+        let _ = proxy.send(RuntimeEvent::ConfigSaved { generation: job.generation(), result });
     })
 }
 
@@ -99,6 +134,9 @@ enum SavePhase {
 pub(crate) struct SaveState {
     phase: SavePhase,
     next_generation: u64,
+    pending: Vec<SaveEntry>,
+    failed: BTreeSet<u64>,
+    last_error: Option<String>,
     pool: Option<Arc<WorkPool<SaveJob>>>,
     processor: SaveProcessor,
 }
@@ -108,6 +146,8 @@ impl std::fmt::Debug for SaveState {
         formatter
             .debug_struct("SaveState")
             .field("phase", &self.phase)
+            .field("pending", &self.pending.len())
+            .field("last_error", &self.last_error)
             .field("pool", &self.pool)
             .finish_non_exhaustive()
     }
@@ -123,7 +163,15 @@ impl SaveState {
     /// Create an idle save state with an injected processor.
     #[must_use]
     pub(crate) fn with_processor(processor: SaveProcessor) -> Self {
-        Self { phase: SavePhase::Idle, next_generation: 0, pool: None, processor }
+        Self {
+            phase: SavePhase::Idle,
+            next_generation: 0,
+            pending: Vec::new(),
+            failed: BTreeSet::new(),
+            last_error: None,
+            pool: None,
+            processor,
+        }
     }
 
     /// Replace the processor before the first save creates the worker.
@@ -150,36 +198,132 @@ impl SaveState {
         }
     }
 
+    /// The sticky failure text, until a later write clears it.
+    #[must_use]
+    pub(crate) fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
     /// Queue one change and return its generation.
+    #[allow(clippy::needless_pass_by_value, reason = "the owned option keeps every save call site terse")]
     pub(crate) fn submit(&mut self, writer: Option<Arc<ConfigWriter>>, change: ConfigChange) -> u64 {
-        self.enqueue(SaveWork::Change(change), writer)
+        self.enqueue(SaveWork::Change(change), writer.as_ref())
     }
 
     /// Queue one reset and return its generation.
+    #[allow(clippy::needless_pass_by_value, reason = "the owned option keeps every save call site terse")]
     pub(crate) fn submit_reset(&mut self, writer: Option<Arc<ConfigWriter>>) -> u64 {
-        self.enqueue(SaveWork::Reset, writer)
+        self.pending.clear();
+        self.failed.clear();
+        self.last_error = None;
+        self.enqueue(SaveWork::Reset, writer.as_ref())
     }
 
-    fn enqueue(&mut self, work: SaveWork, writer: Option<Arc<ConfigWriter>>) -> u64 {
+    fn enqueue(&mut self, work: SaveWork, writer: Option<&Arc<ConfigWriter>>) -> u64 {
         self.next_generation = self.next_generation.saturating_add(1);
         let generation = self.next_generation;
         self.phase = SavePhase::Saving { newest: generation };
+        self.pending.push(SaveEntry { generation, writer: writer.cloned(), work });
+        let entries = self.pending.iter().filter(|entry| same_writer(entry.writer.as_ref(), writer)).cloned().collect();
         let processor = Arc::clone(&self.processor);
         let pool = self.pool.get_or_insert_with(|| Arc::new(WorkPool::new(1, processor)));
-        pool.enqueue(SaveJob { generation, writer, work }, Priority::Visible(0), Duration::ZERO);
+        pool.enqueue(SaveJob { generation, entries }, Priority::Visible(0), Duration::ZERO);
         generation
+    }
+
+    /// Re-queue every pending change once per writer.
+    ///
+    /// Each new job covers the writer's older pending entries, so a successful
+    /// retry clears them exactly like a normal save. Returns the newest retry
+    /// generation, or `None` when nothing is pending or a save is in flight.
+    pub(crate) fn retry(&mut self) -> Option<u64> {
+        if self.pending.is_empty() || matches!(self.phase, SavePhase::Saving { .. }) {
+            return None;
+        }
+        // One retry per writer, reusing that writer's newest pending entry so a
+        // permanently failing path does not grow the pending set every delay.
+        let mut positions: Vec<usize> = Vec::new();
+        for index in 0..self.pending.len() {
+            let writer = self.pending.get(index).and_then(|entry| entry.writer.clone());
+            match positions.iter().position(|position| {
+                self.pending.get(*position).is_some_and(|entry| same_writer(entry.writer.as_ref(), writer.as_ref()))
+            }) {
+                Some(slot) => {
+                    if let Some(position) = positions.get_mut(slot) {
+                        *position = index;
+                    }
+                }
+                None => positions.push(index),
+            }
+        }
+        let mut newest = None;
+        for position in positions {
+            let Some(entry) = self.pending.get(position) else {
+                continue;
+            };
+            let writer = entry.writer.clone();
+            self.next_generation = self.next_generation.saturating_add(1);
+            let generation = self.next_generation;
+            if let Some(entry) = self.pending.get_mut(position) {
+                entry.generation = generation;
+            }
+            self.phase = SavePhase::Saving { newest: generation };
+            let entries = self
+                .pending
+                .iter()
+                .take(position.saturating_add(1))
+                .filter(|entry| same_writer(entry.writer.as_ref(), writer.as_ref()))
+                .cloned()
+                .collect();
+            let processor = Arc::clone(&self.processor);
+            let pool = self.pool.get_or_insert_with(|| Arc::new(WorkPool::new(1, processor)));
+            pool.enqueue(SaveJob { generation, entries }, Priority::Visible(0), Duration::ZERO);
+            newest = Some(generation);
+        }
+        newest
     }
 
     /// Settle one generation and return its result when it is still newest.
     pub(crate) fn settle(&mut self, generation: u64, result: Result<(), String>) -> Option<Result<(), String>> {
-        let SavePhase::Saving { newest } = self.phase else {
-            return None;
-        };
-        if generation != newest {
+        let covered: Vec<u64> = self.covered(generation);
+        match &result {
+            Ok(()) => {
+                let covered_set: BTreeSet<u64> = covered.into_iter().collect();
+                self.pending.retain(|entry| !covered_set.contains(&entry.generation));
+                for settled in &covered_set {
+                    self.failed.remove(settled);
+                }
+                self.failed.retain(|failed| self.pending.iter().any(|entry| entry.generation == *failed));
+                if self.failed.is_empty() {
+                    self.last_error = None;
+                }
+            }
+            Err(error) => {
+                for failed in covered {
+                    self.failed.insert(failed);
+                }
+                self.last_error = Some(error.clone());
+            }
+        }
+        if !matches!(self.phase, SavePhase::Saving { newest } if newest == generation) {
             return None;
         }
         self.phase = SavePhase::Idle;
         Some(result)
+    }
+
+    /// The pending generations this generation's job covers, oldest first.
+    fn covered(&self, generation: u64) -> Vec<u64> {
+        let Some(position) = self.pending.iter().position(|entry| entry.generation == generation) else {
+            return Vec::new();
+        };
+        let writer = self.pending.get(position).and_then(|entry| entry.writer.clone());
+        self.pending
+            .iter()
+            .take(position.saturating_add(1))
+            .filter(|entry| same_writer(entry.writer.as_ref(), writer.as_ref()))
+            .map(|entry| entry.generation)
+            .collect()
     }
 
     /// Wait for every queued save and stop the worker.
@@ -195,8 +339,22 @@ impl SaveState {
     }
 }
 
+impl Drop for SaveState {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+fn same_writer(left: Option<&Arc<ConfigWriter>>, right: Option<&Arc<ConfigWriter>>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{SaveJob, SaveProcessor, SaveState};
     use crate::config::writer::{ConfigChange, ConfigWriter};
     use crate::config::{ConfigLocation, ConfigOrigin};
@@ -240,13 +398,13 @@ mod tests {
     }
 
     /// A processor that holds every job until the test releases it.
-    struct Held {
+    pub(super) struct Held {
         jobs: Receiver<SaveJob>,
         release: Sender<()>,
         started: Arc<AtomicU64>,
     }
 
-    fn held_processor() -> (SaveProcessor, Held) {
+    pub(super) fn held_processor() -> (SaveProcessor, Held) {
         let (job_sender, jobs) = channel();
         let (release, release_receiver) = channel::<()>();
         let releases = Arc::new(Mutex::new(release_receiver));
@@ -266,11 +424,11 @@ mod tests {
     }
 
     impl Held {
-        fn next(&self) -> SaveJob {
+        pub(super) fn next(&self) -> SaveJob {
             self.jobs.recv_timeout(Duration::from_secs(5)).expect("the job reaches the worker")
         }
 
-        fn release(&self) {
+        pub(super) fn release(&self) {
             let _ = self.release.send(());
         }
 
@@ -396,5 +554,162 @@ mod tests {
         assert_eq!(result, Some(Err("no config path was selected".to_owned())));
         assert!(!state.is_saving());
         state.flush();
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::{ConfigChange, ConfigWriter, SaveState};
+    use crate::config::{ConfigLocation, ConfigOrigin};
+    use crate::theme::ThemeMode;
+    use std::sync::Arc;
+
+    #[test]
+    fn an_older_failed_save_is_not_reported_or_written() {
+        let root = std::env::temp_dir().join(format!("tfm-save-swallow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let bad = root.join("bad");
+        std::fs::create_dir_all(&bad).expect("bad directory");
+        let good = root.join("config.toml");
+
+        let (processor, held) = super::tests::held_processor();
+        let mut state = SaveState::with_processor(processor);
+        let bad_writer = Arc::new(ConfigWriter::new(ConfigLocation { path: bad, origin: ConfigOrigin::Default }));
+        let good_writer =
+            Arc::new(ConfigWriter::new(ConfigLocation { path: good.clone(), origin: ConfigOrigin::Default }));
+
+        let first = state.submit(Some(bad_writer), ConfigChange::ThemeMode(ThemeMode::Light));
+        let second = state.submit(
+            Some(good_writer),
+            ConfigChange::ThemeName(crate::theme::ThemeName::parse("github").expect("name")),
+        );
+
+        let job_a = held.next();
+        held.release();
+        let first_result = job_a.run();
+        assert!(first_result.is_err());
+        assert_eq!(state.settle(first, first_result), None, "the older failure is swallowed");
+        let job_b = held.next();
+        held.release();
+        job_b.run().expect("the second save writes");
+        assert_eq!(state.settle(second, Ok(())), Some(Ok(())));
+
+        let saved = std::fs::read_to_string(&good).expect("config");
+        assert!(saved.contains("github"), "only the second change is on disk");
+        assert!(!saved.contains("mode"), "the failed first change is absent: {saved}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_change_stays_pending_and_is_retried_by_the_next_save() {
+        let root = std::env::temp_dir().join(format!("tfm-save-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let path = root.join("config.toml");
+        // A directory at the file path makes the first write fail.
+        std::fs::create_dir(&path).expect("holding directory");
+        let writer = Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default }));
+
+        let (processor, held) = super::tests::held_processor();
+        let mut state = SaveState::with_processor(processor);
+        let first = state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Light));
+        let second = state.submit(
+            Some(Arc::clone(&writer)),
+            ConfigChange::ThemeName(crate::theme::ThemeName::parse("github").expect("name")),
+        );
+
+        let job_a = held.next();
+        held.release();
+        let first_result = job_a.run();
+        assert!(first_result.is_err(), "the first change fails while the path is a directory");
+        assert_eq!(state.settle(first, first_result), None, "the older failure is not the visible result");
+        assert!(state.last_error().is_some(), "the failure stays sticky");
+
+        std::fs::remove_dir(&path).expect("clear the holding directory");
+        let job_b = held.next();
+        held.release();
+        job_b.run().expect("the next save retries the failed change and writes both");
+        assert_eq!(state.settle(second, Ok(())), Some(Ok(())));
+        assert_eq!(state.last_error(), None, "the successful retry clears the sticky error");
+
+        let saved = std::fs::read_to_string(&path).expect("config");
+        assert!(saved.contains("mode = \"light\""), "the failed change was retried: {saved}");
+        assert!(saved.contains("github"), "the newer change also landed: {saved}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn retry_reissues_the_failed_change_once() {
+        let root = std::env::temp_dir().join(format!("tfm-save-retry-job-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let path = root.join("config.toml");
+        std::fs::create_dir(&path).expect("holding directory");
+        let writer = Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default }));
+
+        let (processor, held) = super::tests::held_processor();
+        let mut state = SaveState::with_processor(processor);
+        let first = state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Light));
+        let job = held.next();
+        held.release();
+        assert!(matches!(state.settle(first, job.run()), Some(Err(_))), "the first write fails");
+
+        let retry = state.retry().expect("the failed change retries");
+        assert!(retry > first);
+        assert!(state.retry().is_none(), "one retry is in flight at a time");
+        std::fs::remove_dir(&path).expect("clear the holding directory");
+        let retry_job = held.next();
+        held.release();
+        retry_job.run().expect("the retry writes the pending change");
+        assert_eq!(state.settle(retry, Ok(())), Some(Ok(())));
+        assert_eq!(state.last_error(), None);
+
+        let saved = std::fs::read_to_string(&path).expect("config");
+        assert!(saved.contains("mode = \"light\""), "the retry covered the change: {saved}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn repeated_retries_do_not_grow_the_pending_set() {
+        let root = std::env::temp_dir().join(format!("tfm-save-retry-growth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let path = root.join("config.toml");
+        std::fs::create_dir(&path).expect("holding directory");
+        let writer = Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default }));
+        let (processor, held) = super::tests::held_processor();
+        let mut state = SaveState::with_processor(processor);
+        let first = state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Light));
+        let job = held.next();
+        held.release();
+        assert!(state.settle(first, job.run()).is_some_and(|result| result.is_err()));
+
+        for _ in 0..3 {
+            let retry = state.retry().expect("the failed change retries");
+            assert_eq!(state.pending.len(), 1, "the retry reuses the pending entry");
+            let retry_job = held.next();
+            held.release();
+            assert!(state.settle(retry, retry_job.run()).is_some_and(|result| result.is_err()));
+        }
+        state.flush();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_drop_flushes_a_queued_save() {
+        let root = std::env::temp_dir().join(format!("tfm-save-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let path = root.join("config.toml");
+        let writer = Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default }));
+        {
+            let mut state =
+                SaveState::with_processor(super::default_processor(opentui::testing::TestApp::new(1, 1).proxy()));
+            state.submit(Some(writer), ConfigChange::ThemeMode(ThemeMode::Light));
+        }
+        let saved = std::fs::read_to_string(&path).expect("the drop flushed the write");
+        assert!(saved.contains("mode = \"light\""), "{saved}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

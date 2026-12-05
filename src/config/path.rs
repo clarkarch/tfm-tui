@@ -57,6 +57,26 @@ impl fmt::Display for ConfigPathError {
 
 impl std::error::Error for ConfigPathError {}
 
+/// A non-fatal config path problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConfigPathWarning {
+    /// `XDG_CONFIG_HOME` was relative and was ignored.
+    RelativeXdgConfigHome {
+        /// The rejected base directory.
+        path: PathBuf,
+    },
+}
+
+impl fmt::Display for ConfigPathWarning {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RelativeXdgConfigHome { path } => {
+                write!(formatter, "XDG_CONFIG_HOME must be absolute; ignoring {}", quoted_path(path))
+            }
+        }
+    }
+}
+
 /// Where the selected config path came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConfigOrigin {
@@ -90,26 +110,49 @@ pub fn resolve_config_path(
     command_line: Option<&Path>,
     environment: &ConfigEnvironment,
 ) -> Result<ConfigLocation, ConfigPathError> {
+    resolve_config_path_with_warnings(command_line, environment).map(|(location, _)| location)
+}
+
+/// Resolve the config path and report ignored environment values.
+///
+/// A relative `XDG_CONFIG_HOME` is ignored with a warning and the home default
+/// is used instead.
+///
+/// # Errors
+///
+/// Return [`ConfigPathError::DefaultLocationUnavailable`] when a relative
+/// `XDG_CONFIG_HOME` leaves no absolute home fallback.
+pub(crate) fn resolve_config_path_with_warnings(
+    command_line: Option<&Path>,
+    environment: &ConfigEnvironment,
+) -> Result<(ConfigLocation, Vec<ConfigPathWarning>), ConfigPathError> {
+    let mut warnings = Vec::new();
     if let Some(path) = command_line.filter(|path| !path.as_os_str().is_empty()) {
-        return Ok(ConfigLocation { path: path.to_owned(), origin: ConfigOrigin::CommandLine });
+        return Ok((ConfigLocation { path: path.to_owned(), origin: ConfigOrigin::CommandLine }, warnings));
     }
 
     if let Some(path) = environment.tfm_config.as_deref().filter(|path| !path.as_os_str().is_empty()) {
-        return Ok(ConfigLocation { path: path.to_owned(), origin: ConfigOrigin::Environment });
+        return Ok((ConfigLocation { path: path.to_owned(), origin: ConfigOrigin::Environment }, warnings));
     }
 
     if let Some(base) = environment.xdg_config_home.as_deref().filter(|path| !path.as_os_str().is_empty()) {
-        if !base.is_absolute() {
-            return Err(ConfigPathError::RelativeXdgConfigHome { path: base.to_owned() });
+        if base.is_absolute() {
+            return Ok((
+                ConfigLocation { path: base.join("tfm").join("config.toml"), origin: ConfigOrigin::Default },
+                warnings,
+            ));
         }
-        return Ok(ConfigLocation { path: base.join("tfm").join("config.toml"), origin: ConfigOrigin::Default });
+        warnings.push(ConfigPathWarning::RelativeXdgConfigHome { path: base.to_owned() });
     }
 
     if let Some(home) = environment.home.as_deref().filter(|path| !path.as_os_str().is_empty()) {
-        return Ok(ConfigLocation {
-            path: home.join(".config").join("tfm").join("config.toml"),
-            origin: ConfigOrigin::Default,
-        });
+        return Ok((
+            ConfigLocation {
+                path: home.join(".config").join("tfm").join("config.toml"),
+                origin: ConfigOrigin::Default,
+            },
+            warnings,
+        ));
     }
 
     Err(ConfigPathError::DefaultLocationUnavailable)
@@ -202,16 +245,26 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_xdg_base_is_rejected() {
+    fn a_relative_xdg_base_falls_back_to_home_with_a_warning() {
         let environment = ConfigEnvironment {
             xdg_config_home: Some(PathBuf::from("relative/config")),
             home: Some(PathBuf::from("/home/example")),
             tfm_config: None,
         };
+        let (location, warnings) =
+            super::resolve_config_path_with_warnings(None, &environment).expect("the home path should resolve");
+        assert_eq!(location.path, PathBuf::from("/home/example/.config/tfm/config.toml"));
         assert_eq!(
-            resolve_config_path(None, &environment),
-            Err(ConfigPathError::RelativeXdgConfigHome { path: PathBuf::from("relative/config") })
+            warnings,
+            vec![super::ConfigPathWarning::RelativeXdgConfigHome { path: PathBuf::from("relative/config") }]
         );
+    }
+
+    #[test]
+    fn a_relative_xdg_base_without_home_is_rejected() {
+        let environment =
+            ConfigEnvironment { xdg_config_home: Some(PathBuf::from("relative/config")), home: None, tfm_config: None };
+        assert_eq!(resolve_config_path(None, &environment), Err(ConfigPathError::DefaultLocationUnavailable));
     }
 
     #[test]

@@ -1433,7 +1433,16 @@ fn conflict_detection_sees_enter_and_return_aliases() -> TestResult {
     let app = TestApp::new(120, 24);
     let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
-
+    // The duplicate-binding notice owns Escape until it folds, and it may
+    // still be entering when the first press lands.
+    for _ in 0..10 {
+        if !app.render().text().contains("Duplicate keys") {
+            break;
+        }
+        app.press("escape");
+        app.advance(Duration::from_millis(100));
+    }
+    assert!(!app.render().text().contains("Duplicate keys"), "the duplicate toast folds");
     open_keys_rows(&app);
     for _ in 0..9 {
         app.press("down");
@@ -1441,7 +1450,11 @@ fn conflict_detection_sees_enter_and_return_aliases() -> TestResult {
     app.press("enter");
     app.press("enter");
 
-    assert!(app.render().text().contains("belongs to Copy"), "return and enter are the same key");
+    assert!(
+        app.render().text().contains("belongs to Copy"),
+        "return and enter are the same key:\n{}",
+        app.render().text()
+    );
     Ok(())
 }
 
@@ -2423,5 +2436,92 @@ fn a_listing_replacement_stops_the_old_glide() -> TestResult {
     );
     let text = app.render().text();
     assert!(text.contains("g000.txt"), "the new listing starts at the top:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_recycled_inline_editor_reseeds_from_the_model_after_scrolling_away() -> TestResult {
+    let tree = TempTree::new("editorrecycle")?;
+    many_files(&tree, 200)?;
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
+    seed_focus(&app);
+    app.press("f2");
+    app.advance(Duration::from_millis(40));
+    assert!(app.render().text().contains("f000.txt"), "the first entry starts renamed:\n{}", app.render().text());
+
+    // Scroll the edited tile far past the slot pool so it unmounts.
+    for _ in 0..40 {
+        app.scroll(40, 10, true);
+    }
+    settle(&app);
+    let frame = app.render();
+    assert!(!frame.text().contains("f000.txt"), "the edited tile scrolled out:\n{}", frame.text());
+    // A hover sync notices the editor unmounted and drops its focus, so the
+    // next plain key takes the model path.
+    app.hover(40, 10);
+
+    // One edit while unmounted grows the model and pulls the tile back.
+    app.press("x");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("f000.txtx")),
+        "the unmounted draft grew:\n{}",
+        app.render().text()
+    );
+    app.press("y");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("f000.txtxy")),
+        "the remounted editor kept both additions:\n{}",
+        app.render().text()
+    );
+    app.press("enter");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || tree.root.join("f000.txtxy").exists()),
+        "the final name has both additions:\n{}",
+        app.render().text()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_recycled_list_editor_reseeds_from_the_model_after_scrolling_away() -> TestResult {
+    let tree = TempTree::new("listeditorrecycle")?;
+    many_files(&tree, 200)?;
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
+    app.press("ctrl+g");
+    seed_focus(&app);
+    app.press("f2");
+    app.advance(Duration::from_millis(40));
+    assert!(app.render().text().contains("f000.txt"), "the first row starts renamed:\n{}", app.render().text());
+
+    for _ in 0..40 {
+        app.scroll(40, 10, true);
+    }
+    settle(&app);
+    let frame = app.render();
+    assert!(!frame.text().contains("f000.txt"), "the edited row scrolled out:\n{}", frame.text());
+    app.hover(40, 10);
+
+    app.press("x");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("f000.txtx")),
+        "the unmounted draft grew:\n{}",
+        app.render().text()
+    );
+    app.press("y");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("f000.txtxy")),
+        "the remounted editor kept both additions:\n{}",
+        app.render().text()
+    );
+    app.press("enter");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || tree.root.join("f000.txtxy").exists()),
+        "the final name has both additions:\n{}",
+        app.render().text()
+    );
     Ok(())
 }

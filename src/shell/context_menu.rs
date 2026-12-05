@@ -3,7 +3,7 @@
 //! ## States
 //!
 //! A menu is one [`ContextMenu`]. `selected` is `None` or an actionable row;
-//! `hovered` is any row, separators included. `submenu` names one live submenu
+//! `hovered` is `None` or a command or submenu row, never a separator. `submenu` names one live submenu
 //! row. Movement skips non-actionable rows. Opening another parent closes the
 //! previous submenu and closing closes the submenu first.
 //!
@@ -111,8 +111,6 @@ pub enum MenuRow {
         enabled: bool,
         /// Why it cannot run right now.
         reason: Option<String>,
-        /// The item path when this is the `Only this item` row.
-        only: Option<PathBuf>,
     },
     /// A submenu.
     Submenu {
@@ -160,8 +158,6 @@ pub enum Activation {
     Custom(CustomCommandId, MenuTargets),
     /// Open a submenu.
     Submenu(SubmenuId),
-    /// Narrow a multi-selection to the clicked item.
-    OnlyThis(PathBuf, MenuTargets, bool, (u16, u16)),
     /// Open the Settings editor at this surface.
     Customize(MenuSurface),
 }
@@ -216,6 +212,8 @@ pub struct MenuSubmenu {
     parent: usize,
     title: String,
     rows: Vec<MenuRow>,
+    all_rows: Vec<MenuRow>,
+    filter: String,
     selected: Option<usize>,
     hovered: Option<usize>,
     anchor: (u16, u16),
@@ -295,6 +293,13 @@ impl ContextMenu {
     #[must_use]
     pub fn filter(&self) -> &str {
         &self.filter
+    }
+
+    /// The open submenu's filter text.
+    #[cfg(test)]
+    #[must_use]
+    pub fn submenu_filter(&self) -> &str {
+        self.submenu.as_ref().map_or("", |submenu| submenu.filter.as_str())
     }
 
     /// Moves the anchor to the pointer, clamped inside the viewport.
@@ -399,8 +404,17 @@ impl ContextMenu {
         let (column, row) = self.anchor;
         let anchor = super::context_menu_view::submenu_anchor(column, row, parent, Self::width(), 10, self.viewport);
         self.selected = Some(parent);
-        self.submenu =
-            Some(MenuSubmenu { id, parent, title: String::new(), rows, selected: None, hovered: None, anchor });
+        self.submenu = Some(MenuSubmenu {
+            id,
+            parent,
+            title: String::new(),
+            all_rows: rows.clone(),
+            rows,
+            filter: String::new(),
+            selected: None,
+            hovered: None,
+            anchor,
+        });
     }
 
     /// Closes the submenu and keeps its parent selected.
@@ -408,38 +422,61 @@ impl ContextMenu {
         self.submenu.take().is_some()
     }
 
-    /// Adds one typed character and filters the list.
+    /// Adds one typed character and filters the active list.
     pub fn type_char(&mut self, character: char) {
-        self.filter.push(character);
-        let filter = self.filter.to_lowercase();
         if let Some(submenu) = &mut self.submenu {
-            filter_list(&mut submenu.rows, &filter);
+            submenu.filter.push(character);
+            refilter_list(&mut submenu.rows, &submenu.all_rows, &submenu.filter);
+            submenu.hovered = None;
+            self.hovered = None;
             submenu.selected = actionable(&submenu.rows).first().copied();
             return;
         }
+        self.filter.push(character);
+        self.hovered = None;
         self.filter_rows();
         self.selected = actionable(&self.rows).first().copied();
-        let _ = filter;
     }
 
-    /// Removes the last filter character.
+    /// Removes the last filter character from the active list.
     pub fn backspace(&mut self) {
-        let _ = self.filter.pop();
-        if self.submenu.is_some() {
+        if let Some(submenu) = &mut self.submenu {
+            let _ = submenu.filter.pop();
+            refilter_list(&mut submenu.rows, &submenu.all_rows, &submenu.filter);
+            submenu.hovered = None;
+            self.hovered = None;
+            submenu.selected = actionable(&submenu.rows).first().copied();
             return;
         }
+        let _ = self.filter.pop();
+        self.hovered = None;
         self.filter_rows();
         self.selected = actionable(&self.rows).first().copied();
     }
 
-    /// Clears the filter and returns to the unfiltered list.
+    /// Clears the active filter and returns to its unfiltered list.
     ///
-    /// Returns whether there was a filter to clear.
+    /// Returns whether there was a filter to clear. A submenu's own query is
+    /// cleared first; the main query follows once that one is empty.
     pub fn clear_filter(&mut self) -> bool {
+        if let Some(submenu) = &mut self.submenu {
+            if !submenu.filter.is_empty() {
+                submenu.filter.clear();
+                refilter_list(&mut submenu.rows, &submenu.all_rows, "");
+                submenu.hovered = None;
+                self.hovered = None;
+                submenu.selected = None;
+                return true;
+            }
+        }
         if self.filter.is_empty() {
             return false;
         }
         self.filter.clear();
+        self.hovered = None;
+        if let Some(submenu) = &mut self.submenu {
+            submenu.hovered = None;
+        }
         self.filter_rows();
         self.selected = None;
         true
@@ -463,10 +500,7 @@ impl ContextMenu {
                 self.open_submenu(id);
                 Some(Activation::Submenu(id))
             }
-            MenuRow::Command { command, only, .. } => match only {
-                Some(path) => Some(Activation::OnlyThis(path, self.targets.clone(), self.clicked_dir, self.anchor)),
-                None => Some(self.command_activation(command)),
-            },
+            MenuRow::Command { command, .. } => Some(self.command_activation(command)),
             MenuRow::Divider | MenuRow::Blank => None,
         }
     }
@@ -500,7 +534,7 @@ impl ContextMenu {
                 MenuEntry::Blank { .. } => MenuRow::Blank,
                 MenuEntry::Submenu(id) => self.submenu_row(id),
                 MenuEntry::Action(MenuCommand::Builtin(command)) => {
-                    let row = self.command_row(command, None);
+                    let row = self.command_row(command);
                     if !self.relevant(command) {
                         continue;
                     }
@@ -517,7 +551,7 @@ impl ContextMenu {
         rows
     }
 
-    fn command_row(&self, command: BuiltinCommand, only: Option<PathBuf>) -> MenuRow {
+    fn command_row(&self, command: BuiltinCommand) -> MenuRow {
         let enabled = self.enabled(command);
         let reason = self.reason(command).map(str::to_owned);
         MenuRow::Command {
@@ -528,7 +562,6 @@ impl ContextMenu {
             danger: command.danger(),
             enabled,
             reason,
-            only,
         }
     }
 
@@ -542,7 +575,6 @@ impl ContextMenu {
                 danger: false,
                 enabled: false,
                 reason: None,
-                only: None,
             };
         };
         MenuRow::Command {
@@ -553,7 +585,6 @@ impl ContextMenu {
             danger: false,
             enabled: self.surface_applies(&command.surfaces) && self.target_applies(command.targets),
             reason: (!self.target_applies(command.targets)).then(|| "Select a target first".to_owned()),
-            only: None,
         }
     }
 
@@ -625,7 +656,6 @@ impl ContextMenu {
             },
             BuiltinCommand::Mount => matches!(&self.targets, MenuTargets::Place { device: Some(_), .. }),
             BuiltinCommand::Customize => self.document.show_customize_row(),
-            BuiltinCommand::OnlyThis => self.targets.len() > 1 && self.clicked.is_some(),
             BuiltinCommand::Header | BuiltinCommand::NoActions => true,
             _ => false,
         }
@@ -644,7 +674,7 @@ impl ContextMenu {
             BuiltinCommand::Paste => self.clipboard_len > 0 && self.paste_target(),
             BuiltinCommand::NewFile | BuiltinCommand::NewFolder => self.writable_background(),
             BuiltinCommand::EmptyTrash | BuiltinCommand::Mount | BuiltinCommand::SelectAll => true,
-            BuiltinCommand::Customize | BuiltinCommand::OnlyThis => true,
+            BuiltinCommand::Customize => true,
             _ => false,
         }
     }
@@ -701,23 +731,11 @@ impl ContextMenu {
 
     fn filter_rows(&mut self) {
         let filter = self.filter.to_lowercase();
-        if filter.is_empty() {
-            if let Some(all) = &self.all_rows {
-                self.rows.clone_from(all);
-            }
-            return;
-        }
         let Some(all) = &self.all_rows else {
             return;
         };
-        self.rows = all
-            .iter()
-            .filter(|row| {
-                matches!(row, MenuRow::Divider | MenuRow::Blank) || row.label().to_lowercase().contains(&filter)
-            })
-            .cloned()
-            .collect();
-        collapse_dividers(&mut self.rows);
+        self.rows.clear();
+        refilter_list(&mut self.rows, all, &filter);
     }
 }
 
@@ -782,12 +800,6 @@ impl ContextMenu {
         if input.document.show_header() && !input.title.is_empty() {
             // The view paints the target header itself, above these rows.
         }
-        if input.document.show_only_this() && menu.targets.len() > 1 {
-            if let Some(clicked) = &menu.clicked {
-                rows.push(menu.command_row(BuiltinCommand::OnlyThis, Some(clicked.clone())));
-                rows.push(MenuRow::Blank);
-            }
-        }
         for entry in entries {
             let row = match *entry {
                 MenuEntry::Divider { .. } => {
@@ -802,7 +814,7 @@ impl ContextMenu {
                     if !menu.relevant(command) {
                         continue;
                     }
-                    menu.command_row(command, None)
+                    menu.command_row(command)
                 }
                 MenuEntry::Action(MenuCommand::Custom(id)) => menu.custom_row(id),
             };
@@ -820,7 +832,6 @@ impl ContextMenu {
                 danger: false,
                 enabled: false,
                 reason: None,
-                only: None,
             });
         }
         if let Some(last) = rows.last()
@@ -832,7 +843,7 @@ impl ContextMenu {
             if !rows.is_empty() {
                 rows.push(MenuRow::Divider);
             }
-            rows.push(menu.command_row(BuiltinCommand::Customize, None));
+            rows.push(menu.command_row(BuiltinCommand::Customize));
         }
         menu.all_rows = Some(rows.clone());
         menu.rows = rows;
@@ -880,11 +891,22 @@ fn collapse_dividers(rows: &mut Vec<MenuRow>) {
     }
 }
 
-fn filter_list(rows: &mut Vec<MenuRow>, filter: &str) {
+fn refilter_list(rows: &mut Vec<MenuRow>, all_rows: &[MenuRow], filter: &str) {
+    let filter = filter.to_lowercase();
     if filter.is_empty() {
+        rows.clear();
+        rows.extend_from_slice(all_rows);
         return;
     }
-    rows.retain(|row| matches!(row, MenuRow::Divider | MenuRow::Blank) || row.label().to_lowercase().contains(filter));
+    rows.clear();
+    rows.extend(
+        all_rows
+            .iter()
+            .filter(|row| {
+                matches!(row, MenuRow::Divider | MenuRow::Blank) || row.label().to_lowercase().contains(&filter)
+            })
+            .cloned(),
+    );
     collapse_dividers(rows);
 }
 
@@ -976,7 +998,6 @@ mod tests {
         assert!(labels.contains(&"Copy 2 items"));
         assert!(labels.contains(&"Trash 2 items"));
         assert!(labels.iter().any(|label| label.starts_with("Rename 2 items...")));
-        assert!(labels.contains(&"Only this item"));
     }
 
     #[test]
@@ -1120,6 +1141,90 @@ mod tests {
         menu.type_char('p');
         assert!(menu.rows().iter().any(|row| row.label() == "Copy"));
         assert!(!menu.rows().iter().any(|row| row.label() == "Trash"));
+    }
+
+    #[test]
+    fn a_typo_is_undone_by_backspace() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.type_char('c');
+        menu.type_char('x');
+        assert!(!menu.rows().iter().any(|row| row.label() == "Copy"));
+        menu.backspace();
+        assert!(menu.rows().iter().any(|row| row.label() == "Copy"));
+    }
+
+    #[test]
+    fn clearing_a_filter_clears_the_hover_too() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.type_char('c');
+        menu.hover(MenuArea::Main, Some(0));
+        assert!(menu.clear_filter());
+        assert!(menu.filter().is_empty());
+        assert_eq!(menu.hovered(), None);
+        assert!(menu.rows().iter().any(|row| row.label() == "Copy"));
+    }
+
+    fn menu_with_submenu(document: &mut ContextMenuSettings) -> (ContextMenu, crate::config::context_menu::SubmenuId) {
+        let mut submenu = crate::config::context_menu::Submenu::new("open-with".to_owned(), "Open with".to_owned());
+        submenu.entries = vec![MenuEntry::builtin(BuiltinCommand::Copy), MenuEntry::builtin(BuiltinCommand::Trash)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.push(MenuEntry::Submenu(id));
+        (build(document, MenuSurface::Files, Some("a"), &["a"]), id)
+    }
+
+    #[test]
+    fn a_submenu_opens_with_an_empty_filter_and_all_rows() {
+        let mut document = ContextMenuSettings::default();
+        let (mut menu, id) = menu_with_submenu(&mut document);
+        menu.type_char('p');
+        menu.open_submenu(id);
+        assert!(menu.submenu().is_some());
+        assert!(menu.submenu_filter().is_empty());
+        let labels: Vec<&str> =
+            menu.submenu().map(|open| open.rows().iter().map(super::MenuRow::label).collect()).unwrap_or_default();
+        assert!(labels.contains(&"Copy"), "{labels:?}");
+        assert!(labels.contains(&"Move to Trash"), "{labels:?}");
+        assert_eq!(menu.filter(), "p");
+    }
+
+    #[test]
+    fn a_submenu_typo_is_undone_by_backspace() {
+        let mut document = ContextMenuSettings::default();
+        let (mut menu, id) = menu_with_submenu(&mut document);
+        menu.open_submenu(id);
+        menu.type_char('x');
+        assert!(menu.submenu().is_some_and(|open| {
+            open.rows().iter().all(|row| matches!(row, super::MenuRow::Divider | super::MenuRow::Blank))
+        }));
+        menu.backspace();
+        let labels: Vec<&str> =
+            menu.submenu().map(|open| open.rows().iter().map(super::MenuRow::label).collect()).unwrap_or_default();
+        assert!(labels.contains(&"Copy"), "{labels:?}");
+        assert!(labels.contains(&"Move to Trash"), "{labels:?}");
+    }
+
+    #[test]
+    fn a_submenu_filter_clears_before_the_main_filter() {
+        let mut document = ContextMenuSettings::default();
+        let (mut menu, id) = menu_with_submenu(&mut document);
+        menu.type_char('p');
+        menu.open_submenu(id);
+        menu.type_char('x');
+        assert_eq!(menu.submenu_filter(), "x");
+
+        assert!(menu.clear_filter(), "the submenu query clears first");
+        assert!(menu.submenu_filter().is_empty());
+        assert!(menu.submenu().is_some(), "the submenu stays open");
+        let labels: Vec<&str> =
+            menu.submenu().map(|open| open.rows().iter().map(super::MenuRow::label).collect()).unwrap_or_default();
+        assert!(labels.contains(&"Copy"), "{labels:?}");
+
+        assert!(menu.clear_filter(), "the main query clears second");
+        assert_eq!(menu.filter(), "");
+        assert!(!menu.clear_filter(), "nothing is left to clear");
     }
 
     #[test]

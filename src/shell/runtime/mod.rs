@@ -151,6 +151,10 @@ pub(crate) enum RuntimeEvent {
         /// The failure text, when the write failed.
         result: Result<(), String>,
     },
+    /// The config watcher polled the selected file.
+    ConfigWatch,
+    /// The retry delay after a failed save expired.
+    ConfigRetry,
     /// A file tile or row was clicked.
     FileClick {
         /// The index of the entry in the visible listing.
@@ -242,10 +246,24 @@ pub(crate) enum RuntimeEvent {
     },
     /// Escape the dialog.
     DialogEscape,
-    /// Type into the inline editor.
+    /// Replace the bulk-rename stem from its input.
+    DialogStem(String),
+    /// Select one bulk numbering style.
+    DialogStyle(crate::fs::bulk_rename::NumberStyle),
+    /// Move the bulk numbering style forward or back.
+    DialogCycleStyle(bool),
+    /// Copy the bulk field's selection.
+    DialogCopy,
+    /// Copy the inline editor's selection.
+    InlineCopy,
+    /// Replace the inline editor draft from its input widget.
+    InlineChanged(String),
+    /// Append one inline character while the editor row is unmounted.
     InlineType(char),
-    /// Backspace the inline editor.
+    /// Remove one inline character while the editor row is unmounted.
     InlineBackspace,
+    /// Append pasted text while the editor row is unmounted.
+    InlinePaste(String),
     /// Move the context-menu cursor.
     ContextMenuMove(crate::shell::context_menu::Move),
     /// Hover one context-menu row.
@@ -349,8 +367,8 @@ pub(crate) enum RuntimeEvent {
         generation: u64,
         /// The listing generation the job ranked.
         listing_generation: u64,
-        /// The matching indices into the ready listing.
-        indices: Vec<usize>,
+        /// The matching paths into the ready listing.
+        paths: Vec<PathBuf>,
     },
     /// A search worker settled.
     SearchSettled {
@@ -699,13 +717,22 @@ struct ShellRuntime {
     context_gate: super::context_menu_view::ContextMenuGate,
     dialog_view: super::dialog_view::DialogView,
     dialog_gate: super::dialog_view::DialogGate,
-    inline_view: super::inline_edit_view::InlineEditView,
     theme: ThemeController,
     published_theme: ResolvedTheme,
     icon_runtime: IconRuntime,
     thumbs: ThumbnailState,
     writer: Option<Arc<ConfigWriter>>,
     save: SaveState,
+    /// The armed live-config poll.
+    config_watch: Option<TimerId>,
+    /// The armed one-shot retry after a failed save.
+    config_retry: Option<TimerId>,
+    /// The parsed signature last seen, so a no-op write changes nothing.
+    config_signature: Option<crate::config::Config>,
+    /// The file stat last seen by the watcher.
+    config_file_signature: Option<(i64, u64, i64)>,
+    /// Whether the current parse failure was already reported.
+    config_watch_error: bool,
     resolve: ResolveState,
     browser: Browser,
     places: PlacesState,
@@ -769,11 +796,12 @@ struct ShellRuntime {
     undo_history: crate::ops::History,
     command_jobs: std::collections::HashMap<crate::ops::OpId, String>,
     pending_dialog: Option<dialogs::DialogFollowup>,
-    pending_conflict: Option<crate::shell::dialog::ConflictChoice>,
     pending_entries: Option<notify_ops::PendingConflict>,
     pending_commands: Option<Vec<crate::ops::CommandSpec>>,
     pending_create: Option<(crate::ops::OpId, PathBuf, crate::shell::inline_edit::CreateKind)>,
     test_generation: u64,
+    /// Whether the teardown already ran, so a repeated quit keeps it idempotent.
+    shut_down: bool,
 }
 
 impl ShellRuntime {
@@ -845,7 +873,6 @@ impl ShellRuntime {
         let mut dialog_view = super::dialog_view::DialogView::new(app, proxy, &open_theme);
         dialog_view.apply_ui_style(ui.style());
         let dialog_gate = super::dialog_view::DialogGate::new();
-        let inline_view = super::inline_edit_view::InlineEditView::new(app, proxy, &open_theme);
 
         let mut notify = NotificationApi::new(notifications);
         notify.set_focused(true);
@@ -907,13 +934,17 @@ impl ShellRuntime {
             context_gate,
             dialog_view,
             dialog_gate,
-            inline_view,
             theme,
             published_theme: resolved,
             icon_runtime,
             thumbs,
             writer,
             save,
+            config_watch: None,
+            config_retry: None,
+            config_signature: None,
+            config_file_signature: None,
+            config_watch_error: false,
             resolve,
             browser: browser_state,
             places: places_state,
@@ -970,13 +1001,14 @@ impl ShellRuntime {
             undo_history: crate::ops::History::default(),
             command_jobs: std::collections::HashMap::new(),
             pending_dialog: None,
-            pending_conflict: None,
             pending_entries: None,
             pending_commands: None,
             pending_create: None,
             test_generation: 0,
+            shut_down: false,
         };
         runtime.state.set_binding_errors(Vec::new());
+        runtime.start_config_watch(app);
         runtime.refresh_folder_hints(app);
         let (visible, corner) = (runtime.state.overlay().visible(), runtime.state.overlay().corner());
         runtime.apply_overlay(app, visible, corner);
@@ -1032,6 +1064,14 @@ impl ShellRuntime {
                 }
             }
             RuntimeEvent::FileEmptyClick => {
+                // The editor is a separate layer: leaving the mode alone would
+                // keep it painted and inert. Cancel it (and drop a create
+                // placeholder) before the empty click clears the selection.
+                if self.state.inline_edit().is_some() {
+                    for effect in self.state.transition(ShellEvent::CancelInline) {
+                        self.apply_effect(cx.app(), effect);
+                    }
+                }
                 self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
                 self.apply_browser_event(cx.app(), BrowserEvent::EmptyAreaClick);
             }
@@ -1081,6 +1121,23 @@ impl ShellRuntime {
             RuntimeEvent::DialogBackspace => self.dialog_state(cx, ShellEvent::DialogBackspace),
             RuntimeEvent::DialogActivate(index) => self.activate_dialog(cx, *index),
             RuntimeEvent::DialogEscape => self.escape_dialog(cx),
+            RuntimeEvent::DialogStem(stem) => {
+                self.dialog_state(cx, ShellEvent::SetBulkStem(stem.clone()));
+            }
+            RuntimeEvent::DialogStyle(style) => self.dialog_state(cx, ShellEvent::SetBulkStyle(*style)),
+            RuntimeEvent::DialogCycleStyle(backwards) => {
+                self.dialog_state(cx, ShellEvent::CycleBulkStyle(*backwards));
+            }
+            RuntimeEvent::DialogCopy => {
+                if let Some(text) = self.dialog_view.bulk_selection() {
+                    cx.app().copy_to_clipboard(&text);
+                } else if let Some(field) =
+                    self.state.dialog().and_then(crate::shell::dialog::Dialog::editor).map(|editor| editor.focus)
+                    && let Some(text) = self.dialog_view.editor_selection(field)
+                {
+                    cx.app().copy_to_clipboard(&text);
+                }
+            }
             RuntimeEvent::OpenCommandEditor(id) => {
                 let command = id.and_then(|id| self.state.context_settings().command(id).cloned());
                 self.open_command_editor(cx.app(), command);
@@ -1088,10 +1145,20 @@ impl ShellRuntime {
             RuntimeEvent::CommandTested { generation, output } => {
                 self.command_tested(cx, *generation, output.clone());
             }
+            RuntimeEvent::InlineCopy => self.copy_inline(cx.app()),
+            RuntimeEvent::InlineChanged(draft) => {
+                self.apply_inline_edit(cx, ShellEvent::InlineDraft(draft.clone()));
+            }
             RuntimeEvent::InlineType(character) => {
                 self.apply_inline_edit(cx, ShellEvent::TypeInline(*character));
             }
             RuntimeEvent::InlineBackspace => self.apply_inline_edit(cx, ShellEvent::BackspaceInline),
+            RuntimeEvent::InlinePaste(text) => {
+                let focused = self.view.focus_adapter().inline_focused();
+                if !focused && self.state.inline_edit().is_some() {
+                    self.apply_inline_edit(cx, ShellEvent::PasteInline(text.clone()));
+                }
+            }
             RuntimeEvent::StatusBarClick => self.handle_status_bar_click(cx.app()),
             RuntimeEvent::StatusBarTransientExpired { generation } => {
                 self.apply_status_event(cx.app(), StatusEvent::TransientExpired(*generation));
@@ -1162,23 +1229,41 @@ impl ShellRuntime {
             }
             RuntimeEvent::ConfigSaved { generation, result } => {
                 if let Some(result) = self.save.settle(*generation, result.clone()) {
+                    let succeeded = result.is_ok();
+                    let error = self.save.last_error().map(str::to_owned);
                     let event = match result {
-                        Ok(()) => ShellEvent::SaveSucceeded,
+                        Ok(()) => match error {
+                            Some(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
+                            None => ShellEvent::SaveSucceeded,
+                        },
                         Err(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
                     };
                     self.apply_state_event(cx, event);
+                    if succeeded {
+                        self.refresh_written_config();
+                    }
                 }
+                if self.save.last_error().is_some() {
+                    self.schedule_config_retry(cx.app());
+                } else {
+                    self.cancel_config_retry(cx.app());
+                }
+            }
+            RuntimeEvent::ConfigWatch => self.handle_config_watch(cx),
+            RuntimeEvent::ConfigRetry => {
+                self.config_retry = None;
+                self.save.retry();
             }
             RuntimeEvent::SearchDue { generation } => {
                 self.apply_browser_event(cx.app(), BrowserEvent::SearchDue { generation: *generation });
             }
-            RuntimeEvent::FilterRanked { generation, listing_generation, indices } => {
+            RuntimeEvent::FilterRanked { generation, listing_generation, paths } => {
                 self.apply_browser_event(
                     cx.app(),
                     BrowserEvent::FilterRanked {
                         generation: *generation,
                         listing_generation: *listing_generation,
-                        indices: indices.clone(),
+                        paths: paths.clone(),
                     },
                 );
             }
@@ -1270,9 +1355,15 @@ impl ShellRuntime {
     }
 
     fn handle_toast_hover(&mut self, app: &App, id: ToastId, hovered: bool) {
-        let remaining = self.toast_expiry.get(&id).map_or(0, |(_, deadline, _)| {
-            u64::try_from(deadline.saturating_duration_since(Instant::now()).as_millis()).unwrap_or(0)
-        });
+        // Expansion and hover both cancel the expiry entry. Fall back to the
+        // model's frozen remainder so a second hold reason cannot pass zero and
+        // wipe it.
+        let remaining = self.toast_expiry.get(&id).map_or_else(
+            || self.notify.model().remaining_ms(id).unwrap_or(0),
+            |(_, deadline, _)| {
+                u64::try_from(deadline.saturating_duration_since(Instant::now()).as_millis()).unwrap_or(0)
+            },
+        );
         let effects = if hovered {
             self.notify.hold(id, HoldReason::Pointer, remaining)
         } else {
@@ -1335,7 +1426,26 @@ impl ShellRuntime {
     }
 
     fn handle_terminal_focus(&mut self, app: &App, focused: bool) {
-        let effects = self.notify.focus_changed(focused);
+        let now = Instant::now();
+        let mut remainders: std::collections::HashMap<ToastId, u64> = self
+            .toast_expiry
+            .iter()
+            .map(|(id, (_, deadline, _))| {
+                let left = u64::try_from(deadline.saturating_duration_since(now).as_millis()).unwrap_or(0);
+                (*id, left)
+            })
+            .collect();
+        // An expanded toast has no expiry entry. Keep its model remainder
+        // instead of freezing zero.
+        for id in self.notify.model().toasts().iter().map(crate::notify::model::Toast::id) {
+            if !remainders.contains_key(&id)
+                && let Some(left) = self.notify.model().remaining_ms(id)
+            {
+                remainders.insert(id, left);
+            }
+        }
+        let remaining = |id: ToastId| remainders.get(&id).copied().unwrap_or(0);
+        let effects = self.notify.focus_changed(focused, &remaining);
         self.apply_toast_effects(app, effects);
     }
 
@@ -1410,12 +1520,58 @@ impl ShellRuntime {
         self.toast_gate.set(self.notify.is_visible());
     }
 
+    /// Stop every worker, wait for the pending save, and end the app.
+    ///
+    /// Repeated calls are safe: the teardown runs once and every later call
+    /// only re-requests the quit.
+    fn quit(&mut self, cx: &mut Cx<'_>) {
+        self.shutdown_work(cx.app());
+        cx.quit();
+    }
+
+    /// The delay before a failed save retries.
+    const CONFIG_RETRY_MS: u64 = 2_000;
+
+    /// Arm one one-shot retry for a failed save.
+    fn schedule_config_retry(&mut self, app: &App) {
+        if self.config_retry.is_some() {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let timer = app.set_timeout(Duration::from_millis(Self::CONFIG_RETRY_MS), move |_| {
+            let _ = proxy.send(RuntimeEvent::ConfigRetry);
+        });
+        self.config_retry = Some(timer);
+    }
+
+    /// Cancel the armed retry, if any.
+    fn cancel_config_retry(&mut self, app: &App) {
+        if let Some(timer) = self.config_retry.take() {
+            app.cancel_timer(timer);
+        }
+    }
+
     /// Stop every worker and wait for the pending save before the app ends.
     fn shutdown_work(&mut self, app: &App) {
+        if self.shut_down {
+            return;
+        }
+        self.shut_down = true;
+        self.cancel_config_retry(app);
         self.cancel_search_work(app);
         self.cancel_loading_work(app);
         self.cancel_listing_scan(app);
         self.cancel_stats_timer(app);
+        self.cancel_status_timer(app);
+        if let Some(timer) = self.memory_timer.take() {
+            app.cancel_timer(timer);
+        }
+        if let Some(timer) = self.config_watch.take() {
+            app.cancel_timer(timer);
+        }
+        for batch in self.batches.values_mut() {
+            batch.cancel_timer(app);
+        }
         self.thumbs.shutdown();
         self.icon_runtime.shutdown();
         self.resolve.shutdown();
@@ -1430,6 +1586,11 @@ impl ShellRuntime {
         }
         self.toasts.clear();
         self.ops.shutdown();
+        if let Some(mut device) = self.device_pool.take()
+            && let Some(pool) = Arc::get_mut(&mut device)
+        {
+            pool.shutdown();
+        }
         if let Some(mut reaper) = self.reaper.take()
             && let Some(pool) = Arc::get_mut(&mut reaper)
         {
@@ -1496,8 +1657,7 @@ impl ShellRuntime {
         for effect in effects {
             match effect {
                 ShellEffect::Quit => {
-                    self.shutdown_work(cx.app());
-                    cx.quit();
+                    self.quit(cx);
                 }
                 ShellEffect::SettingChanged { settings, change } => {
                     self.apply_setting_change(cx, settings, &change);
@@ -1529,6 +1689,7 @@ impl ShellRuntime {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "the one exhaustive effect sink")]
     fn apply_effect(&mut self, app: &App, effect: ShellEffect) {
         match effect {
             ShellEffect::Focus(target) => {
@@ -1549,6 +1710,9 @@ impl ShellRuntime {
                 if target == FocusTarget::ContextMenu {
                     self.sync_context_menu(app);
                 }
+                if target == FocusTarget::InlineEdit {
+                    self.focus_inline();
+                }
                 if target == FocusTarget::Toolbar {
                     self.top_bar.focus_toolbar(self.state.toolbar_mode());
                 } else {
@@ -1564,7 +1728,7 @@ impl ShellRuntime {
                 self.sync_menu();
             }
             ShellEffect::InlineEditChanged => self.sync_inline(app),
-            ShellEffect::InlineEditClosed => self.hide_inline(),
+            ShellEffect::InlineEditClosed => self.hide_inline(app),
             ShellEffect::InlineSubmitted { edit, target } => self.submit_inline_effect(app, &edit, target.clone()),
             ShellEffect::InlineCancelled { placeholder } => self.cancel_inline_effect(app, &placeholder),
             ShellEffect::DialogClosed => {
@@ -1852,6 +2016,11 @@ fn install_with_icon_setup(
         let _ = focus_proxy.send(RuntimeEvent::TerminalFocus(focused));
     });
 
+    let paste_proxy = proxy.clone();
+    app.on_paste(move |_, text| {
+        let _ = paste_proxy.send(RuntimeEvent::InlinePaste(text.to_owned()));
+    });
+
     let settled = Arc::clone(&runtime.settled);
     let icons_pending = Arc::clone(&runtime.icons_pending);
     let desktop_sent = Arc::clone(&runtime.desktop_sent);
@@ -1862,6 +2031,7 @@ fn install_with_icon_setup(
 
 #[cfg(test)]
 mod tests {
+    use super::notify_ops::Batch;
     use super::resolve::ResolveProcessor;
     use super::save::{SaveJob, SaveProcessor};
     use super::topbar::RootLabel;
@@ -2124,6 +2294,60 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_save_retries_itself_after_the_delay() {
+        use crate::theme::ThemeMode;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let path = tree.root.join("config.toml");
+        // A directory at the file path makes the first write fail.
+        std::fs::create_dir(&path).expect("the holding directory");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().writer =
+            Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+        let (jobs_tx, jobs) = channel::<u64>();
+        let proxy = app.proxy();
+        let processor: SaveProcessor = Arc::new(move |job: SaveJob| {
+            let generation = job.generation();
+            let result = job.run();
+            let _ = jobs_tx.send(generation);
+            let _ = proxy.send(super::RuntimeEvent::ConfigSaved { generation, result });
+        });
+        runtime.borrow_mut().save.replace_processor(processor);
+
+        runtime.borrow_mut().save_config(&ConfigChange::ThemeMode(ThemeMode::Light));
+        let first = jobs.recv_timeout(Duration::from_secs(5)).expect("the first save reaches the worker");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(10));
+                runtime.borrow().state.save_error().is_some()
+            }),
+            "the first write fails"
+        );
+        std::fs::remove_dir(&path).expect("clear the holding directory");
+
+        // No new submit: the armed retry must pick the failed change up.
+        let mut retry = None;
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(100));
+                retry = jobs.try_recv().ok();
+                retry.is_some()
+            }),
+            "the failed save retries without a new change"
+        );
+        assert!(retry.is_some_and(|generation| generation > first), "the retry is a newer job");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(10));
+                runtime.borrow().state.save_error().is_none() && path.is_file()
+            }),
+            "the retry writes and clears the error"
+        );
+        let saved = std::fs::read_to_string(&path).expect("the config was written");
+        assert!(saved.contains("mode = \"light\""), "the retry covered the failed change: {saved}");
+    }
+
+    #[test]
     fn quit_joins_a_held_save_and_writes_it() {
         use crate::theme::ThemeMode;
         let app = TestApp::new(120, 24);
@@ -2147,6 +2371,37 @@ mod tests {
         run.join().expect("the save runs").expect("the save succeeds");
         let contents = std::fs::read_to_string(&path).expect("the config was written");
         assert!(contents.contains("mode = \"light\""), "the queued toggle lands before quit");
+    }
+
+    #[test]
+    fn the_quit_action_flushes_a_held_save() {
+        use crate::theme::ThemeMode;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let path = tree.root.join("config.toml");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().writer =
+            Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+        let (processor, jobs, release) = held_save_processor();
+        runtime.borrow_mut().save.replace_processor(processor);
+
+        runtime.borrow_mut().save_config(&ConfigChange::ThemeMode(ThemeMode::Light));
+        let job = jobs.recv_timeout(Duration::from_secs(5)).expect("the save reaches the worker");
+        let run = std::thread::spawn(move || job.run());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = release.send(());
+        });
+
+        app.proxy().send(super::RuntimeEvent::Action(crate::keys::action::Action::Quit)).expect("the quit sends");
+        let started = Instant::now();
+        app.advance(Duration::from_millis(20));
+        let waited = started.elapsed();
+        assert!(app.is_quitting(), "the action quits");
+        run.join().expect("the save runs").expect("the save succeeds");
+        let contents = std::fs::read_to_string(&path).expect("the config was written");
+        assert!(contents.contains("mode = \"light\""), "the quit action flushed the held save");
+        assert!(waited >= Duration::from_millis(40), "the quit blocked on the held save, waited {waited:?}");
     }
 
     #[test]
@@ -2874,6 +3129,20 @@ mod tests {
             assert_eq!(runtime.borrow().menu.root_icon_presentation(item), Some(IconSlotPresentation::Raster));
         }
         assert!(!app.render().text().contains('X'));
+    }
+
+    #[test]
+    fn a_dialog_close_icon_settles_through_the_icon_repaint() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let mut held = runtime.borrow_mut();
+        held.state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("Reset", "All menus?")));
+        held.sync_dialog(&app);
+        drop(held);
+
+        wait_icons_rc(&app, &runtime);
+        assert_eq!(runtime.borrow().dialog_view.close_icon_presentation(), IconSlotPresentation::Raster);
     }
 
     #[test]
@@ -3888,6 +4157,227 @@ mod tests {
         assert!(
             !runtime.borrow().stats_in_flight.is_empty() || runtime.borrow().stats_fetched.len() > before_fetched,
             "one due event starts the pass"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_batch_still_registers_its_landed_steps_for_undo() {
+        use crate::browser::Event as BrowserEvent;
+        use crate::keys::action::Action;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.txt"), b"a").expect("the small file writes");
+        std::fs::write(tree.root.join("b.bin"), vec![7_u8; 32 * 1024 * 1024]).expect("the big file writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        let a = tree.root.join("a.txt");
+        let b = tree.root.join("b.bin");
+        let a_copy = tree.root.join("a (copy).txt");
+        let b_copy = tree.root.join("b (copy).bin");
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetSelection(vec![a.clone(), b.clone()]));
+        runtime.borrow_mut().mark_clipboard(&app, false);
+        runtime.borrow_mut().paste_clipboard(&app);
+        assert!(
+            app.wait_until(Duration::from_secs(10), || a_copy.exists()),
+            "the first member lands before the cancel"
+        );
+        runtime.borrow_mut().cancel_all_batches();
+        assert!(
+            app.wait_until(Duration::from_secs(10), || runtime.borrow().batches.is_empty()),
+            "the cancelled batch settles"
+        );
+        assert!(a_copy.exists(), "the landed member survives the cancel");
+        assert!(!b_copy.exists(), "the cancelled member does not land");
+
+        app.proxy().send(super::RuntimeEvent::Action(Action::Undo)).expect("undo sends");
+        assert!(
+            app.wait_until(Duration::from_secs(10), || !a_copy.exists()),
+            "undo removes the member that fully landed"
+        );
+    }
+
+    #[test]
+    fn an_undo_without_a_destination_reads_completed() {
+        use crate::keys::action::Action;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.txt"), b"a").expect("the file writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let file = tree.root.join("a.txt");
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetSelection(vec![file.clone()]));
+        runtime.borrow_mut().mark_clipboard(&app, false);
+        runtime.borrow_mut().paste_clipboard(&app);
+        let copy = tree.root.join("a (copy).txt");
+        assert!(app.wait_until(Duration::from_secs(5), || copy.exists()), "the copy lands");
+
+        app.proxy().send(super::RuntimeEvent::Action(Action::Undo)).expect("undo sends");
+        assert!(app.wait_until(Duration::from_secs(5), || !copy.exists()), "undo removes the copy");
+        app.advance(Duration::from_millis(100));
+        let text = app.render().text();
+        assert!(text.contains("completed."), "an empty destination says completed:\n{text}");
+        assert!(!text.contains("moved to ."), "no empty path is named:\n{text}");
+    }
+
+    #[test]
+    fn a_member_move_counts_each_member_once() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let destination = tree.root.join("dest");
+        std::fs::create_dir(&destination).expect("the destination exists");
+        let mut files = Vec::new();
+        for index in 0..30 {
+            let path = tree.root.join(format!("file-{index:02}.txt"));
+            std::fs::write(&path, b"x").expect("the file writes");
+            files.push(path);
+        }
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetSelection(files));
+        runtime.borrow_mut().mark_clipboard(&app, true);
+        runtime.borrow_mut().apply_browser_event(
+            &app,
+            BrowserEvent::Navigate { location: Location::Directory(destination.clone()), selected: None },
+        );
+        runtime.borrow_mut().paste_clipboard(&app);
+        for batch in runtime.borrow().batches.values() {
+            batch.pause();
+        }
+        let id = runtime.borrow().batches.values().next().and_then(Batch::any_handle).expect("the batch has a job");
+        runtime.borrow_mut().batch_progress(&app, id, 1, 1, crate::ops::ProgressUnit::Members);
+        let (done, total) = runtime.borrow().batches.values().next().expect("the batch is live").units();
+        assert_eq!(total, 30, "a member batch totals its members once");
+        assert_eq!(done, 0, "a job's own member report does not count again");
+        assert!(done <= total, "a member counts at most once: {done}/{total}");
+        for batch in runtime.borrow().batches.values() {
+            batch.resume();
+        }
+        assert!(
+            app.wait_until(Duration::from_secs(10), || {
+                std::fs::read_dir(&destination).is_ok_and(|entries| entries.count() == 30)
+            }),
+            "every member moves"
+        );
+        assert!(app.wait_until(Duration::from_secs(5), || runtime.borrow().batches.is_empty()), "the batch settles");
+        let messages: Vec<(String, String)> = runtime
+            .borrow()
+            .notify
+            .model()
+            .toasts()
+            .iter()
+            .map(|toast| (toast.title().to_owned(), toast.message().to_owned()))
+            .collect();
+        let completion = messages
+            .iter()
+            .find(|(title, _)| title.contains("complete"))
+            .map(|(title, message)| format!("{title}: {message}"));
+        let completion = completion.expect("the batch reports a completion");
+        assert!(completion.contains("30 items moved"), "the count never doubles: {completion}");
+        assert!(!completion.contains("60 items"), "no member is counted twice: {completion}");
+    }
+
+    #[test]
+    fn a_skipped_undo_step_does_not_shift_the_redo_plan() {
+        use crate::fs::identity::FileId;
+        use crate::ops::{CreateKind, UndoBatch, UndoStep};
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let created = tree.root.join("made.txt");
+        std::fs::write(&created, b"x").expect("the created file");
+        let identity = FileId { device: 1, inode: 1, birth: None };
+        // Undo walks the steps backwards: the restore has no root without a
+        // places environment, so it is skipped while the create still deletes.
+        let batch = UndoBatch::new(vec![
+            UndoStep::Created { path: created.clone(), identity, kind: CreateKind::File },
+            UndoStep::Restored {
+                original: tree.root.join("victim.txt"),
+                trash_name: tree.root.join("files/victim.txt"),
+                identity,
+            },
+        ]);
+        let generation = runtime.borrow_mut().undo_history.fork();
+        assert!(runtime.borrow_mut().undo_history.register(generation, batch));
+        runtime.borrow_mut().places_environment = None;
+
+        app.proxy().send(super::RuntimeEvent::Action(crate::keys::action::Action::Undo)).expect("the undo sends");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || !runtime.borrow().batches.is_empty()),
+            "the undo batch starts"
+        );
+
+        let borrowed = runtime.borrow();
+        let batch = borrowed.batches.values().last().expect("the undo batch starts");
+        assert_eq!(batch.replay.len(), 1, "only the landed twin is planned");
+        let (_, step) = batch.replay.first().expect("one replayed step");
+        assert!(
+            matches!(step, UndoStep::Created { path, .. } if path.as_path() == created.as_path()),
+            "the delete job pairs with its own created twin, not the skipped restore"
+        );
+    }
+
+    #[test]
+    fn a_failed_config_save_retries_until_it_lands() {
+        use crate::config::writer::{ConfigChange, ConfigWriter};
+        use crate::config::{ConfigLocation, ConfigOrigin};
+        use crate::theme::ThemeMode;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("config.toml");
+        // A directory in the file's place makes the first write fail.
+        std::fs::create_dir(&path).expect("the blocked config path");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.writer =
+                Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+            runtime.save_config(&ConfigChange::ThemeMode(ThemeMode::Light));
+        }
+        assert!(
+            app.wait_until(Duration::from_secs(5), || runtime.borrow().save.last_error().is_some()),
+            "the blocked save fails"
+        );
+        assert!(runtime.borrow().config_retry.is_some(), "a retry is armed");
+
+        std::fs::remove_dir(&path).expect("the block clears");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(100));
+                path.is_file()
+            }),
+            "the retry writes the config"
+        );
+        assert!(runtime.borrow().config_retry.is_none(), "the retry timer clears after success");
+        assert!(runtime.borrow().save.last_error().is_none(), "the failure is forgotten");
+        let saved = std::fs::read_to_string(&path).expect("the config");
+        assert!(saved.contains("mode = \"light\""), "{saved}");
+    }
+
+    #[test]
+    fn an_external_config_write_reloads_live() {
+        use crate::theme::ThemeMode;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("config.toml");
+        std::fs::write(&path, "[appearance]\nname = \"github\"\n").expect("the initial config writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.writer =
+                Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+            runtime.start_config_watch(&app);
+        }
+        std::fs::write(&path, "[appearance]\nname = \"github\"\nmode = \"light\"\n").expect("the edit writes");
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                runtime.borrow().theme.request().settings().mode() == ThemeMode::Light
+            }),
+            "the external mode change applies without a restart"
         );
     }
 }

@@ -78,6 +78,12 @@ impl NotificationApi {
         self.model.set_animation(settings.animation());
     }
 
+    /// The terminal focus state.
+    #[must_use]
+    pub const fn focused(&self) -> bool {
+        self.focused
+    }
+
     /// Replace the focus state.
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
@@ -175,9 +181,9 @@ impl NotificationApi {
     }
 
     /// Apply a terminal focus change.
-    pub fn focus_changed(&mut self, focused: bool) -> Vec<Effect> {
+    pub fn focus_changed(&mut self, focused: bool, remaining: &dyn Fn(ToastId) -> u64) -> Vec<Effect> {
         self.focused = focused;
-        self.model.focus_changed(focused)
+        self.model.focus_changed(focused, remaining)
     }
 
     /// The current desktop policy.

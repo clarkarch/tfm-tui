@@ -234,8 +234,6 @@ pub enum ContextMenuKey {
     ShowShortcuts,
     /// Whether the target header shows.
     ShowHeader,
-    /// Whether the `Only this item` row shows.
-    ShowOnlyThis,
     /// Whether the customize row shows.
     ShowCustomizeRow,
     /// Whether type-ahead filters.
@@ -1419,20 +1417,6 @@ const CONTEXT_SHOW_HEADER_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const CONTEXT_SHOW_ONLY_THIS_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::ContextMenu(ContextMenuKey::ShowOnlyThis),
-    section: "context-menu",
-    toml_key: "show-only-this",
-    kind: SettingKind::Boolean,
-    label: "Show Only this item",
-    category: SettingsCategory::ContextMenu,
-    default_text: "true",
-    help: "Offer the single clicked item beside a whole selection.",
-    tradeoff: None,
-    presentation: SettingsPresentation::Choice,
-    gate: None,
-};
-
 const CONTEXT_SHOW_CUSTOMIZE_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::ContextMenu(ContextMenuKey::ShowCustomizeRow),
     section: "context-menu",
@@ -1574,7 +1558,6 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         CONTEXT_SHOW_ICONS_SPEC,
         CONTEXT_SHOW_SHORTCUTS_SPEC,
         CONTEXT_SHOW_HEADER_SPEC,
-        CONTEXT_SHOW_ONLY_THIS_SPEC,
         CONTEXT_SHOW_CUSTOMIZE_SPEC,
         CONTEXT_TYPE_AHEAD_SPEC,
         CONTEXT_ANIMATE_REORDER_SPEC,
@@ -2056,7 +2039,6 @@ fn validate_context_menu(key: ContextMenuKey, value: &Value) -> Result<SettingVa
         | ContextMenuKey::ShowIcons
         | ContextMenuKey::ShowShortcuts
         | ContextMenuKey::ShowHeader
-        | ContextMenuKey::ShowOnlyThis
         | ContextMenuKey::ShowCustomizeRow
         | ContextMenuKey::TypeAhead
         | ContextMenuKey::AnimateReorder => {
@@ -2498,7 +2480,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 181);
+        assert_eq!(rows.len(), 180);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2525,7 +2507,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 71);
+        assert_eq!(rows.len(), 70);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2587,17 +2569,16 @@ mod tests {
         assert_eq!(rows[57].label, "Show icons");
         assert_eq!(rows[58].label, "Show shortcut hints");
         assert_eq!(rows[59].label, "Show target header");
-        assert_eq!(rows[60].label, "Show Only this item");
-        assert_eq!(rows[61].label, "Show Customize this menu");
-        assert_eq!(rows[62].label, "Type-ahead");
-        assert_eq!(rows[63].label, "Animate reordering");
-        assert_eq!(rows[64].label, "Reorder length");
-        assert_eq!(rows[65].label, "Windowed rendering");
-        assert_eq!(rows[66].label, "Thumbnails");
-        assert_eq!(rows[67].label, "Thumbnail file cap");
-        assert_eq!(rows[68].label, "Thumbnail cache");
-        assert_eq!(rows[69].label, "Debug overlay");
-        assert_eq!(rows[70].label, "Corner");
+        assert_eq!(rows[60].label, "Show Customize this menu");
+        assert_eq!(rows[61].label, "Type-ahead");
+        assert_eq!(rows[62].label, "Animate reordering");
+        assert_eq!(rows[63].label, "Reorder length");
+        assert_eq!(rows[64].label, "Windowed rendering");
+        assert_eq!(rows[65].label, "Thumbnails");
+        assert_eq!(rows[66].label, "Thumbnail file cap");
+        assert_eq!(rows[67].label, "Thumbnail cache");
+        assert_eq!(rows[68].label, "Debug overlay");
+        assert_eq!(rows[69].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..19].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[19..29].iter().all(|row| row.category == SettingsCategory::Sidebar));
@@ -2605,9 +2586,9 @@ mod tests {
         assert!(rows[31..47].iter().all(|row| row.category == SettingsCategory::StatusBar));
         assert!(rows[47..55].iter().all(|row| row.category == SettingsCategory::Behavior));
         assert_eq!(rows[55].category, SettingsCategory::Keys);
-        assert!(rows[56..65].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[65..69].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[69..71].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[56..64].iter().all(|row| row.category == SettingsCategory::ContextMenu));
+        assert!(rows[64..68].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[68..70].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             4,
@@ -2627,30 +2608,30 @@ mod tests {
         assert_eq!(rows[53].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
         assert_eq!(rows[54].help, "Slide and fade toasts, and reflow the stack with motion.");
         assert_eq!(rows[56].help, "Open the menu on right click.");
-        assert_eq!(rows[65].help, "Mount only the visible rows plus a small overscan.");
+        assert_eq!(rows[64].help, "Mount only the visible rows plus a small overscan.");
         assert_eq!(
             rows[48].help,
             "Delay before the loading placeholder paints, from 0 to 5000; 0 paints it at once and large values keep the previous listing."
         );
         assert_eq!(rows[50].help, "Glide wheel notches and focus reveals instead of jumping.");
         assert_eq!(rows[51].help, "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[66].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[67].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[68].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[69].help, "Show native frame statistics. Costs one repaint per second while idle.");
-        assert_eq!(rows[70].help, "Choose where the panel sits.");
+        assert_eq!(rows[65].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[66].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[67].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[68].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[69].help, "Choose where the panel sits.");
         assert!(rows[50].tradeoff.is_some());
         assert!(rows[51].tradeoff.is_some());
         assert!(rows[52].tradeoff.is_some());
         assert!(rows[53].tradeoff.is_some());
         assert!(rows[54].tradeoff.is_some());
         assert!(rows[55].tradeoff.is_some());
+        assert!(rows[64].tradeoff.is_some());
         assert!(rows[65].tradeoff.is_some());
         assert!(rows[66].tradeoff.is_some());
         assert!(rows[67].tradeoff.is_some());
         assert!(rows[68].tradeoff.is_some());
-        assert!(rows[69].tradeoff.is_some());
-        assert!(rows[70].tradeoff.is_none());
+        assert!(rows[69].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());
@@ -2690,24 +2671,23 @@ mod tests {
         assert_eq!(rows[60].gate, None);
         assert_eq!(rows[61].gate, None);
         assert_eq!(rows[62].gate, None);
-        assert_eq!(rows[63].gate, None);
         assert_eq!(
-            rows[64].gate,
+            rows[63].gate,
             Some(SettingGate { key: ConfigKey::ContextMenu(super::ContextMenuKey::AnimateReorder), equals: "true" })
         );
+        assert_eq!(rows[64].gate, None);
         assert_eq!(rows[65].gate, None);
-        assert_eq!(rows[66].gate, None);
+        assert_eq!(
+            rows[66].gate,
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+        );
         assert_eq!(
             rows[67].gate,
             Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
         );
+        assert_eq!(rows[68].gate, None);
         assert_eq!(
-            rows[68].gate,
-            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
-        );
-        assert_eq!(rows[69].gate, None);
-        assert_eq!(
-            rows[70].gate,
+            rows[69].gate,
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
         );
     }

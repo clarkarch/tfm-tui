@@ -159,10 +159,12 @@ fn process_search_pool_job(job: SearchJob) {
 #[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
 fn process_rank_job(job: RankJob) {
     let indices = crate::browser::rank_filtered(&job.entries, &job.query, job.preferences);
+    let paths: Vec<std::path::PathBuf> =
+        indices.into_iter().filter_map(|index| job.entries.get(index).map(|entry| entry.path.clone())).collect();
     let _ = job.proxy.send(RuntimeEvent::FilterRanked {
         generation: job.generation,
         listing_generation: job.listing_generation,
-        indices,
+        paths,
     });
 }
 
@@ -236,9 +238,8 @@ impl ShellRuntime {
 
     /// Open the best ranked hit, or close when the query matched nothing.
     pub(super) fn activate_search(&mut self, cx: &mut Cx<'_>) {
-        let effect = self.browser.transition(BrowserEvent::ActivateSearch);
-        self.sync_file_area(cx.app());
-        self.apply_browser_effect(cx.app(), effect);
+        self.cancel_search_work(cx.app());
+        self.apply_browser_event(cx.app(), BrowserEvent::ActivateSearch);
         for effect in self.state.transition(ShellEvent::CloseToolbar) {
             self.apply_effect(cx.app(), effect);
         }
@@ -254,6 +255,7 @@ impl ShellRuntime {
             crate::browser::Effect::RankFilter { generation, listing_generation, entries } => {
                 self.spawn_rank(*generation, *listing_generation, Arc::clone(entries));
             }
+            crate::browser::Effect::ErrorThen { then, .. } => self.apply_search_effect(app, then),
             _ => {}
         }
     }

@@ -106,7 +106,7 @@ fn register_layer(keymap: &Keymap<()>, proxy: &AppProxy, table: &BindingTable) -
             match keymap.parse_binding(shortcut.as_str()) {
                 Err(message) => errors.push(BindingError { action, message }),
                 Ok(expanded) if !expanded.is_empty() => {
-                    bindings.push(Binding::new(shortcut.as_str()).cmd(name.clone()));
+                    bindings.push(Binding::new(shortcut.as_str()).cmd(name.clone()).fallthrough(true));
                 }
                 Ok(_) => {}
             }
@@ -153,6 +153,36 @@ mod tests {
         let mut table = BindingTable::defaults();
         table.set(action, shortcuts.iter().map(|shortcut| (*shortcut).to_owned()).collect());
         table
+    }
+
+    #[test]
+    fn two_actions_on_one_stroke_both_fire() {
+        use crate::shell::runtime::RuntimeEvent;
+        use std::sync::{Arc, Mutex};
+
+        let app = TestApp::new(20, 5);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if let RuntimeEvent::Action(action) = event
+                && let Ok(mut seen) = sink.lock()
+            {
+                seen.push(*action);
+            }
+        });
+        let mut table = BindingTable::defaults();
+        table.set(Action::MoveDown, vec!["x".to_owned()]);
+        table.set(Action::Copy, vec!["x".to_owned()]);
+        let (bindings, errors) = KeyBindings::new(&app.proxy(), &table);
+        assert_eq!(errors.len(), 0);
+
+        assert!(bindings.keymap().handle_key(&press("x")).prevent_default);
+        assert!(
+            app.wait_until(std::time::Duration::from_secs(1), || { seen.lock().is_ok_and(|seen| seen.len() == 2) }),
+            "both duplicate bindings run"
+        );
+        let actions = seen.lock().expect("seen").clone();
+        assert!(actions.contains(&Action::MoveDown) && actions.contains(&Action::Copy), "{actions:?}");
     }
 
     #[test]

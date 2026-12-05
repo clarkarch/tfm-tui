@@ -14,8 +14,8 @@
 
 #![allow(clippy::single_match_else, clippy::indexing_slicing, reason = "one activation table reads top to bottom")]
 
-use super::{RuntimeEvent, ShellRuntime};
-use crate::config::context_menu::{BuiltinCommand, MenuCommand, MenuSurface};
+use super::ShellRuntime;
+use crate::config::context_menu::{BuiltinCommand, MenuSurface};
 use crate::fs::listing::EntryKind;
 use crate::fs::location::Location;
 use crate::places::PlaceTarget;
@@ -45,8 +45,10 @@ impl ShellRuntime {
             self.handle_context_click(cx, index, column, row);
         } else if let Some(index) = self.sidebar.place_for_point(column, row) {
             self.handle_context_place(cx, index, column, row);
-        } else if self.top_bar.sort_contains_point(column, row) {
-            self.handle_top_bar_click(cx, crate::shell::top_bar::TopBarClick::Sort);
+        } else if let Some(click) = self.top_bar.control_for_point(column, row) {
+            self.handle_top_bar_click(cx, click);
+        } else if self.view.status_contains_point(column, row) {
+            self.handle_status_bar_click(cx.app());
         } else if self.grid.contains_point(column, row) || self.list.contains_point(column, row) {
             self.handle_context_empty(cx, column, row);
         }
@@ -89,8 +91,10 @@ impl ShellRuntime {
             self.handle_file_click(cx, index, modifiers);
         } else if let Some(index) = self.sidebar.place_for_point(column, row) {
             self.handle_place_click(cx, index);
-        } else if self.top_bar.sort_contains_point(column, row) {
-            self.handle_top_bar_click(cx, crate::shell::top_bar::TopBarClick::Sort);
+        } else if let Some(click) = self.top_bar.control_for_point(column, row) {
+            self.handle_top_bar_click(cx, click);
+        } else if self.view.status_contains_point(column, row) {
+            self.handle_status_bar_click(cx.app());
         } else if self.grid.contains_point(column, row) || self.list.contains_point(column, row) {
             self.apply_state_event(cx, ShellEvent::FocusRegion(super::WorkspaceRegion::Files));
             self.apply_browser_event(cx.app(), crate::browser::Event::EmptyAreaClick);
@@ -284,20 +288,6 @@ impl ShellRuntime {
             Activation::Builtin(command, targets) => self.run_builtin(cx, command, &targets),
             Activation::Custom(id, targets) => self.run_custom_command(cx, id, &targets),
             Activation::Submenu(_) => {}
-            Activation::OnlyThis(path, targets, clicked_dir, anchor) => {
-                let mut only = MenuTargets::Items(vec![path.clone()]);
-                let _ = &targets;
-                let title = title_for(std::slice::from_ref(&path));
-                self.open_context(
-                    cx,
-                    MenuSurface::Files,
-                    std::mem::replace(&mut only, MenuTargets::Items(Vec::new())),
-                    Some(path),
-                    clicked_dir,
-                    title,
-                    anchor,
-                );
-            }
             Activation::Customize(surface) => self.open_menu_editor(cx, surface),
         }
     }
@@ -388,10 +378,7 @@ impl ShellRuntime {
                 let effects = self.places.transition(crate::places::Event::Activate);
                 self.apply_places_effects(app, effects);
             }
-            BuiltinCommand::OnlyThis
-            | BuiltinCommand::Header
-            | BuiltinCommand::NoActions
-            | BuiltinCommand::Customize => {}
+            BuiltinCommand::Header | BuiltinCommand::NoActions | BuiltinCommand::Customize => {}
             _ => self.push_info(app, command.label(), "Not available yet."),
         }
     }
@@ -517,14 +504,4 @@ fn title_for(paths: &[std::path::PathBuf]) -> String {
         [one] => one.file_name().map_or_else(|| one.display().to_string(), |name| name.to_string_lossy().into_owned()),
         many => format!("{} items", many.len()),
     }
-}
-
-/// Whether a menu command maps to a key action.
-pub(super) const fn _command_is_builtin(command: MenuCommand) -> bool {
-    matches!(command, MenuCommand::Builtin(_))
-}
-
-/// One `RuntimeEvent` helper for the view.
-pub(super) const fn _activation_event(index: usize) -> RuntimeEvent {
-    RuntimeEvent::ContextMenuActivate { area: crate::shell::context_menu::MenuArea::Main, index: Some(index) }
 }

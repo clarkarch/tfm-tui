@@ -3,6 +3,7 @@
 //! Every assertion hovers one cell and reads the app's pointer shape, so it
 //! fails when a target loses its shape or a plain surface grows one.
 
+use opentui::input::{MouseButton, MouseEventKind};
 use opentui::prelude::MousePointer;
 use opentui::testing::{Capture, TestApp};
 use std::error::Error;
@@ -173,6 +174,34 @@ fn menu_and_settings_rows_are_targets() -> TestResult {
     app.press("enter");
     assert_eq!(pointer_over(&app, "File view")?, MousePointer::POINTER, "a category row is a target");
     assert_eq!(pointer_over(&app, "Theme mode")?, MousePointer::POINTER, "a setting row is a target");
+    Ok(())
+}
+
+#[test]
+fn a_menu_divider_keeps_the_arrow_but_its_rows_take_the_hand() -> TestResult {
+    let tree = TempTree::new("menu")?;
+    tree.file("alpha.txt")?;
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
+    let (x, y) = find(&app.render(), "alpha.txt")?;
+    app.mouse(MouseEventKind::Down(MouseButton::Right), x, y);
+    app.mouse(MouseEventKind::Up(MouseButton::Right), x, y);
+    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Copy")), "the menu opens");
+
+    let frame = app.render();
+    let text = frame.text();
+    let line = text
+        .lines()
+        .position(|line| line.matches('─').count() >= 10)
+        .ok_or_else(|| io::Error::other(format!("a divider row should be visible:\n{text}")))?;
+    let source = text.lines().nth(line).ok_or_else(|| io::Error::other("the divider line"))?;
+    let byte = source.find('─').ok_or_else(|| io::Error::other("the divider column"))?;
+    let column = u16::try_from(source[..byte].chars().count()).unwrap_or(0);
+    app.hover(column, u16::try_from(line).unwrap_or(0));
+    assert_eq!(app.app().mouse_pointer(), MousePointer::DEFAULT, "a divider is not a target");
+
+    assert_eq!(pointer_over(&app, "Copy")?, MousePointer::POINTER, "an enabled row is a target");
     Ok(())
 }
 

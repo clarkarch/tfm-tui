@@ -8,9 +8,12 @@
 //!   is shortened by bytes until the whole name fits `NAME_MAX`, so long names
 //!   still stage.
 //! - A unique name keeps the Nautilus shape: `name (copy)`, then
-//!   `name (copy 2)`, and so on.
+//!   `name (copy 2)`, and so on. The stem is shortened by bytes so the whole
+//!   name fits `NAME_MAX` and the extension stays last. An extension that
+//!   alone exceeds the budget keeps its leading bytes.
 //! - Trash info escaping encodes every byte outside their safe set as uppercase
 //!   `%XX`; `/` stays literal.
+//! - A trash claim reserves the `.trashinfo` suffix in its length budget.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
@@ -144,17 +147,39 @@ fn find_marker(bytes: &[u8]) -> Option<usize> {
     bytes.windows(marker.len()).rposition(|window| window == marker)
 }
 
-/// The `attempt`th unique name for `name`: 1 is `name (copy)`, 2 is
-/// `name (copy 2)`.
+/// The `attempt`th unique name for `name`: 1 is `name (copy).txt`, 2 is
+/// `name (copy 2).txt`.
+///
+/// The last dot that is not the leading dot separates the extension. The stem
+/// is shortened by bytes so the suffix and extension still fit `NAME_MAX`.
 #[must_use]
 pub fn copy_name(name: &OsStr, attempt: u32) -> OsString {
-    let mut out = name.to_os_string();
-    if attempt <= 1 {
-        out.push(" (copy)");
-    } else {
-        out.push(format!(" (copy {attempt})"));
+    let bytes = name.as_bytes();
+    let suffix = if attempt <= 1 { " (copy)".to_owned() } else { format!(" (copy {attempt})") };
+    let extension = bytes
+        .iter()
+        .rposition(|byte| *byte == b'.')
+        .filter(|index| *index > 0)
+        .and_then(|index| bytes.get(index.saturating_add(1)..).map(|extension| (index, extension)));
+    let (stem, extension) = match extension {
+        Some((index, extension)) => (bytes.get(..index).unwrap_or(bytes), Some(extension)),
+        None => (bytes, None),
+    };
+    let budget = NAME_MAX.saturating_sub(suffix.len());
+    let stem_keep = match extension {
+        Some(extension) => budget.saturating_sub(extension.len().saturating_add(1)),
+        None => budget,
+    };
+    let mut out = stem.get(..stem.len().min(stem_keep)).unwrap_or(stem).to_vec();
+    out.extend_from_slice(suffix.as_bytes());
+    if let Some(extension) = extension {
+        out.push(b'.');
+        // The extension may itself be longer than the budget. Keep its leading
+        // bytes so the result still ends in a usable extension and fits.
+        let extension_keep = budget.saturating_sub(1).min(extension.len());
+        out.extend_from_slice(extension.get(..extension_keep).unwrap_or(extension));
     }
-    out
+    OsString::from_vec(out)
 }
 
 /// Percent-encodes a byte path for a `.trashinfo` `Path=` line.
@@ -258,9 +283,57 @@ mod tests {
     }
 
     #[test]
-    fn copy_names_follow_the_nautilus_shape() {
+    fn copy_names_keep_the_extension_last() {
         assert_eq!(copy_name(OsStr::new("a"), 1), "a (copy)");
         assert_eq!(copy_name(OsStr::new("a"), 2), "a (copy 2)");
+        assert_eq!(copy_name(OsStr::new("a.txt"), 1), "a (copy).txt");
+        assert_eq!(copy_name(OsStr::new("a.tar.gz"), 3), "a.tar (copy 3).gz");
+        assert_eq!(copy_name(OsStr::new(".bashrc"), 1), ".bashrc (copy)");
+        assert_eq!(copy_name(OsStr::new("a."), 1), "a (copy).");
+        assert_eq!(copy_name(OsStr::new("."), 1), ". (copy)");
+        assert_eq!(copy_name(OsStr::new(".."), 1), ". (copy).");
+    }
+
+    #[test]
+    fn a_long_copy_name_fits_name_max_and_keeps_the_extension() {
+        let name = format!("{}.txt", "x".repeat(400));
+        let copy = copy_name(OsStr::new(&name), 1);
+        assert!(copy.as_bytes().len() <= super::NAME_MAX);
+        assert!(copy.as_bytes().ends_with(b").txt"));
+        assert!(copy.to_string_lossy().contains(" (copy).txt"));
+    }
+
+    #[test]
+    fn a_long_extension_is_capped_and_keeps_its_leading_bytes() {
+        let name = format!("a.{}", "y".repeat(250));
+        let copy = copy_name(OsStr::new(&name), 1);
+        assert_eq!(copy.as_bytes().len(), super::NAME_MAX);
+        let expected_prefix = b" (copy).";
+        assert!(copy.as_bytes().starts_with(expected_prefix), "{copy:?}");
+        assert_eq!(
+            copy.as_bytes().get(expected_prefix.len()..).map(|tail| tail.iter().all(|byte| *byte == b'y')),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_long_non_utf8_extension_keeps_its_leading_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut bytes = b"a.".to_vec();
+        bytes.extend(std::iter::repeat_n(0xff_u8, 300));
+        let name = std::ffi::OsString::from_vec(bytes);
+        let copy = copy_name(&name, 1);
+        assert!(copy.as_bytes().len() <= super::NAME_MAX);
+        assert!(copy.as_bytes().starts_with(b" (copy)."));
+        assert!(copy.as_bytes().iter().skip(b" (copy).".len()).all(|byte| *byte == 0xff));
+    }
+
+    #[test]
+    fn a_non_utf8_copy_name_keeps_its_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+        let name = std::ffi::OsString::from_vec(b"bad\xff.txt".to_vec());
+        let copy = copy_name(&name, 1);
+        assert_eq!(copy.as_bytes(), b"bad\xff (copy).txt");
     }
 
     #[test]

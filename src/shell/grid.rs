@@ -45,6 +45,8 @@
 //!   can be partially visible. The window's two-row overscan covers the extra
 //!   row, and `visible_rows` still names every row the viewport touches.
 //! - Tile clicks stop propagation; only empty-area clicks clear the selection.
+//! - The inline-edited tile hides its label and shows its focused input in the
+//!   label's place; every other mounted tile shows the label.
 
 use super::entry_cache::EntryCache;
 use super::label;
@@ -63,6 +65,7 @@ use crate::icons::catalog::Catalog;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::{IconView, MountOutcome};
 use crate::places::FolderHints;
+use crate::shell::inline_edit::InlineEdit;
 use crate::shell::runtime::{ThumbnailDecision, ThumbnailState};
 use crate::theme::{Color, ResolvedTheme};
 use crate::thumbs::ThumbnailKey;
@@ -72,7 +75,7 @@ use crate::thumbs::pool::ThumbnailPriority;
 use opentui::native::ImageFit;
 use opentui::prelude::AnimationTick;
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, Color as OpenColor, Container, Edge, FlexDirection, Justify, MousePointer,
+    Align, Alignment, App, AppProxy, Color as OpenColor, Container, Edge, FlexDirection, Input, Justify, MousePointer,
     ScrollBox, Text, Theme, View, Widget, WrapMode as TextWrap,
 };
 use std::cell::{Cell, RefCell};
@@ -167,6 +170,7 @@ struct TileContext<'a> {
     match_highlight: bool,
     hidden_muted: bool,
     folder_icons: bool,
+    inline: Option<&'a InlineEdit>,
     thumbs: &'a mut ThumbnailState,
 }
 
@@ -207,6 +211,8 @@ struct SlotLabels {
 struct Slot {
     root: View,
     icon: IconView,
+    editor: Input,
+    editor_session: Option<u64>,
     cells: Vec<Text>,
     index: Rc<Cell<u32>>,
     mounted_index: Option<u32>,
@@ -520,6 +526,16 @@ impl Slots {
             .truncate(false)
             .align(Alignment::Center)
             .selectable(false);
+        let editor = Input::new(&self.app).width(self.metrics.label_width()).height(1).visible(false);
+        let change_proxy = self.proxy.clone();
+        editor.on_change(move |_, value| {
+            let _ = change_proxy.send(RuntimeEvent::InlineChanged(value.to_owned()));
+        });
+        let submit_proxy = self.proxy.clone();
+        editor.on_submit(move |_, _| {
+            let _ = submit_proxy.send(RuntimeEvent::State(crate::shell::state::ShellEvent::SubmitInline));
+        });
+        editor.on_click(|cx, _| cx.stop_propagation());
         let icon = IconView::new(&self.app, self.metrics.icon_width(), self.metrics.icon_height());
         let root = View::new(&self.app)
             .column()
@@ -530,6 +546,7 @@ impl Slots {
             .align_items(Align::Center)
             .mouse_pointer(MousePointer::POINTER)
             .child(icon.slot())
+            .child(&editor)
             .child(&label)
             .visible(false);
 
@@ -558,7 +575,7 @@ impl Slots {
         });
 
         self.canvas.add(&root);
-        Slot { root, icon, cells: vec![label], index, mounted_index: None, mounted: None }
+        Slot { root, icon, editor, editor_session: None, cells: vec![label], index, mounted_index: None, mounted: None }
     }
 
     /// Whether every entry of one band has a cached label.
@@ -746,6 +763,7 @@ impl Slots {
             ThumbnailPriority::Backlog
         };
         let decision = context.thumbs.decide(ViewMode::Grid, index, entry, thumb_cells, context.generation, priority);
+        let editing = context.inline.map(InlineEdit::editing_path) == Some(entry.path.as_path());
 
         let Some(slot) = self.pool.get_mut(at) else { return };
         if slot.mounted_index != Some(index) {
@@ -756,6 +774,27 @@ impl Slots {
         }
         if !slot.root.is_visible() {
             slot.root.visible(true);
+        }
+        if let Some(cell) = slot.cells.first() {
+            cell.visible(!editing);
+        }
+        if editing {
+            let draft = context.inline.map_or_else(|| std::borrow::Cow::Borrowed(""), InlineEdit::display_draft);
+            let session = context.inline.map(InlineEdit::session);
+            // A recycled slot can remount the same session with the text it held
+            // before the tile scrolled away, so reseed on a text mismatch too.
+            if slot.editor_session != session || slot.editor.value().as_str() != draft.as_ref() {
+                slot.editor_session = session;
+                slot.editor.set_value(draft.as_ref());
+            }
+            let editor_fg = if context.inline.is_some_and(|edit| edit.error().is_some()) {
+                crate::shell::theme_adapter::to_open_color(context.resolved.feedback_error)
+            } else {
+                label_fg
+            };
+            slot.editor.colors(editor_fg, background).focused_colors(editor_fg, background).visible(true);
+        } else {
+            slot.editor.visible(false);
         }
         let mounted = slot.mounted.as_ref();
         let text_stale = mounted.is_none_or(|m| m.label != label || m.ranges != signature);
@@ -916,6 +955,9 @@ pub(crate) struct GridView {
 
 impl GridView {
     pub(crate) fn index_for_point(&self, column: u16, row: u16) -> Option<usize> {
+        if !super::layout::point_inside(self.scroll.rect(), column, row) {
+            return None;
+        }
         let slots = self.slots.borrow();
         slots.pool.iter().find_map(|slot| {
             let index = slot.mounted_index?;
@@ -1077,6 +1119,49 @@ impl GridView {
         true
     }
 
+    /// Focus the mounted tile's inline editor for `path`.
+    ///
+    /// Returns whether an editor tile was mounted to focus.
+    pub(crate) fn focus_inline(&self, path: Option<&std::path::Path>) -> bool {
+        let Ok(slots) = self.slots.try_borrow() else {
+            return false;
+        };
+        let Some(slot) = slots
+            .pool
+            .iter()
+            .find(|slot| slot.mounted.as_ref().is_some_and(|mounted| Some(mounted.path.as_path()) == path))
+        else {
+            return false;
+        };
+        slot.editor.focus();
+        true
+    }
+
+    /// The selected text of the mounted editor for `path`.
+    pub(crate) fn inline_selection(&self, path: Option<&std::path::Path>) -> Option<String> {
+        let slots = self.slots.try_borrow().ok()?;
+        let slot = slots
+            .pool
+            .iter()
+            .find(|slot| slot.mounted.as_ref().is_some_and(|mounted| Some(mounted.path.as_path()) == path))?;
+        Some(slot.editor.selected_text()).filter(|text| !text.is_empty())
+    }
+
+    /// Scroll an entry into the window so its editor can mount.
+    ///
+    /// Returns whether the viewport actually moved.
+    pub(crate) fn reveal(&mut self, index: u32) -> bool {
+        let mut slots = self.slots.borrow_mut();
+        let row = index / slots.columns.max(1);
+        let top = slots.window.rows().map_or(0, |rows| rows.start.saturating_add(OVERSCAN_ROWS));
+        if row >= top && row < top.saturating_add(slots.viewport_rows) {
+            return false;
+        }
+        let target = row.saturating_mul(slots.stride);
+        slots.snap_scroll(target);
+        true
+    }
+
     /// The mounted entry indices, visible or overscan.
     pub(crate) fn mounted_indices(&self) -> Vec<u32> {
         let Ok(slots) = self.slots.try_borrow() else {
@@ -1160,6 +1245,7 @@ impl GridView {
         layout: BrowserLayout,
         hovered: Option<usize>,
         area: (u16, u16),
+        inline: Option<&InlineEdit>,
         paint: &mut GridPaint<'_>,
     ) {
         let (content_width, content_height) = area;
@@ -1301,6 +1387,7 @@ impl GridView {
             match_highlight: paint.match_highlight,
             hidden_muted: paint.hidden_muted,
             folder_icons: paint.folder_icons,
+            inline,
             thumbs: paint.thumbs,
         };
         slots.apply(&effect);
