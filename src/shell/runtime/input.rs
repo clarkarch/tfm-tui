@@ -55,6 +55,25 @@ impl TypeSearchGate {
     }
 }
 
+/// Framework-boundary gate so the key closure knows whether an open search box
+/// hands its arrows to the file view instead of the query caret.
+#[derive(Debug, Clone)]
+pub(super) struct SearchArrowGate(Rc<Cell<bool>>);
+
+impl SearchArrowGate {
+    pub(super) fn new(enabled: bool) -> Self {
+        Self(Rc::new(Cell::new(enabled)))
+    }
+
+    fn enabled(&self) -> bool {
+        self.0.get()
+    }
+
+    pub(super) fn sync(&self, enabled: bool) {
+        self.0.set(enabled);
+    }
+}
+
 /// Framework-boundary gate that a visible toast stack feeds the Escape key.
 #[derive(Debug, Clone)]
 pub(super) struct ToastGate(Rc<Cell<bool>>);
@@ -411,6 +430,7 @@ pub(super) fn install_input_handlers(
     gate: CaptureGate,
     repeat: RepeatGate,
     type_search: TypeSearchGate,
+    search_arrows: SearchArrowGate,
     toast_gate: ToastGate,
     context_gate: super::super::context_menu_view::ContextMenuGate,
     dialog_gate: super::super::dialog_view::DialogGate,
@@ -418,6 +438,7 @@ pub(super) fn install_input_handlers(
     let key_proxy = proxy.clone();
     let key_menu_input = menu_input.clone();
     let key_toolbar = toolbar_input.clone();
+    let key_search_arrows = search_arrows;
     let key_context = context_gate;
     let key_dialog = dialog_gate;
     app.on_key_capture(move |cx, key| {
@@ -617,7 +638,7 @@ pub(super) fn install_input_handlers(
         }
         // The active toolbar mode owns input before the global menu and the
         // workspace routing.
-        if handle_toolbar_key(cx, key, &key_toolbar, &key_menu_input, &key_proxy) {
+        if handle_toolbar_key(cx, key, &key_toolbar, &key_search_arrows, &key_menu_input, &key_proxy) {
             return;
         }
         if key_menu_input.is_active() {
@@ -717,6 +738,7 @@ fn handle_toolbar_key(
     cx: &mut Cx<'_>,
     key: &KeyEvent,
     toolbar: &ToolbarInputAdapter,
+    search_arrows: &SearchArrowGate,
     menu_input: &MenuInputAdapter,
     proxy: &AppProxy,
 ) -> bool {
@@ -749,12 +771,11 @@ fn handle_toolbar_key(
         } else if key.matches("enter") {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::SearchSubmit);
-        } else if key.matches("up") {
+        } else if search_arrows.enabled()
+            && let Some(action) = search_arrow_action(key)
+        {
             cx.prevent_default();
-            let _ = proxy.send(RuntimeEvent::Action(Action::MoveUp));
-        } else if key.matches("down") {
-            cx.prevent_default();
-            let _ = proxy.send(RuntimeEvent::Action(Action::MoveDown));
+            let _ = proxy.send(RuntimeEvent::Action(action));
         } else if key.matches("tab") {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
@@ -815,6 +836,31 @@ fn capture_repeat_ignored(kind: KeyEventKind) -> bool {
     kind == KeyEventKind::Repeat
 }
 
+/// The file action one arrow key carries while the search box hands it away.
+///
+/// Shift keeps the range meaning, matching the file area's own bindings.
+fn search_arrow_action(key: &KeyEvent) -> Option<Action> {
+    if key.matches("shift+up") {
+        Some(Action::RangeUp)
+    } else if key.matches("shift+down") {
+        Some(Action::RangeDown)
+    } else if key.matches("shift+left") {
+        Some(Action::RangeLeft)
+    } else if key.matches("shift+right") {
+        Some(Action::RangeRight)
+    } else if key.matches("up") {
+        Some(Action::MoveUp)
+    } else if key.matches("down") {
+        Some(Action::MoveDown)
+    } else if key.matches("left") {
+        Some(Action::MoveLeft)
+    } else if key.matches("right") {
+        Some(Action::MoveRight)
+    } else {
+        None
+    }
+}
+
 fn is_plain_char(key: &KeyEvent) -> bool {
     !key.modifiers.contains(Modifiers::CTRL)
         && !key.modifiers.contains(Modifiers::ALT)
@@ -859,6 +905,22 @@ fn menu_key(key: &KeyEvent) -> Option<MenuKey> {
 mod tests {
     use super::RepeatGate;
     use opentui::input::KeyEventKind;
+
+    #[test]
+    fn the_search_arrows_map_to_file_actions_and_leave_others_alone() {
+        use crate::keys::action::Action;
+        let key = opentui::input::KeyEvent::from_shortcut;
+        assert_eq!(super::search_arrow_action(&key("up").expect("up")), Some(Action::MoveUp));
+        assert_eq!(super::search_arrow_action(&key("down").expect("down")), Some(Action::MoveDown));
+        assert_eq!(super::search_arrow_action(&key("left").expect("left")), Some(Action::MoveLeft));
+        assert_eq!(super::search_arrow_action(&key("right").expect("right")), Some(Action::MoveRight));
+        assert_eq!(super::search_arrow_action(&key("shift+up").expect("shift+up")), Some(Action::RangeUp));
+        assert_eq!(super::search_arrow_action(&key("shift+down").expect("shift+down")), Some(Action::RangeDown));
+        assert_eq!(super::search_arrow_action(&key("shift+left").expect("shift+left")), Some(Action::RangeLeft));
+        assert_eq!(super::search_arrow_action(&key("shift+right").expect("shift+right")), Some(Action::RangeRight));
+        assert_eq!(super::search_arrow_action(&key("home").expect("home")), None);
+        assert_eq!(super::search_arrow_action(&key("a").expect("a")), None);
+    }
 
     #[test]
     fn a_repeat_burst_admits_one_per_frame() {

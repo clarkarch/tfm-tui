@@ -167,6 +167,7 @@ impl ShellRuntime {
             capture_gate: CaptureGate::new(),
             repeat_gate: input::RepeatGate::new(),
             type_search_gate: input::TypeSearchGate::new(browser.type_to_search()),
+            search_arrow_gate: input::SearchArrowGate::new(browser.search_arrow_navigation()),
             proxy: proxy.clone(),
             search_timer: None,
             search_cancel: None,

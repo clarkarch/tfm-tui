@@ -173,7 +173,10 @@ impl ShellRuntime {
                 self.apply_places_effects(cx.app(), effects);
                 self.sync_menu();
             }
-            ConfigChange::DoubleClickMs(_) | ConfigChange::LoadingDelayMs(_) | ConfigChange::TypeToSearch(_) => {
+            ConfigChange::DoubleClickMs(_)
+            | ConfigChange::LoadingDelayMs(_)
+            | ConfigChange::TypeToSearch(_)
+            | ConfigChange::SearchArrowNavigation(_) => {
                 self.sync_menu();
             }
             ConfigChange::WheelStep(_)
@@ -398,6 +401,9 @@ impl ShellRuntime {
         if self.state.type_to_search() != config.browser.type_to_search() {
             changes.push(ConfigChange::TypeToSearch(config.browser.type_to_search()));
         }
+        if self.state.search_arrow_navigation() != config.browser.search_arrow_navigation() {
+            changes.push(ConfigChange::SearchArrowNavigation(config.browser.search_arrow_navigation()));
+        }
         if self.state.recursive_search() != config.browser.recursive_search() {
             changes.push(ConfigChange::RecursiveSearch(config.browser.recursive_search()));
         }
@@ -592,6 +598,10 @@ impl ShellRuntime {
                 other => self.apply_effect(cx.app(), other),
             }
         }
+        // A reload bypasses the shell-effect path, so the key gates need the
+        // fresh live values here or they keep the previous file's behavior.
+        self.type_search_gate.sync(self.state.type_to_search());
+        self.search_arrow_gate.sync(self.state.search_arrow_navigation());
     }
 
     pub(super) fn publish_theme(&mut self, cx: &mut Cx<'_>, resolved: &ResolvedTheme) {

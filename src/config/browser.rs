@@ -18,6 +18,7 @@ pub struct BrowserSettings {
     view: BrowserView,
     layout: BrowserLayout,
     type_to_search: bool,
+    search_arrow_navigation: bool,
     recursive_search: bool,
     match_highlight: bool,
     hidden_muted: bool,
@@ -34,6 +35,7 @@ impl Default for BrowserSettings {
             view: BrowserView::Grid,
             layout: BrowserLayout::default(),
             type_to_search: true,
+            search_arrow_navigation: true,
             recursive_search: false,
             match_highlight: true,
             hidden_muted: true,
@@ -55,6 +57,7 @@ impl BrowserSettings {
         view: BrowserView,
         layout: BrowserLayout,
         type_to_search: bool,
+        search_arrow_navigation: bool,
         recursive_search: bool,
         match_highlight: bool,
         hidden_muted: bool,
@@ -68,6 +71,7 @@ impl BrowserSettings {
             view,
             layout,
             type_to_search,
+            search_arrow_navigation,
             recursive_search,
             match_highlight,
             hidden_muted,
@@ -127,6 +131,12 @@ impl BrowserSettings {
     #[must_use]
     pub const fn type_to_search(self) -> bool {
         self.type_to_search
+    }
+
+    /// Whether arrows steer the file cursor while the search box owns input.
+    #[must_use]
+    pub const fn search_arrow_navigation(self) -> bool {
+        self.search_arrow_navigation
     }
 
     /// Whether a search walks the subtree.
@@ -194,6 +204,7 @@ mod tests {
             0,
             BrowserView::List,
             BrowserLayout::default(),
+            true,
             true,
             false,
             true,

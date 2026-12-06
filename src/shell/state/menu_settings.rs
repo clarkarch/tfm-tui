@@ -448,6 +448,7 @@ impl ShellState {
             self.preview_open = false;
             self.preview_width = crate::config::PREVIEW_WIDTH_DEFAULT;
             self.type_to_search = true;
+            self.search_arrow_navigation = true;
             self.recursive_search = false;
             self.match_highlight = true;
             self.hidden_muted = true;

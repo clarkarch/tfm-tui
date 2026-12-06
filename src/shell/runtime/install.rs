@@ -157,6 +157,7 @@ pub(super) fn install_with_icon_setup(
     let gate = runtime.capture_gate.clone();
     let repeat = runtime.repeat_gate.clone();
     let type_search = runtime.type_search_gate.clone();
+    let search_arrows = runtime.search_arrow_gate.clone();
     let toast_gate = runtime.toast_gate.clone();
     let context_gate = runtime.context_gate.clone();
     let dialog_gate = runtime.dialog_gate.clone();
@@ -170,6 +171,7 @@ pub(super) fn install_with_icon_setup(
         gate,
         repeat,
         type_search,
+        search_arrows,
         toast_gate,
         context_gate,
         dialog_gate,

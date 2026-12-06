@@ -473,6 +473,7 @@ impl StatusBarSettings {
             | ConfigChange::PreviewWidth(_)
             | ConfigChange::PreviewEnabled(_)
             | ConfigChange::TypeToSearch(_)
+            | ConfigChange::SearchArrowNavigation(_)
             | ConfigChange::RecursiveSearch(_)
             | ConfigChange::MatchHighlight(_)
             | ConfigChange::HiddenMuted(_)

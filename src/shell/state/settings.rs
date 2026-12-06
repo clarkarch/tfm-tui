@@ -85,6 +85,12 @@ impl ShellState {
         self.type_to_search
     }
 
+    /// Whether arrows steer the file cursor while the search box owns input.
+    #[must_use]
+    pub(crate) const fn search_arrow_navigation(&self) -> bool {
+        self.search_arrow_navigation
+    }
+
     /// The running recursive-search flag.
     #[must_use]
     pub(crate) const fn recursive_search(&self) -> bool {
@@ -120,6 +126,7 @@ impl ShellState {
             self.preview_width,
             self.preview_open,
             self.type_to_search,
+            self.search_arrow_navigation,
             self.recursive_search,
             self.match_highlight,
             self.hidden_muted,
@@ -179,6 +186,7 @@ impl ShellState {
             ConfigChange::PreviewWidth(width) => self.preview_width = *width,
             ConfigChange::PreviewEnabled(enabled) => self.preview_open = *enabled,
             ConfigChange::TypeToSearch(enabled) => self.type_to_search = *enabled,
+            ConfigChange::SearchArrowNavigation(enabled) => self.search_arrow_navigation = *enabled,
             ConfigChange::RecursiveSearch(enabled) => self.recursive_search = *enabled,
             ConfigChange::MatchHighlight(enabled) => self.match_highlight = *enabled,
             ConfigChange::HiddenMuted(enabled) => self.hidden_muted = *enabled,

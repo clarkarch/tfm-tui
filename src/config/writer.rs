@@ -81,6 +81,8 @@ pub enum ConfigChange {
     PreviewEnabled(bool),
     /// Change whether a bare printable key starts a search.
     TypeToSearch(bool),
+    /// Change whether arrows steer the file cursor while the search box owns input.
+    SearchArrowNavigation(bool),
     /// Change whether a search walks the subtree.
     RecursiveSearch(bool),
     /// Change whether matched characters are highlighted.
@@ -176,6 +178,7 @@ impl ConfigChange {
             Self::PreviewWidth(_) => ConfigKey::Preview(super::schema::PreviewKey::Width),
             Self::PreviewEnabled(_) => ConfigKey::Preview(super::schema::PreviewKey::Enabled),
             Self::TypeToSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::TypeToSearch),
+            Self::SearchArrowNavigation(_) => ConfigKey::FileView(super::schema::FileViewKey::SearchArrowNavigation),
             Self::RecursiveSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::RecursiveSearch),
             Self::MatchHighlight(_) => ConfigKey::FileView(super::schema::FileViewKey::MatchHighlight),
             Self::HiddenMuted(_) => ConfigKey::FileView(super::schema::FileViewKey::HiddenMuted),
@@ -250,6 +253,7 @@ impl ConfigChange {
             | Self::PreviewWidth(_)
             | Self::PreviewEnabled(_)
             | Self::TypeToSearch(_)
+            | Self::SearchArrowNavigation(_)
             | Self::RecursiveSearch(_)
             | Self::MatchHighlight(_)
             | Self::HiddenMuted(_)
@@ -300,6 +304,7 @@ impl ConfigChange {
             | Self::SidebarShowBookmarks(enabled)
             | Self::SidebarShowDevices(enabled)
             | Self::TypeToSearch(enabled)
+            | Self::SearchArrowNavigation(enabled)
             | Self::RecursiveSearch(enabled)
             | Self::MatchHighlight(enabled)
             | Self::HiddenMuted(enabled)
@@ -1422,9 +1427,11 @@ mod tests {
         let writer = writer(path.clone());
 
         writer.save(&ConfigChange::TypeToSearch(false)).expect("the flag should save");
+        writer.save(&ConfigChange::SearchArrowNavigation(false)).expect("the flag should save");
         writer.save(&ConfigChange::RecursiveSearch(true)).expect("the flag should save");
         let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
         assert_eq!(table["file-view"]["type-to-search"].as_bool(), Some(false));
+        assert_eq!(table["file-view"]["navigate-during-search"].as_bool(), Some(false));
         assert_eq!(table["file-view"]["recursive-search"].as_bool(), Some(true));
 
         writer.save(&ConfigChange::KeymapPreset(crate::keys::presets::KeymapPreset::Yazi)).expect("the preset saves");

@@ -567,6 +567,7 @@ struct ShellRuntime {
     capture_gate: CaptureGate,
     repeat_gate: input::RepeatGate,
     type_search_gate: input::TypeSearchGate,
+    search_arrow_gate: input::SearchArrowGate,
     proxy: AppProxy,
     search_timer: Option<TimerId>,
     search_cancel: Option<Arc<AtomicBool>>,
@@ -918,6 +919,7 @@ impl ShellRuntime {
         }
         self.capture_gate.sync(self.state.capture());
         self.type_search_gate.sync(self.state.type_to_search());
+        self.search_arrow_gate.sync(self.state.search_arrow_navigation());
     }
 
     fn apply_effect(&mut self, app: &App, effect: ShellEffect) {

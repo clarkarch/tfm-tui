@@ -252,6 +252,7 @@ struct BrowserLoading {
     zoom: Option<i8>,
     layout: crate::browser::geometry::BrowserLayout,
     type_to_search: Option<bool>,
+    search_arrow_navigation: Option<bool>,
     recursive_search: Option<bool>,
     match_highlight: Option<bool>,
     hidden_muted: Option<bool>,
@@ -518,6 +519,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 view,
                 browser.layout,
                 browser.type_to_search.unwrap_or_else(|| !preset.disables_type_to_search()),
+                browser.search_arrow_navigation.unwrap_or(true),
                 browser.recursive_search.unwrap_or_default(),
                 browser.match_highlight.unwrap_or(true),
                 browser.hidden_muted.unwrap_or(true),
@@ -847,6 +849,7 @@ fn apply_browser(
             Ok(SettingValue::SortDirection(parsed)) => browser.direction = Some(parsed),
             Ok(SettingValue::Zoom(parsed)) => browser.zoom = Some(parsed),
             Ok(SettingValue::TypeToSearch(parsed)) => browser.type_to_search = Some(parsed),
+            Ok(SettingValue::SearchArrowNavigation(parsed)) => browser.search_arrow_navigation = Some(parsed),
             Ok(SettingValue::RecursiveSearch(parsed)) => browser.recursive_search = Some(parsed),
             Ok(SettingValue::MatchHighlight(parsed)) => browser.match_highlight = Some(parsed),
             Ok(SettingValue::HiddenMuted(parsed)) => browser.hidden_muted = Some(parsed),
@@ -1226,6 +1229,7 @@ fn fallback_for(key: ConfigKey, error: &super::schema::ValidationError) -> Strin
                 | FileViewKey::SortDirection
                 | FileViewKey::Zoom
                 | FileViewKey::TypeToSearch
+                | FileViewKey::SearchArrowNavigation
                 | FileViewKey::RecursiveSearch
                 | FileViewKey::MatchHighlight
                 | FileViewKey::HiddenMuted

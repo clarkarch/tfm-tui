@@ -111,6 +111,8 @@ pub(crate) enum SettingsRowId {
     PreviewEnabled,
     /// Whether a bare printable key starts a search.
     TypeToSearch,
+    /// Whether arrows steer the file cursor while the search box owns input.
+    SearchArrowNavigation,
     /// Whether a search walks the subtree.
     RecursiveSearch,
     /// Whether matched characters are highlighted.
@@ -273,6 +275,8 @@ settings_context! {
     preview_enabled: bool,
     /// Whether a bare printable key starts a search.
     type_to_search: bool,
+    /// Whether arrows steer the file cursor while the search box owns input.
+    search_arrow_navigation: bool,
     /// Whether a search walks the subtree.
     recursive_search: bool,
     /// Whether matched characters are highlighted.
@@ -386,6 +390,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn type_to_search(&self) -> bool {
         self.type_to_search
+    }
+
+    /// Whether arrows steer the file cursor while the search box owns input.
+    #[must_use]
+    pub(crate) const fn search_arrow_navigation(&self) -> bool {
+        self.search_arrow_navigation
     }
 
     /// Whether a search walks the subtree.
@@ -618,6 +628,7 @@ impl SettingsModel {
             | SettingsRowId::PreviewWidth
             | SettingsRowId::PreviewEnabled
             | SettingsRowId::TypeToSearch
+            | SettingsRowId::SearchArrowNavigation
             | SettingsRowId::RecursiveSearch
             | SettingsRowId::MatchHighlight
             | SettingsRowId::HiddenMuted
@@ -879,6 +890,10 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::TypeToSearch(!context.type_to_search()),
             }),
+            SettingsRowId::SearchArrowNavigation => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::SearchArrowNavigation(!context.search_arrow_navigation()),
+            }),
             SettingsRowId::RecursiveSearch => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::RecursiveSearch(!context.recursive_search()),
@@ -1069,6 +1084,7 @@ impl SettingsModel {
                 FileViewKey::Wrap => SettingsRowId::Wrap,
                 FileViewKey::TruncatePosition => SettingsRowId::TruncatePosition,
                 FileViewKey::TypeToSearch => SettingsRowId::TypeToSearch,
+                FileViewKey::SearchArrowNavigation => SettingsRowId::SearchArrowNavigation,
                 FileViewKey::RecursiveSearch => SettingsRowId::RecursiveSearch,
                 FileViewKey::MatchHighlight => SettingsRowId::MatchHighlight,
                 FileViewKey::HiddenMuted => SettingsRowId::HiddenMuted,
@@ -1176,6 +1192,7 @@ impl SettingsModel {
             SettingsRowId::PreviewWidth => format!("{} cells", context.preview_width()),
             SettingsRowId::PreviewEnabled => on_off(context.preview_enabled()),
             SettingsRowId::TypeToSearch => on_off(context.type_to_search()),
+            SettingsRowId::SearchArrowNavigation => on_off(context.search_arrow_navigation()),
             SettingsRowId::RecursiveSearch => on_off(context.recursive_search()),
             SettingsRowId::MatchHighlight => on_off(context.match_highlight()),
             SettingsRowId::HiddenMuted => on_off(context.hidden_muted()),
@@ -1241,6 +1258,7 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
         ConfigKey::Sidebar(SidebarKey::SectionTitles) => context.sidebar().section_titles() == (gate.equals == "true"),
         ConfigKey::FileView(FileViewKey::Wrap) => context.layout().wrap().as_str() == gate.equals,
         ConfigKey::FileView(FileViewKey::View) => context.view().as_str() == gate.equals,
+        ConfigKey::FileView(FileViewKey::TypeToSearch) => context.type_to_search() == (gate.equals == "true"),
         ConfigKey::StatusBar(StatusBarKey::Count) => context.status_bar().count().shows(),
         ConfigKey::StatusBar(StatusBarKey::ShowSize) => context.status_bar().show_size() == (gate.equals == "true"),
         ConfigKey::StatusBar(StatusBarKey::Transient) => context.status_bar().transient() == (gate.equals == "true"),
@@ -1432,6 +1450,7 @@ mod tests {
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
             true,
+            true,
             false,
             true,
             true,
@@ -1455,7 +1474,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 137);
+        assert_eq!(rows.len(), 138);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1470,61 +1489,62 @@ mod tests {
         assert_eq!(rows[11].id, SettingsRowId::Gap);
         assert_eq!(rows[12].id, SettingsRowId::IconSize);
         assert_eq!(rows[13].id, SettingsRowId::TypeToSearch);
-        assert_eq!(rows[14].id, SettingsRowId::RecursiveSearch);
-        assert_eq!(rows[15].id, SettingsRowId::MatchHighlight);
-        assert_eq!(rows[16].id, SettingsRowId::HiddenMuted);
-        assert_eq!(rows[17].id, SettingsRowId::FolderIcons);
-        assert_eq!(rows[18].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[19].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[20].id, SettingsRowId::SidebarFolderIcons);
-        assert_eq!(rows[21].id, SettingsRowId::ShowRecent);
-        assert_eq!(rows[22].id, SettingsRowId::ShowStarred);
-        assert_eq!(rows[23].id, SettingsRowId::ShowTrash);
-        assert_eq!(rows[24].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[25].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[26].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[27].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[28].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[29].id, SettingsRowId::StatusEnabled);
-        assert_eq!(rows[30].id, SettingsRowId::StatusAlign);
-        assert_eq!(rows[31].id, SettingsRowId::StatusPadding);
-        assert_eq!(rows[32].id, SettingsRowId::StatusSurface);
-        assert_eq!(rows[33].id, SettingsRowId::StatusCount);
-        assert_eq!(rows[34].id, SettingsRowId::StatusShowSize);
-        assert_eq!(rows[35].id, SettingsRowId::StatusSizeFormat);
-        assert_eq!(rows[36].id, SettingsRowId::StatusShowHidden);
-        assert_eq!(rows[37].id, SettingsRowId::StatusShowBreakdown);
-        assert_eq!(rows[38].id, SettingsRowId::StatusShowSort);
-        assert_eq!(rows[39].id, SettingsRowId::StatusShowView);
-        assert_eq!(rows[40].id, SettingsRowId::StatusClick);
-        assert_eq!(rows[41].id, SettingsRowId::StatusPosition);
-        assert_eq!(rows[42].id, SettingsRowId::StatusTransient);
-        assert_eq!(rows[43].id, SettingsRowId::StatusTransientMs);
-        assert_eq!(rows[44].id, SettingsRowId::StatusTransientNavigation);
-        assert_eq!(rows[45].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[46].id, SettingsRowId::LoadingDelayMs);
-        assert_eq!(rows[47].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[48].id, SettingsRowId::SmoothScrolling);
-        assert_eq!(rows[49].id, SettingsRowId::SmoothScrollMs);
-        assert_eq!(rows[50].id, SettingsRowId::NotificationDurationMs);
-        assert_eq!(rows[51].id, SettingsRowId::NotificationDesktop);
-        assert_eq!(rows[52].id, SettingsRowId::NotificationAnimation);
-        assert_eq!(rows[53].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[54].id, SettingsRowId::ContextEnabled);
-        assert_eq!(rows[55].id, SettingsRowId::ContextShowIcons);
-        assert_eq!(rows[56].id, SettingsRowId::ContextShowShortcuts);
-        assert_eq!(rows[57].id, SettingsRowId::ContextShowHeader);
-        assert_eq!(rows[58].id, SettingsRowId::ContextShowCustomizeRow);
-        assert_eq!(rows[59].id, SettingsRowId::ContextTypeAhead);
-        assert_eq!(rows[60].id, SettingsRowId::ContextAnimateReorder);
-        assert_eq!(rows[61].id, SettingsRowId::ContextReorderMs);
-        assert_eq!(rows[62].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[63].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[64].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[65].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[66].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[67].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[136].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[14].id, SettingsRowId::SearchArrowNavigation);
+        assert_eq!(rows[15].id, SettingsRowId::RecursiveSearch);
+        assert_eq!(rows[16].id, SettingsRowId::MatchHighlight);
+        assert_eq!(rows[17].id, SettingsRowId::HiddenMuted);
+        assert_eq!(rows[18].id, SettingsRowId::FolderIcons);
+        assert_eq!(rows[19].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[20].id, SettingsRowId::SectionTitles);
+        assert_eq!(rows[21].id, SettingsRowId::SidebarFolderIcons);
+        assert_eq!(rows[22].id, SettingsRowId::ShowRecent);
+        assert_eq!(rows[23].id, SettingsRowId::ShowStarred);
+        assert_eq!(rows[24].id, SettingsRowId::ShowTrash);
+        assert_eq!(rows[25].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[26].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[27].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[28].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[29].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[30].id, SettingsRowId::StatusEnabled);
+        assert_eq!(rows[31].id, SettingsRowId::StatusAlign);
+        assert_eq!(rows[32].id, SettingsRowId::StatusPadding);
+        assert_eq!(rows[33].id, SettingsRowId::StatusSurface);
+        assert_eq!(rows[34].id, SettingsRowId::StatusCount);
+        assert_eq!(rows[35].id, SettingsRowId::StatusShowSize);
+        assert_eq!(rows[36].id, SettingsRowId::StatusSizeFormat);
+        assert_eq!(rows[37].id, SettingsRowId::StatusShowHidden);
+        assert_eq!(rows[38].id, SettingsRowId::StatusShowBreakdown);
+        assert_eq!(rows[39].id, SettingsRowId::StatusShowSort);
+        assert_eq!(rows[40].id, SettingsRowId::StatusShowView);
+        assert_eq!(rows[41].id, SettingsRowId::StatusClick);
+        assert_eq!(rows[42].id, SettingsRowId::StatusPosition);
+        assert_eq!(rows[43].id, SettingsRowId::StatusTransient);
+        assert_eq!(rows[44].id, SettingsRowId::StatusTransientMs);
+        assert_eq!(rows[45].id, SettingsRowId::StatusTransientNavigation);
+        assert_eq!(rows[46].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[47].id, SettingsRowId::LoadingDelayMs);
+        assert_eq!(rows[48].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[49].id, SettingsRowId::SmoothScrolling);
+        assert_eq!(rows[50].id, SettingsRowId::SmoothScrollMs);
+        assert_eq!(rows[51].id, SettingsRowId::NotificationDurationMs);
+        assert_eq!(rows[52].id, SettingsRowId::NotificationDesktop);
+        assert_eq!(rows[53].id, SettingsRowId::NotificationAnimation);
+        assert_eq!(rows[54].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[55].id, SettingsRowId::ContextEnabled);
+        assert_eq!(rows[56].id, SettingsRowId::ContextShowIcons);
+        assert_eq!(rows[57].id, SettingsRowId::ContextShowShortcuts);
+        assert_eq!(rows[58].id, SettingsRowId::ContextShowHeader);
+        assert_eq!(rows[59].id, SettingsRowId::ContextShowCustomizeRow);
+        assert_eq!(rows[60].id, SettingsRowId::ContextTypeAhead);
+        assert_eq!(rows[61].id, SettingsRowId::ContextAnimateReorder);
+        assert_eq!(rows[62].id, SettingsRowId::ContextReorderMs);
+        assert_eq!(rows[63].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[64].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[65].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[66].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[67].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[68].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[137].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 70);
@@ -1675,6 +1695,7 @@ mod tests {
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
             true,
+            true,
             false,
             true,
             true,
@@ -1712,6 +1733,7 @@ mod tests {
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
+            true,
             true,
             false,
             true,
@@ -1758,6 +1780,7 @@ mod tests {
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
+            true,
             true,
             false,
             true,
@@ -1843,6 +1866,7 @@ mod tests {
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
             true,
+            true,
             false,
             true,
             true,
@@ -1912,6 +1936,7 @@ mod tests {
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
+            true,
             true,
             false,
             true,
@@ -2050,6 +2075,9 @@ mod tests {
         let rows = model.rows("", &context, Some(super::SettingsCategory::FileView));
         let type_row = rows.iter().find(|row| row.id == SettingsRowId::TypeToSearch).expect("the type row shows");
         assert_eq!(type_row.value, "On");
+        let arrow_row =
+            rows.iter().find(|row| row.id == SettingsRowId::SearchArrowNavigation).expect("the search arrow row shows");
+        assert_eq!(arrow_row.value, "On");
         let recursive_row =
             rows.iter().find(|row| row.id == SettingsRowId::RecursiveSearch).expect("the recursive row shows");
         assert_eq!(recursive_row.value, "Off");
@@ -2065,6 +2093,10 @@ mod tests {
             .expect("the type row should adjust");
         assert_eq!(adjustment.change, ConfigChange::TypeToSearch(false));
         let adjustment = model
+            .adjust(SettingsRowId::SearchArrowNavigation, SettingDirection::Next, &context)
+            .expect("the search arrow row should adjust");
+        assert_eq!(adjustment.change, ConfigChange::SearchArrowNavigation(false));
+        let adjustment = model
             .adjust(SettingsRowId::RecursiveSearch, SettingDirection::Next, &context)
             .expect("the recursive row should adjust");
         assert_eq!(adjustment.change, ConfigChange::RecursiveSearch(true));
@@ -2076,6 +2108,14 @@ mod tests {
             .adjust(SettingsRowId::HiddenMuted, SettingDirection::Next, &context)
             .expect("the muted folder row should adjust");
         assert_eq!(adjustment.change, ConfigChange::HiddenMuted(false));
+
+        let mut no_type_search = context;
+        no_type_search.type_to_search = false;
+        let rows = model.rows("", &no_type_search, Some(super::SettingsCategory::FileView));
+        assert!(
+            !rows.iter().any(|row| row.id == SettingsRowId::SearchArrowNavigation),
+            "turning type-to-search off hides the arrow row"
+        );
     }
 
     #[test]
@@ -2199,6 +2239,7 @@ mod tests {
             crate::config::BrowserView::Grid,
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
+            true,
             true,
             false,
             true,

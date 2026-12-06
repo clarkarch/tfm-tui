@@ -145,6 +145,10 @@ fn color_at(frame: &Capture, x: u16, y: u16) -> io::Result<OpenColor> {
     Ok(frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell should exist"))?.fg)
 }
 
+fn background_at(frame: &Capture, x: u16, y: u16) -> io::Result<OpenColor> {
+    Ok(frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell should exist"))?.bg)
+}
+
 /// Wait for the asynchronous first listing, then paint it.
 fn settle_icons(app: &TestApp, shell: &tfm::shell::ShellHandle) {
     // A render can rebuild the bar and queue a fresh icon, so wait for a short
@@ -419,6 +423,53 @@ fn arrows_move_the_match_selection_while_the_box_stays_open() -> TestResult {
     app.press("enter");
     let opened = app.render();
     assert!(opened.row(0).contains("cat-a"), "enter opens the best ranked match:\n{}", opened.text());
+    Ok(())
+}
+
+#[test]
+fn the_arrow_setting_hands_right_to_the_file_view() -> TestResult {
+    let tree = TempTree::new("arrows-on")?;
+    tree.file("cat-a.txt")?;
+    tree.file("cat-b.txt")?;
+    let app = TestApp::new(120, 24);
+    tree.build(&app)?;
+    app.type_text("cat");
+    app.advance(Duration::from_millis(200));
+
+    let frame = app.render();
+    let (bx, by) = find(&frame, "cat-b.txt")?;
+    let resting = background_at(&frame, bx, by)?;
+
+    app.press("right");
+    let moved = app.render();
+    let (bx, by) = find(&moved, "cat-b.txt")?;
+    let focused = background_at(&moved, bx, by)?;
+    assert_ne!(focused, resting, "right focuses the next match:\n{}", moved.text());
+    assert!(moved.row(0).contains("cat"), "the box stays open:\n{}", moved.text());
+    Ok(())
+}
+
+#[test]
+fn turning_the_arrow_setting_off_leaves_right_with_the_query() -> TestResult {
+    let tree = TempTree::new("arrows-off")?;
+    tree.file("cat-a.txt")?;
+    tree.file("cat-b.txt")?;
+    let loaded = tree.loaded("[file-view]\nnavigate-during-search = false\n")?;
+    let app = TestApp::new(120, 24);
+    support::no_open();
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(&app, &shell);
+    app.type_text("cat");
+    app.advance(Duration::from_millis(200));
+
+    let frame = app.render();
+    let (bx, by) = find(&frame, "cat-b.txt")?;
+    let resting = background_at(&frame, bx, by)?;
+
+    app.press("right");
+    let moved = app.render();
+    let (bx, by) = find(&moved, "cat-b.txt")?;
+    assert_eq!(background_at(&moved, bx, by)?, resting, "right stays with the query caret:\n{}", moved.text());
     Ok(())
 }
 
