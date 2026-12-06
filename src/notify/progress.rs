@@ -9,6 +9,38 @@
 use super::model::{ProgressControl, ProgressUnit};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The inputs of one progress toast start.
+pub struct ProgressStart<'a> {
+    /// The toast title verb.
+    pub verb: String,
+    /// The progress unit.
+    pub unit: ProgressUnit,
+    /// The expected total, when known.
+    pub total: Option<u64>,
+    /// The operation control handle.
+    pub control: std::sync::Arc<dyn ProgressControl>,
+    /// The viewport width for wrapping.
+    pub width: u16,
+    /// The viewport height for wrapping.
+    pub height: u16,
+    /// Measures one rendered line.
+    pub measure: &'a dyn Fn(&str) -> u32,
+}
+
+impl std::fmt::Debug for ProgressStart<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProgressStart")
+            .field("verb", &self.verb)
+            .field("unit", &self.unit)
+            .field("total", &self.total)
+            .field("control", &self.control)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One progress snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgressSnapshot {

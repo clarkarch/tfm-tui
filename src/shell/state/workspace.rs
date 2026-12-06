@@ -1,0 +1,385 @@
+//! Workspace focus, regions, terminal drawer, preview, overlay, and resize.
+//!
+//! States: a focused workspace region, an open or closed terminal drawer, and
+//! any restore target suspended by a menu, toolbar, dialog, or inline editor.
+//! Invariants: focus never points to a hidden region after a completed resize,
+//! and closing the terminal restores the region that had focus before it opened.
+//! A workspace region can take focus while the terminal stays open. After every
+//! applied change the App overlay corner equals `overlay.corner()` and its
+//! visibility equals `overlay.visible()`. The memory sampler exists exactly
+//! while the overlay is `Visible` and is canceled exactly once on hide; a
+//! failed sampler read keeps the last figures.
+
+use super::{
+    FocusTarget, RestoreFocus, ShellEffect, ShellMode, ShellNotice, ShellState, SuspendedMenu, TerminalDrawer,
+    ToolbarMode, WorkspaceRegion,
+};
+use crate::shell::layout::{ShellLayout, ShellViewport};
+use crate::shell::overlay::OverlayState;
+
+/// Whether a restore target sits on an open terminal.
+fn restore_has_terminal(target: &RestoreFocus) -> bool {
+    match target {
+        RestoreFocus::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
+        RestoreFocus::Terminal { .. } => true,
+        RestoreFocus::Menu(menu) => restore_has_terminal(menu.return_to.as_ref()),
+    }
+}
+
+impl ShellState {
+    /// Whether the terminal drawer is visible.
+    #[must_use]
+    pub(crate) fn terminal_open(&self) -> bool {
+        match &self.mode {
+            ShellMode::Workspace { terminal, .. } => matches!(terminal, TerminalDrawer::Open { .. }),
+            ShellMode::Terminal { .. } => true,
+            ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => restore_has_terminal(return_to),
+        }
+    }
+    /// The current shell notice.
+    #[must_use]
+    pub(crate) const fn notice(&self) -> Option<&ShellNotice> {
+        self.notice.as_ref()
+    }
+
+    /// The current terminal size.
+    #[must_use]
+    pub(crate) const fn viewport(&self) -> ShellViewport {
+        self.viewport
+    }
+    /// Whether the preview pane is open.
+    #[must_use]
+    pub(crate) const fn preview_open(&self) -> bool {
+        self.preview_open
+    }
+
+    /// The preview pane width in cells.
+    #[must_use]
+    pub(crate) const fn preview_width(&self) -> u16 {
+        self.preview_width
+    }
+    /// The debug overlay state.
+    #[must_use]
+    pub(crate) const fn overlay(&self) -> &OverlayState {
+        &self.overlay
+    }
+    pub(super) fn focus_next(&mut self) -> Vec<ShellEffect> {
+        self.cycle_focus(true)
+    }
+
+    pub(super) fn focus_previous(&mut self) -> Vec<ShellEffect> {
+        self.cycle_focus(false)
+    }
+
+    pub(super) fn cycle_focus(&mut self, forward: bool) -> Vec<ShellEffect> {
+        // Tab is structural inside the toolbar: it closes the control and
+        // restores file focus instead of cycling workspace regions.
+        if matches!(self.mode, ShellMode::Toolbar { .. }) {
+            return self.close_toolbar();
+        }
+        if matches!(self.mode, ShellMode::ContextMenu { .. }) {
+            return self.close_context_menu();
+        }
+        if let ShellMode::Terminal { return_to } = self.mode {
+            self.mode = ShellMode::Workspace { focus: return_to, terminal: TerminalDrawer::Open { return_to } };
+            return vec![ShellEffect::Focus(FocusTarget::Workspace(return_to))];
+        }
+
+        let ShellMode::Workspace { focus, terminal } = self.mode else {
+            return Vec::new();
+        };
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+        let regions = [WorkspaceRegion::Sidebar, WorkspaceRegion::Files, WorkspaceRegion::Preview];
+        let visible: Vec<_> = regions.into_iter().filter(|region| region_is_visible(*region, layout)).collect();
+        let current = visible.iter().position(|region| *region == focus);
+        let next = match current {
+            Some(index) => {
+                let length = visible.len();
+                let offset = if forward { 1 } else { length - 1 };
+                let next_index = (index + offset) % length;
+                visible.get(next_index).copied()
+            }
+            None => Some(WorkspaceRegion::Files),
+        };
+
+        match next {
+            Some(next) if next != focus => {
+                self.mode = ShellMode::Workspace { focus: next, terminal };
+                vec![ShellEffect::Focus(FocusTarget::Workspace(next))]
+            }
+            Some(_) | None => Vec::new(),
+        }
+    }
+
+    pub(super) fn focus_region(&mut self, region: WorkspaceRegion) -> Vec<ShellEffect> {
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+        if !region_is_visible(region, layout) {
+            return Vec::new();
+        }
+
+        // Clicking another region closes an open toolbar control first. The
+        // file area is the search box's own surface, so a click there keeps the
+        // box open and the keyboard with it.
+        let search_open = matches!(self.mode, ShellMode::Toolbar { mode: ToolbarMode::Search, .. });
+        let mut effects =
+            if region == WorkspaceRegion::Files && search_open { Vec::new() } else { self.close_toolbar() };
+        if matches!(self.mode, ShellMode::ContextMenu { .. }) {
+            effects.extend(self.close_context_menu());
+        }
+        if search_open && region == WorkspaceRegion::Files {
+            return effects;
+        }
+        let terminal = match self.mode {
+            ShellMode::Workspace { terminal, .. } => terminal,
+            ShellMode::Terminal { return_to } => TerminalDrawer::Open { return_to },
+            ShellMode::Menu { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => return effects,
+        };
+        if self.focus_target() == FocusTarget::Workspace(region) {
+            return effects;
+        }
+
+        self.mode = ShellMode::Workspace { focus: region, terminal };
+        effects.push(ShellEffect::Focus(FocusTarget::Workspace(region)));
+        effects
+    }
+
+    pub(super) fn focus_terminal(&mut self) -> Vec<ShellEffect> {
+        let mut effects = self.close_toolbar();
+        if let ShellMode::Workspace { terminal: TerminalDrawer::Open { return_to }, .. } = self.mode {
+            self.mode = ShellMode::Terminal { return_to };
+            effects.push(ShellEffect::Focus(FocusTarget::Terminal));
+        }
+        effects
+    }
+
+    pub(super) fn toggle_preview(&mut self) -> Vec<ShellEffect> {
+        self.preview_open = !self.preview_open;
+        let mut effects = self.close_toolbar();
+        effects.push(ShellEffect::Layout);
+        if !self.preview_open {
+            effects.extend(self.repair_hidden_regions());
+        }
+        effects
+    }
+
+    pub(super) fn toggle_debug_overlay(&mut self) -> Vec<ShellEffect> {
+        vec![self.overlay.toggle()]
+    }
+
+    pub(super) fn toggle_terminal(&mut self) -> Vec<ShellEffect> {
+        let mut effects = self.close_toolbar();
+        match self.mode {
+            ShellMode::Workspace { focus, terminal: TerminalDrawer::Closed } => {
+                self.mode = ShellMode::Terminal { return_to: focus };
+                effects.push(ShellEffect::TerminalVisibility(true));
+                effects.push(ShellEffect::Focus(FocusTarget::Terminal));
+            }
+            ShellMode::Workspace { focus, terminal: TerminalDrawer::Open { return_to } } => {
+                self.mode = ShellMode::Workspace { focus: return_to, terminal: TerminalDrawer::Closed };
+                effects.push(ShellEffect::TerminalVisibility(false));
+                if focus != return_to {
+                    effects.push(ShellEffect::Focus(FocusTarget::Workspace(return_to)));
+                }
+            }
+            ShellMode::Terminal { return_to } => {
+                self.mode = ShellMode::Workspace { focus: return_to, terminal: TerminalDrawer::Closed };
+                effects.push(ShellEffect::TerminalVisibility(false));
+                effects.push(ShellEffect::Focus(FocusTarget::Workspace(return_to)));
+            }
+            ShellMode::Menu { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::ContextMenu { .. }
+            | ShellMode::Dialog { .. }
+            | ShellMode::InlineEdit { .. } => {}
+        }
+        effects
+    }
+    /// Restore one captured focus target into the shell mode.
+    pub(super) fn apply_restore(&mut self, return_to: RestoreFocus) -> FocusTarget {
+        match return_to {
+            RestoreFocus::Workspace { region, terminal } => {
+                self.mode = ShellMode::Workspace { focus: region, terminal };
+                FocusTarget::Workspace(region)
+            }
+            RestoreFocus::Terminal { return_to } => {
+                self.mode = ShellMode::Terminal { return_to };
+                FocusTarget::Terminal
+            }
+            RestoreFocus::Menu(menu) => {
+                self.mode = ShellMode::Menu {
+                    return_to: *menu.return_to,
+                    view: menu.view,
+                    settings: menu.settings,
+                    close_button: menu.close_button,
+                    search_button: menu.search_button,
+                    category_hover: menu.category_hover,
+                    capture: menu.capture,
+                };
+                FocusTarget::Menu
+            }
+        }
+    }
+    /// Capture the current mode as a restore target, suspending an open menu whole.
+    pub(super) fn capture_suspend_return(&self) -> RestoreFocus {
+        match &self.mode {
+            ShellMode::Workspace { focus, terminal } => RestoreFocus::Workspace { region: *focus, terminal: *terminal },
+            ShellMode::Terminal { return_to } => RestoreFocus::Terminal { return_to: *return_to },
+            ShellMode::Menu { return_to, view, settings, close_button, search_button, category_hover, capture } => {
+                RestoreFocus::Menu(Box::new(SuspendedMenu {
+                    return_to: Box::new(return_to.clone()),
+                    view: view.clone(),
+                    settings: settings.clone(),
+                    close_button: *close_button,
+                    search_button: *search_button,
+                    category_hover: *category_hover,
+                    capture: capture.clone(),
+                }))
+            }
+            ShellMode::Toolbar { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => return_to.clone(),
+        }
+    }
+
+    /// Capture the current workspace focus and drawer state as a restore target.
+    pub(super) fn capture_workspace_return(&self) -> Option<RestoreFocus> {
+        match &self.mode {
+            ShellMode::Workspace { focus, terminal } => {
+                Some(RestoreFocus::Workspace { region: *focus, terminal: *terminal })
+            }
+            ShellMode::Terminal { return_to } => Some(RestoreFocus::Terminal { return_to: *return_to }),
+            ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. } => Some(return_to.clone()),
+            ShellMode::Menu { .. } | ShellMode::Toolbar { .. } => None,
+        }
+    }
+    pub(super) fn resize(&mut self, width: u16, height: u16) -> Vec<ShellEffect> {
+        let viewport = ShellViewport { width, height };
+        if viewport == self.viewport {
+            return Vec::new();
+        }
+        self.viewport = viewport;
+
+        let layout = ShellLayout::calculate(viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+        let mut effects = vec![ShellEffect::Layout];
+        match &mut self.mode {
+            ShellMode::Workspace { focus, terminal } => {
+                let next_focus = if region_is_visible(*focus, layout) { *focus } else { WorkspaceRegion::Files };
+                if next_focus != *focus {
+                    effects.push(ShellEffect::Focus(FocusTarget::Workspace(next_focus)));
+                }
+
+                let next_terminal = match *terminal {
+                    TerminalDrawer::Closed => TerminalDrawer::Closed,
+                    TerminalDrawer::Open { return_to } if !region_is_visible(return_to, layout) => {
+                        TerminalDrawer::Open { return_to: WorkspaceRegion::Files }
+                    }
+                    TerminalDrawer::Open { return_to } => TerminalDrawer::Open { return_to },
+                };
+                self.mode = ShellMode::Workspace { focus: next_focus, terminal: next_terminal };
+            }
+            ShellMode::Terminal { return_to } => {
+                if !region_is_visible(*return_to, layout) {
+                    *return_to = WorkspaceRegion::Files;
+                }
+            }
+            ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => {
+                repair_restore(return_to, layout);
+            }
+            ShellMode::ContextMenu { return_to, menu } => {
+                repair_restore(return_to, layout);
+                let (column, row) = menu.anchor();
+                menu.set_anchor(column, row, width);
+            }
+        }
+        effects
+    }
+
+    /// Move a focused hidden preview back to Files after a live disable, and
+    /// repair every suspended restore target. Mirrors the toggle path.
+    pub(super) fn repair_hidden_preview_focus(&mut self) -> Vec<ShellEffect> {
+        self.repair_hidden_regions()
+    }
+
+    /// Keep every suspended restore target visible after a layout-affecting
+    /// settings change. Invariant: no repair target points at a hidden region.
+    pub(super) fn repair_hidden_restore_targets(&mut self) {
+        self.repair_hidden_regions();
+    }
+
+    /// Move a focused hidden workspace back to Files and repair every suspended
+    /// restore target. Returns the focus effect for a reset visible focus.
+    fn repair_hidden_regions(&mut self) -> Vec<ShellEffect> {
+        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+        let mut effects = Vec::new();
+        match &mut self.mode {
+            ShellMode::Workspace { focus, terminal } => {
+                if !region_is_visible(*focus, layout) {
+                    *focus = WorkspaceRegion::Files;
+                    effects.push(ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files)));
+                }
+                if let TerminalDrawer::Open { return_to } = terminal
+                    && !region_is_visible(*return_to, layout)
+                {
+                    *return_to = WorkspaceRegion::Files;
+                }
+            }
+            ShellMode::Terminal { return_to } => {
+                if !region_is_visible(*return_to, layout) {
+                    *return_to = WorkspaceRegion::Files;
+                }
+            }
+            ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => repair_restore(return_to, layout),
+        }
+        effects
+    }
+}
+
+/// Repair every restore target hidden by `layout` without unwrapping the
+/// suspended menu chain. States: a workspace region, a terminal target, and any
+/// nested menu. Invariant: after repair every restored region is visible.
+fn repair_restore(return_to: &mut RestoreFocus, layout: ShellLayout) {
+    match return_to {
+        RestoreFocus::Workspace { region, terminal } => {
+            if !region_is_visible(*region, layout) {
+                *region = WorkspaceRegion::Files;
+            }
+            if let TerminalDrawer::Open { return_to: target } = terminal
+                && !region_is_visible(*target, layout)
+            {
+                *target = WorkspaceRegion::Files;
+            }
+        }
+        RestoreFocus::Terminal { return_to } => {
+            if !region_is_visible(*return_to, layout) {
+                *return_to = WorkspaceRegion::Files;
+            }
+        }
+        RestoreFocus::Menu(menu) => repair_restore(&mut menu.return_to, layout),
+    }
+}
+
+fn region_is_visible(region: WorkspaceRegion, layout: ShellLayout) -> bool {
+    match region {
+        WorkspaceRegion::Sidebar => layout.shows_sidebar(),
+        WorkspaceRegion::Files => true,
+        WorkspaceRegion::Preview => layout.shows_preview(),
+    }
+}

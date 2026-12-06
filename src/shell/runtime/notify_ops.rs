@@ -22,7 +22,9 @@
 use super::{RuntimeEvent, ShellRuntime};
 use crate::fs::location::Location;
 use crate::notify::model::ProgressControl;
-use crate::notify::{DesktopOutcome, Level, ProgressEvent, ProgressOutcome, ProgressUnit, ToastDraft, ToastId};
+use crate::notify::{
+    DesktopOutcome, Level, ProgressEvent, ProgressOutcome, ProgressStart, ProgressUnit, ToastDraft, ToastId,
+};
 use crate::ops::{
     Conflict, CopyJob, CreateJob, CreateKind as OpCreateKind, DeleteJob, Guard, Job, Landing, MoveJob, OpControls,
     OpEvent, OpHandle, OpId, Outcome, RestoreJob, TrashJob, UndoStep,
@@ -944,11 +946,11 @@ impl ShellRuntime {
         }
         batch.timer = None;
         let total = (batch.total_units > 0).then_some(batch.total_units);
-        let (toast, effects) = self.notify.progress_started(
-            batch.verb.clone(),
-            batch.unit,
+        let (toast, effects) = self.notify.progress_started(ProgressStart {
+            verb: batch.verb.clone(),
+            unit: batch.unit,
             total,
-            {
+            control: {
                 #[allow(
                     clippy::as_conversions,
                     reason = "one batch control coerces to the trait object the API stores"
@@ -958,8 +960,8 @@ impl ShellRuntime {
             },
             width,
             height,
-            &measure,
-        );
+            measure: &measure,
+        });
         batch.toast = Some(toast);
         // Paint the starting count too, so the bar always names its total even
         // before the first member settles.

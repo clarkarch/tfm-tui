@@ -33,7 +33,7 @@ pub use model::{
     Effect, HoldReason, Level, Lifetime, Phase, ProgressControl, ProgressEvent, ProgressOutcome, ProgressStatus,
     ProgressUnit, Toast, ToastBody, ToastDraft, ToastId, ToastKind, ToastModel,
 };
-pub use progress::{ProgressSnapshot, SimpleControl};
+pub use progress::{ProgressSnapshot, ProgressStart, SimpleControl};
 
 use crate::config::{DesktopNoticePolicy, NotificationSettings};
 use desktop::DesktopPolicyState;
@@ -193,18 +193,8 @@ impl NotificationApi {
     }
 
     /// Start one progress toast.
-    #[allow(clippy::too_many_arguments, reason = "one start carries its labels, counter, control, and viewport")]
-    pub fn progress_started(
-        &mut self,
-        verb: impl Into<String>,
-        unit: ProgressUnit,
-        total: Option<u64>,
-        control: std::sync::Arc<dyn ProgressControl>,
-        width: u16,
-        height: u16,
-        measure: &dyn Fn(&str) -> u32,
-    ) -> (ToastId, Vec<Effect>) {
-        self.model.progress_started(verb, unit, total, control, width, height, measure)
+    pub fn progress_started(&mut self, start: ProgressStart<'_>) -> (ToastId, Vec<Effect>) {
+        self.model.progress_started(start)
     }
 
     /// Apply one progress event.

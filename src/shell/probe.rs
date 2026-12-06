@@ -3,8 +3,8 @@
 //! An integration test cannot see adapter internals, so each file view writes
 //! its mounted count, pool length, and pool bound to a thread-local cell.
 //! `TestApp` runs one app per test thread, so the cells never cross tests.
-//! `GridView::new` and `ListView::new` reset them, and both sync paths and both
-//! scroll hooks write them after every apply and every sync.
+//! `RowView::new` resets them, and the shared sync path and scroll hook write
+//! them for whichever style is active.
 //!
 //! The numbers are already known to the adapters; they are not domain state.
 

@@ -61,6 +61,18 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings -D clippy::multiple_crate_versions
 
+      - name: Install jscpd
+        run: |
+          curl -fsSL https://jscpd.dev/install.sh -o /tmp/jscpd-install.sh
+          bash /tmp/jscpd-install.sh --version 5.4.3 --prefix "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Check duplicated code
+        run: scripts/check-dupes.sh
+
+      - name: Check file size budgets
+        run: scripts/check-file-size.py
+
       - name: Build documentation
         env:
           RUSTDOCFLAGS: -D warnings

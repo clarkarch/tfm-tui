@@ -48,7 +48,7 @@ impl ShellRuntime {
         } else if let Some(click) = self.top_bar.control_for_point(column, row) {
             self.handle_top_bar_click(cx, click);
         } else if self.view.status_contains_point(column, row) {
-            self.handle_status_bar_click(cx.app());
+            super::dispatch::status::bar_click(self, cx.app());
         } else if self.grid.contains_point(column, row) || self.list.contains_point(column, row) {
             self.handle_context_empty(cx, column, row);
         }
@@ -94,7 +94,7 @@ impl ShellRuntime {
         } else if let Some(click) = self.top_bar.control_for_point(column, row) {
             self.handle_top_bar_click(cx, click);
         } else if self.view.status_contains_point(column, row) {
-            self.handle_status_bar_click(cx.app());
+            super::dispatch::status::bar_click(self, cx.app());
         } else if self.grid.contains_point(column, row) || self.list.contains_point(column, row) {
             self.apply_state_event(cx, ShellEvent::FocusRegion(super::WorkspaceRegion::Files));
             self.apply_browser_event(cx.app(), crate::browser::Event::EmptyAreaClick);

@@ -1,0 +1,2181 @@
+//! The app shell's pure state and transitions.
+//!
+//! The shell has one state owner and one transition owner. [`ShellState::transition`]
+//! is the only operation that changes the state after construction, apart from
+//! `set_file_view`, the documented mirror sync for the live browser view.
+//!
+//! ## States
+//!
+//! - `Workspace` gives focus to the sidebar, file area, or preview and may
+//!   keep the terminal drawer open behind it.
+//! - `Terminal` gives focus to the open terminal drawer.
+//! - `Menu` gives focus to one floating root, Settings, Help, or About view.
+//!   It owns the exact focus target to restore when it closes.
+//! - `Toolbar` gives focus to one top-bar control: the in-row path editor or
+//!   the anchored sort popup. It owns the exact focus target to restore when
+//!   it closes, and never owns directory entries, selection, or listing data.
+//!
+//! ## Events
+//!
+//! - Workspace events move focus, toggle the terminal, resize the shell, and
+//!   change the notice.
+//! - Menu events open and close the floating layer, move root and Settings
+//!   cursors, change the search query, and select categories and rows.
+//! - Settings events adjust a validated theme, interface-style, or
+//!   background-mode value and record whether its atomic save succeeded.
+//! - Toolbar events open the path editor or sort popup from the file region,
+//!   change the draft, move the sort cursor, commit a validated path, cancel,
+//!   and close.
+//!
+//! ## Invariants
+//!
+//! - A fresh shell focuses the file area.
+//! - Exactly one workspace region, the terminal, the menu, a toolbar control, an
+//!   anchored context menu, a dialog, or an inline editor has focus.
+//! - The live file view is mirrored into `file_view` so view-gated Settings
+//!   rows follow it. Every browser view transition is followed by the
+//!   runtime's file-area sync calling `set_file_view`, which is the mirror's
+//!   only writer; the browser domain stays the source of truth.
+//! - The shell never owns filesystem entries, preview data, or terminal process state.
+//!
+//! Every concern module owns its states and invariants; see its module doc.
+
+use super::layout::ShellViewport;
+use super::overlay::OverlayState;
+use crate::browser::SortMode;
+use crate::config::AdvancedSettings;
+use crate::config::OverlayCorner;
+use crate::config::schema::SettingsCategory;
+use crate::config::settings::{SettingDirection, SettingsModel, SettingsRowId};
+use crate::config::writer::ConfigChange;
+use crate::config::{StatusBarSettings, TransparentBg, UiStyle};
+use crate::fs::location::Location;
+use crate::icons::IconSettings;
+use crate::theme::ThemeSettings;
+
+mod capture;
+mod context_menu;
+mod dialog;
+mod inline_edit;
+mod menu;
+pub(crate) mod menu_settings;
+mod settings;
+mod toolbar;
+mod workspace;
+
+pub(crate) use menu::{
+    HeaderButtonState, MenuDirection, MenuOpenSource, MenuView, RootMenuItem, SettingsPane, SettingsSearch,
+};
+pub(crate) use toolbar::{SORT_MODE_ROWS, SortMenuMove, ToolbarMode};
+
+/// The focus target to restore after the floating menu closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RestoreFocus {
+    /// Restore a workspace region and the terminal drawer state behind it.
+    Workspace {
+        /// The workspace region to restore.
+        region: WorkspaceRegion,
+        /// The terminal drawer state to restore.
+        terminal: TerminalDrawer,
+    },
+    /// Restore the terminal and its workspace return target.
+    Terminal {
+        /// The workspace region to restore after the terminal closes.
+        return_to: WorkspaceRegion,
+    },
+    /// Restore a suspended menu and everything it was showing.
+    Menu(Box<SuspendedMenu>),
+}
+
+/// A menu hidden behind a dialog or inline editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SuspendedMenu {
+    /// The focus target to restore when the menu closes.
+    return_to: Box<RestoreFocus>,
+    /// The visible menu content.
+    view: MenuView,
+    /// The Settings values in flight.
+    settings: SettingsModel,
+    /// The close-button hover state.
+    close_button: HeaderButtonState,
+    /// The header search-button hover state.
+    search_button: HeaderButtonState,
+    /// The hovered Settings category, if any.
+    category_hover: Option<SettingsCategory>,
+    /// The active key capture, if any.
+    capture: crate::keys::capture::CaptureState,
+}
+
+/// A region in the workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkspaceRegion {
+    /// The Places sidebar.
+    Sidebar,
+    /// The file browser.
+    Files,
+    /// The file preview.
+    Preview,
+}
+
+/// Whether the terminal drawer is visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalDrawer {
+    /// The drawer is hidden.
+    Closed,
+    /// The drawer is visible and remembers the workspace focus to restore when it closes.
+    Open {
+        /// The workspace region that had focus when the drawer opened.
+        return_to: WorkspaceRegion,
+    },
+}
+
+/// The mutually exclusive focus and terminal states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+// The menu payload owns the widget handles and Settings model; boxing it
+// would churn every transition for a stack-size win the shell does not need.
+#[allow(clippy::large_enum_variant, reason = "menu payload owns widget handles; one shell mode at a time")]
+enum ShellMode {
+    /// A workspace region has focus. The terminal drawer may still be visible.
+    Workspace {
+        /// The focused workspace region.
+        focus: WorkspaceRegion,
+        /// The terminal drawer state.
+        terminal: TerminalDrawer,
+    },
+    /// The open terminal drawer has focus.
+    Terminal {
+        /// The workspace region to restore when the terminal closes.
+        return_to: WorkspaceRegion,
+    },
+    /// The floating menu owns focus.
+    Menu {
+        /// The focus target to restore when the menu closes.
+        return_to: RestoreFocus,
+        /// The visible menu content.
+        view: MenuView,
+        /// The current Settings values.
+        settings: SettingsModel,
+        /// The close-button hover state.
+        close_button: HeaderButtonState,
+        /// The header search-button hover state.
+        search_button: HeaderButtonState,
+        /// The hovered Settings category, if any.
+        category_hover: Option<SettingsCategory>,
+        /// The active key capture, if any. Closing the menu drops it.
+        capture: crate::keys::capture::CaptureState,
+    },
+    /// A top-bar toolbar control owns focus.
+    Toolbar {
+        /// The active toolbar control.
+        mode: ToolbarMode,
+        /// The focus target to restore when the toolbar closes.
+        return_to: RestoreFocus,
+    },
+    /// An anchored right-click menu owns focus.
+    ContextMenu {
+        /// The focus target to restore when the menu closes.
+        return_to: RestoreFocus,
+        /// The built menu.
+        menu: crate::shell::context_menu::ContextMenu,
+    },
+    /// A modal dialog owns focus.
+    Dialog {
+        /// The focus target to restore when it closes.
+        return_to: RestoreFocus,
+        /// The dialog.
+        dialog: crate::shell::dialog::Dialog,
+    },
+    /// An inline name editor owns focus.
+    InlineEdit {
+        /// The focus target to restore when it closes.
+        return_to: RestoreFocus,
+        /// The editor.
+        edit: crate::shell::inline_edit::InlineEdit,
+        /// The row or tile to reveal while editing.
+        path: std::path::PathBuf,
+    },
+}
+
+/// The source of a non-blocking shell notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShellNoticeKind {
+    /// A warning captured during startup.
+    Startup,
+    /// Feedback for a user-triggered operation or refusal.
+    Operation,
+    /// A Settings save failure.
+    SaveError,
+}
+
+/// A non-blocking message shown above the workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShellNotice {
+    /// The message shown to the user.
+    pub(crate) message: String,
+    /// The notice source.
+    pub(crate) kind: ShellNoticeKind,
+}
+
+/// The current focus target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FocusTarget {
+    /// A workspace region has focus.
+    Workspace(WorkspaceRegion),
+    /// The terminal drawer has focus.
+    Terminal,
+    /// The floating menu has focus.
+    Menu,
+    /// A top-bar toolbar control has focus.
+    Toolbar,
+    /// An anchored context menu has focus.
+    ContextMenu,
+    /// A modal dialog has focus.
+    Dialog,
+    /// An inline editor has focus.
+    InlineEdit,
+}
+
+impl FocusTarget {
+    /// Whether a bare printable key may start a search from here.
+    ///
+    /// Every workspace region qualifies: a place click leaves the keyboard on
+    /// the sidebar and the preview is read-only, so neither may swallow the
+    /// key that the file area would use to search.
+    pub(crate) const fn accepts_type_search(self) -> bool {
+        matches!(self, Self::Workspace(_))
+    }
+}
+
+/// An event that may change the shell state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant, reason = "a menu payload is one live mode")]
+pub(crate) enum ShellEvent {
+    /// Move focus to the next visible workspace region.
+    FocusNext,
+    /// Move focus to the previous visible workspace region.
+    FocusPrevious,
+    /// Move focus to one workspace region.
+    FocusRegion(WorkspaceRegion),
+    /// Move focus to the open terminal drawer.
+    FocusTerminal,
+    /// Open and focus the terminal drawer, or close it.
+    ToggleTerminal,
+    /// Show or hide the preview pane.
+    TogglePreview,
+    /// Show or hide the native debug overlay.
+    ToggleDebugOverlay,
+    /// Apply a new terminal size.
+    ViewportResized {
+        /// The new terminal width in cells.
+        width: u16,
+        /// The new terminal height in cells.
+        height: u16,
+    },
+    /// Show or clear the shell notice.
+    NoticeChanged(Option<ShellNotice>),
+    /// Open the floating menu with current theme values.
+    OpenMenu {
+        /// Why the menu opened.
+        source: MenuOpenSource,
+        /// The current validated theme settings.
+        settings: ThemeSettings,
+    },
+    /// Close the floating menu and restore its prior focus.
+    CloseMenu,
+    /// The header close button: backs out of the Right-click editor first.
+    CloseHeader,
+    /// Move the root menu cursor.
+    MoveRoot(MenuDirection),
+    /// Move the Settings row cursor.
+    MoveSettingsRow(SettingDirection),
+    /// Select and activate a root menu item.
+    ActivateRoot(RootMenuItem),
+    /// Highlight a root menu item under the pointer.
+    HoverRoot(RootMenuItem),
+    /// Change the close-button hover state.
+    HoverClose(HeaderButtonState),
+    /// Change the Settings search-button hover state.
+    HoverSearch(HeaderButtonState),
+    /// Highlight one Settings category under the pointer.
+    HoverCategory {
+        /// The category under the pointer.
+        category: SettingsCategory,
+        /// Whether the pointer entered or left the category.
+        hovered: bool,
+    },
+    /// Change the Settings search text.
+    ChangeSearch(String),
+    /// Type one character into the Settings search, opening it when collapsed.
+    TypeSettingsSearch(char),
+    /// Expand or collapse the Settings search field.
+    ToggleSettingsSearch,
+    /// Handle Escape: collapse an open Settings search, else close the menu.
+    EscapeMenu,
+    /// Focus the Settings search field.
+    FocusSearch,
+    /// Focus the Settings category column.
+    FocusCategory,
+    /// Focus the Settings row column.
+    FocusRow,
+    /// Select a Settings category.
+    SelectCategory(SettingsCategory),
+    /// Move the category column selection.
+    MoveCategory(SettingDirection),
+    /// Select a visible Settings row.
+    SelectRow(SettingsRowId),
+    /// Activate one Settings row: adjust it, or run its purpose-built action.
+    ActivateRow(SettingsRowId),
+    /// Highlight a visible Settings row under the pointer.
+    HoverRow(SettingsRowId),
+    /// Adjust one visible Settings value.
+    AdjustSetting {
+        /// The row to adjust.
+        row: SettingsRowId,
+        /// The adjustment direction.
+        direction: SettingDirection,
+    },
+    /// Record a successful Settings save.
+    SaveSucceeded,
+    /// Record a failed Settings save.
+    SaveFailed(String),
+    /// Synchronize the Settings model with a live theme change.
+    ThemeSettingsChanged(ThemeSettings),
+    /// Open the search box from the file region.
+    OpenSearch,
+    /// Open the in-row path editor from the file region.
+    OpenPathEditor {
+        /// The initial draft text.
+        draft: String,
+    },
+    /// Replace the path-editor draft.
+    ChangePathDraft {
+        /// The new draft text.
+        draft: String,
+    },
+    /// Close the path editor after a validated commit and restore focus.
+    CommitPathEditor {
+        /// The validated location to open.
+        location: Location,
+    },
+    /// Cancel the path editor without navigating.
+    CancelPathEditor,
+    /// Open the anchored sort popup from the file region.
+    OpenSortMenu {
+        /// The sort mode row to select first.
+        selected: SortMode,
+    },
+    /// Move the sort-menu cursor.
+    MoveSortMenu(SortMenuMove),
+    /// Activate the selected sort-menu row and close the popup.
+    ActivateSortMenu,
+    /// Close whichever toolbar control is open and restore focus.
+    CloseToolbar,
+    /// Open one validated location directly, bypassing the path editor.
+    NavigatePath(Location),
+    /// Open an anchored context menu from a captured target.
+    OpenContextMenu {
+        /// The built menu.
+        menu: crate::shell::context_menu::ContextMenu,
+    },
+    /// Close the context menu and restore its captured target.
+    CloseContextMenu,
+    /// Move the context-menu cursor.
+    MoveContext(crate::shell::context_menu::Move),
+    /// Hover one context-menu row.
+    HoverContext {
+        /// Which panel the hover came from.
+        area: crate::shell::context_menu::MenuArea,
+        /// The hovered row, or `None` when the pointer left.
+        index: Option<usize>,
+    },
+    /// Open the submenu on one row.
+    OpenContextSubmenu(usize),
+    /// Close the open submenu.
+    CloseContextSubmenu,
+    /// Type one filter character into the context menu.
+    TypeContext(char),
+    /// Remove one filter character.
+    BackspaceContext,
+    /// Remove one filter character from the Right-click page.
+    BackspaceContextFilter,
+    /// Clear the filter once, else close the menu.
+    EscapeContext,
+    /// Select one Settings context-menu tab.
+    SetContextTab(crate::shell::context_settings::ContextTab),
+    /// Select one Layout surface.
+    SetContextSurface(crate::config::MenuSurface),
+    /// Focus one context Settings row.
+    FocusContextRow(Option<crate::shell::context_settings::ContextRow>),
+    /// Toggle one enabled context row.
+    ToggleContextRow(usize),
+    /// Open the Add panel at one slot.
+    OpenContextInsert(usize),
+    /// Close the Add panel.
+    CloseContextInsert,
+    /// Move focus into or out of the Add panel: true moves down.
+    FocusInsert(bool),
+    /// Place one insert choice at a slot.
+    InsertContext {
+        /// The slot.
+        slot: usize,
+        /// The choice.
+        choice: crate::shell::context_settings::InsertChoice,
+    },
+    /// Move one enabled row.
+    MoveContextRow(bool),
+    /// Move one enabled entry one slot: `up` true moves it up.
+    MoveContextEntry {
+        /// The entry index.
+        index: usize,
+        /// Whether it moves up.
+        up: bool,
+    },
+    /// Move context focus one row.
+    FocusContextMove(bool),
+    /// Focus the first or last context row.
+    FocusContextEnd(bool),
+    /// Toggle one Extras row.
+    ToggleContextExtra(u8),
+    /// Adjust one Extras row: true is the right chevron. Switches set the
+    /// state directly; the reorder length steps.
+    AdjustContextExtra {
+        /// The Extras row.
+        index: u8,
+        /// Whether the right chevron was used.
+        up: bool,
+    },
+    /// Open the command editor for a command or a new one.
+    OpenCommandEditor(Option<crate::config::CustomCommandId>),
+    /// Reset the current surface.
+    ResetContextSurface,
+    /// Reset every menu.
+    ResetContextAll,
+    /// Append one submenu label character.
+    AppendContextLabel(char),
+    /// Remove one submenu label character.
+    BackspaceContextLabel,
+    /// Enter one submenu page.
+    EnterContextSubmenu(crate::config::SubmenuId),
+    /// Leave the submenu page.
+    LeaveContextSubmenu,
+    /// Open a dialog from the current target.
+    OpenDialog(crate::shell::dialog::Dialog),
+    /// Close the dialog.
+    CloseDialog,
+    /// Move the dialog action cursor.
+    MoveDialog(bool),
+    /// Move the command editor field focus: true moves down. Other dialogs
+    /// treat it as an action move.
+    FocusDialogField(bool),
+    /// Focus one command editor field.
+    FocusDialogEditor(crate::shell::dialog::EditorField),
+    /// Replace one command editor text field from its Input.
+    SetDialogText {
+        /// The field to replace.
+        field: crate::shell::dialog::EditorField,
+        /// The complete new value.
+        value: String,
+    },
+    /// Replace the bulk-rename stem from its Input.
+    SetBulkStem(String),
+    /// Select one bulk numbering style.
+    SetBulkStyle(crate::fs::bulk_rename::NumberStyle),
+    /// Move the bulk numbering style forward or back.
+    CycleBulkStyle(bool),
+    /// Mark that an invalid bulk plan was submitted.
+    BulkAttempt,
+    /// Adjust the focused command field, forward or back.
+    DialogToggle(bool),
+    /// Type into the focused dialog text field.
+    DialogType(char),
+    /// Remove one dialog text character.
+    DialogBackspace,
+    /// Open an inline editor.
+    OpenInlineEdit {
+        /// The editor.
+        edit: crate::shell::inline_edit::InlineEdit,
+        /// The row or tile to reveal while editing.
+        path: std::path::PathBuf,
+    },
+    /// Replace the whole inline draft.
+    InlineDraft(String),
+    /// Append one inline character for an unmounted editor.
+    TypeInline(char),
+    /// Remove one inline character for an unmounted editor.
+    BackspaceInline,
+    /// Append pasted text for an unmounted editor.
+    PasteInline(String),
+    /// Submit the inline draft.
+    SubmitInline,
+    /// Cancel inline editing.
+    CancelInline,
+}
+
+/// An effect that the `OpenTUI` runtime applies after a transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ShellEffect {
+    /// Focus moved to a new target.
+    Focus(FocusTarget),
+    /// The responsive layout changed.
+    Layout,
+    /// The terminal drawer became visible or hidden.
+    TerminalVisibility(bool),
+    /// The debug overlay visibility or corner changed.
+    DebugOverlay {
+        /// Whether the overlay should be visible.
+        visible: bool,
+        /// The corner it should sit in.
+        corner: OverlayCorner,
+    },
+    /// The shell notice changed.
+    Notice(Option<ShellNotice>),
+    /// The floating menu content or selection changed.
+    MenuChanged,
+    /// The top-bar toolbar mode or draft changed.
+    ToolbarChanged,
+    /// The sort popup chose a mode; the runtime applies the browser transition.
+    SortChosen(SortMode),
+    /// A validated path-editor commit; the runtime navigates through its helper.
+    NavigatePath(Location),
+    /// Apply and save one validated Settings change.
+    SettingChanged {
+        /// The next validated theme settings.
+        settings: ThemeSettings,
+        /// The exact config change to persist.
+        change: ConfigChange,
+    },
+    /// Reset every setting to its default and save.
+    ResetSettings,
+    /// Persist one config change without theme settings attached.
+    ConfigChanged(ConfigChange),
+    /// Close the context menu.
+    ContextMenuClosed,
+    /// The context-menu rows or cursor changed.
+    ContextMenuChanged,
+    /// The Settings context page changed.
+    ContextPageChanged,
+    /// The dialog changed.
+    DialogChanged,
+    /// The dialog closed.
+    DialogClosed,
+    /// Open the command editor.
+    OpenCommandEditor(Option<crate::config::CustomCommandId>),
+    /// Open a dialog.
+    OpenDialog(crate::shell::dialog::Dialog),
+    /// The inline editor changed.
+    InlineEditChanged,
+    /// The inline editor closed.
+    InlineEditClosed,
+    /// The inline editor was cancelled and owns a placeholder to remove.
+    InlineCancelled {
+        /// The placeholder path.
+        placeholder: std::path::PathBuf,
+    },
+    /// The inline editor submitted.
+    InlineSubmitted {
+        /// The edit that produced it.
+        edit: crate::shell::inline_edit::InlineEdit,
+        /// The target, or `None` for an unchanged rename.
+        target: Option<std::path::PathBuf>,
+    },
+    /// Quit the application.
+    Quit,
+}
+
+/// The complete mutable shell state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent live setting")]
+pub(crate) struct ShellState {
+    mode: ShellMode,
+    viewport: ShellViewport,
+    notice: Option<ShellNotice>,
+    ui_style: UiStyle,
+    transparent_bg: TransparentBg,
+    thumbnail_fit: crate::config::ThumbnailFit,
+    icons: IconSettings,
+    browser_layout: crate::browser::geometry::BrowserLayout,
+    sidebar: crate::config::SidebarSettings,
+    double_click_ms: u16,
+    loading_delay_ms: u16,
+    wheel_step: u16,
+    preview_open: bool,
+    preview_width: u16,
+    file_view: crate::config::BrowserView,
+    key_config: crate::keys::config::KeyConfig,
+    binding_errors: Vec<(crate::keys::action::Action, String)>,
+    type_to_search: bool,
+    recursive_search: bool,
+    match_highlight: bool,
+    hidden_muted: bool,
+    folder_icons: bool,
+    status_bar: StatusBarSettings,
+    overlay: OverlayState,
+    windowed_rendering: bool,
+    smooth_scrolling: bool,
+    smooth_scroll_ms: u16,
+    notifications: crate::config::NotificationSettings,
+    thumbnails: bool,
+    thumbnail_file_cap: u16,
+    thumbnail_cache: crate::thumbs::CacheMode,
+    context_menu: crate::config::ContextMenuSettings,
+    context_page: Option<crate::shell::context_settings::ContextPage>,
+    pending_insert_slot: Option<usize>,
+}
+
+impl ShellState {
+    /// Create the initial shell state with validated interface, icon, and browser settings.
+    #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one validated snapshot per config domain; a builder would hide missing domains"
+    )]
+    pub(crate) fn new_with_settings(
+        viewport: ShellViewport,
+        ui: crate::config::UiSettings,
+        sidebar: crate::config::SidebarSettings,
+        icons: IconSettings,
+        browser: crate::config::browser::BrowserSettings,
+        behavior: crate::config::BehaviorSettings,
+        preview: crate::config::PreviewSettings,
+        keys: crate::keys::config::KeyConfig,
+        status_bar: StatusBarSettings,
+        advanced: AdvancedSettings,
+        performance: crate::config::PerformanceSettings,
+        notifications: crate::config::NotificationSettings,
+        context_menu: crate::config::ContextMenuSettings,
+    ) -> Self {
+        Self {
+            mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
+            viewport,
+            notice: None,
+            ui_style: ui.style(),
+            transparent_bg: ui.transparent_bg(),
+            thumbnail_fit: ui.thumbnail_fit(),
+            icons,
+            browser_layout: browser.layout(),
+            sidebar,
+            double_click_ms: behavior.double_click_ms(),
+            loading_delay_ms: behavior.loading_delay_ms(),
+            wheel_step: behavior.wheel_step(),
+            preview_open: preview.enabled(),
+            preview_width: preview.width(),
+            file_view: browser.preferences().view,
+            key_config: keys,
+            binding_errors: Vec::new(),
+            type_to_search: browser.type_to_search(),
+            recursive_search: browser.recursive_search(),
+            match_highlight: browser.match_highlight(),
+            hidden_muted: browser.hidden_muted(),
+            folder_icons: browser.folder_icons(),
+            status_bar,
+            overlay: OverlayState::new(advanced.enabled(), advanced.corner()),
+            windowed_rendering: performance.windowed_rendering(),
+            smooth_scrolling: behavior.smooth_scrolling(),
+            smooth_scroll_ms: behavior.smooth_scroll_ms(),
+            notifications,
+            thumbnails: performance.thumbnails(),
+            thumbnail_file_cap: performance.thumbnail_file_cap(),
+            thumbnail_cache: performance.thumbnail_cache(),
+            context_menu,
+            context_page: None,
+            pending_insert_slot: None,
+        }
+    }
+
+    /// Apply one event and return the effects that the runtime must apply.
+    #[allow(clippy::too_many_lines, reason = "one exhaustive event table keeps every transition together")]
+    pub(crate) fn transition(&mut self, event: ShellEvent) -> Vec<ShellEffect> {
+        match event {
+            ShellEvent::FocusNext => self.focus_next(),
+            ShellEvent::FocusPrevious => self.focus_previous(),
+            ShellEvent::FocusRegion(region) => self.focus_region(region),
+            ShellEvent::FocusTerminal => self.focus_terminal(),
+            ShellEvent::ToggleTerminal => self.toggle_terminal(),
+            ShellEvent::TogglePreview => self.toggle_preview(),
+            ShellEvent::ToggleDebugOverlay => self.toggle_debug_overlay(),
+            ShellEvent::ViewportResized { width, height } => self.resize(width, height),
+            ShellEvent::NoticeChanged(notice) => {
+                if self.notice == notice {
+                    Vec::new()
+                } else {
+                    self.notice.clone_from(&notice);
+                    vec![ShellEffect::Notice(notice)]
+                }
+            }
+            ShellEvent::OpenMenu { source, settings } => self.open_menu(source, settings),
+            ShellEvent::CloseMenu => self.close_menu(),
+            ShellEvent::CloseHeader => self.close_header(),
+            ShellEvent::MoveRoot(direction) => self.move_root(direction),
+            ShellEvent::MoveSettingsRow(direction) => self.move_settings_row(direction),
+            ShellEvent::ActivateRoot(item) => self.activate_root(item),
+            ShellEvent::HoverRoot(item) => self.hover_root(item),
+            ShellEvent::HoverClose(state) => self.hover_close(state),
+            ShellEvent::HoverSearch(state) => self.hover_search(state),
+            ShellEvent::HoverCategory { category, hovered } => self.hover_category(category, hovered),
+            ShellEvent::ChangeSearch(query) => self.change_search(query),
+            ShellEvent::TypeSettingsSearch(character) => self.type_settings_search(character),
+            ShellEvent::ToggleSettingsSearch => self.toggle_settings_search(),
+            ShellEvent::EscapeMenu => self.escape_menu(),
+            ShellEvent::FocusSearch => self.focus_search(),
+            ShellEvent::FocusCategory => self.focus_category(),
+            ShellEvent::FocusRow => self.focus_row(),
+            ShellEvent::SelectCategory(category) => self.select_category(category),
+            ShellEvent::MoveCategory(direction) => self.move_category(direction),
+            ShellEvent::SelectRow(row) => self.select_row(row),
+            ShellEvent::ActivateRow(row) => self.activate_row(row),
+            ShellEvent::HoverRow(row) => self.hover_row(row),
+            ShellEvent::AdjustSetting { row, direction } => self.adjust_setting(row, direction),
+            ShellEvent::SaveSucceeded => self.save_succeeded(),
+            ShellEvent::SaveFailed(message) => self.save_failed(message),
+            ShellEvent::ThemeSettingsChanged(settings) => self.theme_settings_changed(settings),
+            ShellEvent::OpenSearch => self.open_search(),
+            ShellEvent::OpenPathEditor { draft } => self.open_path_editor(draft),
+            ShellEvent::ChangePathDraft { draft } => self.change_path_draft(draft),
+            ShellEvent::CommitPathEditor { location } => self.commit_path_editor(location),
+            ShellEvent::CancelPathEditor => self.cancel_path_editor(),
+            ShellEvent::OpenSortMenu { selected } => self.open_sort_menu(selected),
+            ShellEvent::MoveSortMenu(direction) => self.move_sort_menu(direction),
+            ShellEvent::ActivateSortMenu => self.activate_sort_menu(),
+            ShellEvent::CloseToolbar => self.close_toolbar(),
+            ShellEvent::NavigatePath(location) => vec![ShellEffect::NavigatePath(location)],
+            ShellEvent::OpenContextMenu { menu } => self.open_context_menu(menu),
+            ShellEvent::CloseContextMenu => self.close_context_menu(),
+            ShellEvent::MoveContext(direction) => self.context_action(|menu| menu.move_selection(direction)),
+            ShellEvent::HoverContext { area, index } => self.context_action(|menu| menu.hover(area, index)),
+            ShellEvent::OpenContextSubmenu(index) => self.context_submenu(index),
+            ShellEvent::CloseContextSubmenu => self.context_action(|menu| {
+                menu.close_submenu();
+            }),
+            ShellEvent::TypeContext(character) => self.context_action(|menu| menu.type_char(character)),
+            ShellEvent::BackspaceContext => self.context_action(crate::shell::context_menu::ContextMenu::backspace),
+            ShellEvent::BackspaceContextFilter => self.context_page_action(|page, _| page.pop_filter()),
+            ShellEvent::EscapeContext => self.escape_context(),
+            ShellEvent::SetContextTab(tab) => self.context_page_action(|page, _| {
+                page.set_tab(tab);
+            }),
+            ShellEvent::SetContextSurface(surface) => self.context_page_action(|page, _| page.set_surface(surface)),
+            ShellEvent::FocusContextRow(row) => self.context_page_action(|page, _| page.set_focus(row)),
+            ShellEvent::ToggleContextRow(index) => self.context_edit(|page, document| page.toggle(document, index)),
+            ShellEvent::OpenContextInsert(slot) => self.context_page_action(|page, document| {
+                let len = page.rows(document).len();
+                page.open_insert(slot, len);
+            }),
+            ShellEvent::CloseContextInsert => self.context_page_action(|page, _| page.close_insert()),
+            ShellEvent::FocusInsert(down) => {
+                self.context_page_action(|page, document| page.focus_insert(document, down))
+            }
+            ShellEvent::InsertContext { slot, choice } => {
+                if choice == crate::shell::context_settings::InsertChoice::Submenu {
+                    let page = self.context_page.get_or_insert_with(crate::shell::context_settings::ContextPage::new);
+                    let id = format!("menu-{}", self.context_menu.submenus().len() + 1);
+                    let mut submenu = crate::config::Submenu::new(id, "New submenu".to_owned());
+                    submenu.surfaces = vec![page.surface()];
+                    let session = submenu.session;
+                    self.context_menu.add_submenu(submenu);
+                    let slot = slot.min(self.context_menu.layout().surface(page.surface()).len());
+                    self.context_menu
+                        .layout_mut()
+                        .surface_mut(page.surface())
+                        .insert(slot, crate::config::MenuEntry::Submenu(session));
+                    page.enter_submenu(session);
+                    page.set_focus(Some(crate::shell::context_settings::ContextRow::SubmenuLabel));
+                    page.close_insert();
+                    self.context_page_effects()
+                } else if choice == crate::shell::context_settings::InsertChoice::CustomCommand {
+                    self.pending_insert_slot = Some(slot);
+                    Self::context_page_effects_with_open_editor()
+                } else {
+                    self.context_edit(|page, document| page.insert(document, slot, choice))
+                }
+            }
+            ShellEvent::MoveContextRow(up) => self.context_edit(|page, document| page.move_focused(document, up)),
+            ShellEvent::MoveContextEntry { index, up } => {
+                self.context_edit(|page, document| page.move_entry(document, index, up))
+            }
+            ShellEvent::FocusContextMove(down) => {
+                self.context_page_action(|page, document| page.focus_move(document, down))
+            }
+            ShellEvent::FocusContextEnd(end) => {
+                self.context_page_action(|page, document| page.focus_end(document, end))
+            }
+            ShellEvent::ToggleContextExtra(index) => self.toggle_context_extra(index),
+            ShellEvent::AdjustContextExtra { index, up } => self.adjust_context_extra(index, up),
+            ShellEvent::OpenCommandEditor(id) => vec![ShellEffect::OpenCommandEditor(id)],
+            ShellEvent::ResetContextSurface => self.context_edit(super::context_settings::ContextPage::reset_surface),
+            ShellEvent::ResetContextAll => self.reset_all_confirm(),
+            ShellEvent::AppendContextLabel(character) => {
+                self.context_edit(|page, document| page.label_push(document, character))
+            }
+            ShellEvent::BackspaceContextLabel => self.context_edit(|page, document| page.label_backspace(document)),
+            ShellEvent::EnterContextSubmenu(id) => self.context_page_action(|page, _| page.enter_submenu(id)),
+            ShellEvent::LeaveContextSubmenu => self.context_page_action(|page, _| page.leave_submenu()),
+            ShellEvent::OpenDialog(dialog) => self.open_dialog(dialog),
+            ShellEvent::CloseDialog => self.close_dialog(),
+            ShellEvent::MoveDialog(down) => self.dialog_action(|dialog| dialog.move_selection(down)),
+            ShellEvent::FocusDialogField(down) => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.move_focus(down);
+                } else {
+                    dialog.move_selection(down);
+                }
+            }),
+            ShellEvent::FocusDialogEditor(field) => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.focus = field;
+                }
+            }),
+            ShellEvent::SetDialogText { field, value } => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.set_text(field, value);
+                }
+            }),
+            ShellEvent::DialogToggle(forward) => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.adjust(forward);
+                }
+            }),
+            ShellEvent::SetBulkStem(stem) => self.dialog_action(|dialog| dialog.set_bulk_stem(stem)),
+            ShellEvent::SetBulkStyle(style) => self.dialog_action(|dialog| dialog.set_bulk_style(style)),
+            ShellEvent::CycleBulkStyle(backwards) => self.dialog_action(|dialog| dialog.cycle_bulk_style(backwards)),
+            ShellEvent::BulkAttempt => self.dialog_action(crate::shell::dialog::Dialog::mark_bulk_attempted),
+            ShellEvent::DialogType(character) => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    if editor.focus.is_text() {
+                        editor.edit_text(character);
+                    } else {
+                        editor.move_focus(true);
+                    }
+                } else {
+                    dialog.bulk_type(character);
+                }
+            }),
+            ShellEvent::DialogBackspace => self.dialog_action(|dialog| {
+                if let Some(editor) = dialog.editor_mut() {
+                    editor.backspace();
+                } else {
+                    dialog.bulk_backspace();
+                }
+            }),
+            ShellEvent::OpenInlineEdit { edit, path } => self.open_inline(edit, path),
+            ShellEvent::InlineDraft(draft) => self.inline_action(|edit| edit.set(draft)),
+            ShellEvent::TypeInline(character) => self.inline_action(|edit| edit.push(character)),
+            ShellEvent::BackspaceInline => self.inline_action(crate::shell::inline_edit::InlineEdit::backspace),
+            ShellEvent::PasteInline(text) => self.inline_action(move |edit| edit.push_str(&text)),
+            ShellEvent::SubmitInline => self.submit_inline(),
+            ShellEvent::CancelInline => self.cancel_inline(),
+        }
+    }
+
+    /// The current focus target.
+    #[must_use]
+    pub(crate) const fn focus_target(&self) -> FocusTarget {
+        match self.mode {
+            ShellMode::Workspace { focus, .. } => FocusTarget::Workspace(focus),
+            ShellMode::Terminal { .. } => FocusTarget::Terminal,
+            ShellMode::Menu { .. } => FocusTarget::Menu,
+            ShellMode::Toolbar { .. } => FocusTarget::Toolbar,
+            ShellMode::ContextMenu { .. } => FocusTarget::ContextMenu,
+            ShellMode::Dialog { .. } => FocusTarget::Dialog,
+            ShellMode::InlineEdit { .. } => FocusTarget::InlineEdit,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        FocusTarget, MenuDirection, MenuOpenSource, MenuView, RestoreFocus, RootMenuItem, SettingsPane, SettingsSearch,
+        ShellEffect, ShellEvent, ShellMode, ShellNotice, ShellNoticeKind, ShellState, TerminalDrawer, ToolbarMode,
+        WorkspaceRegion,
+    };
+    use crate::config::UiStyle;
+    use crate::config::settings::{SettingDirection, SettingsRowId};
+    use crate::config::writer::ConfigChange;
+    use crate::icons::{IconSettings, IconStyle};
+    use crate::shell::layout::ShellViewport;
+    use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
+
+    #[test]
+    fn the_search_toolbar_opens_from_every_workspace_region_and_restores_focus() {
+        let cases =
+            [(WorkspaceRegion::Sidebar, false), (WorkspaceRegion::Preview, true), (WorkspaceRegion::Files, false)];
+        for (region, preview) in cases {
+            let mut state = state(120, 24);
+            if preview {
+                state.transition(ShellEvent::TogglePreview);
+            }
+            state.transition(ShellEvent::FocusRegion(region));
+            assert_eq!(state.focus_target(), FocusTarget::Workspace(region), "{region:?} takes focus");
+
+            let effects = state.transition(ShellEvent::OpenSearch);
+            assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::Search)), "{region:?} opens the box");
+            assert!(effects.contains(&ShellEffect::ToolbarChanged));
+            assert_eq!(state.focus_target(), FocusTarget::Toolbar);
+
+            let effects = state.transition(ShellEvent::CloseToolbar);
+            assert!(state.toolbar_mode().is_none());
+            assert_eq!(
+                state.focus_target(),
+                FocusTarget::Workspace(region),
+                "closing returns the keyboard to {region:?}"
+            );
+            assert!(effects.contains(&ShellEffect::ToolbarChanged));
+        }
+    }
+
+    #[test]
+    fn only_workspace_regions_accept_type_search() {
+        for region in [WorkspaceRegion::Sidebar, WorkspaceRegion::Files, WorkspaceRegion::Preview] {
+            assert!(FocusTarget::Workspace(region).accepts_type_search(), "{region:?} accepts it");
+        }
+        assert!(!FocusTarget::Terminal.accepts_type_search(), "the terminal owns its keys");
+        assert!(!FocusTarget::Menu.accepts_type_search(), "the menu owns its keys");
+        assert!(!FocusTarget::Toolbar.accepts_type_search(), "the field owns its keys");
+    }
+
+    #[test]
+    fn a_file_region_click_keeps_an_open_search_box_and_other_regions_close_it() {
+        let mut state = state(120, 24);
+        let _ = state.transition(ShellEvent::OpenSearch);
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::Search)));
+
+        let effects = state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        assert!(effects.is_empty(), "the file area is the search surface");
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::Search)));
+
+        let effects = state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        assert!(effects.contains(&ShellEffect::ToolbarChanged));
+        assert!(state.toolbar_mode().is_none());
+    }
+
+    #[test]
+    fn the_search_settings_apply_live_and_the_yazi_preset_turns_type_to_search_off() {
+        let mut state = state(120, 24);
+        assert!(state.type_to_search());
+        assert!(!state.recursive_search());
+        assert!(state.match_highlight());
+        assert!(state.hidden_muted());
+        assert!(state.folder_icons());
+
+        let _ = state.apply_config_change(ConfigChange::TypeToSearch(false));
+        let _ = state.apply_config_change(ConfigChange::RecursiveSearch(true));
+        let _ = state.apply_config_change(ConfigChange::MatchHighlight(false));
+        let _ = state.apply_config_change(ConfigChange::HiddenMuted(false));
+        let _ = state.apply_config_change(ConfigChange::FolderIcons(false));
+        assert!(!state.type_to_search());
+        assert!(state.recursive_search());
+        assert!(!state.match_highlight());
+        assert!(!state.hidden_muted());
+        assert!(!state.folder_icons());
+
+        let _ = state.apply_config_change(ConfigChange::KeymapPreset(crate::keys::presets::KeymapPreset::Yazi));
+        assert!(!state.type_to_search(), "the yazi preset disables bare-key search");
+    }
+
+    #[test]
+    fn resetting_settings_restores_the_search_defaults() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::TypeToSearch(false));
+        let _ = state.apply_config_change(ConfigChange::RecursiveSearch(true));
+        let _ = state.apply_config_change(ConfigChange::MatchHighlight(false));
+        let _ = state.apply_config_change(ConfigChange::HiddenMuted(false));
+        let _ = state.apply_config_change(ConfigChange::FolderIcons(false));
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+
+        let _ = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(state.type_to_search());
+        assert!(!state.recursive_search());
+        assert!(state.match_highlight());
+        assert!(state.hidden_muted());
+        assert!(state.folder_icons());
+    }
+
+    #[test]
+    fn resetting_settings_restores_the_context_document_and_drops_the_page() {
+        let mut state = state(120, 24);
+        state.context_settings_mut().layout_mut().files.clear();
+        state.context_page = Some(crate::shell::context_settings::ContextPage::new());
+        state.pending_insert_slot = Some(2);
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+
+        let _ = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert_eq!(state.context_settings(), &crate::config::ContextMenuSettings::default());
+        assert!(state.context_page().is_none(), "the open editor page is dropped");
+        assert_eq!(state.pending_insert_slot, None, "a pending insert slot is dropped");
+    }
+
+    #[test]
+    fn a_queued_reset_after_the_menu_closed_does_nothing() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::UiStyle(UiStyle::Outline));
+        let _ = state
+            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+        let _ = state.transition(ShellEvent::CloseMenu);
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+        assert!(effects.is_empty(), "a stale reset click must not fire: {effects:?}");
+        assert_eq!(state.ui_style(), UiStyle::Outline, "the live style survives the stale click");
+    }
+
+    #[test]
+    fn toggle_debug_overlay_emits_one_effect_and_does_not_save() {
+        let mut state = state(120, 24);
+
+        let effects = state.transition(ShellEvent::ToggleDebugOverlay);
+
+        assert_eq!(
+            effects,
+            vec![ShellEffect::DebugOverlay { visible: true, corner: crate::config::OverlayCorner::TopRight }]
+        );
+        assert!(state.overlay().visible());
+    }
+
+    #[test]
+    fn an_overlay_change_reports_the_effect_before_the_config_tail() {
+        let mut state = state(120, 24);
+
+        let effects = state.apply_config_change(ConfigChange::DebugOverlay(true));
+        assert_eq!(
+            effects.first(),
+            Some(&ShellEffect::DebugOverlay { visible: true, corner: crate::config::OverlayCorner::TopRight })
+        );
+        assert!(matches!(effects.last(), Some(ShellEffect::ConfigChanged(_))));
+        assert!(state.overlay().visible());
+
+        open_settings(&mut state);
+        let effects =
+            state.apply_config_change(ConfigChange::DebugOverlayCorner(crate::config::OverlayCorner::BottomLeft));
+        assert_eq!(
+            effects.first(),
+            Some(&ShellEffect::DebugOverlay { visible: true, corner: crate::config::OverlayCorner::BottomLeft })
+        );
+        assert!(effects.contains(&ShellEffect::MenuChanged));
+        assert!(matches!(effects.last(), Some(ShellEffect::SettingChanged { .. })));
+        assert_eq!(state.overlay().corner(), crate::config::OverlayCorner::BottomLeft);
+    }
+
+    #[test]
+    fn reset_restores_a_hidden_top_right_overlay() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::DebugOverlay(true));
+        let _ = state.apply_config_change(ConfigChange::DebugOverlayCorner(crate::config::OverlayCorner::BottomRight));
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert!(!state.overlay().visible());
+        assert_eq!(state.overlay().corner(), crate::config::OverlayCorner::TopRight);
+    }
+
+    #[test]
+    fn applying_windowed_rendering_updates_the_accessor_and_reset_restores_on() {
+        let mut state = state(120, 24);
+        assert!(state.windowed_rendering(), "windowed rendering is on by default");
+
+        let effects = state.apply_config_change(ConfigChange::WindowedRendering(false));
+        assert!(!state.windowed_rendering());
+        assert!(matches!(effects.last(), Some(ShellEffect::ConfigChanged(_))));
+
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert!(state.windowed_rendering(), "reset restores the on default");
+    }
+
+    #[test]
+    fn applying_smooth_scrolling_updates_both_accessors_and_reset_restores_them() {
+        let mut state = state(120, 24);
+        assert!(!state.smooth_scrolling(), "smooth scrolling is off by default");
+        assert_eq!(state.smooth_scroll_ms(), crate::config::SMOOTH_SCROLL_MS_DEFAULT);
+
+        let _ = state.apply_config_change(ConfigChange::SmoothScrolling(true));
+        let _ = state.apply_config_change(ConfigChange::SmoothScrollMs(1_000));
+        assert!(state.smooth_scrolling());
+        assert_eq!(state.smooth_scroll_ms(), 800, "the budget clamps");
+
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert!(!state.smooth_scrolling(), "reset restores the off default");
+        assert_eq!(state.smooth_scroll_ms(), crate::config::SMOOTH_SCROLL_MS_DEFAULT);
+    }
+
+    #[test]
+    fn toggling_the_preview_closed_moves_preview_focus_to_files() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+        let effects = state.transition(ShellEvent::TogglePreview);
+        assert!(!state.preview_open());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::Layout));
+    }
+
+    #[test]
+    fn a_live_reload_that_disables_a_focused_preview_moves_focus_to_files() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+        let effects = state.apply_config_change(ConfigChange::PreviewEnabled(false));
+        assert!(!state.preview_open());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::Layout));
+        assert!(effects.contains(&ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files))));
+    }
+
+    #[test]
+    fn a_live_preview_width_change_asks_for_a_layout() {
+        let mut state = state(120, 24);
+        let effects = state.apply_config_change(ConfigChange::PreviewWidth(30));
+        assert_eq!(state.preview_width(), 30);
+        assert!(effects.contains(&ShellEffect::Layout));
+    }
+
+    #[test]
+    fn the_file_view_mirror_follows_set_file_view() {
+        let mut state = state(120, 24);
+        assert_eq!(state.settings_context().view(), crate::config::BrowserView::Grid);
+        state.set_file_view(crate::config::BrowserView::List);
+        assert_eq!(state.settings_context().view(), crate::config::BrowserView::List);
+    }
+
+    #[test]
+    fn a_status_bar_change_applies_live_and_reset_restores_defaults() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::StatusBarEnabled(false));
+        let _ = state.apply_config_change(ConfigChange::StatusBarCount(crate::config::CountStyle::Selected));
+        assert!(!state.status_bar().enabled());
+        assert_eq!(state.status_bar().count(), crate::config::CountStyle::Selected);
+        assert_eq!(state.status_bar().rows(), 0);
+
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+        let _ = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(state.status_bar().enabled());
+        assert_eq!(state.status_bar().count(), crate::config::CountStyle::Selected);
+    }
+
+    #[test]
+    fn a_wheel_ste_change_updates_the_live_step() {
+        let mut state = state(120, 24);
+        let effects = state.apply_config_change(ConfigChange::WheelStep(3));
+        assert_eq!(state.wheel_step(), 3);
+        assert!(!effects.is_empty(), "the change reports effects for the sync passes");
+    }
+
+    fn state(width: u16, height: u16) -> ShellState {
+        ShellState::new_with_settings(
+            ShellViewport { width, height },
+            crate::config::UiSettings::default(),
+            crate::config::SidebarSettings::default(),
+            IconSettings::default(),
+            crate::config::browser::BrowserSettings::default(),
+            crate::config::BehaviorSettings::default(),
+            crate::config::PreviewSettings::default(),
+            crate::keys::config::KeyConfig::default(),
+            crate::config::StatusBarSettings::default(),
+            crate::config::AdvancedSettings::default(),
+            crate::config::PerformanceSettings::default(),
+            crate::config::NotificationSettings::default(),
+            crate::config::ContextMenuSettings::default(),
+        )
+    }
+
+    fn open_menu(state: &mut ShellState) {
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+    }
+
+    fn open_settings(state: &mut ShellState) {
+        open_menu(state);
+        state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+    }
+
+    #[test]
+    fn a_captured_keypad_enter_is_stored_canonically_and_validates() {
+        use crate::config::schema::{ConfigKey, SettingValue, validate};
+        use crate::keys::action::Action;
+        use toml::Value;
+
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Keys));
+        state.transition(ShellEvent::ActivateRow(SettingsRowId::Binding(Action::Quit)));
+        state.capture_press("kpenter".to_owned());
+
+        let stored = state.key_config().binding_table().get(Action::Quit).to_vec();
+        assert_eq!(stored, ["kpenter"]);
+        let value = Value::Array(stored.into_iter().map(Value::String).collect());
+        assert_eq!(
+            validate(ConfigKey::Binding(Action::Quit), &value),
+            Ok(SettingValue::ShortcutList(vec!["kpenter".to_owned()]))
+        );
+    }
+
+    #[test]
+    fn a_rejected_capture_stays_open_until_a_retry_binds() {
+        use crate::keys::action::Action;
+        use crate::keys::capture::{CaptureEvent, CaptureState};
+
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Keys));
+        state.transition(ShellEvent::ActivateRow(SettingsRowId::Binding(Action::Quit)));
+        state.capture_resolve(CaptureEvent::Rejected { message: "Invalid key".to_owned() });
+
+        assert_eq!(
+            state.capture(),
+            &CaptureState::Rejected { action: Action::Quit, message: "Invalid key".to_owned() }
+        );
+        assert_eq!(state.key_config().binding_table().get(Action::Quit), ["ctrl+q"], "nothing binds while rejected");
+
+        state.capture_press("ctrl+alt+z".to_owned());
+
+        assert_eq!(state.capture(), &CaptureState::Idle);
+        assert_eq!(state.key_config().binding_table().get(Action::Quit), ["ctrl+alt+z"]);
+    }
+
+    #[test]
+    fn escape_cancels_a_rejected_capture_without_binding() {
+        use crate::keys::action::Action;
+        use crate::keys::capture::{CaptureEvent, CaptureState};
+
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Keys));
+        state.transition(ShellEvent::ActivateRow(SettingsRowId::Binding(Action::Quit)));
+        state.capture_resolve(CaptureEvent::Rejected { message: "Invalid key".to_owned() });
+        state.capture_resolve(CaptureEvent::Cancel);
+
+        assert_eq!(state.capture(), &CaptureState::Idle);
+        assert_eq!(state.key_config().binding_table().get(Action::Quit), ["ctrl+q"]);
+    }
+
+    #[test]
+    fn registration_errors_are_replaced_whole() {
+        use crate::keys::action::Action;
+
+        let mut state = state(120, 24);
+        state.set_binding_errors(vec![(Action::Quit, "Invalid key".to_owned())]);
+        assert_eq!(state.binding_errors(), [(Action::Quit, "Invalid key".to_owned())]);
+
+        state.set_binding_errors(Vec::new());
+        assert_eq!(state.binding_errors().len(), 0);
+    }
+
+    #[test]
+    fn a_fresh_shell_focuses_the_file_area() {
+        let state = state(120, 24);
+
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(!state.terminal_open());
+    }
+
+    #[test]
+    fn focus_next_and_previous_visit_visible_workspace_regions() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+
+        state.transition(ShellEvent::FocusNext);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+
+        state.transition(ShellEvent::FocusNext);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
+
+        state.transition(ShellEvent::FocusPrevious);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+    }
+
+    #[test]
+    fn focusing_a_hidden_region_is_ignored() {
+        let mut state = state(80, 24);
+
+        let effects = state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+
+        assert_eq!(effects, Vec::new());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn a_resize_that_hides_the_focused_preview_moves_focus_to_the_files() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+
+        let effects = state.transition(ShellEvent::ViewportResized { width: 80, height: 24 });
+
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::Layout));
+        assert!(effects.contains(&ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files,))));
+    }
+
+    #[test]
+    fn opening_the_terminal_remembers_the_workspace_focus() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+
+        state.transition(ShellEvent::ToggleTerminal);
+        assert_eq!(state.focus_target(), FocusTarget::Terminal);
+        assert!(state.terminal_open());
+
+        state.transition(ShellEvent::ToggleTerminal);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
+        assert!(!state.terminal_open());
+    }
+
+    #[test]
+    fn the_terminal_cannot_receive_focus_while_it_is_closed() {
+        let mut state = state(120, 24);
+
+        let effects = state.transition(ShellEvent::FocusTerminal);
+
+        assert_eq!(effects, Vec::new());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn a_workspace_region_can_take_focus_while_the_terminal_stays_open() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::ToggleTerminal);
+
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
+        assert!(state.terminal_open());
+    }
+
+    #[test]
+    fn toggling_the_terminal_closes_an_open_drawer_and_restores_its_opening_focus() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::ToggleTerminal);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+
+        let effects = state.transition(ShellEvent::ToggleTerminal);
+
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(!state.terminal_open());
+        assert_eq!(
+            effects,
+            vec![
+                ShellEffect::TerminalVisibility(false),
+                ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_resize_keeps_the_terminal_open_when_it_moves_hidden_workspace_focus_to_the_files() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::ToggleTerminal);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+
+        let effects = state.transition(ShellEvent::ViewportResized { width: 80, height: 24 });
+
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(state.terminal_open());
+        assert!(effects.contains(&ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files))));
+    }
+
+    #[test]
+    fn a_resize_replaces_a_hidden_terminal_return_target_with_the_files() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        state.transition(ShellEvent::ToggleTerminal);
+
+        state.transition(ShellEvent::ViewportResized { width: 80, height: 24 });
+        state.transition(ShellEvent::ToggleTerminal);
+
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn focusing_the_open_terminal_remembers_the_workspace_focus() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        state.transition(ShellEvent::ToggleTerminal);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
+
+        let effects = state.transition(ShellEvent::FocusTerminal);
+
+        assert_eq!(state.focus_target(), FocusTarget::Terminal);
+        assert_eq!(effects, vec![ShellEffect::Focus(FocusTarget::Terminal)]);
+    }
+
+    #[test]
+    fn an_unchanged_notice_produces_no_effect() {
+        let mut state = state(120, 24);
+        let notice = ShellNotice { message: "config warning".to_owned(), kind: ShellNoticeKind::Startup };
+        state.transition(ShellEvent::NoticeChanged(Some(notice.clone())));
+
+        let effects = state.transition(ShellEvent::NoticeChanged(Some(notice)));
+
+        assert_eq!(effects, Vec::new());
+    }
+
+    #[test]
+    fn an_unchanged_viewport_produces_no_effect() {
+        let mut state = state(120, 24);
+
+        let effects = state.transition(ShellEvent::ViewportResized { width: 120, height: 24 });
+
+        assert_eq!(effects, Vec::new());
+    }
+
+    #[test]
+    fn a_notice_change_produces_one_effect() {
+        let mut state = state(120, 24);
+        let notice = ShellNotice { message: "config warning".to_owned(), kind: ShellNoticeKind::Startup };
+
+        let effects = state.transition(ShellEvent::NoticeChanged(Some(notice.clone())));
+
+        assert_eq!(effects, vec![ShellEffect::Notice(Some(notice.clone()))]);
+        assert_eq!(state.notice(), Some(&notice));
+    }
+
+    #[test]
+    fn the_terminal_drawer_state_has_no_closed_terminal_focus_variant() {
+        let state = state(120, 24);
+
+        match state.mode {
+            ShellMode::Workspace { terminal: TerminalDrawer::Closed, .. } => {}
+            other => panic!("expected a closed workspace terminal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_open_terminal_keeps_the_focus_from_when_it_opened() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        state.transition(ShellEvent::ToggleTerminal);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
+
+        match state.mode {
+            ShellMode::Workspace { terminal: TerminalDrawer::Open { return_to }, .. } => {
+                assert_eq!(return_to, WorkspaceRegion::Sidebar);
+            }
+            other => panic!("expected an open workspace terminal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn escape_opens_the_root_menu_and_records_the_restore_target() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+
+        let effects = state
+            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+
+        assert_eq!(state.focus_target(), FocusTarget::Menu);
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: None })));
+        assert!(effects.contains(&ShellEffect::MenuChanged));
+        assert!(effects.contains(&ShellEffect::Focus(FocusTarget::Menu)));
+    }
+
+    #[test]
+    fn closing_the_menu_restores_the_prior_workspace_focus() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        open_menu(&mut state);
+
+        state.transition(ShellEvent::CloseMenu);
+
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+        assert!(state.menu_view().is_none());
+    }
+
+    #[test]
+    fn help_can_restore_the_terminal_focus() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::ToggleTerminal);
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Help, settings: ThemeSettings::default() });
+        assert_eq!(state.focus_target(), FocusTarget::Menu);
+
+        state.transition(ShellEvent::CloseMenu);
+
+        assert_eq!(state.focus_target(), FocusTarget::Terminal);
+        assert!(state.terminal_open());
+    }
+
+    #[test]
+    fn escape_cannot_open_the_menu_from_the_terminal() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::ToggleTerminal);
+
+        let effects = state
+            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+
+        assert_eq!(effects, Vec::new());
+        assert_eq!(state.focus_target(), FocusTarget::Terminal);
+        assert!(state.menu_view().is_none());
+    }
+
+    #[test]
+    fn root_navigation_wraps_and_never_names_an_unknown_item() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+
+        state.transition(ShellEvent::MoveRoot(MenuDirection::Next));
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Settings) })));
+        state.transition(ShellEvent::MoveRoot(MenuDirection::Next));
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Help) })));
+        state.transition(ShellEvent::MoveRoot(MenuDirection::Previous));
+        state.transition(ShellEvent::MoveRoot(MenuDirection::Previous));
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Quit) })));
+        state.transition(ShellEvent::MoveRoot(MenuDirection::Next));
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Settings) })));
+    }
+
+    #[test]
+    fn activating_settings_replaces_the_root_view() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+
+        state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+
+        assert!(matches!(state.menu_view(), Some(MenuView::Settings { .. })));
+    }
+
+    #[test]
+    fn activating_quit_closes_the_menu_and_requests_a_quit() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+
+        let effects = state.transition(ShellEvent::ActivateRoot(RootMenuItem::Quit));
+
+        assert!(effects.contains(&ShellEffect::Quit));
+        assert!(state.menu_view().is_none());
+    }
+
+    #[test]
+    fn settings_navigation_moves_only_among_visible_rows() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::ThemeMode }, .. })
+        ));
+        state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::UiStyle }, .. })
+        ));
+        state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::TransparentBg }, .. })
+        ));
+        state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::IconStyle }, .. })
+        ));
+    }
+
+    #[test]
+    fn search_keeps_a_matching_selection_or_moves_to_the_first_match() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::ChangeSearch("mode".to_owned()));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Search { selected: SettingsRowId::ThemeMode }, .. })
+        ));
+        state.transition(ShellEvent::ChangeSearch("theme".to_owned()));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Search { selected: SettingsRowId::ThemeMode }, .. })
+        ));
+    }
+
+    #[test]
+    fn a_search_without_matches_enters_no_results() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::ChangeSearch("not a setting".to_owned()));
+
+        assert!(matches!(state.menu_view(), Some(MenuView::Settings { pane: SettingsPane::NoResults, .. })));
+    }
+
+    #[test]
+    fn a_fresh_settings_panel_keeps_the_search_collapsed() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Category { .. }, search: SettingsSearch::Collapsed, .. })
+        ));
+    }
+
+    #[test]
+    fn toggling_the_search_expands_and_collapses_it_empty_again() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::ToggleSettingsSearch);
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings {
+                pane: SettingsPane::Search { .. },
+                search: SettingsSearch::Open { query },
+                ..
+            }) if query.is_empty()
+        ));
+
+        state.transition(ShellEvent::ChangeSearch("theme".to_owned()));
+        state.transition(ShellEvent::ToggleSettingsSearch);
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Category { .. }, search: SettingsSearch::Collapsed, .. })
+        ));
+    }
+
+    #[test]
+    fn the_right_click_category_collapses_and_blocks_the_search() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::ChangeSearch("theme".to_owned()));
+
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::ContextMenu));
+
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings {
+                category: crate::config::schema::SettingsCategory::ContextMenu,
+                pane: SettingsPane::Category { .. },
+                search: SettingsSearch::Collapsed,
+                ..
+            })
+        ));
+
+        state.transition(ShellEvent::ToggleSettingsSearch);
+        state.transition(ShellEvent::TypeSettingsSearch('m'));
+        state.transition(ShellEvent::ChangeSearch("theme".to_owned()));
+
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings {
+                category: crate::config::schema::SettingsCategory::ContextMenu,
+                search: SettingsSearch::Collapsed,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn escape_collapses_an_open_search_before_closing_the_menu() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::ToggleSettingsSearch);
+
+        state.transition(ShellEvent::EscapeMenu);
+
+        assert!(matches!(state.menu_view(), Some(MenuView::Settings { search: SettingsSearch::Collapsed, .. })));
+
+        state.transition(ShellEvent::EscapeMenu);
+
+        assert!(state.menu_view().is_none());
+    }
+
+    #[test]
+    fn a_typed_character_opens_the_search_with_that_seed() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::TypeSettingsSearch('m'));
+
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings {
+                pane: SettingsPane::Search { .. },
+                search: SettingsSearch::Open { query },
+                ..
+            }) if query == "m"
+        ));
+    }
+
+    #[test]
+    fn a_hidden_row_cannot_be_adjusted() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::ChangeSearch("not a setting".to_owned()));
+
+        let effects = state
+            .transition(ShellEvent::AdjustSetting { row: SettingsRowId::ThemeName, direction: SettingDirection::Next });
+
+        assert_eq!(effects, Vec::new());
+    }
+
+    #[test]
+    fn theme_adjustment_produces_valid_settings_and_an_exact_change() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        let effects = state
+            .transition(ShellEvent::AdjustSetting { row: SettingsRowId::ThemeName, direction: SettingDirection::Next });
+
+        let Some(ShellEffect::SettingChanged { settings, change, .. }) =
+            effects.into_iter().find(|effect| matches!(effect, ShellEffect::SettingChanged { .. }))
+        else {
+            panic!("the theme adjustment should produce one setting effect");
+        };
+        assert_eq!(settings.name().as_str(), "opencode");
+        assert_eq!(settings.mode(), ThemeMode::Dark);
+        assert!(matches!(change, ConfigChange::ThemeName(name) if name.as_str() == "opencode"));
+    }
+
+    #[test]
+    fn a_ui_style_change_is_live_before_the_save_finishes() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        let effects = state
+            .transition(ShellEvent::AdjustSetting { row: SettingsRowId::UiStyle, direction: SettingDirection::Next });
+
+        let Some(ShellEffect::SettingChanged { change, .. }) =
+            effects.into_iter().find(|effect| matches!(effect, ShellEffect::SettingChanged { .. }))
+        else {
+            panic!("the UI style should produce one setting effect");
+        };
+        assert_eq!(change, ConfigChange::UiStyle(UiStyle::Outline));
+        assert_eq!(state.ui_style(), UiStyle::Outline);
+
+        state.transition(ShellEvent::SaveFailed("config not saved".to_owned()));
+        let settings = state.menu_settings().expect("the Settings model should remain open");
+        let rows =
+            settings.rows("", &state.settings_context(), Some(crate::config::schema::SettingsCategory::Appearance));
+        let ui_style = rows.iter().find(|row| row.id == SettingsRowId::UiStyle).expect("the UI style row should exist");
+        assert_eq!(ui_style.value, "Outline");
+    }
+
+    #[test]
+    fn a_transparent_bg_change_is_live_before_the_save_finishes() {
+        let mut state = state(120, 24);
+        assert_eq!(state.transparent_bg(), crate::config::TransparentBg::Off, "a fresh shell keeps the canvas opaque");
+        open_settings(&mut state);
+
+        let effects = state.transition(ShellEvent::AdjustSetting {
+            row: SettingsRowId::TransparentBg,
+            direction: SettingDirection::Next,
+        });
+
+        let Some(ShellEffect::SettingChanged { change, .. }) =
+            effects.into_iter().find(|effect| matches!(effect, ShellEffect::SettingChanged { .. }))
+        else {
+            panic!("the background mode should produce one setting effect");
+        };
+        assert_eq!(change, ConfigChange::TransparentBg(crate::config::TransparentBg::Force));
+        assert_eq!(state.transparent_bg(), crate::config::TransparentBg::Force);
+
+        state.transition(ShellEvent::SaveFailed("config not saved".to_owned()));
+        assert_eq!(state.transparent_bg(), crate::config::TransparentBg::Force, "a failed save keeps the live mode");
+        let settings = state.menu_settings().expect("the Settings model should remain open");
+        let rows =
+            settings.rows("", &state.settings_context(), Some(crate::config::schema::SettingsCategory::Appearance));
+        let row = rows
+            .iter()
+            .find(|row| row.id == SettingsRowId::TransparentBg)
+            .expect("the background mode row should exist");
+        assert_eq!(row.value, "Force");
+    }
+
+    #[test]
+    fn reset_restores_the_default_transparent_bg() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::TransparentBg(crate::config::TransparentBg::Force));
+        let _ = state.apply_config_change(ConfigChange::UiStyle(UiStyle::Outline));
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert_eq!(state.transparent_bg(), crate::config::TransparentBg::Off);
+        assert_eq!(state.ui_style(), UiStyle::Solid);
+    }
+
+    #[test]
+    fn icon_settings_change_live_before_the_save_finishes() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        let effects = state
+            .transition(ShellEvent::AdjustSetting { row: SettingsRowId::IconStyle, direction: SettingDirection::Next });
+
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            ShellEffect::SettingChanged { change, .. }
+                if *change == ConfigChange::IconStyle(IconStyle::Outline)
+        )));
+        let settings = state.menu_settings().expect("the Settings model should remain open");
+        let rows =
+            settings.rows("", &state.settings_context(), Some(crate::config::schema::SettingsCategory::Appearance));
+        let icon_style =
+            rows.iter().find(|row| row.id == SettingsRowId::IconStyle).expect("the icon style row should exist");
+        assert_eq!(icon_style.value, "Outline");
+    }
+
+    #[test]
+    fn theme_mode_adjustment_uses_the_documented_choice_order() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        let effects = state
+            .transition(ShellEvent::AdjustSetting { row: SettingsRowId::ThemeMode, direction: SettingDirection::Next });
+
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            ShellEffect::SettingChanged { settings, .. } if settings.mode() == ThemeMode::Light
+        )));
+    }
+
+    #[test]
+    fn a_category_hover_clears_only_for_its_own_category() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        let appearance = crate::config::schema::SettingsCategory::Appearance;
+        let files = crate::config::schema::SettingsCategory::FileView;
+
+        let effects = state.transition(ShellEvent::HoverCategory { category: files, hovered: true });
+        assert_eq!(state.hovered_category(), Some(files));
+        assert!(effects.contains(&ShellEffect::MenuChanged));
+
+        // A late leave for the category the pointer entered before reaching
+        // this one must not clear the live hover.
+        let effects = state.transition(ShellEvent::HoverCategory { category: appearance, hovered: false });
+        assert_eq!(state.hovered_category(), Some(files));
+        assert!(effects.is_empty(), "the replaced hover clears nothing");
+
+        let effects = state.transition(ShellEvent::HoverCategory { category: files, hovered: false });
+        assert_eq!(state.hovered_category(), None);
+        assert!(effects.contains(&ShellEffect::MenuChanged));
+    }
+
+    #[test]
+    fn a_resize_keeps_the_menu_and_selected_row_valid() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::MoveSettingsRow(SettingDirection::Next));
+
+        let effects = state.transition(ShellEvent::ViewportResized { width: 40, height: 10 });
+
+        assert!(effects.contains(&ShellEffect::Layout));
+        assert_eq!(state.focus_target(), FocusTarget::Menu);
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Row { selected: SettingsRowId::ThemeMode }, .. })
+        ));
+    }
+
+    #[test]
+    fn a_resize_moves_a_hidden_menu_restore_target_to_the_files() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        open_menu(&mut state);
+
+        state.transition(ShellEvent::ViewportResized { width: 40, height: 10 });
+        state.transition(ShellEvent::CloseMenu);
+
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn a_live_theme_change_updates_the_settings_value_without_losing_search_focus() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        let settings = ThemeSettings::new(
+            ThemeName::parse("github").expect("the built-in theme should parse"),
+            ThemeMode::Light,
+            ThemeOverrides::default(),
+        );
+
+        state.transition(ShellEvent::ThemeSettingsChanged(settings));
+
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { pane: SettingsPane::Category { selected: SettingsRowId::ThemeName }, .. })
+        ));
+        let rows = state
+            .menu_settings()
+            .map(|settings| settings.rows("", &state.settings_context(), None))
+            .unwrap_or_default();
+        let row = rows.first().expect("the theme row should exist");
+        assert_eq!(row.value, "GitHub");
+    }
+
+    #[test]
+    fn a_save_failure_is_visible_and_the_next_success_clears_it() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+
+        state.transition(ShellEvent::SaveFailed("config not saved: denied".to_owned()));
+        assert_eq!(state.save_error(), Some("config not saved: denied"));
+        assert_eq!(state.notice().map(|notice| notice.kind), Some(ShellNoticeKind::SaveError));
+
+        state.transition(ShellEvent::SaveSucceeded);
+        assert_eq!(state.save_error(), None);
+        assert_eq!(state.notice(), None);
+    }
+
+    #[test]
+    fn opening_the_menu_does_not_change_the_workspace_or_terminal_process_state() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::ToggleTerminal);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
+
+        open_menu(&mut state);
+
+        assert!(state.terminal_open());
+        assert_eq!(state.focus_target(), FocusTarget::Menu);
+        let ShellMode::Menu { return_to, .. } = &state.mode else {
+            panic!("the menu should own focus");
+        };
+        let RestoreFocus::Workspace { terminal, .. } = return_to else {
+            panic!("the menu should restore workspace focus");
+        };
+        assert!(matches!(terminal, TerminalDrawer::Open { .. }));
+    }
+
+    use super::SortMenuMove;
+    use crate::browser::SortMode;
+    use crate::fs::location::Location;
+    use std::path::PathBuf;
+
+    fn open_editor(state: &mut ShellState) {
+        state.transition(ShellEvent::OpenPathEditor { draft: "/tmp".to_owned() });
+    }
+
+    #[test]
+    fn opening_the_editor_moves_focus_into_the_toolbar_mode() {
+        let mut state = state(120, 24);
+        let effects = state.transition(ShellEvent::OpenPathEditor { draft: "/tmp".to_owned() });
+        assert_eq!(state.focus_target(), FocusTarget::Toolbar);
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::PathEditor { draft }) if draft == "/tmp"));
+        assert!(effects.contains(&ShellEffect::ToolbarChanged));
+        assert!(effects.contains(&ShellEffect::Focus(FocusTarget::Toolbar)));
+    }
+
+    #[test]
+    fn the_editor_and_sort_menu_open_only_from_the_file_region() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        let effects = state.transition(ShellEvent::OpenPathEditor { draft: "/tmp".to_owned() });
+        assert_eq!(effects, Vec::new());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
+
+        let effects = state.transition(ShellEvent::OpenSortMenu { selected: SortMode::Name });
+        assert_eq!(effects, Vec::new());
+    }
+
+    #[test]
+    fn a_draft_change_updates_the_one_owner() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        state.transition(ShellEvent::ChangePathDraft { draft: "/tmp/new".to_owned() });
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::PathEditor { draft }) if draft == "/tmp/new"));
+        let unchanged = state.transition(ShellEvent::ChangePathDraft { draft: "/tmp/new".to_owned() });
+        assert!(unchanged.is_empty(), "an unchanged draft produces no effect");
+    }
+
+    #[test]
+    fn only_a_validated_commit_leaves_the_editor_and_navigates() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        let location = Location::Directory(PathBuf::from("/tmp"));
+        let effects = state.transition(ShellEvent::CommitPathEditor { location: location.clone() });
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(state.toolbar_mode().is_none());
+        assert!(effects.contains(&ShellEffect::NavigatePath(location)));
+    }
+
+    #[test]
+    fn cancel_restores_focus_without_navigating() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        let effects = state.transition(ShellEvent::CancelPathEditor);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(!effects.iter().any(|effect| matches!(effect, ShellEffect::NavigatePath(_))));
+    }
+
+    #[test]
+    fn a_commit_outside_the_editor_is_ignored() {
+        let mut state = state(120, 24);
+        let effects =
+            state.transition(ShellEvent::CommitPathEditor { location: Location::Directory(PathBuf::from("/tmp")) });
+        assert_eq!(effects, Vec::new());
+    }
+
+    #[test]
+    fn superseding_focus_closes_the_editor() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        assert!(state.toolbar_mode().is_none());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
+    }
+
+    #[test]
+    fn tab_closes_the_toolbar_and_restores_file_focus() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        state.transition(ShellEvent::FocusNext);
+        assert!(state.toolbar_mode().is_none());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn the_sort_cursor_stays_inside_the_four_rows() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::OpenSortMenu { selected: SortMode::Name });
+        state.transition(ShellEvent::MoveSortMenu(SortMenuMove::Previous));
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::SortMenu { selected: SortMode::Type })));
+        state.transition(ShellEvent::MoveSortMenu(SortMenuMove::Next));
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::SortMenu { selected: SortMode::Name })));
+        state.transition(ShellEvent::MoveSortMenu(SortMenuMove::Last));
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::SortMenu { selected: SortMode::Type })));
+        state.transition(ShellEvent::MoveSortMenu(SortMenuMove::First));
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::SortMenu { selected: SortMode::Name })));
+    }
+
+    #[test]
+    fn activating_the_sort_menu_chooses_the_mode_and_closes() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::OpenSortMenu { selected: SortMode::Size });
+        let effects = state.transition(ShellEvent::ActivateSortMenu);
+        assert!(effects.contains(&ShellEffect::SortChosen(SortMode::Size)));
+        assert!(state.toolbar_mode().is_none());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn the_editor_and_sort_menu_are_mutually_exclusive() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        let effects = state.transition(ShellEvent::OpenSortMenu { selected: SortMode::Name });
+        assert!(effects.is_empty(), "the sort menu cannot open over the editor");
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::PathEditor { .. })));
+    }
+
+    #[test]
+    fn opening_the_global_menu_supersedes_the_toolbar() {
+        let mut state = state(120, 24);
+        open_editor(&mut state);
+        let _effects = state
+            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        assert_eq!(state.focus_target(), FocusTarget::Menu);
+        state.transition(ShellEvent::CloseMenu);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        // The editor only opens from Files, so move back first.
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        open_editor(&mut state);
+        state.transition(ShellEvent::ViewportResized { width: 40, height: 10 });
+        state.transition(ShellEvent::CloseToolbar);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn a_dialog_opened_from_the_menu_repairs_its_nested_restore_target() {
+        let mut state = state(140, 30);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b")));
+        state.transition(ShellEvent::ViewportResized { width: 80, height: 30 });
+        state.transition(ShellEvent::CloseDialog);
+        state.transition(ShellEvent::CloseMenu);
+        assert_eq!(
+            state.focus_target(),
+            FocusTarget::Workspace(WorkspaceRegion::Files),
+            "the hidden preview must be repaired through the suspended menu"
+        );
+    }
+
+    #[test]
+    fn a_sidebar_width_change_repairs_a_nested_hidden_sidebar() {
+        let mut state = state(140, 30);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b")));
+        // Simulate a viewport that landed without the normal resize path, so
+        // only the config change can repair the captured sidebar.
+        state.viewport = ShellViewport { width: 40, height: 30 };
+        state.apply_config_change(ConfigChange::SidebarWidth(16));
+        state.transition(ShellEvent::CloseDialog);
+        state.transition(ShellEvent::CloseMenu);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+    }
+
+    #[test]
+    fn a_context_menu_opens_and_closes_through_its_transitions() {
+        let mut state = state(120, 24);
+        let document = crate::config::ContextMenuSettings::default();
+        let menu = crate::shell::context_menu::ContextMenu::build(crate::shell::context_menu::Build {
+            document: &document,
+            bindings: &crate::keys::config::KeyConfig::default(),
+            surface: crate::config::MenuSurface::Files,
+            targets: crate::shell::context_menu::MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (4, 4),
+            viewport: (120, 24),
+            clipboard_len: 0,
+        })
+        .menu;
+
+        let effects = state.transition(ShellEvent::OpenContextMenu { menu });
+        assert_eq!(state.focus_target(), FocusTarget::ContextMenu);
+        assert!(effects.contains(&ShellEffect::ContextMenuChanged));
+
+        let effects = state.transition(ShellEvent::CloseContextMenu);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::ContextMenuClosed));
+    }
+
+    #[test]
+    fn an_inline_editor_opens_and_cancels_back_to_files() {
+        let mut state = state(120, 24);
+        let path = PathBuf::from("/tmp/a.txt");
+        let edit = crate::shell::inline_edit::InlineEdit::rename(path.clone());
+
+        let effects = state.transition(ShellEvent::OpenInlineEdit { edit, path });
+        assert_eq!(state.focus_target(), FocusTarget::InlineEdit);
+        assert!(effects.contains(&ShellEffect::InlineEditChanged));
+
+        let effects = state.transition(ShellEvent::CancelInline);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::InlineEditClosed));
+    }
+
+    #[test]
+    fn a_dialog_opens_and_closes_back_to_files() {
+        let mut state = state(120, 24);
+
+        let effects = state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b")));
+        assert_eq!(state.focus_target(), FocusTarget::Dialog);
+        assert!(effects.contains(&ShellEffect::DialogChanged));
+
+        let effects = state.transition(ShellEvent::CloseDialog);
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::DialogClosed));
+    }
+}

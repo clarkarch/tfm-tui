@@ -323,7 +323,7 @@ impl ContextPage {
         let mut rows = vec![ContextRow::ReorderTitle];
         let filter = self.filter.to_lowercase();
         for (index, entry) in entries.iter().copied().enumerate() {
-            if !filter.is_empty() && !entry_label(document, entry).to_lowercase().contains(&filter) {
+            if !filter.is_empty() && !label_of(entry, document, "Divider").to_lowercase().contains(&filter) {
                 continue;
             }
             rows.push(ContextRow::Entry { index, entry });
@@ -424,7 +424,7 @@ impl ContextPage {
         };
         PageChange {
             document: document.clone(),
-            notice: removed.map(|entry| format!("{} removed from the menu.", entry_label(document, entry))),
+            notice: removed.map(|entry| format!("{} removed from the menu.", label_of(entry, document, "Divider"))),
         }
     }
 
@@ -606,7 +606,7 @@ impl ContextPage {
             ),
             ContextRow::Available(choice) => (label_of_choice(choice, document), "Insert this row.".to_owned()),
             ContextRow::Entry { entry, .. } => {
-                (label_of(entry, document), "Space removes this row; ↑/↓ move it.".to_owned())
+                (label_of(entry, document, "Divider"), "Space removes this row; ↑/↓ move it.".to_owned())
             }
             ContextRow::SubmenuLabel => (
                 self.submenu
@@ -651,7 +651,8 @@ fn builtin_label(command: BuiltinCommand) -> String {
     }
 }
 
-fn label_of(entry: MenuEntry, document: &ContextMenuSettings) -> String {
+/// The label of one menu entry. `divider` supplies a call site's divider text.
+pub(super) fn label_of(entry: MenuEntry, document: &ContextMenuSettings, divider: &str) -> String {
     match entry {
         MenuEntry::Action(MenuCommand::Builtin(command)) => builtin_label(command),
         MenuEntry::Action(MenuCommand::Custom(id)) => {
@@ -660,12 +661,12 @@ fn label_of(entry: MenuEntry, document: &ContextMenuSettings) -> String {
         MenuEntry::Submenu(id) => {
             document.submenu(id).map_or_else(|| "Submenu".to_owned(), |submenu| submenu.label.clone())
         }
-        MenuEntry::Divider { .. } => "Divider".to_owned(),
+        MenuEntry::Divider { .. } => divider.to_owned(),
         MenuEntry::Blank { .. } => "(blank)".to_owned(),
     }
 }
 
-fn label_of_choice(choice: InsertChoice, document: &ContextMenuSettings) -> String {
+pub(super) fn label_of_choice(choice: InsertChoice, document: &ContextMenuSettings) -> String {
     match choice {
         InsertChoice::Divider => "Divider".to_owned(),
         InsertChoice::Blank => "(blank)".to_owned(),
@@ -683,20 +684,6 @@ fn label_of_choice(choice: InsertChoice, document: &ContextMenuSettings) -> Stri
 
 fn unchanged(document: &ContextMenuSettings) -> PageChange {
     PageChange { document: document.clone(), notice: None }
-}
-
-fn entry_label(document: &ContextMenuSettings, entry: MenuEntry) -> String {
-    match entry {
-        MenuEntry::Action(MenuCommand::Builtin(command)) => builtin_label(command),
-        MenuEntry::Action(MenuCommand::Custom(id)) => {
-            document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())
-        }
-        MenuEntry::Submenu(id) => {
-            document.submenu(id).map_or_else(|| "Submenu".to_owned(), |submenu| submenu.label.clone())
-        }
-        MenuEntry::Divider { .. } => "Divider".to_owned(),
-        MenuEntry::Blank { .. } => "(blank)".to_owned(),
-    }
 }
 
 #[cfg(test)]
@@ -765,8 +752,8 @@ mod tests {
     #[test]
     fn blank_and_header_rows_get_editor_placeholders() {
         let document = ContextMenuSettings::default();
-        assert_eq!(super::label_of(MenuEntry::blank(), &document), "(blank)");
-        assert_eq!(super::label_of(MenuEntry::builtin(BuiltinCommand::Header), &document), "(header)");
+        assert_eq!(super::label_of(MenuEntry::blank(), &document, "Divider"), "(blank)");
+        assert_eq!(super::label_of(MenuEntry::builtin(BuiltinCommand::Header), &document, "Divider"), "(header)");
         assert_eq!(super::label_of_choice(InsertChoice::Blank, &document), "(blank)");
     }
 

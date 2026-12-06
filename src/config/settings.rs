@@ -23,6 +23,22 @@ use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 use std::ops::Range;
 
+/// Emit plain getters for a live settings snapshot. The field and the getter
+/// share a name, so each setting stays one short table row.
+macro_rules! settings_getters {
+    ($owner:ty { $( $field:ident: $ty:ty ),* $(,)? }) => {
+        impl $owner {
+            $(
+                #[must_use]
+                pub(crate) const fn $field(&self) -> $ty {
+                    self.$field
+                }
+            )*
+        }
+    };
+}
+pub(crate) use settings_getters;
+
 /// The direction of a value adjustment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingDirection {
@@ -198,113 +214,116 @@ pub(crate) struct SettingsRow {
     pub(crate) value: String,
 }
 
-/// The live values that Settings rows read without owning them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent live setting")]
-pub(crate) struct SettingsContext {
+/// Declare the live settings snapshot once: the struct, its field docs, and the
+/// constructor that takes every field as an argument.
+macro_rules! settings_context {
+    ($(
+        $(#[$field_doc:meta])*
+        $field:ident: $ty:ty,
+    )*) => {
+        /// The live values that Settings rows read without owning them.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[allow(clippy::struct_excessive_bools, reason = "each bool is an independent live setting")]
+        pub(crate) struct SettingsContext {
+            $(
+                $(#[$field_doc])*
+                $field: $ty,
+            )*
+        }
+
+        impl SettingsContext {
+            /// Create a Settings context from the shell's authoritative values.
+            #[must_use]
+            #[allow(
+                clippy::too_many_arguments,
+                reason = "one snapshot of every live settings input; a builder would hide missing fields"
+            )]
+            #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings carried into the snapshot")]
+            pub(crate) fn new($($field: $ty),*) -> Self {
+                Self { $($field),* }
+            }
+        }
+    };
+}
+
+settings_context! {
+    /// The UI style.
     ui_style: UiStyle,
+    /// The transparent background mode.
     transparent_bg: TransparentBg,
+    /// How thumbnails fit their cell.
     thumbnail_fit: ThumbnailFit,
+    /// The icon settings.
     icons: IconSettings,
+    /// The browser layout.
     layout: BrowserLayout,
+    /// The places sidebar settings.
     sidebar: super::sidebar::SidebarSettings,
+    /// The double-click window in milliseconds.
     double_click_ms: u16,
+    /// The delay before the loading placeholder paints.
     loading_delay_ms: u16,
+    /// The wheel step per notch.
     wheel_step: u16,
+    /// The current file view.
     view: crate::config::BrowserView,
+    /// The preview pane width in cells.
     preview_width: u16,
+    /// Whether the preview pane is open.
     preview_enabled: bool,
+    /// Whether a bare printable key starts a search.
     type_to_search: bool,
+    /// Whether a search walks the subtree.
     recursive_search: bool,
+    /// Whether matched characters are highlighted.
     match_highlight: bool,
+    /// Whether dot-prefixed folders use the muted text color.
     hidden_muted: bool,
+    /// Whether folder artwork is shown.
     folder_icons: bool,
+    /// The status bar settings.
     status_bar: StatusBarSettings,
+    /// Whether the debug overlay is visible.
     overlay_visible: bool,
+    /// The debug overlay corner.
     overlay_corner: OverlayCorner,
+    /// Whether windowed rendering is on.
     windowed_rendering: bool,
+    /// Whether smooth scrolling is on.
     smooth_scrolling: bool,
+    /// The smooth scroll duration in milliseconds.
     smooth_scroll_ms: u16,
+    /// The notification settings.
     notifications: NotificationSettings,
+    /// Whether thumbnails are enabled.
     thumbnails: bool,
+    /// The largest thumbnail source in MiB.
     thumbnail_file_cap: u16,
+    /// The thumbnail cache mode.
     thumbnail_cache: crate::thumbs::CacheMode,
+    /// The running keybinding configuration.
     keys: KeyConfig,
+    /// The live context menu document.
     context_menu: super::context_menu::ContextMenuSettings,
 }
 
-impl SettingsContext {
-    /// Create a Settings context from the shell's authoritative values.
-    #[must_use]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one snapshot of every live settings input; a builder would hide missing fields"
-    )]
-    #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings carried into the snapshot")]
-    pub(crate) fn new(
-        ui_style: UiStyle,
-        transparent_bg: TransparentBg,
-        thumbnail_fit: ThumbnailFit,
-        icons: IconSettings,
-        layout: BrowserLayout,
-        sidebar: super::sidebar::SidebarSettings,
-        double_click_ms: u16,
-        loading_delay_ms: u16,
-        wheel_step: u16,
-        view: crate::config::BrowserView,
-        preview_width: u16,
-        preview_enabled: bool,
-        type_to_search: bool,
-        recursive_search: bool,
-        match_highlight: bool,
+settings_getters! {
+    SettingsContext {
         hidden_muted: bool,
         folder_icons: bool,
         status_bar: StatusBarSettings,
-        overlay_visible: bool,
-        overlay_corner: OverlayCorner,
         windowed_rendering: bool,
         smooth_scrolling: bool,
         smooth_scroll_ms: u16,
         notifications: NotificationSettings,
+        thumbnail_fit: ThumbnailFit,
         thumbnails: bool,
         thumbnail_file_cap: u16,
         thumbnail_cache: crate::thumbs::CacheMode,
-        keys: KeyConfig,
-        context_menu: super::context_menu::ContextMenuSettings,
-    ) -> Self {
-        Self {
-            ui_style,
-            transparent_bg,
-            thumbnail_fit,
-            icons,
-            layout,
-            sidebar,
-            double_click_ms,
-            loading_delay_ms,
-            wheel_step,
-            view,
-            preview_width,
-            preview_enabled,
-            type_to_search,
-            recursive_search,
-            match_highlight,
-            hidden_muted,
-            folder_icons,
-            status_bar,
-            overlay_visible,
-            overlay_corner,
-            windowed_rendering,
-            smooth_scrolling,
-            smooth_scroll_ms,
-            notifications,
-            thumbnails,
-            thumbnail_file_cap,
-            thumbnail_cache,
-            keys,
-            context_menu,
-        }
     }
+}
 
+impl SettingsContext {
     /// The running keybinding configuration.
     pub(crate) fn keys(&self) -> &KeyConfig {
         &self.keys
@@ -313,30 +332,6 @@ impl SettingsContext {
     /// The live context menu document.
     pub(crate) fn context_menu(&self) -> &super::context_menu::ContextMenuSettings {
         &self.context_menu
-    }
-
-    /// The running thumbnail fit.
-    #[must_use]
-    pub(crate) const fn thumbnail_fit(&self) -> ThumbnailFit {
-        self.thumbnail_fit
-    }
-
-    /// Whether thumbnails are enabled.
-    #[must_use]
-    pub(crate) const fn thumbnails(&self) -> bool {
-        self.thumbnails
-    }
-
-    /// The largest thumbnail source in MiB.
-    #[must_use]
-    pub(crate) const fn thumbnail_file_cap(&self) -> u16 {
-        self.thumbnail_file_cap
-    }
-
-    /// The running thumbnail cache mode.
-    #[must_use]
-    pub(crate) const fn thumbnail_cache(&self) -> crate::thumbs::CacheMode {
-        self.thumbnail_cache
     }
 
     /// The running places sidebar settings.
@@ -405,24 +400,6 @@ impl SettingsContext {
         self.match_highlight
     }
 
-    /// Whether dot-prefixed folders use the muted text color.
-    #[must_use]
-    pub(crate) const fn hidden_muted(&self) -> bool {
-        self.hidden_muted
-    }
-
-    /// Whether folder identity, lock, and link artwork is shown.
-    #[must_use]
-    pub(crate) const fn folder_icons(&self) -> bool {
-        self.folder_icons
-    }
-
-    /// The running status bar settings.
-    #[must_use]
-    pub(crate) const fn status_bar(&self) -> StatusBarSettings {
-        self.status_bar
-    }
-
     /// Whether the debug overlay is visible.
     #[must_use]
     pub(crate) const fn overlay_visible(&self) -> bool {
@@ -433,30 +410,6 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn overlay_corner(&self) -> OverlayCorner {
         self.overlay_corner
-    }
-
-    /// Whether only mounted rows are rendered.
-    #[must_use]
-    pub(crate) const fn windowed_rendering(&self) -> bool {
-        self.windowed_rendering
-    }
-
-    /// Whether wheel and focus scrolls glide.
-    #[must_use]
-    pub(crate) const fn smooth_scrolling(&self) -> bool {
-        self.smooth_scrolling
-    }
-
-    /// The drain budget for one scroll burst.
-    #[must_use]
-    pub(crate) const fn smooth_scroll_ms(&self) -> u16 {
-        self.smooth_scroll_ms
-    }
-
-    /// The running notification settings.
-    #[must_use]
-    pub(crate) const fn notifications(&self) -> NotificationSettings {
-        self.notifications
     }
 
     /// The current icon presentation settings.

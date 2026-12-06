@@ -181,7 +181,7 @@ impl ShellRuntime {
                 return;
             }
             if action == Action::Quit {
-                self.quit(cx);
+                super::effects::quit::quit(self, cx);
                 return;
             }
         }
@@ -278,7 +278,7 @@ impl ShellRuntime {
             self.seed_file_focus(app);
         }
         match action {
-            Action::Quit => self.quit(cx),
+            Action::Quit => super::effects::quit::quit(self, cx),
             Action::Menu | Action::Help => {
                 let source =
                     if action == Action::Help { super::MenuOpenSource::Help } else { super::MenuOpenSource::Escape };

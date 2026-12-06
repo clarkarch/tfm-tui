@@ -14,7 +14,6 @@ use crate::fs::virtual_places::trash_files_dir;
 use crate::icons::catalog::{CLOCK_ROLE, FOLDER_ROLE, INFORMATION_ROLE, STAR_ROLE, TRASH_ROLE};
 use crate::shell::grid::GridPaint;
 use crate::shell::layout::ShellLayout;
-use crate::shell::list::ListPaint;
 use crate::shell::status::{StatusEvent, StatusSummary};
 use crate::shell::view::{FileMessage, FileMessagePaint};
 use opentui::prelude::{App, Modifiers};
@@ -129,8 +128,8 @@ pub(super) enum MoveDirection {
 }
 
 impl ShellRuntime {
-    /// One page of entries in the active view, from the real content geometry.
-    pub(super) fn page_size(&self) -> usize {
+    /// The file content size in cells for the current viewport and chrome.
+    fn file_content_size(&self) -> (u16, u16) {
         let viewport = self.state.viewport();
         let shell_layout = ShellLayout::calculate(
             viewport,
@@ -138,12 +137,17 @@ impl ShellRuntime {
             self.state.preview_open(),
             self.state.preview_width(),
         );
-        let (width, height) = shell_layout.file_content_size(
+        shell_layout.file_content_size(
             viewport,
             self.state.terminal_open(),
             self.state.ui_style(),
             self.state.status_bar().rows(),
-        );
+        )
+    }
+
+    /// One page of entries in the active view, from the real content geometry.
+    pub(super) fn page_size(&self) -> usize {
+        let (width, height) = self.file_content_size();
         let layout = self.state.browser_layout();
         let page = match self.browser.preferences().view {
             ViewMode::Grid => {
@@ -158,38 +162,12 @@ impl ShellRuntime {
 
     /// The file content width in cells.
     fn file_content_width(&self) -> u16 {
-        let viewport = self.state.viewport();
-        let shell_layout = ShellLayout::calculate(
-            viewport,
-            self.state.sidebar_width(),
-            self.state.preview_open(),
-            self.state.preview_width(),
-        );
-        shell_layout
-            .file_content_size(
-                viewport,
-                self.state.terminal_open(),
-                self.state.ui_style(),
-                self.state.status_bar().rows(),
-            )
-            .0
+        self.file_content_size().0
     }
 
     /// The grid column count from the real content geometry.
     fn grid_columns(&self) -> usize {
-        let viewport = self.state.viewport();
-        let shell_layout = ShellLayout::calculate(
-            viewport,
-            self.state.sidebar_width(),
-            self.state.preview_open(),
-            self.state.preview_width(),
-        );
-        let (width, height) = shell_layout.file_content_size(
-            viewport,
-            self.state.terminal_open(),
-            self.state.ui_style(),
-            self.state.status_bar().rows(),
-        );
+        let (width, height) = self.file_content_size();
         let layout = self.state.browser_layout();
         let metrics = tile_metrics(layout, self.browser.preferences().zoom);
         usize::from(
@@ -289,39 +267,27 @@ impl ShellRuntime {
         // the terminal backdrop under Force and the raw estimate
         // under Outline.
         let resting_base = self.resting_icon_base(resolved.surface_base.bumped());
-        let viewport = self.state.viewport();
-        let shell_layout = ShellLayout::calculate(
-            viewport,
-            self.state.sidebar_width(),
-            self.state.preview_open(),
-            self.state.preview_width(),
-        );
-        let (content_width, content_height) = shell_layout.file_content_size(
-            viewport,
-            self.state.terminal_open(),
-            self.state.ui_style(),
-            self.state.status_bar().rows(),
-        );
+        let (content_width, content_height) = self.file_content_size();
         self.grid.set_viewport_height(content_height);
         self.list.set_viewport_height(content_height);
         let inline = self.state.inline_edit().cloned();
+        let mut paint = GridPaint {
+            app,
+            icon_runtime: &mut self.icon_runtime,
+            icons,
+            resolved: &resolved,
+            wheel_step: self.state.wheel_step(),
+            resting_base,
+            match_highlight: self.state.match_highlight(),
+            hidden_muted: self.state.hidden_muted(),
+            folder_icons: self.state.folder_icons(),
+            windowed_rendering: self.state.windowed_rendering(),
+            smooth_scrolling: self.state.smooth_scrolling(),
+            smooth_scroll_ms: self.state.smooth_scroll_ms(),
+            thumbs: &mut self.thumbs,
+        };
         match mode {
             ViewMode::Grid => {
-                let mut paint = GridPaint {
-                    app,
-                    icon_runtime: &mut self.icon_runtime,
-                    icons,
-                    resolved: &resolved,
-                    wheel_step: self.state.wheel_step(),
-                    resting_base,
-                    match_highlight: self.state.match_highlight(),
-                    hidden_muted: self.state.hidden_muted(),
-                    folder_icons: self.state.folder_icons(),
-                    windowed_rendering: self.state.windowed_rendering(),
-                    smooth_scrolling: self.state.smooth_scrolling(),
-                    smooth_scroll_ms: self.state.smooth_scroll_ms(),
-                    thumbs: &mut self.thumbs,
-                };
                 self.grid.sync(
                     &self.browser,
                     layout,
@@ -332,21 +298,6 @@ impl ShellRuntime {
                 );
             }
             ViewMode::List => {
-                let mut paint = ListPaint {
-                    app,
-                    icon_runtime: &mut self.icon_runtime,
-                    icons,
-                    resolved: &resolved,
-                    wheel_step: self.state.wheel_step(),
-                    resting_base,
-                    match_highlight: self.state.match_highlight(),
-                    hidden_muted: self.state.hidden_muted(),
-                    folder_icons: self.state.folder_icons(),
-                    windowed_rendering: self.state.windowed_rendering(),
-                    smooth_scrolling: self.state.smooth_scrolling(),
-                    smooth_scroll_ms: self.state.smooth_scroll_ms(),
-                    thumbs: &mut self.thumbs,
-                };
                 self.list.sync(
                     &self.browser,
                     layout,

@@ -152,38 +152,7 @@ fn read_names_with_minimum<Fd: AsFd>(
     out: &mut Vec<DirEntryName>,
     minimum: usize,
 ) -> Result<(), Errno> {
-    if buffer.capacity() < minimum {
-        buffer.reserve(minimum - buffer.capacity());
-    }
-    loop {
-        let mut retry = false;
-        {
-            let mut entries = RawDir::new(dirfd, buffer.spare_capacity_mut());
-            while let Some(entry) = entries.next() {
-                match entry {
-                    Ok(entry) => {
-                        let name = entry.file_name();
-                        if name.to_bytes() == b"." || name.to_bytes() == b".." {
-                            continue;
-                        }
-                        out.push(DirEntryName { name: name.to_owned(), file_type: entry.file_type() });
-                    }
-                    Err(Errno::INVAL) => {
-                        retry = true;
-                        break;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-        if !retry {
-            return Ok(());
-        }
-        if buffer.capacity() >= DIR_BUFFER_MAX {
-            return Err(Errno::INVAL);
-        }
-        buffer.reserve(buffer.capacity().saturating_mul(2));
-    }
+    read_names_limited_with_minimum(dirfd, buffer, out, usize::MAX, minimum).map(|_| ())
 }
 
 /// Creates `path` and every missing parent below `dirfd`.

@@ -22,14 +22,14 @@ impl ShellRuntime {
     pub(super) fn reset_settings(&mut self, cx: &mut Cx<'_>) {
         let defaults = ThemeSettings::default();
         self.state.reset_context_settings();
-        self.cancel_status_timer(cx.app());
+        super::dispatch::status::cancel_timer(self, cx.app());
         let focused = self.notify.focused();
         let cleared = self.notify.clear();
         self.apply_toast_effects(cx.app(), cleared);
         self.notify = NotificationApi::new(crate::config::NotificationSettings::default());
         self.notify.set_focused(focused);
         let (visible, corner) = (self.state.overlay().visible(), self.state.overlay().corner());
-        self.apply_overlay(cx.app(), visible, corner);
+        super::effects::overlay::apply(self, cx.app(), visible, corner);
         let _ = self.status.transition(StatusEvent::TransientCleared);
         self.view.apply_status_settings(self.state.status_bar());
         // The state already restored the defaults. Bring the mounted style
@@ -198,8 +198,8 @@ impl ShellRuntime {
             }
             ConfigChange::StatusBarTransient(enabled) | ConfigChange::StatusBarTransientNavigation(enabled) => {
                 if !enabled {
-                    self.cancel_status_timer(cx.app());
-                    self.apply_status_event(cx.app(), StatusEvent::TransientCleared);
+                    super::dispatch::status::cancel_timer(self, cx.app());
+                    super::dispatch::status::apply_event(self, cx.app(), StatusEvent::TransientCleared);
                 }
                 self.view.apply_status_settings(self.state.status_bar());
                 self.sync_file_area(cx.app());
@@ -235,7 +235,12 @@ impl ShellRuntime {
             }
             ConfigChange::DebugOverlay(_) | ConfigChange::DebugOverlayCorner(_) => {
                 // The owned state already changed; keep the native mirror exact.
-                self.apply_overlay(cx.app(), self.state.overlay().visible(), self.state.overlay().corner());
+                super::effects::overlay::apply(
+                    self,
+                    cx.app(),
+                    self.state.overlay().visible(),
+                    self.state.overlay().corner(),
+                );
             }
             ConfigChange::WindowedRendering(_) => {
                 // The state already holds the flag; remount against it now.

@@ -154,6 +154,24 @@ pub fn load_startup(command_line: Option<&Path>) -> Result<LoadedConfig, ConfigE
     load_with_environment(command_line, &ConfigEnvironment::from_process())
 }
 
+/// Read one config file to a capped string, mapping failures to config errors.
+fn read_config_text(path: &Path) -> Result<String, ConfigError> {
+    let fd = sys::file::open_read(path)
+        .map_err(|error| ConfigError::Read { path: path.to_path_buf(), source: io::Error::from(error) })?;
+    let read = sys::file::read_to_string_capped(&fd, sys::file::CONFIG_READ_MAX).map_err(|error| match error {
+        sys::file::ReadTextError::Syscall(error) => {
+            ConfigError::Read { path: path.to_path_buf(), source: io::Error::from(error) }
+        }
+        sys::file::ReadTextError::Utf8(error) => {
+            ConfigError::Utf8 { path: path.to_path_buf(), source: error.utf8_error() }
+        }
+    })?;
+    if read.truncated {
+        return Err(ConfigError::TooLarge { path: path.to_path_buf(), cap: sys::file::CONFIG_READ_MAX });
+    }
+    Ok(read.text)
+}
+
 /// Load config with an injected environment snapshot.
 ///
 /// A missing default file uses defaults. A missing command-line or environment
@@ -195,20 +213,7 @@ pub fn load_with_environment(
         return Err(ConfigError::NotRegularFile { path: location.path });
     }
 
-    let fd = sys::file::open_read(&location.path)
-        .map_err(|error| ConfigError::Read { path: location.path.clone(), source: io::Error::from(error) })?;
-    let read = sys::file::read_to_string_capped(&fd, sys::file::CONFIG_READ_MAX).map_err(|error| match error {
-        sys::file::ReadTextError::Syscall(error) => {
-            ConfigError::Read { path: location.path.clone(), source: io::Error::from(error) }
-        }
-        sys::file::ReadTextError::Utf8(error) => {
-            ConfigError::Utf8 { path: location.path.clone(), source: error.utf8_error() }
-        }
-    })?;
-    if read.truncated {
-        return Err(ConfigError::TooLarge { path: location.path, cap: sys::file::CONFIG_READ_MAX });
-    }
-    let text = read.text;
+    let text = read_config_text(&location.path)?;
     let table =
         text.parse::<toml::Table>().map_err(|source| ConfigError::Parse { path: location.path.clone(), source })?;
     let (config, document_warnings) = apply_document(&table);
@@ -230,23 +235,9 @@ pub(crate) fn load_selected(location: &ConfigLocation) -> Result<LoadedConfig, C
     if !sys::stat::is_file(&stat) {
         return Err(ConfigError::NotRegularFile { path: location.path.clone() });
     }
-    let fd = sys::file::open_read(&location.path)
-        .map_err(|error| ConfigError::Read { path: location.path.clone(), source: io::Error::from(error) })?;
-    let read = sys::file::read_to_string_capped(&fd, sys::file::CONFIG_READ_MAX).map_err(|error| match error {
-        sys::file::ReadTextError::Syscall(error) => {
-            ConfigError::Read { path: location.path.clone(), source: io::Error::from(error) }
-        }
-        sys::file::ReadTextError::Utf8(error) => {
-            ConfigError::Utf8 { path: location.path.clone(), source: error.utf8_error() }
-        }
-    })?;
-    if read.truncated {
-        return Err(ConfigError::TooLarge { path: location.path.clone(), cap: sys::file::CONFIG_READ_MAX });
-    }
-    let table = read
-        .text
-        .parse::<toml::Table>()
-        .map_err(|source| ConfigError::Parse { path: location.path.clone(), source })?;
+    let text = read_config_text(&location.path)?;
+    let table =
+        text.parse::<toml::Table>().map_err(|source| ConfigError::Parse { path: location.path.clone(), source })?;
     let (config, mut warnings) = apply_document(&table);
     warnings.sort_by(|first, second| first.setting_path().cmp(second.setting_path()));
     Ok(LoadedConfig { config, location: location.clone(), warnings })
@@ -725,24 +716,7 @@ fn apply_theme(
                 match config_key {
                     ConfigKey::ThemeName => *name = Some(ThemeName::default()),
                     ConfigKey::ThemeMode => *mode = Some(ThemeMode::default()),
-                    ConfigKey::UiStyle
-                    | ConfigKey::TransparentBg
-                    | ConfigKey::IconStyle
-                    | ConfigKey::IconTransparency
-                    | ConfigKey::ForcedGlyphs
-                    | ConfigKey::ThumbnailFit
-                    | ConfigKey::ThemeOverride(_)
-                    | ConfigKey::Sidebar(_)
-                    | ConfigKey::FileView(_)
-                    | ConfigKey::Behavior(_)
-                    | ConfigKey::Preview(_)
-                    | ConfigKey::StatusBar(_)
-                    | ConfigKey::Advanced(_)
-                    | ConfigKey::Performance(_)
-                    | ConfigKey::Notification(_)
-                    | ConfigKey::ContextMenu(_)
-                    | ConfigKey::KeymapPreset
-                    | ConfigKey::Binding(_) => {}
+                    _ => {}
                 }
             }
         }
@@ -801,20 +775,7 @@ fn apply_ui(
                     ConfigKey::IconTransparency => *icon_transparency = Some(IconTransparency::default()),
                     ConfigKey::ForcedGlyphs => *forced_glyphs = Some(false),
                     ConfigKey::ThumbnailFit => *thumbnail_fit = Some(ThumbnailFit::default()),
-                    ConfigKey::ThemeName
-                    | ConfigKey::ThemeMode
-                    | ConfigKey::ThemeOverride(_)
-                    | ConfigKey::Sidebar(_)
-                    | ConfigKey::FileView(_)
-                    | ConfigKey::Behavior(_)
-                    | ConfigKey::Preview(_)
-                    | ConfigKey::StatusBar(_)
-                    | ConfigKey::Advanced(_)
-                    | ConfigKey::Performance(_)
-                    | ConfigKey::Notification(_)
-                    | ConfigKey::ContextMenu(_)
-                    | ConfigKey::KeymapPreset
-                    | ConfigKey::Binding(_) => {}
+                    _ => {}
                 }
             }
         }

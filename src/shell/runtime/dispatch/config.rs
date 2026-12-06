@@ -1,0 +1,51 @@
+//! Path resolution and config save/watch events.
+
+use super::super::ShellRuntime;
+use crate::shell::state::ShellEvent;
+use opentui::prelude::Cx;
+
+pub(crate) fn path_resolved(
+    runtime: &mut ShellRuntime,
+    cx: &mut Cx<'_>,
+    generation: u64,
+    result: &Result<crate::fs::location::Location, String>,
+) {
+    if let Some(result) = runtime.resolve.settle(generation, result.clone()) {
+        match result {
+            Ok(location) => runtime.apply_state_event(cx, ShellEvent::CommitPathEditor { location }),
+            Err(error) => runtime.push_error(cx.app(), "Path failed", &error),
+        }
+    }
+}
+
+pub(crate) fn saved(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, generation: u64, result: &Result<(), String>) {
+    if let Some(result) = runtime.save.settle(generation, result.clone()) {
+        let succeeded = result.is_ok();
+        let error = runtime.save.last_error().map(str::to_owned);
+        let event = match result {
+            Ok(()) => match error {
+                Some(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
+                None => ShellEvent::SaveSucceeded,
+            },
+            Err(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
+        };
+        runtime.apply_state_event(cx, event);
+        if succeeded {
+            runtime.refresh_written_config();
+        }
+    }
+    if runtime.save.last_error().is_some() {
+        super::super::effects::quit::schedule_config_retry(runtime, cx.app());
+    } else {
+        super::super::effects::quit::cancel_config_retry(runtime, cx.app());
+    }
+}
+
+pub(crate) fn watch(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
+    runtime.handle_config_watch(cx);
+}
+
+pub(crate) fn retry(runtime: &mut ShellRuntime, _cx: &mut Cx<'_>) {
+    runtime.config_retry = None;
+    runtime.save.retry();
+}

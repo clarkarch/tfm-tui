@@ -43,7 +43,7 @@
     reason = "the view is one large paint pass over absolute rows"
 )]
 
-use super::context_settings::{ContextPage, ContextRow, ContextTab, InsertChoice};
+use super::context_settings::{ContextPage, ContextRow, ContextTab, InsertChoice, label_of_choice};
 use super::runtime::RuntimeEvent;
 use super::state::ShellEvent;
 use crate::config::UiStyle;
@@ -412,7 +412,7 @@ impl ContextSettingsView {
                     let position = entry_position;
                     entry_position = entry_position.saturating_add(1);
                     let index = *index;
-                    let label = Text::new(app, label_of(*entry, document, page)).height(1).grow(1.0).selectable(false);
+                    let label = Text::new(app, label_of(*entry, document)).height(1).grow(1.0).selectable(false);
                     label.fg(open(resolved.text_base));
                     root.add(&label);
                     for (glyph, enabled, up) in [("↑", position > 0, true), ("↓", position + 1 < entry_count, false)]
@@ -796,7 +796,7 @@ fn extra_value(index: u8, document: &ContextMenuSettings) -> String {
 /// The rendered content identity of one row, so a document edit rebuilds it.
 fn row_signature(row: &ContextRow, document: &ContextMenuSettings, page: &ContextPage) -> String {
     match row {
-        ContextRow::Entry { entry, .. } => format!("e:{}", label_of(*entry, document, page)),
+        ContextRow::Entry { entry, .. } => format!("e:{}", label_of(*entry, document)),
         ContextRow::Available(choice) => format!("a:{}", label_of_choice(*choice, document)),
         ContextRow::Insert(choice) => format!("i:{}", label_of_choice(*choice, document)),
         ContextRow::Extra(index) => format!("x:{index}:{}", extra_value(*index, document)),
@@ -813,43 +813,12 @@ fn slot_row(page: &ContextPage, document: &ContextMenuSettings, fallback: usize)
     u16::try_from(index).unwrap_or(u16::MAX)
 }
 
-fn builtin_label(command: crate::config::BuiltinCommand) -> String {
-    match command {
-        crate::config::BuiltinCommand::Header => "(header)".to_owned(),
-        _ => command.label().to_owned(),
-    }
+fn label_of(entry: crate::config::MenuEntry, document: &ContextMenuSettings) -> String {
+    super::context_settings::label_of(entry, document, DIVIDER_LABEL)
 }
 
-fn label_of(entry: crate::config::MenuEntry, document: &ContextMenuSettings, page: &ContextPage) -> String {
-    let _ = page;
-    match entry {
-        crate::config::MenuEntry::Action(crate::config::MenuCommand::Builtin(command)) => builtin_label(command),
-        crate::config::MenuEntry::Action(crate::config::MenuCommand::Custom(id)) => {
-            document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())
-        }
-        crate::config::MenuEntry::Submenu(id) => {
-            document.submenu(id).map_or_else(|| "Submenu".to_owned(), |submenu| submenu.label.clone())
-        }
-        crate::config::MenuEntry::Divider { .. } => "──────── Divider ────────".to_owned(),
-        crate::config::MenuEntry::Blank { .. } => "(blank)".to_owned(),
-    }
-}
-
-fn label_of_choice(choice: InsertChoice, document: &ContextMenuSettings) -> String {
-    match choice {
-        InsertChoice::Divider => "Divider".to_owned(),
-        InsertChoice::Blank => "(blank)".to_owned(),
-        InsertChoice::Submenu => "Submenu...".to_owned(),
-        InsertChoice::CustomCommand => "New command...".to_owned(),
-        InsertChoice::Builtin(command) => builtin_label(command),
-        InsertChoice::Custom(id) => {
-            document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())
-        }
-        InsertChoice::SubmenuEntry(id) => {
-            document.submenu(id).map_or_else(|| "Submenu".to_owned(), |submenu| submenu.label.clone())
-        }
-    }
-}
+/// How the page paints a divider row between entry labels.
+const DIVIDER_LABEL: &str = "──────── Divider ────────";
 
 fn open(color: ThemeColor) -> OpenColor {
     super::theme_adapter::to_open_color(color)

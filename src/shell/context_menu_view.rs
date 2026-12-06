@@ -395,14 +395,7 @@ impl ContextMenuView {
             MenuRow::Blank => {}
             MenuRow::Command { label, icon, shortcut, enabled, danger, reason, .. } => {
                 if settings.show_icons() && !icon.is_empty() {
-                    let mut icon_view = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
-                    let role = crate::config::context_menu::catalog_role(icon);
-                    let tint = if *enabled { resolved.text_base } else { resolved.text_muted };
-                    let request =
-                        IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, resolved.surface_raised, true);
-                    let _ = icons.present_semantic(&mut icon_view, request);
-                    root.add(icon_view.slot());
-                    *icon_slot = Some(icon_view);
+                    add_row_icon(app, &root, icon, *enabled, resolved, icons, icon_settings, icon_slot);
                 }
                 let name = Text::new(app, label.clone()).height(1).selectable(false);
                 name.grow(1.0);
@@ -428,14 +421,7 @@ impl ContextMenuView {
             }
             MenuRow::Submenu { label, icon, enabled, reason, .. } => {
                 if settings.show_icons() && !icon.is_empty() {
-                    let mut icon_view = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
-                    let role = crate::config::context_menu::catalog_role(icon);
-                    let tint = if *enabled { resolved.text_base } else { resolved.text_muted };
-                    let request =
-                        IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, resolved.surface_raised, true);
-                    let _ = icons.present_semantic(&mut icon_view, request);
-                    root.add(icon_view.slot());
-                    *icon_slot = Some(icon_view);
+                    add_row_icon(app, &root, icon, *enabled, resolved, icons, icon_settings, icon_slot);
                 }
                 let name = Text::new(app, label.clone()).height(1).selectable(false);
                 name.grow(1.0);
@@ -512,24 +498,7 @@ impl ContextMenuView {
             let Some(row) = menu.rows().get(index) else {
                 continue;
             };
-            let (role, enabled, danger) = match row {
-                MenuRow::Command { icon, enabled, danger, .. } => {
-                    (crate::config::context_menu::catalog_role(icon), *enabled, *danger)
-                }
-                MenuRow::Submenu { icon, enabled, .. } => {
-                    (crate::config::context_menu::catalog_role(icon), *enabled, false)
-                }
-                MenuRow::Divider | MenuRow::Blank => continue,
-            };
-            let tint = if !enabled {
-                resolved.text_muted
-            } else if danger {
-                resolved.feedback_error
-            } else {
-                resolved.text_base
-            };
-            let _ = icons
-                .present_semantic(icon, IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, emphasis, true));
+            paint_row_icon(icon, row, emphasis, resolved, icons, icon_settings);
         }
     }
 
@@ -618,30 +587,60 @@ impl ContextMenuView {
             let Some(row) = submenu.rows().get(index) else {
                 continue;
             };
-            let (role, enabled, danger) = match row {
-                MenuRow::Command { icon, enabled, danger, .. } => {
-                    (crate::config::context_menu::catalog_role(icon), *enabled, *danger)
-                }
-                MenuRow::Submenu { icon, enabled, .. } => {
-                    (crate::config::context_menu::catalog_role(icon), *enabled, false)
-                }
-                MenuRow::Divider | MenuRow::Blank => continue,
-            };
-            let tint = if !enabled {
-                resolved.text_muted
-            } else if danger {
-                resolved.feedback_error
-            } else {
-                resolved.text_base
-            };
-            let _ = icons
-                .present_semantic(icon, IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, emphasis, true));
+            paint_row_icon(icon, row, emphasis, resolved, icons, icon_settings);
         }
     }
 }
 
 fn open(color: ThemeColor) -> OpenColor {
     super::theme_adapter::to_open_color(color)
+}
+
+/// Add one row's semantic icon cell, when the row carries an icon.
+fn add_row_icon(
+    app: &App,
+    root: &View,
+    icon: &str,
+    enabled: bool,
+    resolved: &ResolvedTheme,
+    icons: &mut IconRuntime,
+    icon_settings: crate::icons::IconSettings,
+    icon_slot: &mut Option<IconView>,
+) {
+    let mut icon_view = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
+    let role = crate::config::context_menu::catalog_role(icon);
+    let tint = if enabled { resolved.text_base } else { resolved.text_muted };
+    let request = IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, resolved.surface_raised, true);
+    let _ = icons.present_semantic(&mut icon_view, request);
+    root.add(icon_view.slot());
+    *icon_slot = Some(icon_view);
+}
+
+/// Tint and present one mounted row icon for its row classification.
+fn paint_row_icon(
+    icon: &mut IconView,
+    row: &MenuRow,
+    emphasis: ThemeColor,
+    resolved: &ResolvedTheme,
+    icons: &mut IconRuntime,
+    icon_settings: crate::icons::IconSettings,
+) {
+    let (role, enabled, danger) = match row {
+        MenuRow::Command { icon, enabled, danger, .. } => {
+            (crate::config::context_menu::catalog_role(icon), *enabled, *danger)
+        }
+        MenuRow::Submenu { icon, enabled, .. } => (crate::config::context_menu::catalog_role(icon), *enabled, false),
+        MenuRow::Divider | MenuRow::Blank => return,
+    };
+    let tint = if !enabled {
+        resolved.text_muted
+    } else if danger {
+        resolved.feedback_error
+    } else {
+        resolved.text_base
+    };
+    let _ =
+        icons.present_semantic(icon, IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, emphasis, true));
 }
 
 /// The divider rule width that fills the row between its one-cell paddings.

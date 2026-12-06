@@ -1,0 +1,290 @@
+//! Row presentation and icon painting for the mounted-row adapter.
+//!
+//! `present_window` mounts and diffs exactly the window rows. `present_slot`
+//! plans one row's text, colors, and thumbnail decision, then writes only the
+//! parts that changed. The icon and thumbnail arms are the documented paint
+//! details where the two styles differ.
+
+use super::super::label;
+use super::super::runtime::ThumbnailDecision;
+use super::super::surfaces::{self, Emphasis};
+use super::{Mounted, RowContext, Rows};
+use crate::browser::Browser;
+use crate::config::ThumbnailFit;
+use crate::fs::listing::Entry;
+use crate::icons::runtime::IconSemanticRequest;
+use crate::shell::inline_edit::InlineEdit;
+use crate::thumbs::ThumbnailKey;
+use crate::thumbs::ThumbnailPlan;
+use crate::thumbs::pool::ThumbnailPriority;
+use opentui::widget::Widget;
+
+impl Rows {
+    /// Present exactly the window rows.
+    pub(super) fn present_window(&mut self, browser: &Browser, entries: &[&Entry], context: &mut RowContext<'_>) {
+        let Some(rows) = self.window.rows() else {
+            self.unmount_all();
+            return;
+        };
+        for at in 0..self.pool.len() {
+            let outside =
+                self.pool.get(at).and_then(|slot| slot.mounted_index).is_some_and(|index| self.outside(index, &rows));
+            if outside {
+                self.unmount(at);
+            }
+        }
+        for index in self.row_entries(rows) {
+            let Some(entry) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)) else { continue };
+            let at = if let Some(at) = self.pool.iter().position(|slot| slot.mounted_index == Some(index)) {
+                at
+            } else {
+                let at = self.free_slot().unwrap_or(0);
+                self.mount_at(at, index);
+                at
+            };
+            self.present_slot(at, index, entry, browser, context);
+        }
+        for at in 0..self.pool.len() {
+            if self.pool.get(at).is_some_and(|slot| slot.mounted_index.is_none()) {
+                self.unmount(at);
+            }
+        }
+    }
+
+    /// Diff one mounted row against its plan.
+    #[allow(clippy::too_many_lines, reason = "one row's text, colors, and thumbnail diff together")]
+    fn present_slot(&mut self, at: usize, index: u32, entry: &Entry, browser: &Browser, context: &mut RowContext<'_>) {
+        let emphasis = if context.selection.contains(&entry.path) {
+            Emphasis::Selected
+        } else if context.focused == Some(&entry.path) {
+            Emphasis::Focused
+        } else if context.hovered == Some(index) {
+            Emphasis::Hovered
+        } else {
+            Emphasis::Resting
+        };
+        let ranges = if context.match_highlight { browser.match_ranges(entry).unwrap_or_default() } else { Vec::new() };
+        let (role, label) = self.cache.get(
+            context.app,
+            entry,
+            self.geometry.label_width(),
+            context.layout,
+            &self.folder_hints,
+            self.catalog.as_ref(),
+            context.folder_icons,
+        );
+        let paint = surfaces::surfaces(
+            emphasis,
+            context.resolved,
+            context.resting_base,
+            context.selected_surface,
+            context.selected_text,
+        );
+        let background = paint.background;
+        let muted = context.hidden_muted && entry.is_hidden() && emphasis != Emphasis::Selected;
+        let tint = if muted { context.resolved.text_muted } else { paint.tint };
+        let label_fg =
+            if muted { crate::shell::theme_adapter::to_open_color(context.resolved.text_muted) } else { paint.text_fg };
+        let match_fg = paint.match_fg;
+        let cell_plan = self.plan_cells(entry, label, paint.text_fg, &paint, &ranges, muted, context.now);
+        let signature = cell_plan.match_ranges.clone();
+        let _ = cell_plan.icon;
+        let thumb_cells = self.geometry.thumb_cells();
+        let priority = if self.visible_rows.contains(&self.geometry.row_of(index)) {
+            ThumbnailPriority::Window
+        } else {
+            ThumbnailPriority::Backlog
+        };
+        let decision =
+            context.thumbs.decide(self.style.view_mode(), index, entry, thumb_cells, context.generation, priority);
+        let editing = context.inline.map(InlineEdit::editing_path) == Some(entry.path.as_path());
+
+        let Some(slot) = self.pool.get_mut(at) else { return };
+        if slot.mounted_index != Some(index) {
+            // A slide can present a slot the hook could not mount.
+            slot.index.set(index);
+            slot.mounted_index = Some(index);
+            slot.mounted = None;
+        }
+        if !slot.root.is_visible() {
+            slot.root.visible(true);
+        }
+        if let Some(cell) = slot.cells.first() {
+            cell.visible(!editing);
+        }
+        if editing {
+            let draft = context.inline.map_or_else(|| std::borrow::Cow::Borrowed(""), InlineEdit::display_draft);
+            let session = context.inline.map(InlineEdit::session);
+            // A recycled slot can remount the same session with the text it held
+            // before the row scrolled away, so reseed on a text mismatch too.
+            if slot.editor_session != session || slot.editor.value().as_str() != draft.as_ref() {
+                slot.editor_session = session;
+                slot.editor.set_value(draft.as_ref());
+            }
+            let editor_fg = if context.inline.is_some_and(|edit| edit.error().is_some()) {
+                crate::shell::theme_adapter::to_open_color(context.resolved.feedback_error)
+            } else {
+                label_fg
+            };
+            slot.editor.colors(editor_fg, background).focused_colors(editor_fg, background).visible(true);
+        } else {
+            slot.editor.visible(false);
+        }
+        let mounted = slot.mounted.as_ref();
+        if let (Some(cell), Some(text), Some(fg)) =
+            (slot.cells.first_mut(), cell_plan.cells.first(), cell_plan.fgs.first())
+        {
+            let stale = mounted.is_none_or(|m| m.cells.first() != Some(text) || m.ranges != signature);
+            if stale {
+                if ranges.is_empty() {
+                    cell.set_text(text.clone());
+                } else {
+                    cell.set_text(label::render_content(
+                        context.app,
+                        &entry.name,
+                        self.geometry.label_width(),
+                        context.layout,
+                        &ranges,
+                        match_fg,
+                    ));
+                }
+            }
+            if mounted.is_none_or(|m| m.fgs.first() != Some(fg)) {
+                cell.fg(*fg);
+            }
+        }
+        for (at, cell) in slot.cells.iter_mut().enumerate().skip(1) {
+            let Some(text) = cell_plan.cells.get(at) else { continue };
+            let Some(fg) = cell_plan.fgs.get(at) else { continue };
+            if mounted.is_none_or(|m| m.cells.get(at) != Some(text)) {
+                cell.set_text(text.clone());
+            }
+            if mounted.is_none_or(|m| m.fgs.get(at) != Some(fg)) {
+                cell.fg(*fg);
+            }
+        }
+        if mounted.is_none_or(|m| m.background != background) {
+            slot.root.bg(background);
+        }
+        let fit = context.thumbs.fit();
+        let latest: Option<ThumbnailPlan> = match &decision {
+            ThumbnailDecision::Ready { plan, .. } | ThumbnailDecision::Pending { plan, .. } => Some(plan.clone()),
+            ThumbnailDecision::Icon => None,
+        };
+        let latest_key: Option<ThumbnailKey> = match &decision {
+            ThumbnailDecision::Ready { key, .. } => Some(key.clone()),
+            ThumbnailDecision::Pending { preview, .. } => preview.as_ref().map(|(key, _)| key.clone()),
+            ThumbnailDecision::Icon => None,
+        };
+        let thumb_changed =
+            mounted.and_then(|m| m.thumb.clone()) != latest || mounted.is_some_and(|m| m.path != entry.path);
+        let key_changed = mounted.and_then(|m| m.thumb_key.clone()) != latest_key;
+        let generation_changed = mounted.is_none_or(|m| m.generation != context.generation);
+        let fit_changed = mounted.is_some_and(|m| m.thumb_fit != fit);
+        let thumb_present = mounted.is_some_and(|m| m.thumb.is_some());
+        let build = |generation: u64,
+                     thumb: Option<ThumbnailPlan>,
+                     thumb_key: Option<ThumbnailKey>,
+                     thumb_fit: ThumbnailFit| Mounted {
+            path: entry.path.clone(),
+            role: role.clone(),
+            cells: cell_plan.cells.clone(),
+            ranges: signature.clone(),
+            fgs: cell_plan.fgs.clone(),
+            background,
+            flatten: paint.flatten,
+            tint,
+            generation,
+            thumb,
+            thumb_key,
+            thumb_fit,
+        };
+
+        match &decision {
+            ThumbnailDecision::Ready { plan, key, pixels } => {
+                if thumb_changed || generation_changed {
+                    slot.icon.prepare_thumbnail(
+                        thumb_cells.0,
+                        thumb_cells.1,
+                        context.thumbs.image_fit(),
+                        context.generation,
+                    );
+                    let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), context.generation);
+                } else if fit_changed {
+                    let _ = slot.icon.refit_thumbnail(context.thumbs.image_fit());
+                }
+                slot.mounted = Some(build(context.generation, Some(plan.clone()), Some(key.clone()), fit));
+            }
+            ThumbnailDecision::Pending { plan, generation, preview } => {
+                if thumb_changed || generation_changed || *generation != context.generation {
+                    let _ = slot.icon.prepare_thumbnail(
+                        thumb_cells.0,
+                        thumb_cells.1,
+                        context.thumbs.image_fit(),
+                        *generation,
+                    );
+                    if let Some((_, pixels)) = preview {
+                        let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), *generation);
+                    } else {
+                        slot.icon.show_placeholder(tint);
+                    }
+                } else if key_changed && let Some((_, pixels)) = preview {
+                    let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), *generation);
+                } else if fit_changed {
+                    let _ = slot.icon.refit_thumbnail(context.thumbs.image_fit());
+                }
+                slot.mounted = Some(build(*generation, Some(plan.clone()), latest_key, fit));
+            }
+            ThumbnailDecision::Icon => {
+                if self.style == super::RowStyle::Grid && thumb_present {
+                    slot.icon.restore_icon_slot();
+                }
+                let icon_stale = match self.style {
+                    super::RowStyle::Grid => {
+                        thumb_changed
+                            || slot.icon.is_pending()
+                            || mounted.is_none_or(|m| {
+                                m.role != role
+                                    || m.tint != tint
+                                    || m.flatten != paint.flatten
+                                    || m.generation != context.generation
+                            })
+                    }
+                    super::RowStyle::List => {
+                        slot.icon.is_pending()
+                            || mounted.is_none_or(|m| {
+                                m.role != role
+                                    || m.tint != tint
+                                    || m.flatten != paint.flatten
+                                    || m.generation != context.generation
+                            })
+                            || mounted.is_some_and(|m| m.thumb.is_some())
+                    }
+                };
+                if icon_stale {
+                    let request = IconSemanticRequest::new(
+                        &role,
+                        self.geometry.icon_slot(),
+                        context.icons,
+                        tint,
+                        paint.flatten,
+                        false,
+                    );
+                    if context.icon_runtime.present_semantic(&mut slot.icon, request).is_ok() {
+                        if self.style == super::RowStyle::List && context.thumbs.active() {
+                            slot.icon.reserve_thumbnail_slot(thumb_cells.0, thumb_cells.1);
+                        }
+                        slot.mounted = Some(build(context.generation, None, None, fit));
+                    } else {
+                        slot.mounted = None;
+                    }
+                } else if let Some(mounted) = &mut slot.mounted {
+                    mounted.cells.clone_from(&cell_plan.cells);
+                    mounted.ranges.clone_from(&signature);
+                    mounted.fgs.clone_from(&cell_plan.fgs);
+                    mounted.background = background;
+                }
+            }
+        }
+    }
+}

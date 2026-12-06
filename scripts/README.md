@@ -4,6 +4,15 @@ Place throwaway scripts, benchmark harnesses, and temporary diagnostics here.
 
 These files are development aids rather than production code and should not be imported by the `tfm` crate.
 
+## Quality gates
+
+`check-dupes.sh` fails on new production clones and on any count above
+`dupe-cap.json`. `production-tree.py` mirrors `src/` without `#[cfg(test)]`
+modules so only production code is measured. `check-file-size.py` fails when a
+source file grows past its budget in `file-size-budget.json`. Both run in CI and
+before the final build. The first needs `jscpd` on `PATH` or in `~/.local/bin`,
+and both accept an update mode that tightens the ratchet.
+
 ## Icon benchmark
 
 Run the icon benchmark against the optimized artifact:

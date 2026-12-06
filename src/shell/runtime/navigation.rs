@@ -497,7 +497,7 @@ impl ShellRuntime {
             _ => false,
         };
         if changed {
-            self.show_navigation_transient(app, target);
+            super::dispatch::status::show_navigation_transient(self, app, target);
         }
         self.apply_browser_event(app, event);
     }
@@ -521,7 +521,7 @@ impl ShellRuntime {
             return;
         };
         if changed {
-            self.show_navigation_transient(app, target);
+            super::dispatch::status::show_navigation_transient(self, app, target);
         }
         self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
     }

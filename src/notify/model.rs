@@ -35,6 +35,7 @@
 //! - `clear` removes every toast and every timer immediately.
 
 use super::desktop::DesktopOutcome;
+use super::progress::ProgressStart;
 
 /// The visual and severity level of one toast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -913,21 +914,11 @@ impl ToastModel {
     }
 
     /// Start one progress toast.
-    #[allow(clippy::too_many_arguments, reason = "one start carries its labels, counter, control, and viewport")]
-    pub fn progress_started(
-        &mut self,
-        verb: impl Into<String>,
-        unit: ProgressUnit,
-        total: Option<u64>,
-        control: std::sync::Arc<dyn ProgressControl>,
-        width: u16,
-        height: u16,
-        measure: &dyn Fn(&str) -> u32,
-    ) -> (ToastId, Vec<Effect>) {
+    pub fn progress_started(&mut self, start: ProgressStart<'_>) -> (ToastId, Vec<Effect>) {
+        let ProgressStart { verb, unit, total, control, width, height, measure } = start;
         self.width = width;
         self.height = height;
         let mut effects = self.evict_for_capacity();
-        let verb = verb.into();
         let id = ToastId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
         let message = String::new();
@@ -1133,8 +1124,8 @@ fn is_wide(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Effect, HoldReason, Level, Lifetime, Phase, ProgressControl, ProgressEvent, ProgressOutcome, ProgressStatus,
-        ProgressUnit, Toast, ToastDraft, ToastId, ToastKind, ToastModel,
+        Effect, HoldReason, Level, Lifetime, Phase, ProgressControl, ProgressEvent, ProgressOutcome, ProgressStart,
+        ProgressStatus, ProgressUnit, Toast, ToastDraft, ToastId, ToastKind, ToastModel,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1168,6 +1159,23 @@ mod tests {
 
     fn width(text: &str) -> u32 {
         super::plain_width(text)
+    }
+
+    fn start_progress(
+        model: &mut ToastModel,
+        unit: ProgressUnit,
+        total: Option<u64>,
+        control: Arc<dyn ProgressControl>,
+    ) -> (ToastId, Vec<Effect>) {
+        model.progress_started(ProgressStart {
+            verb: "Copying".to_owned(),
+            unit,
+            total,
+            control,
+            width: 80,
+            height: 24,
+            measure: &width,
+        })
     }
 
     fn push(model: &mut ToastModel, title: &str, message: &str) -> ToastId {
@@ -1226,7 +1234,7 @@ mod tests {
             model.push(ToastDraft::new(Level::Info, format!("a{index}"), "a"), 80, 24, &width);
         }
         let control = FakeControl::new();
-        let (id, effects) = model.progress_started("Copying", ProgressUnit::Members, Some(2), control, 80, 24, &width);
+        let (id, effects) = start_progress(&mut model, ProgressUnit::Members, Some(2), control);
         assert_eq!(model.toasts().len(), model.cap());
         assert!(model.toasts().iter().any(|toast| toast.id() == id));
         assert!(model.overflow() > 0);
@@ -1532,7 +1540,7 @@ mod tests {
         let control = FakeControl::new();
         let concrete = Arc::clone(&control);
         let control: Arc<dyn ProgressControl> = concrete;
-        let (id, effects) = model.progress_started("Copying", ProgressUnit::Bytes, Some(100), control, 80, 24, &width);
+        let (id, effects) = start_progress(&mut model, ProgressUnit::Bytes, Some(100), control);
         assert!(matches!(model.toasts()[0].kind(), ToastKind::Progress { .. }));
         assert!(!effects.iter().any(|effect| matches!(effect, Effect::ArmExpiry { .. })));
         model.progress(id, ProgressEvent::Counted { done: 25, total: Some(100) }, &width);
@@ -1556,7 +1564,7 @@ mod tests {
     fn a_failed_progress_stays_sticky() {
         let mut model = ToastModel::default();
         let control = FakeControl::new();
-        let (id, _) = model.progress_started("Copying", ProgressUnit::Members, None, control, 80, 24, &width);
+        let (id, _) = start_progress(&mut model, ProgressUnit::Members, None, control);
         let effects = model.progress(id, ProgressEvent::Settled(ProgressOutcome::Failed), &width);
         assert!(!effects.iter().any(|effect| matches!(effect, Effect::ArmExpiry { .. })));
         if let ToastKind::Progress { status, .. } = model.toasts()[0].kind() {

@@ -1,0 +1,57 @@
+//! Status transients and status-bar clicks.
+
+use super::super::ShellRuntime;
+use crate::browser::Event as BrowserEvent;
+use crate::shell::status::{StatusEffect, StatusEvent, StatusMessage};
+use opentui::prelude::{App, Cx};
+use std::time::Duration;
+
+pub(crate) fn bar_click(runtime: &mut ShellRuntime, app: &App) {
+    let event = match runtime.state.status_bar().click() {
+        crate::config::StatusClick::None => return,
+        crate::config::StatusClick::InvertSelection => BrowserEvent::InvertSelection,
+        crate::config::StatusClick::ClearSelection => BrowserEvent::ClearSelection,
+    };
+    runtime.apply_browser_event(app, event);
+}
+
+pub(crate) fn bar_transient_expired(runtime: &mut ShellRuntime, app: &App, generation: u64) {
+    apply_event(runtime, app, StatusEvent::TransientExpired(generation));
+}
+
+pub(crate) fn apply_event(runtime: &mut ShellRuntime, app: &App, event: StatusEvent) {
+    for effect in runtime.status.transition(event) {
+        match effect {
+            StatusEffect::Repaint => runtime.sync_file_area(app),
+            StatusEffect::Deadline(generation) => {
+                cancel_timer(runtime, app);
+                let proxy = runtime.proxy.clone();
+                let ms = u64::from(runtime.state.status_bar().transient_ms());
+                runtime.status_timer = Some(app.set_timeout(Duration::from_millis(ms), move |_| {
+                    let _ = proxy.send(super::super::RuntimeEvent::StatusBarTransientExpired { generation });
+                }));
+            }
+        }
+    }
+}
+
+/// Show one navigation transient, if navigation transients are enabled.
+pub(crate) fn show_navigation_transient(runtime: &mut ShellRuntime, app: &App, target: String) {
+    let settings = runtime.state.status_bar();
+    if !settings.transient() || !settings.transient_navigation() {
+        return;
+    }
+    apply_event(runtime, app, StatusEvent::TransientShown(StatusMessage::Navigation { target }));
+}
+
+/// Cancel the running status transient timer.
+pub(crate) fn cancel_timer(runtime: &mut ShellRuntime, app: &App) {
+    if let Some(timer) = runtime.status_timer.take() {
+        app.cancel_timer(timer);
+    }
+}
+
+/// One status event that only needs a `Cx` for the app.
+pub(crate) fn click(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
+    bar_click(runtime, cx.app());
+}

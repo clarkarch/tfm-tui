@@ -11,7 +11,7 @@ use crate::shell::layout::ShellLayout;
 use crate::shell::sidebar::SidebarPaint;
 use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
 use crate::shell::surfaces;
-use crate::sys::proc::{self, PollOutcome, ReadState};
+use crate::sys::proc;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::{App, AppProxy, Cx};
 use std::ffi::{OsStr, OsString};
@@ -224,35 +224,12 @@ pub(super) fn probe_with(command: &std::process::Command, deadline: Duration) ->
 
     let started = Instant::now();
     let mut bytes = Vec::new();
-    let mut expired = false;
-    loop {
-        let remaining = deadline.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            expired = true;
-            break;
+    match proc::read_until_deadline(&stdout, &mut bytes, PROBE_READ_MAX, deadline) {
+        Ok(proc::LimitedRead::Complete) => {}
+        Ok(proc::LimitedRead::Expired) | Err(_) => {
+            let _ = proc::kill_and_wait(&mut child);
+            return DeviceProbe::Failed;
         }
-        match proc::poll_deadline(&stdout, remaining) {
-            Ok(PollOutcome::TimedOut) => {
-                expired = true;
-                break;
-            }
-            Ok(PollOutcome::Ready) => match proc::read_fd_capped(&stdout, &mut bytes, PROBE_READ_MAX) {
-                Ok(ReadState::Eof | ReadState::Full) => break,
-                Ok(ReadState::WouldBlock) => {}
-                Err(_) => {
-                    let _ = proc::kill_and_wait(&mut child);
-                    return DeviceProbe::Failed;
-                }
-            },
-            Err(_) => {
-                let _ = proc::kill_and_wait(&mut child);
-                return DeviceProbe::Failed;
-            }
-        }
-    }
-    if expired {
-        let _ = proc::kill_and_wait(&mut child);
-        return DeviceProbe::Failed;
     }
     let remaining = deadline.saturating_sub(started.elapsed());
     match proc::wait_deadline(&mut child, remaining) {

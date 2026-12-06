@@ -81,6 +81,7 @@ mod menu_view;
 mod notify_view;
 mod overlay;
 mod probe;
+mod row_view;
 pub(crate) mod runtime;
 mod scroll_glide;
 mod sidebar;
@@ -95,10 +96,7 @@ mod view_window;
 pub use probe::{MountCounts, grid_ticker, list_ticker, mount_counts, scroll_reports};
 pub use runtime::{ListingBackend, ShellHandle, SystemListingBackend};
 
-use crate::config::browser::BrowserSettings;
 use crate::config::{ConfigLocation, LoadedConfig};
-use crate::icons::IconSettings;
-use crate::keys::config::KeyConfig;
 use crate::launch::Target;
 use crate::theme::ThemeSettings;
 use opentui::prelude::App;
@@ -136,27 +134,7 @@ pub fn build_with_settings_and_warnings(
     runtime::install(
         app,
         target,
-        runtime::ShellInstall {
-            settings,
-            ui: crate::config::UiSettings::default(),
-            sidebar: crate::config::SidebarSettings::default(),
-            icons: IconSettings::default(),
-            browser: BrowserSettings::default(),
-            behavior: crate::config::BehaviorSettings::default(),
-            preview: crate::config::PreviewSettings::default(),
-            status_bar: crate::config::StatusBarSettings::default(),
-            advanced: crate::config::AdvancedSettings::default(),
-            performance: crate::config::PerformanceSettings::default(),
-            notifications: crate::config::NotificationSettings::default(),
-            context_menu: crate::config::ContextMenuSettings::default(),
-            keys: KeyConfig::default(),
-            startup_warnings,
-            config_location: None,
-            places: None,
-            root_label: runtime::RootLabel::Machine,
-            devices_probe: true,
-            listing_backend: None,
-        },
+        runtime::ShellInstall { settings, startup_warnings, ..runtime::ShellInstall::default() },
     )
 }
 
@@ -183,31 +161,11 @@ pub fn build_with_loaded_config_and_places(
     places: Option<crate::places::PlacesEnvironment>,
 ) -> ShellHandle {
     let startup_warnings = loaded.warnings.iter().map(ToString::to_string).collect();
-    runtime::install(
-        app,
-        target,
-        runtime::ShellInstall {
-            settings: &loaded.config.theme,
-            ui: loaded.config.ui,
-            sidebar: loaded.config.sidebar,
-            icons: loaded.config.icons,
-            browser: loaded.config.browser,
-            behavior: loaded.config.behavior,
-            preview: loaded.config.preview,
-            status_bar: loaded.config.status_bar,
-            advanced: loaded.config.advanced,
-            performance: loaded.config.performance,
-            notifications: loaded.config.notifications,
-            context_menu: loaded.config.context_menu.clone(),
-            keys: loaded.config.keys.clone(),
-            startup_warnings,
-            config_location: Some(loaded.location.clone()),
-            devices_probe: places.is_none(),
-            listing_backend: None,
-            root_label: root_label_for(places.is_some()),
-            places,
-        },
-    )
+    let mut install = install_from_loaded(loaded, startup_warnings);
+    install.devices_probe = places.is_none();
+    install.root_label = root_label_for(places.is_some());
+    install.places = places;
+    runtime::install(app, target, install)
 }
 
 /// Build the persistent app shell with default settings and an injected
@@ -235,25 +193,10 @@ pub fn build_with_places_and_root_label(
         app,
         target,
         runtime::ShellInstall {
-            settings: &ThemeSettings::default(),
-            ui: crate::config::UiSettings::default(),
-            sidebar: crate::config::SidebarSettings::default(),
-            icons: IconSettings::default(),
-            browser: BrowserSettings::default(),
-            behavior: crate::config::BehaviorSettings::default(),
-            preview: crate::config::PreviewSettings::default(),
-            status_bar: crate::config::StatusBarSettings::default(),
-            advanced: crate::config::AdvancedSettings::default(),
-            performance: crate::config::PerformanceSettings::default(),
-            notifications: crate::config::NotificationSettings::default(),
-            context_menu: crate::config::ContextMenuSettings::default(),
-            keys: KeyConfig::default(),
-            startup_warnings: Vec::new(),
-            config_location: None,
             places: Some(places),
             root_label: runtime::RootLabel::Fixed(root_label.to_owned()),
             devices_probe: false,
-            listing_backend: None,
+            ..runtime::ShellInstall::default()
         },
     )
 }
@@ -273,25 +216,11 @@ pub fn build_with_places_and_backend(
         app,
         target,
         runtime::ShellInstall {
-            settings: &ThemeSettings::default(),
-            ui: crate::config::UiSettings::default(),
-            sidebar: crate::config::SidebarSettings::default(),
-            icons: IconSettings::default(),
-            browser: BrowserSettings::default(),
-            behavior: crate::config::BehaviorSettings::default(),
-            preview: crate::config::PreviewSettings::default(),
-            status_bar: crate::config::StatusBarSettings::default(),
-            advanced: crate::config::AdvancedSettings::default(),
-            performance: crate::config::PerformanceSettings::default(),
-            notifications: crate::config::NotificationSettings::default(),
-            context_menu: crate::config::ContextMenuSettings::default(),
-            keys: KeyConfig::default(),
-            startup_warnings: Vec::new(),
-            config_location: None,
             places: Some(places),
             root_label: runtime::RootLabel::Fixed("Root".to_owned()),
             devices_probe: false,
             listing_backend: Some(backend),
+            ..runtime::ShellInstall::default()
         },
     )
 }
@@ -309,31 +238,12 @@ pub fn build_with_loaded_config_and_places_and_backend(
     backend: Arc<dyn ListingBackend>,
 ) -> ShellHandle {
     let startup_warnings = loaded.warnings.iter().map(ToString::to_string).collect();
-    runtime::install(
-        app,
-        target,
-        runtime::ShellInstall {
-            settings: &loaded.config.theme,
-            ui: loaded.config.ui,
-            sidebar: loaded.config.sidebar,
-            icons: loaded.config.icons,
-            browser: loaded.config.browser,
-            behavior: loaded.config.behavior,
-            preview: loaded.config.preview,
-            status_bar: loaded.config.status_bar,
-            advanced: loaded.config.advanced,
-            performance: loaded.config.performance,
-            notifications: loaded.config.notifications,
-            context_menu: loaded.config.context_menu.clone(),
-            keys: loaded.config.keys.clone(),
-            startup_warnings,
-            config_location: Some(loaded.location.clone()),
-            places: Some(places),
-            root_label: runtime::RootLabel::Fixed("Root".to_owned()),
-            devices_probe: false,
-            listing_backend: Some(backend),
-        },
-    )
+    let mut install = install_from_loaded(loaded, startup_warnings);
+    install.places = Some(places);
+    install.root_label = runtime::RootLabel::Fixed("Root".to_owned());
+    install.devices_probe = false;
+    install.listing_backend = Some(backend);
+    runtime::install(app, target, install)
 }
 
 /// Build the persistent app shell with a selected config location.
@@ -355,26 +265,36 @@ pub fn build_with_settings_and_warnings_and_location(
         target,
         runtime::ShellInstall {
             settings,
-            ui: crate::config::UiSettings::default(),
-            sidebar: crate::config::SidebarSettings::default(),
-            icons: IconSettings::default(),
-            browser: BrowserSettings::default(),
-            behavior: crate::config::BehaviorSettings::default(),
-            preview: crate::config::PreviewSettings::default(),
-            status_bar: crate::config::StatusBarSettings::default(),
-            advanced: crate::config::AdvancedSettings::default(),
-            performance: crate::config::PerformanceSettings::default(),
-            notifications: crate::config::NotificationSettings::default(),
-            context_menu: crate::config::ContextMenuSettings::default(),
-            keys: KeyConfig::default(),
             startup_warnings,
             config_location: Some(config_location),
             devices_probe: places.is_none(),
-            listing_backend: None,
             root_label: root_label_for(places.is_some()),
             places,
+            ..runtime::ShellInstall::default()
         },
     )
+}
+
+/// The install fields a loaded config supplies.
+fn install_from_loaded(loaded: &LoadedConfig, startup_warnings: Vec<String>) -> runtime::ShellInstall<'_> {
+    runtime::ShellInstall {
+        settings: &loaded.config.theme,
+        ui: loaded.config.ui,
+        sidebar: loaded.config.sidebar,
+        icons: loaded.config.icons,
+        browser: loaded.config.browser,
+        behavior: loaded.config.behavior,
+        preview: loaded.config.preview,
+        status_bar: loaded.config.status_bar,
+        advanced: loaded.config.advanced,
+        performance: loaded.config.performance,
+        notifications: loaded.config.notifications,
+        context_menu: loaded.config.context_menu.clone(),
+        keys: loaded.config.keys.clone(),
+        startup_warnings,
+        config_location: Some(loaded.location.clone()),
+        ..runtime::ShellInstall::default()
+    }
 }
 
 /// The root crumb's label source for one launch.

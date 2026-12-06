@@ -213,6 +213,44 @@ pub fn poll_deadline<Fd: AsFd>(fd: &Fd, timeout: Duration) -> Result<PollOutcome
     }
 }
 
+/// How a deadline-bounded capped read ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitedRead {
+    /// EOF or the cap ended the read.
+    Complete,
+    /// The deadline expired first.
+    Expired,
+}
+
+/// Read `fd` until EOF, its cap, or the deadline.
+///
+/// The descriptor must already be nonblocking.
+///
+/// # Errors
+///
+/// The error of the failing `poll` or `read`.
+pub fn read_until_deadline<Fd: AsFd>(
+    fd: &Fd,
+    out: &mut Vec<u8>,
+    cap: usize,
+    deadline: Duration,
+) -> Result<LimitedRead, Errno> {
+    let started = Instant::now();
+    loop {
+        let remaining = deadline.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Ok(LimitedRead::Expired);
+        }
+        match poll_deadline(fd, remaining)? {
+            PollOutcome::TimedOut => return Ok(LimitedRead::Expired),
+            PollOutcome::Ready => match read_fd_capped(fd, out, cap)? {
+                ReadState::Eof | ReadState::Full => return Ok(LimitedRead::Complete),
+                ReadState::WouldBlock => {}
+            },
+        }
+    }
+}
+
 /// Appends readable bytes from `fd` to `out`, stopping at `cap`.
 ///
 /// The descriptor should be nonblocking. [`ReadState::WouldBlock`] means the
@@ -338,6 +376,31 @@ mod tests {
         let state = read_fd_capped(&read_end, &mut out, 16).expect("the read should succeed");
         assert!(matches!(state, ReadState::Eof | ReadState::WouldBlock));
         assert_eq!(out, b"word");
+    }
+
+    #[test]
+    fn a_deadline_read_finishes_at_eof() {
+        let (read_end, write_end) = rustix::pipe::pipe().expect("the pipe should be created");
+        rustix::io::write(&write_end, b"word").expect("the pipe should accept the write");
+        drop(write_end);
+        set_nonblock(&read_end).expect("the flag should set");
+
+        let mut out = Vec::new();
+        let outcome =
+            super::read_until_deadline(&read_end, &mut out, 16, Duration::from_secs(2)).expect("the read should run");
+        assert_eq!(outcome, super::LimitedRead::Complete);
+        assert_eq!(out, b"word");
+    }
+
+    #[test]
+    fn a_deadline_read_expires_on_a_wedged_pipe() {
+        let (read_end, _write_end) = rustix::pipe::pipe().expect("the pipe should be created");
+        set_nonblock(&read_end).expect("the flag should set");
+
+        let mut out = Vec::new();
+        let outcome = super::read_until_deadline(&read_end, &mut out, 16, Duration::from_millis(50))
+            .expect("the read should run");
+        assert_eq!(outcome, super::LimitedRead::Expired);
     }
 
     #[test]

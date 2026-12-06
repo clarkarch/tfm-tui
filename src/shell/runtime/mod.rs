@@ -1,10 +1,14 @@
 //! The `OpenTUI` runtime that owns and updates the app shell.
 //!
 //! The runtime is the shell's framework boundary. This module owns the state
-//! struct, construction, the event dispatch table, and the effect sink; the
-//! work an event or effect triggers lives in the submodules below, one per
-//! concern:
+//! struct, the event dispatch router, and the effect sink; construction lives
+//! in [`boot`] and the work an event or effect triggers lives in the
+//! submodules below, one per concern:
 //!
+//! - [`dispatch`]: the arm bodies behind the [`ShellRuntime::handle`] router.
+//! - [`effects`]: the arm bodies behind the [`ShellRuntime::apply_effect`] router.
+//! - [`boot`]: the one startup sequence that mounts the shell.
+//! - [`handle`]: the external handle that sends events on the app proxy.
 //! - [`places`]: the sidebar place sources, cursor, and device probe.
 //! - [`topbar`]: the directory bar, breadcrumbs, sort popup, and path editor.
 //! - [`navigation`]: directory reads, history, and open handling.
@@ -21,12 +25,17 @@
 //! [`ShellState::transition`] and every widget update goes through a `sync`
 //! here or in a submodule.
 
+mod boot;
 mod context_menu;
 mod dialogs;
+mod dispatch;
 mod edit;
+mod effects;
 mod files;
+mod handle;
 mod icons;
 mod input;
+mod install;
 mod listing;
 mod manage;
 mod memory;
@@ -43,43 +52,42 @@ mod topbar;
 use super::grid::GridView;
 use super::layout::ShellLayout;
 use super::list::ListView;
-use super::menu_view::{MenuPanelKind, MenuView};
+use super::menu_view::MenuView;
 use super::notify_view::{ProgressAction, ToastView};
 use super::sidebar::SidebarView;
-use super::state::{
-    FocusTarget, MenuOpenSource, MenuView as MenuState, SettingsPane, ShellEffect, ShellEvent, ShellNotice,
-    ShellNoticeKind, ShellState, WorkspaceRegion,
-};
-use super::status::{StatusEffect, StatusEvent, StatusMessage, StatusModel};
+pub(crate) use super::state::WorkspaceRegion;
+use super::state::{MenuOpenSource, ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState};
+use super::status::StatusModel;
 use super::theme_adapter;
 use super::top_bar::TopBarView;
 use super::view::ShellView;
-use crate::browser::{Browser, Event as BrowserEvent};
+use crate::browser::Browser;
 use crate::config::writer::{ConfigChange, ConfigWriter};
 use crate::config::{ConfigLocation, SidebarSettings, UiSettings};
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
-use crate::icons::runtime::{GraphicsSupport, IconRuntime, IconRuntimeDiagnostics};
+use crate::icons::runtime::{GraphicsSupport, IconRuntime};
 use crate::keys::capture::CaptureEvent;
 use crate::keys::config::KeyConfig;
 use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
-use crate::notify::{
-    Effect as ToastEffect, HoldReason, NotificationApi, ProgressEvent, ToastDraft, ToastId, ToastKind,
-};
+use crate::notify::{Effect as ToastEffect, NotificationApi, ToastDraft, ToastId};
 use crate::ops::{Engine, EventSink as OpEventSink, OpEvent};
 use crate::places::{DeviceProbe, PlacesEnvironment, PlacesState};
-use crate::theme::{ResolvedMode, ResolvedTheme, TerminalThemeInput, ThemeController, ThemeEvent};
+pub(crate) use crate::shell::state::menu_settings::selected_settings_row;
+use crate::theme::{ResolvedTheme, TerminalThemeInput, ThemeController, ThemeEvent};
 use crate::work::WorkPool;
 use opentui::app::ProxyError;
 use opentui::app::TimerId;
-use opentui::prelude::{App, AppProxy, Cx, Modifiers, MouseButton, MouseEventKind};
+use opentui::prelude::{App, AppProxy, Cx, Modifiers};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+pub use handle::ShellHandle;
 use input::{CaptureGate, ToastGate};
+pub(super) use install::{ShellInstall, install};
 pub use listing::{ListingBackend, SystemListingBackend};
 use places::DeviceJob;
 use resolve::ResolveState;
@@ -474,196 +482,6 @@ pub(crate) enum RuntimeEvent {
     },
 }
 
-/// A handle for changing the running shell from outside its event loop.
-#[derive(Clone, Debug)]
-pub struct ShellHandle {
-    proxy: AppProxy,
-    startup_warnings: Vec<String>,
-    settled: Arc<std::sync::atomic::AtomicU64>,
-    icons_pending: Arc<std::sync::atomic::AtomicUsize>,
-    desktop_sent: Arc<std::sync::Mutex<Vec<String>>>,
-}
-
-impl ShellHandle {
-    /// The complete warning list captured at startup.
-    #[must_use]
-    pub fn startup_warnings(&self) -> &[String] {
-        &self.startup_warnings
-    }
-
-    /// How many listing settles this shell has applied.
-    ///
-    /// Tests poll this to know the first listing landed.
-    #[must_use]
-    pub fn settled_count(&self) -> u64 {
-        self.settled.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// How many icon rasters are still queued or rendering.
-    ///
-    /// Tests poll this to know a repaint finished rather than assert on a
-    /// pending placeholder.
-    #[must_use]
-    pub fn icons_pending(&self) -> usize {
-        self.icons_pending.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Navigate to one location, as the UI does.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn navigate(&self, location: Location) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::State(ShellEvent::NavigatePath(location)))
-    }
-
-    /// Apply validated theme settings to the mounted shell.
-    ///
-    /// The change is queued on the app's event loop, so existing widgets are
-    /// recolored without restarting tfm.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn set_theme(&self, settings: &crate::theme::ThemeSettings) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::Theme(ThemeEvent::SettingsChanged(settings.clone())))
-    }
-
-    /// Show a non-blocking startup notice.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn set_notice(&self, message: impl Into<String>) -> Result<(), ProxyError> {
-        let notice = ShellNotice { message: message.into(), kind: ShellNoticeKind::Startup };
-        self.proxy.send(RuntimeEvent::State(ShellEvent::NoticeChanged(Some(notice))))
-    }
-
-    /// Clear the startup notice.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn clear_notice(&self) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::State(ShellEvent::NoticeChanged(None)))
-    }
-
-    /// Rebind one action and save the change atomically.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn set_binding(&self, action: crate::keys::action::Action, shortcuts: Vec<String>) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::KeyChange(ConfigChange::Binding { action, shortcuts }))
-    }
-
-    /// Record a terminal palette observation, as an OSC reply would.
-    ///
-    /// Tests use this because a headless app has no terminal to answer
-    /// palette queries. The observation is queued on the app's event loop.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn observe_terminal_palette(&self, terminal: TerminalThemeInput) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalPaletteObserved(terminal)))
-    }
-
-    /// Push a plain toast without a desktop outcome.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn notify(&self, level: crate::notify::Level, title: &str, message: &str) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::ToastPush(ToastDraft::new(level, title, message)))
-    }
-
-    /// Push a sticky toast.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn notify_sticky(&self, level: crate::notify::Level, title: &str, message: &str) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::ToastPush(ToastDraft::new(level, title, message).sticky()))
-    }
-
-    /// Dismiss one toast.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn dismiss_notification(&self, id: ToastId) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::ToastDismiss(id))
-    }
-
-    /// Start one progress toast with caller-owned controls.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn notify_progress(
-        &self,
-        verb: &str,
-        unit: crate::notify::ProgressUnit,
-        total: Option<u64>,
-        control: Arc<dyn crate::notify::ProgressControl>,
-    ) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::ToastProgressStart { verb: verb.to_owned(), unit, total, control })
-    }
-
-    /// Dismiss every toast.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn dismiss_all_notifications(&self) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::ToastDismissAll)
-    }
-
-    /// Send one desktop notice through the policy, focus state, and cooldown.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn notify_desktop(
-        &self,
-        outcome: crate::notify::DesktopOutcome,
-        title: &str,
-        message: &str,
-    ) -> Result<(), ProxyError> {
-        self.push_desktop(outcome, title, message)
-    }
-
-    /// Apply a terminal focus change, as the focus handler would.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn set_terminal_focus(&self, focused: bool) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::TerminalFocus(focused))
-    }
-
-    /// The desktop notice bodies sent in this session.
-    #[must_use]
-    pub fn desktop_sent(&self) -> Vec<String> {
-        self.desktop_sent.lock().map(|sent| sent.clone()).unwrap_or_default()
-    }
-
-    fn push_desktop(
-        &self,
-        outcome: crate::notify::DesktopOutcome,
-        title: &str,
-        message: &str,
-    ) -> Result<(), ProxyError> {
-        let level = match outcome {
-            crate::notify::DesktopOutcome::Done => crate::notify::Level::Success,
-            crate::notify::DesktopOutcome::Failed => crate::notify::Level::Error,
-            crate::notify::DesktopOutcome::Cancelled => crate::notify::Level::Info,
-        };
-        self.proxy.send(RuntimeEvent::ToastPush(ToastDraft::new(level, title, message).with_outcome(outcome)))
-    }
-}
-
 /// The double-click detector state. Only plain clicks arm or compare it.
 #[derive(Debug)]
 enum ClickState {
@@ -805,648 +623,148 @@ struct ShellRuntime {
 }
 
 impl ShellRuntime {
-    #[allow(clippy::too_many_lines, reason = "one startup sequence keeps every mount and guard in order")]
-    pub(super) fn new(app: &App, target: &Target, proxy: &AppProxy, startup: ShellStartup<'_>) -> Self {
-        let ShellStartup {
-            settings,
-            ui,
-            sidebar,
-            icons,
-            browser,
-            behavior,
-            preview,
-            status_bar,
-            advanced,
-            performance,
-            notifications,
-            context_menu,
-            keys,
-            startup_notice,
-            config_location,
-            places,
-            root_label,
-            devices_probe,
-            listing_backend,
-        } = startup;
-        let state = ShellState::new_with_settings(
-            super::layout::ShellViewport { width: app.size().0, height: app.size().1 },
-            ui,
-            sidebar,
-            icons,
-            browser,
-            behavior,
-            preview,
-            keys.clone(),
-            status_bar,
-            advanced,
-            performance,
-            notifications,
-            context_menu,
-        );
-        let palette = app.palette();
-        let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
-        let theme = ThemeController::new(settings, terminal);
-        let resolution = theme.theme();
-        let resolved = *resolution.theme();
-        let open_theme = theme_adapter::to_opentui(&resolved, state.transparent_bg());
-        app.set_theme(open_theme);
-
-        let mut view = ShellView::new(app, target, proxy, ui.style(), ui.transparent_bg(), resolved, status_bar);
-        view.apply_theme(open_theme);
-        view.apply_layout(ShellLayout::calculate(
-            state.viewport(),
-            state.sidebar_width(),
-            state.preview_open(),
-            state.preview_width(),
-        ));
-        view.set_terminal_visible(state.terminal_open());
-        view.set_notice(state.notice());
-        view.set_focus(state.focus_target());
-
-        let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport(), ui.style());
-        menu.apply_theme(open_theme);
-        menu.set_visible(false);
-        let mut context_view = super::context_menu_view::ContextMenuView::new(app, &open_theme);
-        context_view.apply_ui_style(ui.style());
-        super::context_menu_view::attach_outside(&context_view.root_view(), proxy);
-        let context_gate = super::context_menu_view::ContextMenuGate::new();
-        let mut dialog_view = super::dialog_view::DialogView::new(app, proxy, &open_theme);
-        dialog_view.apply_ui_style(ui.style());
-        let dialog_gate = super::dialog_view::DialogGate::new();
-
-        let mut notify = NotificationApi::new(notifications);
-        notify.set_focused(true);
-        let toasts = ToastView::new(app, proxy);
-        let desktop_sent = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let op_proxy = proxy.clone();
-        let op_sink: OpEventSink = Arc::new(move |event| {
-            let _ = op_proxy.send(RuntimeEvent::Op(event));
-        });
-        let ops = Engine::new(1, op_sink);
-
-        let mut icon_runtime = icons::build_icon_runtime(app, ui);
-        let icons_pending = icon_runtime.pending_counter();
-        let graphics = icons::graphics_support_from_app(app);
-        let cell = icon_runtime.metrics().cell();
-        let mut thumbs = ThumbnailState::new(
-            proxy,
-            performance.thumbnails(),
-            ui.thumbnail_fit(),
-            performance.thumbnail_file_cap(),
-            performance.thumbnail_cache(),
-            icons.forced_glyphs(),
-            matches!(graphics, GraphicsSupport::TextOnly),
-        );
-        thumbs.set_cell(cell.width(), cell.height());
-        icon_runtime.set_raster_workers(thumbs.cpu(), proxy.clone());
-
-        let grid = GridView::new(app, proxy, resolved);
-        let list = ListView::new(app, proxy, resolved);
-        view.mount_file_area(grid.widget(), list.widget());
-        let sidebar_view = SidebarView::new(app, proxy);
-        view.mount_sidebar(sidebar_view.widget());
-        let top_bar = TopBarView::new(app, proxy, &open_theme);
-        view.mount_top_bar(top_bar.widget());
-        let (browser_state, effect) = Browser::start_with_selection(
-            Location::Directory(target.directory.clone()),
-            browser.preferences(),
-            target.selected.clone(),
-        );
-        let history = navigation::seed_history(target);
-
-        let (places_state, places_environment) = places::bootstrap_places(places, sidebar.visibility());
-
-        // The root crumb shows the machine's name in production; an injected
-        // label keeps the bar deterministic.
-        let root_label = topbar::resolve_root_label(root_label);
-
-        let writer = config_location.map(|location| Arc::new(ConfigWriter::new(location)));
-        let save = SaveState::new(proxy.clone());
-        let resolve = ResolveState::new();
-        // The boot path calls `reload_bindings` below, which records the
-        // registration diagnostics, so the initial list is discarded here.
-        let (keybindings, _) = KeyBindings::new(proxy, &keys.binding_table());
-        let mut runtime = Self {
-            state,
-            view,
-            menu,
-            context_view,
-            context_gate,
-            dialog_view,
-            dialog_gate,
-            theme,
-            published_theme: resolved,
-            icon_runtime,
-            thumbs,
-            writer,
-            save,
-            config_watch: None,
-            config_retry: None,
-            config_signature: None,
-            config_file_signature: None,
-            config_watch_error: false,
-            resolve,
-            browser: browser_state,
-            places: places_state,
-            places_environment,
-            root_label,
-            devices_probe,
-            device_generation: 0,
-            grid,
-            list,
-            sidebar: sidebar_view,
-            keybindings,
-            click_state: ClickState::None,
-            capture_gate: CaptureGate::new(),
-            repeat_gate: input::RepeatGate::new(),
-            type_search_gate: input::TypeSearchGate::new(browser.type_to_search()),
-            proxy: proxy.clone(),
-            search_timer: None,
-            search_cancel: None,
-            search_pool: None,
-            listing_pool: None,
-            listing_cancel: None,
-            listing_backend,
-            loading_timer: None,
-            stats_timer: None,
-            listing_generation: 0,
-            stats_fetched: std::collections::BTreeSet::new(),
-            stats_failed: std::collections::BTreeSet::new(),
-            stats_in_flight: std::collections::BTreeSet::new(),
-            stats_complete: false,
-            stats_full_requested: false,
-            settled: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            device_pool: None,
-            reaper: None,
-            spinner_timer: None,
-            spinner_frame: 0,
-            hovered: None,
-            history,
-            top_bar,
-            status: StatusModel::new(),
-            status_timer: None,
-            memory_timer: None,
-            icons_pending,
-            notify,
-            toasts,
-            toast_gate: ToastGate::new(),
-            toast_expiry: std::collections::HashMap::new(),
-            toast_collapse: std::collections::HashMap::new(),
-            desktop_sent,
-            ops,
-            batches: std::collections::HashMap::new(),
-            next_batch: 1,
-            clipboard: None,
-            next_clipboard: 0,
-            undo_history: crate::ops::History::default(),
-            command_jobs: std::collections::HashMap::new(),
-            pending_dialog: None,
-            pending_entries: None,
-            pending_commands: None,
-            pending_create: None,
-            test_generation: 0,
-            shut_down: false,
-        };
-        runtime.state.set_binding_errors(Vec::new());
-        runtime.start_config_watch(app);
-        runtime.refresh_folder_hints(app);
-        let (visible, corner) = (runtime.state.overlay().visible(), runtime.state.overlay().corner());
-        runtime.apply_overlay(app, visible, corner);
-        runtime.sync_file_area(app);
-        runtime.apply_browser_effect(app, effect);
-        if runtime.places_environment.is_none() {
-            runtime.show_notice(app, "the home directory is not set; places are unavailable".to_owned());
-        }
-        if let Some(message) = startup_notice {
-            let notice = ShellNotice { message: message.to_owned(), kind: ShellNoticeKind::Startup };
-            for effect in runtime.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
-                runtime.apply_effect(app, effect);
-            }
-        }
-        runtime
-    }
-
-    #[allow(clippy::too_many_lines, reason = "one exhaustive dispatch keeps every event and its owner together")]
+    #[allow(clippy::too_many_lines, reason = "one exhaustive router over every runtime event")]
     fn handle(&mut self, cx: &mut Cx<'_>, event: &RuntimeEvent) {
         match event {
-            RuntimeEvent::Theme(event) => self.handle_theme(cx, event),
-            RuntimeEvent::State(event) => self.apply_state_event(cx, event.clone()),
-            RuntimeEvent::Action(action) => self.dispatch_action(cx, *action),
-            RuntimeEvent::KeyChange(change) => {
-                let effects = self.state.apply_config_change(change.clone());
-                self.apply_shell_effects(cx, effects);
-            }
-            RuntimeEvent::CapturePress(shortcut) => {
-                let effects = self.state.capture_press(shortcut.clone());
-                self.apply_shell_effects(cx, effects);
-            }
-            RuntimeEvent::Capture(event) => {
-                let effects = self.state.capture_resolve(event.clone());
-                self.apply_shell_effects(cx, effects);
-            }
+            RuntimeEvent::Theme(event) => dispatch::theme::handle(self, cx, event),
+            RuntimeEvent::State(event) => dispatch::input::state(self, cx, event),
+            RuntimeEvent::Action(action) => dispatch::input::action(self, cx, *action),
+            RuntimeEvent::KeyChange(change) => dispatch::input::key_change(self, cx, change),
+            RuntimeEvent::CapturePress(shortcut) => dispatch::input::capture_press(self, cx, shortcut),
+            RuntimeEvent::Capture(event) => dispatch::input::capture(self, cx, event),
             RuntimeEvent::FileClick { index, modifiers } => {
-                // Tile and row clicks stop propagation, so the outside-click
-                // fallback never sees them. Close a path editor or sort popup
-                // here, but keep an open search box so result clicks and
-                // typing can carry on.
-                if self.state.toolbar_mode() != Some(&crate::shell::state::ToolbarMode::Search) {
-                    self.apply_state_event(cx, ShellEvent::CloseToolbar);
-                }
-                self.handle_file_click(cx, *index, *modifiers);
+                dispatch::files::click(self, cx, *index, *modifiers);
             }
-            RuntimeEvent::FileHover(index) => {
-                self.hovered = *index;
-                self.sync_file_area(cx.app());
-            }
-            RuntimeEvent::FileViewScrolled(view) => {
-                if self.browser.preferences().view == *view {
-                    self.sync_file_view(cx.app());
-                }
-            }
-            RuntimeEvent::FileEmptyClick => {
-                // The editor is a separate layer: leaving the mode alone would
-                // keep it painted and inert. Cancel it (and drop a create
-                // placeholder) before the empty click clears the selection.
-                if self.state.inline_edit().is_some() {
-                    for effect in self.state.transition(ShellEvent::CancelInline) {
-                        self.apply_effect(cx.app(), effect);
-                    }
-                }
-                self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
-                self.apply_browser_event(cx.app(), BrowserEvent::EmptyAreaClick);
-            }
+            RuntimeEvent::FileHover(index) => dispatch::files::hover(self, cx, *index),
+            RuntimeEvent::FileViewScrolled(view) => dispatch::files::view_scrolled(self, cx, *view),
+            RuntimeEvent::FileEmptyClick => dispatch::files::empty_click(self, cx),
             RuntimeEvent::ContextClick { index, column, row } => {
-                self.handle_context_click(cx, *index, *column, *row);
+                dispatch::context::click(self, cx, *index, *column, *row);
             }
-            RuntimeEvent::ContextEmptyClick { column, row } => self.handle_context_empty(cx, *column, *row),
+            RuntimeEvent::ContextEmptyClick { column, row } => {
+                dispatch::context::empty_click(self, cx, *column, *row);
+            }
             RuntimeEvent::ContextPlaceClick { index, column, row } => {
-                self.handle_context_place(cx, *index, *column, *row);
+                dispatch::context::place_click(self, cx, *index, *column, *row);
             }
-            RuntimeEvent::CloseContextMenu => {
-                for effect in self.state.transition(ShellEvent::CloseContextMenu) {
-                    self.apply_effect(cx.app(), effect);
-                }
-            }
-            RuntimeEvent::ContextRetarget { column, row } => {
-                self.handle_context_retarget(cx, *column, *row);
-            }
+            RuntimeEvent::CloseContextMenu => dispatch::context::close(self, cx),
+            RuntimeEvent::ContextRetarget { column, row } => dispatch::context::retarget(self, cx, *column, *row),
             RuntimeEvent::ContextPassThrough { column, row, modifiers } => {
-                self.handle_context_passthrough(cx, *column, *row, *modifiers);
+                dispatch::context::passthrough(self, cx, *column, *row, *modifiers);
             }
-            RuntimeEvent::ContextMenuMove(direction) => {
-                self.context_state(cx, ShellEvent::MoveContext(*direction));
-            }
+            RuntimeEvent::ContextMenuMove(direction) => dispatch::context::menu_move(self, cx, *direction),
             RuntimeEvent::ContextMenuHover { area, index } => {
-                self.context_state(cx, ShellEvent::HoverContext { area: *area, index: *index });
+                dispatch::context::menu_hover(self, cx, *area, *index);
             }
-            RuntimeEvent::ContextMenuType(character) => self.context_state(cx, ShellEvent::TypeContext(*character)),
-            RuntimeEvent::ContextMenuBackspace => self.context_state(cx, ShellEvent::BackspaceContext),
-            RuntimeEvent::ContextMenuEscape => self.context_state(cx, ShellEvent::EscapeContext),
-            RuntimeEvent::ContextMenuActivate { area, index } => self.activate_context(cx, *area, *index),
-            RuntimeEvent::ContextMenuOpenSelected => {
-                if let Some(index) =
-                    self.state.context_menu().and_then(crate::shell::context_menu::ContextMenu::selected)
-                {
-                    self.context_state(cx, ShellEvent::OpenContextSubmenu(index));
-                }
+            RuntimeEvent::ContextMenuType(character) => dispatch::context::menu_type(self, cx, *character),
+            RuntimeEvent::ContextMenuBackspace => dispatch::context::menu_backspace(self, cx),
+            RuntimeEvent::ContextMenuEscape => dispatch::context::menu_escape(self, cx),
+            RuntimeEvent::ContextMenuActivate { area, index } => {
+                dispatch::context::menu_activate(self, cx, *area, *index);
             }
-            RuntimeEvent::ContextMenuCloseSubmenu => self.context_state(cx, ShellEvent::CloseContextSubmenu),
-            RuntimeEvent::DialogMove(down) => self.dialog_state(cx, ShellEvent::MoveDialog(*down)),
-            RuntimeEvent::DialogFocus(down) => self.dialog_state(cx, ShellEvent::FocusDialogField(*down)),
-            RuntimeEvent::DialogText { field, value } => {
-                self.dialog_state(cx, ShellEvent::SetDialogText { field: *field, value: value.clone() });
-            }
-            RuntimeEvent::DialogToggle(forward) => self.dialog_state(cx, ShellEvent::DialogToggle(*forward)),
-            RuntimeEvent::DialogType(character) => self.dialog_state(cx, ShellEvent::DialogType(*character)),
-            RuntimeEvent::DialogBackspace => self.dialog_state(cx, ShellEvent::DialogBackspace),
-            RuntimeEvent::DialogActivate(index) => self.activate_dialog(cx, *index),
-            RuntimeEvent::DialogEscape => self.escape_dialog(cx),
-            RuntimeEvent::DialogStem(stem) => {
-                self.dialog_state(cx, ShellEvent::SetBulkStem(stem.clone()));
-            }
-            RuntimeEvent::DialogStyle(style) => self.dialog_state(cx, ShellEvent::SetBulkStyle(*style)),
-            RuntimeEvent::DialogCycleStyle(backwards) => {
-                self.dialog_state(cx, ShellEvent::CycleBulkStyle(*backwards));
-            }
-            RuntimeEvent::DialogCopy => {
-                if let Some(text) = self.dialog_view.bulk_selection() {
-                    cx.app().copy_to_clipboard(&text);
-                } else if let Some(field) =
-                    self.state.dialog().and_then(crate::shell::dialog::Dialog::editor).map(|editor| editor.focus)
-                    && let Some(text) = self.dialog_view.editor_selection(field)
-                {
-                    cx.app().copy_to_clipboard(&text);
-                }
-            }
-            RuntimeEvent::OpenCommandEditor(id) => {
-                let command = id.and_then(|id| self.state.context_settings().command(id).cloned());
-                self.open_command_editor(cx.app(), command);
-            }
+            RuntimeEvent::ContextMenuOpenSelected => dispatch::context::menu_open_selected(self, cx),
+            RuntimeEvent::ContextMenuCloseSubmenu => dispatch::context::menu_close_submenu(self, cx),
+            RuntimeEvent::DialogMove(down) => dispatch::dialog::move_cursor(self, cx, *down),
+            RuntimeEvent::DialogFocus(down) => dispatch::dialog::focus(self, cx, *down),
+            RuntimeEvent::DialogText { field, value } => dispatch::dialog::text(self, cx, *field, value),
+            RuntimeEvent::DialogToggle(forward) => dispatch::dialog::toggle(self, cx, *forward),
+            RuntimeEvent::DialogType(character) => dispatch::dialog::type_char(self, cx, *character),
+            RuntimeEvent::DialogBackspace => dispatch::dialog::backspace(self, cx),
+            RuntimeEvent::DialogActivate(index) => dispatch::dialog::activate(self, cx, *index),
+            RuntimeEvent::DialogEscape => dispatch::dialog::escape(self, cx),
+            RuntimeEvent::DialogStem(stem) => dispatch::dialog::stem(self, cx, stem),
+            RuntimeEvent::DialogStyle(style) => dispatch::dialog::style(self, cx, *style),
+            RuntimeEvent::DialogCycleStyle(backwards) => dispatch::dialog::cycle_style(self, cx, *backwards),
+            RuntimeEvent::DialogCopy => dispatch::dialog::copy(self, cx),
+            RuntimeEvent::OpenCommandEditor(id) => dispatch::dialog::open_command_editor(self, cx, *id),
             RuntimeEvent::CommandTested { generation, output } => {
-                self.command_tested(cx, *generation, output.clone());
+                dispatch::dialog::command_tested(self, cx, *generation, output);
             }
-            RuntimeEvent::InlineCopy => self.copy_inline(cx.app()),
-            RuntimeEvent::InlineChanged(draft) => {
-                self.apply_inline_edit(cx, ShellEvent::InlineDraft(draft.clone()));
-            }
-            RuntimeEvent::InlineType(character) => {
-                self.apply_inline_edit(cx, ShellEvent::TypeInline(*character));
-            }
-            RuntimeEvent::InlineBackspace => self.apply_inline_edit(cx, ShellEvent::BackspaceInline),
-            RuntimeEvent::InlinePaste(text) => {
-                let focused = self.view.focus_adapter().inline_focused();
-                if !focused && self.state.inline_edit().is_some() {
-                    self.apply_inline_edit(cx, ShellEvent::PasteInline(text.clone()));
-                }
-            }
-            RuntimeEvent::StatusBarClick => self.handle_status_bar_click(cx.app()),
+            RuntimeEvent::InlineCopy => dispatch::inline::copy(self, cx),
+            RuntimeEvent::InlineChanged(draft) => dispatch::inline::changed(self, cx, draft),
+            RuntimeEvent::InlineType(character) => dispatch::inline::type_char(self, cx, *character),
+            RuntimeEvent::InlineBackspace => dispatch::inline::backspace(self, cx),
+            RuntimeEvent::InlinePaste(text) => dispatch::inline::paste(self, cx, text),
+            RuntimeEvent::StatusBarClick => dispatch::status::click(self, cx),
             RuntimeEvent::StatusBarTransientExpired { generation } => {
-                self.apply_status_event(cx.app(), StatusEvent::TransientExpired(*generation));
+                dispatch::status::bar_transient_expired(self, cx.app(), *generation);
             }
 
-            RuntimeEvent::PlaceClick { index } => {
-                self.handle_place_click(cx, *index);
-            }
-            RuntimeEvent::PlaceHover(key) => {
-                let effects = self.places.transition(crate::places::Event::Hover(key.clone()));
-                self.apply_places_effects(cx.app(), effects);
-            }
+            RuntimeEvent::PlaceClick { index } => dispatch::places::click(self, cx, *index),
+            RuntimeEvent::PlaceHover(key) => dispatch::places::hover(self, cx, key.as_ref()),
             RuntimeEvent::DevicesProbed { generation, outcome } => {
-                self.apply_device_probe(cx.app(), *generation, outcome.clone());
+                dispatch::places::devices_probed(self, cx, *generation, outcome);
             }
-            RuntimeEvent::OpenMenu(source) => {
-                let settings = self.theme.request().settings();
-                self.apply_state_event(cx, ShellEvent::OpenMenu { source: *source, settings });
-            }
-            RuntimeEvent::MenuKey(key) => self.handle_menu_key(cx, *key),
+            RuntimeEvent::OpenMenu(source) => dispatch::menu::open(self, cx, *source),
+            RuntimeEvent::MenuKey(key) => dispatch::menu::key(self, cx, *key),
             RuntimeEvent::TerminalResized { width, height } => {
-                self.apply_state_event(cx, ShellEvent::ViewportResized { width: *width, height: *height });
-                self.icon_runtime.set_terminal_cells(*width, *height);
-                self.sync_thumbnail_cell();
-                self.repaint_icon_surfaces(cx.app());
-                let measure = |text: &str| super::label::width_of(cx.app(), text);
-                let effects = self.notify.relayout(*width, *height, &measure);
-                self.apply_toast_effects(cx.app(), effects);
+                dispatch::terminal::resized(self, cx, *width, *height);
             }
             RuntimeEvent::PixelResolution { width, height } => {
-                let metrics = self.icon_runtime.metrics();
-                self.icon_runtime.set_terminal_metrics(metrics.columns(), metrics.rows(), Some((*width, *height)));
-                self.sync_thumbnail_cell();
-                self.repaint_icon_surfaces(cx.app());
+                dispatch::terminal::pixel_resolution(self, cx, *width, *height);
             }
-            RuntimeEvent::TopBarClick(click) => self.handle_top_bar_click(cx, click.clone()),
-            RuntimeEvent::SortRightClick => {
-                if self.state.context_settings().enabled() {
-                    self.apply_state_event(cx, ShellEvent::CloseContextMenu);
-                    self.handle_top_bar_click(cx, crate::shell::top_bar::TopBarClick::Sort);
-                }
+            RuntimeEvent::TopBarClick(click) => dispatch::topbar::click(self, cx, click.clone()),
+            RuntimeEvent::SortRightClick => dispatch::topbar::sort_right_click(self, cx),
+            RuntimeEvent::TopBarHover { target, hovered } => {
+                dispatch::topbar::hover(self, cx, *target, *hovered);
             }
-            RuntimeEvent::TopBarHover { target, hovered } => self.handle_top_bar_hover(cx.app(), *target, *hovered),
-            RuntimeEvent::ToolbarChanged(value) => self.handle_toolbar_changed(cx, value),
-            RuntimeEvent::ToolbarSubmit(value) => self.handle_toolbar_submit(cx, value),
-            RuntimeEvent::SearchTyped(character) => self.type_search(cx, *character),
-            RuntimeEvent::SearchSubmit => self.activate_search(cx),
-            RuntimeEvent::SpinnerTick => {
-                self.spinner_timer = None;
-                self.spinner_frame = self.spinner_frame.wrapping_add(1);
-                self.sync_file_area(cx.app());
-            }
-            RuntimeEvent::ThumbnailSettled(result) => self.apply_thumbnail_settle(cx.app(), result),
-            RuntimeEvent::RasterSettled(result) => {
-                // Repaint even when the settle is dropped: a stale or cancelled
-                // request leaves its slot pending, and nothing else re-presents
-                // it, so the slot would sit empty until an unrelated sync.
-                let _ = self.icon_runtime.settle_raster(result.clone());
-                self.repaint_icon_surfaces(cx.app());
-            }
+            RuntimeEvent::ToolbarChanged(value) => dispatch::topbar::toolbar_changed(self, cx, value),
+            RuntimeEvent::ToolbarSubmit(value) => dispatch::topbar::toolbar_submit(self, cx, value),
+            RuntimeEvent::SearchTyped(character) => dispatch::search::type_char(self, cx, *character),
+            RuntimeEvent::SearchSubmit => dispatch::search::submit(self, cx),
+            RuntimeEvent::SpinnerTick => dispatch::view::spinner_tick(self, cx.app()),
+            RuntimeEvent::ThumbnailSettled(result) => dispatch::view::thumbnail_settled(self, cx.app(), result),
+            RuntimeEvent::RasterSettled(result) => dispatch::view::raster_settled(self, cx.app(), result),
             RuntimeEvent::PathResolved { generation, result } => {
-                if let Some(result) = self.resolve.settle(*generation, result.clone()) {
-                    match result {
-                        Ok(location) => self.apply_state_event(cx, ShellEvent::CommitPathEditor { location }),
-                        Err(error) => self.push_error(cx.app(), "Path failed", &error),
-                    }
-                }
+                dispatch::config::path_resolved(self, cx, *generation, result);
             }
             RuntimeEvent::ConfigSaved { generation, result } => {
-                if let Some(result) = self.save.settle(*generation, result.clone()) {
-                    let succeeded = result.is_ok();
-                    let error = self.save.last_error().map(str::to_owned);
-                    let event = match result {
-                        Ok(()) => match error {
-                            Some(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
-                            None => ShellEvent::SaveSucceeded,
-                        },
-                        Err(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
-                    };
-                    self.apply_state_event(cx, event);
-                    if succeeded {
-                        self.refresh_written_config();
-                    }
-                }
-                if self.save.last_error().is_some() {
-                    self.schedule_config_retry(cx.app());
-                } else {
-                    self.cancel_config_retry(cx.app());
-                }
+                dispatch::config::saved(self, cx, *generation, result);
             }
-            RuntimeEvent::ConfigWatch => self.handle_config_watch(cx),
-            RuntimeEvent::ConfigRetry => {
-                self.config_retry = None;
-                self.save.retry();
-            }
-            RuntimeEvent::SearchDue { generation } => {
-                self.apply_browser_event(cx.app(), BrowserEvent::SearchDue { generation: *generation });
-            }
+            RuntimeEvent::ConfigWatch => dispatch::config::watch(self, cx),
+            RuntimeEvent::ConfigRetry => dispatch::config::retry(self, cx),
+            RuntimeEvent::SearchDue { generation } => dispatch::search::due(self, cx, *generation),
             RuntimeEvent::FilterRanked { generation, listing_generation, paths } => {
-                self.apply_browser_event(
-                    cx.app(),
-                    BrowserEvent::FilterRanked {
-                        generation: *generation,
-                        listing_generation: *listing_generation,
-                        paths: paths.clone(),
-                    },
-                );
+                dispatch::search::filter_ranked(self, cx, *generation, *listing_generation, paths);
             }
             RuntimeEvent::SearchSettled { generation, outcome } => {
-                self.apply_browser_event(
-                    cx.app(),
-                    BrowserEvent::SearchLoaded { generation: *generation, outcome: outcome.clone() },
-                );
+                dispatch::search::settled(self, cx, *generation, outcome);
             }
             RuntimeEvent::ListingSettled { generation, outcome, full } => {
-                self.apply_listing_settle(cx.app(), *generation, outcome.clone(), *full);
+                dispatch::listing::listing_settled(self, cx, *generation, outcome, *full);
             }
             RuntimeEvent::LoadingPlaceholderDue { generation } => {
-                self.show_loading_placeholder(cx.app(), *generation);
+                dispatch::listing::loading_placeholder_due(self, cx, *generation);
             }
-            RuntimeEvent::StatsDue { generation } => {
-                self.apply_stats_due(cx.app(), *generation);
-            }
+            RuntimeEvent::StatsDue { generation } => dispatch::listing::stats_due(self, cx, *generation),
             RuntimeEvent::StatsSettled { generation, updates, full } => {
-                self.apply_stats_settle(cx.app(), *generation, updates, *full);
+                dispatch::listing::stats_settled(self, cx, *generation, updates, *full);
             }
-            RuntimeEvent::ToastPush(draft) => self.handle_toast_push(cx.app(), draft.clone()),
+            RuntimeEvent::ToastPush(draft) => dispatch::notify::push(self, cx.app(), draft.clone()),
             RuntimeEvent::ToastProgressStart { verb, unit, total, control } => {
-                self.handle_toast_progress_start(cx.app(), verb.clone(), *unit, *total, Arc::clone(control));
+                dispatch::notify::progress_start(self, cx.app(), verb.clone(), *unit, *total, Arc::clone(control));
             }
-            RuntimeEvent::ToastDismiss(id) => {
-                let effects = self.notify.dismiss(*id);
-                self.apply_toast_effects(cx.app(), effects);
-            }
-            RuntimeEvent::ToastDismissAll => {
-                let effects = self.notify.dismiss_all();
-                self.apply_toast_effects(cx.app(), effects);
-            }
-            RuntimeEvent::ToastDismissNewest => {
-                if let Some(id) = self.notify.model().newest_visible() {
-                    let effects = self.notify.dismiss(id);
-                    self.apply_toast_effects(cx.app(), effects);
-                }
-            }
-            RuntimeEvent::ToastHover { id, hovered } => self.handle_toast_hover(cx.app(), *id, *hovered),
-            RuntimeEvent::ToastClick(id) => self.handle_toast_click(cx.app(), *id),
+            RuntimeEvent::ToastDismiss(id) => dispatch::notify::dismiss(self, cx.app(), *id),
+            RuntimeEvent::ToastDismissAll => dispatch::notify::dismiss_all(self, cx.app()),
+            RuntimeEvent::ToastDismissNewest => dispatch::notify::dismiss_newest(self, cx.app()),
+            RuntimeEvent::ToastHover { id, hovered } => dispatch::notify::hover(self, cx.app(), *id, *hovered),
+            RuntimeEvent::ToastClick(id) => dispatch::notify::click(self, cx.app(), *id),
             RuntimeEvent::ToastExpire { id, generation } => {
-                // A timer that already fired can still be queued after a hold
-                // rearmed the same toast. Only the matching generation owns
-                // the live deadline entry.
-                if self.toast_expiry.get(id).is_some_and(|(_, _, armed)| armed == generation) {
-                    self.toast_expiry.remove(id);
-                }
-                let effects = self.notify.expire(*id, *generation);
-                self.apply_toast_effects(cx.app(), effects);
+                dispatch::notify::expire(self, cx.app(), *id, *generation);
             }
             RuntimeEvent::ToastCollapse { id, generation } => {
-                if self.toast_collapse.get(id).is_some_and(|(_, armed)| armed == generation) {
-                    self.toast_collapse.remove(id);
-                }
-                let effects = self.notify.collapse(*id, *generation);
-                self.apply_toast_effects(cx.app(), effects);
+                dispatch::notify::collapse(self, cx.app(), *id, *generation);
             }
             RuntimeEvent::ToastFadeFinished { id, token } => {
-                let effects = self.notify.fade_finished(*id, *token);
-                self.apply_toast_effects(cx.app(), effects);
+                dispatch::notify::fade_finished(self, cx.app(), *id, *token);
             }
-            RuntimeEvent::ToastProgress { id, action } => self.handle_toast_progress(cx.app(), *id, *action),
-            RuntimeEvent::TerminalFocus(focused) => self.handle_terminal_focus(cx.app(), *focused),
-            RuntimeEvent::Op(event) => self.handle_op(cx.app(), event),
-            RuntimeEvent::OpToastDue { batch, generation } => self.handle_op_toast_due(cx.app(), *batch, *generation),
-        }
-    }
-
-    fn handle_toast_push(&mut self, app: &App, draft: ToastDraft) {
-        let (width, height) = app.size();
-        let measure = |text: &str| super::label::width_of(app, text);
-        let effects = self.notify.push(draft, width, height, &measure);
-        self.apply_toast_effects(app, effects);
-    }
-
-    fn handle_toast_progress_start(
-        &mut self,
-        app: &App,
-        verb: String,
-        unit: crate::notify::ProgressUnit,
-        total: Option<u64>,
-        control: Arc<dyn crate::notify::ProgressControl>,
-    ) {
-        let (width, height) = app.size();
-        let measure = |text: &str| super::label::width_of(app, text);
-        let (_, effects) = self.notify.progress_started(verb, unit, total, control, width, height, &measure);
-        self.apply_toast_effects(app, effects);
-    }
-
-    fn handle_toast_hover(&mut self, app: &App, id: ToastId, hovered: bool) {
-        // Expansion and hover both cancel the expiry entry. Fall back to the
-        // model's frozen remainder so a second hold reason cannot pass zero and
-        // wipe it.
-        let remaining = self.toast_expiry.get(&id).map_or_else(
-            || self.notify.model().remaining_ms(id).unwrap_or(0),
-            |(_, deadline, _)| {
-                u64::try_from(deadline.saturating_duration_since(Instant::now()).as_millis()).unwrap_or(0)
-            },
-        );
-        let effects = if hovered {
-            self.notify.hold(id, HoldReason::Pointer, remaining)
-        } else {
-            self.notify.release(id, HoldReason::Pointer)
-        };
-        self.apply_toast_effects(app, effects);
-    }
-
-    fn handle_toast_click(&mut self, app: &App, id: ToastId) {
-        let Some(toast) = self.notify.model().toasts().iter().find(|toast| toast.id() == id) else {
-            return;
-        };
-        if matches!(toast.kind(), ToastKind::Progress { .. }) {
-            let settled = matches!(
-                toast.kind(),
-                ToastKind::Progress {
-                    status: crate::notify::ProgressStatus::Failed
-                        | crate::notify::ProgressStatus::Done
-                        | crate::notify::ProgressStatus::Cancelled,
-                    ..
-                }
-            );
-            if !settled {
-                return;
-            }
-            let effects = self.notify.dismiss(id);
-            self.apply_toast_effects(app, effects);
-            return;
-        }
-        let effects = if toast.body().can_expand() { self.notify.toggle_expand(id) } else { self.notify.dismiss(id) };
-        self.apply_toast_effects(app, effects);
-    }
-
-    fn handle_toast_progress(&mut self, app: &App, id: ToastId, action: ProgressAction) {
-        let Some(toast) = self.notify.model().toasts().iter().find(|toast| toast.id() == id) else {
-            return;
-        };
-        let ToastKind::Progress { control, .. } = toast.kind() else {
-            return;
-        };
-        let control = Arc::clone(control);
-        let measure = |text: &str| super::label::width_of(app, text);
-        let effect = match action {
-            ProgressAction::Toggle => {
-                if control.paused() {
-                    control.resume();
-                    ProgressEvent::Resumed
-                } else {
-                    control.pause();
-                    ProgressEvent::Paused
-                }
-            }
-            ProgressAction::Cancel => {
-                control.cancel();
-                return;
-            }
-        };
-        let effects = self.notify.progress(id, effect, &measure);
-        self.apply_toast_effects(app, effects);
-    }
-
-    fn handle_terminal_focus(&mut self, app: &App, focused: bool) {
-        let now = Instant::now();
-        let mut remainders: std::collections::HashMap<ToastId, u64> = self
-            .toast_expiry
-            .iter()
-            .map(|(id, (_, deadline, _))| {
-                let left = u64::try_from(deadline.saturating_duration_since(now).as_millis()).unwrap_or(0);
-                (*id, left)
-            })
-            .collect();
-        // An expanded toast has no expiry entry. Keep its model remainder
-        // instead of freezing zero.
-        for id in self.notify.model().toasts().iter().map(crate::notify::model::Toast::id) {
-            if !remainders.contains_key(&id)
-                && let Some(left) = self.notify.model().remaining_ms(id)
-            {
-                remainders.insert(id, left);
+            RuntimeEvent::ToastProgress { id, action } => dispatch::notify::progress(self, cx.app(), *id, *action),
+            RuntimeEvent::TerminalFocus(focused) => dispatch::window::terminal_focus(self, cx.app(), *focused),
+            RuntimeEvent::Op(event) => dispatch::notify::op(self, cx.app(), event),
+            RuntimeEvent::OpToastDue { batch, generation } => {
+                dispatch::notify::op_toast_due(self, cx.app(), *batch, *generation);
             }
         }
-        let remaining = |id: ToastId| remainders.get(&id).copied().unwrap_or(0);
-        let effects = self.notify.focus_changed(focused, &remaining);
-        self.apply_toast_effects(app, effects);
     }
 
     fn sync_toasts(&mut self, app: &App) {
@@ -1520,49 +838,18 @@ impl ShellRuntime {
         self.toast_gate.set(self.notify.is_visible());
     }
 
-    /// Stop every worker, wait for the pending save, and end the app.
-    ///
-    /// Repeated calls are safe: the teardown runs once and every later call
-    /// only re-requests the quit.
-    fn quit(&mut self, cx: &mut Cx<'_>) {
-        self.shutdown_work(cx.app());
-        cx.quit();
-    }
-
-    /// The delay before a failed save retries.
-    const CONFIG_RETRY_MS: u64 = 2_000;
-
-    /// Arm one one-shot retry for a failed save.
-    fn schedule_config_retry(&mut self, app: &App) {
-        if self.config_retry.is_some() {
-            return;
-        }
-        let proxy = self.proxy.clone();
-        let timer = app.set_timeout(Duration::from_millis(Self::CONFIG_RETRY_MS), move |_| {
-            let _ = proxy.send(RuntimeEvent::ConfigRetry);
-        });
-        self.config_retry = Some(timer);
-    }
-
-    /// Cancel the armed retry, if any.
-    fn cancel_config_retry(&mut self, app: &App) {
-        if let Some(timer) = self.config_retry.take() {
-            app.cancel_timer(timer);
-        }
-    }
-
     /// Stop every worker and wait for the pending save before the app ends.
     fn shutdown_work(&mut self, app: &App) {
         if self.shut_down {
             return;
         }
         self.shut_down = true;
-        self.cancel_config_retry(app);
+        effects::quit::cancel_config_retry(self, app);
         self.cancel_search_work(app);
         self.cancel_loading_work(app);
         self.cancel_listing_scan(app);
         self.cancel_stats_timer(app);
-        self.cancel_status_timer(app);
+        dispatch::status::cancel_timer(self, app);
         if let Some(timer) = self.memory_timer.take() {
             app.cancel_timer(timer);
         }
@@ -1598,49 +885,6 @@ impl ShellRuntime {
         }
     }
 
-    /// Apply one status content event and its effects.
-    fn apply_status_event(&mut self, app: &App, event: StatusEvent) {
-        for effect in self.status.transition(event) {
-            match effect {
-                StatusEffect::Repaint => self.sync_file_area(app),
-                StatusEffect::Deadline(generation) => {
-                    self.cancel_status_timer(app);
-                    let proxy = self.proxy.clone();
-                    let ms = u64::from(self.state.status_bar().transient_ms());
-                    self.status_timer = Some(app.set_timeout(Duration::from_millis(ms), move |_| {
-                        let _ = proxy.send(RuntimeEvent::StatusBarTransientExpired { generation });
-                    }));
-                }
-            }
-        }
-    }
-
-    /// Show one navigation transient, if navigation transients are enabled.
-    fn show_navigation_transient(&mut self, app: &App, target: String) {
-        let settings = self.state.status_bar();
-        if !settings.transient() || !settings.transient_navigation() {
-            return;
-        }
-        self.apply_status_event(app, StatusEvent::TransientShown(StatusMessage::Navigation { target }));
-    }
-
-    /// Cancel the running status transient timer.
-    fn cancel_status_timer(&mut self, app: &App) {
-        if let Some(timer) = self.status_timer.take() {
-            app.cancel_timer(timer);
-        }
-    }
-
-    /// Route one status bar click through the configured action.
-    fn handle_status_bar_click(&mut self, app: &App) {
-        let event = match self.state.status_bar().click() {
-            crate::config::StatusClick::None => return,
-            crate::config::StatusClick::InvertSelection => BrowserEvent::InvertSelection,
-            crate::config::StatusClick::ClearSelection => BrowserEvent::ClearSelection,
-        };
-        self.apply_browser_event(app, event);
-    }
-
     fn apply_state_event(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {
         if matches!(event, ShellEvent::OpenPathEditor { .. } | ShellEvent::CancelPathEditor | ShellEvent::CloseToolbar)
         {
@@ -1657,7 +901,7 @@ impl ShellRuntime {
         for effect in effects {
             match effect {
                 ShellEffect::Quit => {
-                    self.quit(cx);
+                    effects::quit::quit(self, cx);
                 }
                 ShellEffect::SettingChanged { settings, change } => {
                     self.apply_setting_change(cx, settings, &change);
@@ -1676,357 +920,38 @@ impl ShellRuntime {
         self.type_search_gate.sync(self.state.type_to_search());
     }
 
-    /// Mirror the owned overlay state into the native overlay and its sampler.
-    fn apply_overlay(&mut self, app: &App, visible: bool, corner: crate::config::OverlayCorner) {
-        app.set_debug_overlay(visible.then_some(corner.to_native()));
-        if visible {
-            if self.memory_timer.is_none() {
-                self.memory_timer = Some(app.set_interval(Duration::from_secs(1), |cx| memory::report(cx.app())));
-                memory::report(app);
-            }
-        } else if let Some(timer) = self.memory_timer.take() {
-            app.cancel_timer(timer);
-        }
-    }
-
-    #[allow(clippy::too_many_lines, reason = "the one exhaustive effect sink")]
     fn apply_effect(&mut self, app: &App, effect: ShellEffect) {
         match effect {
-            ShellEffect::Focus(target) => {
-                let previous = self.view.focus_adapter().target();
-                self.view.set_focus(target);
-                let sidebar = FocusTarget::Workspace(WorkspaceRegion::Sidebar);
-                if target == sidebar && previous != sidebar {
-                    let current_location = self.browser.location().clone();
-                    let effects = self.places.transition(crate::places::Event::FocusTaken { current_location });
-                    self.apply_places_effects(app, effects);
-                } else if previous == sidebar && target != sidebar {
-                    let effects = self.places.transition(crate::places::Event::FocusLeft);
-                    self.apply_places_effects(app, effects);
-                }
-                if target == FocusTarget::Menu {
-                    self.sync_menu();
-                }
-                if target == FocusTarget::ContextMenu {
-                    self.sync_context_menu(app);
-                }
-                if target == FocusTarget::InlineEdit {
-                    self.focus_inline();
-                }
-                if target == FocusTarget::Toolbar {
-                    self.top_bar.focus_toolbar(self.state.toolbar_mode());
-                } else {
-                    self.top_bar.focus_toolbar(None);
-                }
-            }
-            ShellEffect::ContextMenuChanged => self.sync_context_menu(app),
-            ShellEffect::ContextMenuClosed => self.hide_context_menu(),
-            ShellEffect::ContextPageChanged => self.sync_menu(),
-            ShellEffect::DialogChanged => {
-                self.sync_dialog(app);
-                // A dialog opened from a menu replaces that layer on screen.
-                self.sync_menu();
-            }
-            ShellEffect::InlineEditChanged => self.sync_inline(app),
-            ShellEffect::InlineEditClosed => self.hide_inline(app),
-            ShellEffect::InlineSubmitted { edit, target } => self.submit_inline_effect(app, &edit, target.clone()),
-            ShellEffect::InlineCancelled { placeholder } => self.cancel_inline_effect(app, &placeholder),
-            ShellEffect::DialogClosed => {
-                self.hide_dialog();
-                self.sync_menu();
-            }
-            ShellEffect::OpenCommandEditor(id) => {
-                let command = id.and_then(|id| self.state.context_settings().command(id).cloned());
-                self.open_command_editor(app, command);
-            }
-            ShellEffect::OpenDialog(dialog) => {
-                for effect in self.state.transition(ShellEvent::OpenDialog(dialog.clone())) {
-                    self.apply_effect(app, effect);
-                }
-            }
-            ShellEffect::Layout => {
-                let layout = ShellLayout::calculate(
-                    self.state.viewport(),
-                    self.state.sidebar_width(),
-                    self.state.preview_open(),
-                    self.state.preview_width(),
-                );
-                self.view.apply_layout(layout);
-                self.menu.apply_layout(self.state.viewport(), menu_panel_kind(self.state.menu_view()));
-                self.sync_sidebar(app);
-            }
-            ShellEffect::TerminalVisibility(visible) => {
-                self.view.set_terminal_visible(visible);
-                // The drawer changes the workspace height, so every scroll
-                // viewport must re-derive its explicit height.
-                self.sync_file_area(app);
-            }
-            ShellEffect::Notice(notice) => {
-                self.view.set_notice(notice.as_ref());
-                // The notice row shifts the bar down, so an open sort popup
-                // must re-anchor below the bar's new row.
-                self.sync_top_bar(app);
-            }
-            ShellEffect::DebugOverlay { visible, corner } => self.apply_overlay(app, visible, corner),
-            ShellEffect::MenuChanged => {
-                let scrim = self.state.menu_view().is_some().then_some(super::menu_view::SCRIM_ALPHA);
-                if self.icon_runtime.set_scrim_dim(scrim) {
-                    self.repaint_icon_surfaces(app);
-                } else {
-                    self.sync_menu();
-                }
-            }
-            ShellEffect::ToolbarChanged => {
-                self.sync_top_bar(app);
-                // Leaving Search mode always closes its browser query, so the
-                // box and the results can never drift apart.
-                let searching = self.state.toolbar_mode() == Some(&crate::shell::state::ToolbarMode::Search);
-                if !searching && matches!(self.browser.search(), crate::browser::Search::Open { .. }) {
-                    self.apply_browser_event(app, BrowserEvent::CloseSearch);
-                }
-            }
-            ShellEffect::SortChosen(mode) => {
-                let event = if mode == self.browser.preferences().sort {
-                    BrowserEvent::ReverseSort
-                } else {
-                    BrowserEvent::SetSort(mode)
-                };
-                self.apply_browser_event(app, event);
-            }
-            ShellEffect::NavigatePath(location) => self.navigate_fresh(app, location, None),
+            ShellEffect::Focus(target) => effects::focus::focus(self, app, target),
+            ShellEffect::ContextMenuChanged => effects::context::changed(self, app),
+            ShellEffect::ContextMenuClosed => effects::context::closed(self, app),
+            ShellEffect::ContextPageChanged => effects::menu::page_changed(self, app),
+            ShellEffect::DialogChanged => effects::dialog::changed(self, app),
+            ShellEffect::InlineEditChanged => effects::inline::changed(self, app),
+            ShellEffect::InlineEditClosed => effects::inline::closed(self, app),
+            ShellEffect::InlineSubmitted { edit, target } => effects::inline::submitted(self, app, &edit, target),
+            ShellEffect::InlineCancelled { placeholder } => effects::inline::cancelled(self, app, &placeholder),
+            ShellEffect::DialogClosed => effects::dialog::closed(self, app),
+            ShellEffect::OpenCommandEditor(id) => effects::dialog::open_command_editor(self, app, id),
+            ShellEffect::OpenDialog(dialog) => effects::dialog::open(self, app, dialog),
+            ShellEffect::Layout => effects::layout::apply(self, app),
+            ShellEffect::TerminalVisibility(visible) => effects::layout::terminal_visibility(self, app, visible),
+            ShellEffect::Notice(notice) => effects::notice::set(self, app, notice.as_ref()),
+            ShellEffect::DebugOverlay { visible, corner } => effects::overlay::apply(self, app, visible, corner),
+            ShellEffect::MenuChanged => effects::menu::changed(self, app),
+            ShellEffect::ToolbarChanged => effects::toolbar::changed(self, app),
+            ShellEffect::SortChosen(mode) => effects::files::sort_chosen(self, app, mode),
+            ShellEffect::NavigatePath(location) => effects::navigation::navigate(self, app, location),
             // ResetSettings and ConfigChanged are handled where the Cx is
             // available; they never reach this widget-only path.
-            ShellEffect::ResetSettings
-            | ShellEffect::ConfigChanged(_)
-            | ShellEffect::SettingChanged { .. }
-            | ShellEffect::Quit => {}
-        }
-    }
-}
-
-fn selected_settings_row(view: &MenuState) -> Option<crate::config::settings::SettingsRowId> {
-    let MenuState::Settings { pane, .. } = view else {
-        return None;
-    };
-    match pane {
-        SettingsPane::Search { selected }
-        | SettingsPane::Category { selected, .. }
-        | SettingsPane::Row { selected } => Some(*selected),
-        SettingsPane::NoResults => None,
-    }
-}
-
-fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
-    match view {
-        Some(MenuState::Root { .. }) | None => MenuPanelKind::Root,
-        Some(MenuState::Settings { .. }) => MenuPanelKind::Settings,
-        Some(MenuState::Help) => MenuPanelKind::Help,
-        Some(MenuState::About) => MenuPanelKind::About,
-    }
-}
-
-/// The startup inputs for installing the shell.
-pub(super) struct ShellInstall<'a> {
-    /// The validated theme settings.
-    pub(super) settings: &'a crate::theme::ThemeSettings,
-    /// The validated interface settings.
-    pub(super) ui: UiSettings,
-    /// The validated places sidebar settings.
-    pub(super) sidebar: SidebarSettings,
-    /// The validated icon settings.
-    pub(super) icons: IconSettings,
-    /// The validated browser settings.
-    pub(super) browser: crate::config::browser::BrowserSettings,
-    /// The validated interaction thresholds.
-    pub(super) behavior: crate::config::BehaviorSettings,
-    /// The validated preview settings.
-    pub(super) preview: crate::config::PreviewSettings,
-    /// The validated status bar settings.
-    pub(super) status_bar: crate::config::StatusBarSettings,
-    /// The validated diagnostics settings.
-    pub(super) advanced: crate::config::AdvancedSettings,
-    /// The validated performance settings.
-    pub(super) performance: crate::config::PerformanceSettings,
-    /// The validated notification settings.
-    pub(super) notifications: crate::config::NotificationSettings,
-    /// The validated right-click menu document.
-    pub(super) context_menu: crate::config::ContextMenuSettings,
-    /// The validated keybinding settings.
-    pub(super) keys: KeyConfig,
-    /// The startup warnings.
-    pub(super) startup_warnings: Vec<String>,
-    /// The config location for atomic saves.
-    pub(super) config_location: Option<ConfigLocation>,
-    /// The injected place source environment, when one is selected.
-    pub(super) places: Option<PlacesEnvironment>,
-    /// The source of the root crumb's label.
-    pub(super) root_label: RootLabel,
-    /// Whether the device probe runs; injected environments skip it.
-    pub(super) devices_probe: bool,
-    /// The listing backend, when a test injects one.
-    pub(super) listing_backend: Option<Arc<dyn ListingBackend>>,
-}
-
-/// Install the app shell and return a handle for later runtime changes.
-pub(super) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> ShellHandle {
-    install_with_icon_setup(app, target, options, |_| {})
-}
-
-#[allow(clippy::too_many_lines, reason = "one install sequence keeps every mount and guard in order")]
-fn install_with_icon_setup(
-    app: &App,
-    target: &Target,
-    options: ShellInstall<'_>,
-    configure_icons: impl FnOnce(&mut IconRuntime),
-) -> ShellHandle {
-    let ShellInstall {
-        settings,
-        ui,
-        sidebar,
-        icons,
-        browser,
-        behavior,
-        preview,
-        status_bar,
-        advanced,
-        performance,
-        notifications,
-        context_menu,
-        keys,
-        mut startup_warnings,
-        config_location,
-        places,
-        root_label,
-        devices_probe,
-        listing_backend,
-    } = options;
-    let proxy = app.proxy();
-    let startup_notice = startup_warnings.first().map(String::as_str);
-    let mut runtime = ShellRuntime::new(
-        app,
-        target,
-        &proxy,
-        ShellStartup {
-            settings,
-            ui,
-            sidebar,
-            icons,
-            browser,
-            behavior,
-            preview,
-            status_bar,
-            advanced,
-            performance,
-            notifications,
-            context_menu,
-            keys,
-            startup_notice,
-            config_location,
-            places,
-            root_label,
-            devices_probe,
-            listing_backend: listing_backend.unwrap_or_else(|| Arc::new(SystemListingBackend)),
-        },
-    );
-    configure_icons(&mut runtime.icon_runtime);
-    if let IconRuntimeDiagnostics::Unavailable(error) = runtime.icon_runtime.diagnostics() {
-        let message = format!("icons unavailable: {error}");
-        startup_warnings.insert(0, message.clone());
-        runtime.show_notice(app, message);
-    }
-    let menu_input = runtime.menu.input_adapter();
-    let toolbar_input = runtime.top_bar.input_adapter();
-    let focus = runtime.view.focus_adapter();
-    let gate = runtime.capture_gate.clone();
-    let repeat = runtime.repeat_gate.clone();
-    let type_search = runtime.type_search_gate.clone();
-    let toast_gate = runtime.toast_gate.clone();
-    let context_gate = runtime.context_gate.clone();
-    let dialog_gate = runtime.dialog_gate.clone();
-    input::install_input_handlers(
-        app,
-        &proxy,
-        &menu_input,
-        &toolbar_input,
-        focus,
-        runtime.keybindings.keymap(),
-        gate,
-        repeat,
-        type_search,
-        toast_gate,
-        context_gate,
-        dialog_gate,
-    );
-    runtime.reload_bindings(app);
-    if runtime.devices_probe {
-        runtime.probe_devices(&proxy);
-    }
-
-    let mouse_proxy = proxy.clone();
-    let mouse_toolbar = toolbar_input.clone();
-    let mouse_context = runtime.context_gate.clone();
-    app.on_mouse(move |_, event| {
-        if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) && mouse_context.open() {
-            let _ = mouse_proxy.send(RuntimeEvent::CloseContextMenu);
-            return;
-        }
-        if event.kind == MouseEventKind::Up(MouseButton::Left) {
-            if mouse_context.open() {
-                let _ = mouse_proxy.send(RuntimeEvent::CloseContextMenu);
-            } else if menu_input.is_active() {
-                let _ = mouse_proxy.send(RuntimeEvent::State(ShellEvent::CloseMenu));
-            } else if mouse_toolbar.is_active() {
-                // Top-bar widget clicks stop propagation, so a click reaching
-                // this fallback landed outside the toolbar (TD-018).
-                let _ = mouse_proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
+            ShellEffect::ResetSettings => effects::settings::reset(self, app),
+            ShellEffect::ConfigChanged(change) => effects::settings::config_changed(self, app, change),
+            ShellEffect::SettingChanged { settings, change } => {
+                effects::settings::setting_changed(self, app, settings, change);
             }
+            ShellEffect::Quit => effects::quit::deferred(self, app),
         }
-    });
-
-    let resize_proxy = proxy.clone();
-    app.on_resize(move |_, width, height| {
-        let _ = resize_proxy.send(RuntimeEvent::TerminalResized { width, height });
-    });
-
-    let resolution_proxy = proxy.clone();
-    app.on_pixel_resolution(move |_, resolution| {
-        let _ =
-            resolution_proxy.send(RuntimeEvent::PixelResolution { width: resolution.width, height: resolution.height });
-    });
-
-    let mode_proxy = proxy.clone();
-    app.on_theme_mode(move |_, mode| {
-        let mode = match mode {
-            opentui::prelude::ThemeMode::Dark => ResolvedMode::Dark,
-            opentui::prelude::ThemeMode::Light => ResolvedMode::Light,
-        };
-        let _ = mode_proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalModeObserved(mode)));
-    });
-
-    let palette_proxy = proxy.clone();
-    app.on_palette(move |_, palette| {
-        let terminal = theme_adapter::terminal_input(Some(palette), None);
-        let _ = palette_proxy.send(RuntimeEvent::Theme(ThemeEvent::TerminalPaletteObserved(terminal)));
-    });
-
-    app.on_color_scheme(|cx| cx.app().refresh_palette());
-
-    let focus_proxy = proxy.clone();
-    app.on_terminal_focus(move |_, focused| {
-        let _ = focus_proxy.send(RuntimeEvent::TerminalFocus(focused));
-    });
-
-    let paste_proxy = proxy.clone();
-    app.on_paste(move |_, text| {
-        let _ = paste_proxy.send(RuntimeEvent::InlinePaste(text.to_owned()));
-    });
-
-    let settled = Arc::clone(&runtime.settled);
-    let icons_pending = Arc::clone(&runtime.icons_pending);
-    let desktop_sent = Arc::clone(&runtime.desktop_sent);
-    app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
-
-    ShellHandle { proxy, startup_warnings, settled, icons_pending, desktop_sent }
+    }
 }
 
 #[cfg(test)]
@@ -2825,7 +1750,7 @@ mod tests {
         let tree = TempTree::new();
         let target = tree.target();
         let settings = ThemeSettings::default();
-        let handle = super::install_with_icon_setup(
+        let handle = super::install::install_with_icon_setup(
             &app,
             &target,
             ShellInstall {
@@ -4345,12 +3270,11 @@ mod tests {
         assert!(
             app.wait_until(Duration::from_secs(5), || {
                 app.advance(Duration::from_millis(100));
-                path.is_file()
+                let runtime = runtime.borrow();
+                path.is_file() && runtime.config_retry.is_none() && runtime.save.last_error().is_none()
             }),
-            "the retry writes the config"
+            "the retry writes the config and clears the failure"
         );
-        assert!(runtime.borrow().config_retry.is_none(), "the retry timer clears after success");
-        assert!(runtime.borrow().save.last_error().is_none(), "the failure is forgotten");
         let saved = std::fs::read_to_string(&path).expect("the config");
         assert!(saved.contains("mode = \"light\""), "{saved}");
     }

@@ -538,8 +538,12 @@ fn cycling_the_settings_row_flips_the_canvas_live_and_saves_it() -> Result<(), B
     app.press("right");
     let open = app.render();
     assert!(open.text().contains("Force"), "the row shows the live value:\n{}", open.text());
-    let saved = fs::read_to_string(&file.path)?;
-    assert!(saved.contains("transparent-bg = \"force\""), "the mode is saved:\n{saved}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            fs::read_to_string(&file.path).is_ok_and(|saved| saved.contains("transparent-bg = \"force\""))
+        }),
+        "the mode is saved"
+    );
 
     // Close the menu so the scrim stops covering the canvas, then read the
     // same cell: the flip is live without a restart.
@@ -574,7 +578,15 @@ fn cycling_the_settings_row_flips_the_canvas_live_and_saves_it() -> Result<(), B
         OpenColor::rgb(0x1a, 0x1b, 0x27),
         "cycling back restores the nudged canvas"
     );
-    let saved = fs::read_to_string(&file.path)?;
+    let saved = {
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                fs::read_to_string(&file.path).is_ok_and(|saved| saved.contains("transparent-bg = \"off\""))
+            }),
+            "the mode round-trips"
+        );
+        fs::read_to_string(&file.path)?
+    };
     assert!(saved.contains("transparent-bg = \"off\""), "the mode round-trips:\n{saved}");
     Ok(())
 }
