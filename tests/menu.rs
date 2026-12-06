@@ -872,6 +872,22 @@ fn clicking_the_close_button_closes_the_menu() -> TestResult {
 }
 
 #[test]
+fn a_second_escape_closes_the_root_menu() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("escape-close")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    assert!(app.render().text().contains("Settings"), "the root menu opens");
+    app.press("escape");
+    app.advance(Duration::from_millis(60));
+    let text = app.render().text();
+    assert!(!text.contains("Settings"), "the menu should close:\n{text}");
+    assert!(text.contains("0 selected"), "the workspace should return:\n{text}");
+    Ok(())
+}
+
+#[test]
 fn clicking_the_scrim_closes_the_menu() -> TestResult {
     let app = TestApp::new(120, 24);
     let config = TempConfig::new("outside-click")?;

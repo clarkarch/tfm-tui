@@ -670,3 +670,155 @@ fn toggling_row_options_remounts_the_next_menu() -> TestResult {
     assert!(text.contains("Move to Trash"), "the row fits without stale icon space:\n{text}");
     Ok(())
 }
+
+#[test]
+fn a_customize_row_click_opens_the_settings_page() -> TestResult {
+    let tree = Tree::new("customize")?;
+    let app = TestApp::new(120, 30);
+    let mut loaded = tree.loaded();
+    loaded.config.context_menu.set_show_customize_row(true);
+    support::no_open();
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
+    assert!(wait(&app, "Copy"), "the menu opens");
+    click_text(&app, "Customize this menu...");
+    app.advance(Duration::from_millis(80));
+    assert!(wait(&app, "Choose a surface"), "the settings page opens:\n{}", app.render().text());
+    Ok(())
+}
+
+#[test]
+fn the_header_shortcuts_and_customize_row_paint_when_enabled() -> TestResult {
+    let tree = Tree::new("menu-options")?;
+    let app = TestApp::new(120, 30);
+    let mut loaded = tree.loaded();
+    loaded.config.context_menu.set_show_header(true);
+    loaded.config.context_menu.set_show_customize_row(true);
+    loaded.config.context_menu.set_show_shortcuts(true);
+    support::no_open();
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 20);
+    assert!(wait(&app, "New File"), "the background menu opens");
+    let text = app.render().text();
+    assert!(text.contains("tfm-context-"), "the target header shows the directory:\n{text}");
+    assert!(text.contains("Customize this menu..."), "the customize row shows:\n{text}");
+    assert!(text.contains("ctrl+meta+n"), "shortcut hints show:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_right_click_outside_keeps_the_escape_menu_open() -> TestResult {
+    let tree = Tree::new("rc-root")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.press("escape");
+    app.advance(Duration::from_millis(60));
+    assert!(wait(&app, "Settings"), "the root menu opens");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 90, 20);
+    app.advance(Duration::from_millis(100));
+    let text = app.render().text();
+    assert!(text.contains("Settings"), "the root menu survives the outside right click:\n{text}");
+    assert!(!text.contains("Move to Trash"), "no file menu replaces it:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn a_right_click_during_a_search_opens_the_menu() -> TestResult {
+    let tree = Tree::new("rc-search")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.press("/");
+    assert!(wait(&app, "Search"), "the search box opens");
+    app.press("a");
+    app.advance(Duration::from_millis(60));
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
+    assert!(wait(&app, "New File"), "the menu opens:\n{}", app.render().text());
+    Ok(())
+}
+
+#[test]
+fn a_right_click_during_inline_create_cancels_the_create() -> TestResult {
+    let tree = Tree::new("rc-create")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.press("ctrl+alt+n");
+    assert!(wait(&app, "Untitled.txt"), "the create placeholder opens");
+    app.advance(Duration::from_millis(40));
+    app.press("x");
+    assert!(wait(&app, "Untitled.txtx"), "the editor opens");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
+    assert!(wait(&app, "New File"), "the menu opens");
+    assert!(!app.render().text().contains("Untitled.txtx"), "the create editor is gone");
+    assert!(!tree.root.join("Untitled.txt").exists(), "the placeholder was removed");
+    Ok(())
+}
+
+#[test]
+fn a_right_click_during_path_edit_opens_the_menu() -> TestResult {
+    let tree = Tree::new("rc-path")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.press("ctrl+l");
+    let editor = app.wait_until(Duration::from_secs(5), || !app.render().row(0).contains("Root"));
+    assert!(editor, "the path editor opens:\n{}", app.render().text());
+    app.press("x");
+    app.advance(Duration::from_millis(40));
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
+    assert!(wait(&app, "New File"), "the menu opens:\n{}", app.render().text());
+    Ok(())
+}
+
+#[test]
+fn shift_delete_outside_the_trash_reports_and_a_right_click_still_opens() -> TestResult {
+    let tree = Tree::new("rc-delete-forever")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.click(30, 3);
+    app.press("shift+delete");
+    // Toasts enter from the right, so keep the clock moving for the text to
+    // reach the frame.
+    let noticed = app.wait_until(Duration::from_secs(5), || {
+        app.advance(Duration::from_millis(20));
+        app.render().text().contains("Already in Trash")
+    });
+    assert!(noticed, "the notice shows:\n{}", app.render().text());
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
+    assert!(wait(&app, "New File"), "the menu still opens:\n{}", app.render().text());
+    Ok(())
+}
+
+#[test]
+fn a_left_click_on_empty_workspace_closes_the_menu() -> TestResult {
+    let tree = Tree::new("lc-empty-space")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
+    assert!(wait(&app, "New File"), "the menu opens");
+    app.click(90, 20);
+    let _ = app.wait_until(Duration::from_millis(400), || false);
+    assert!(!app.render().text().contains("New File"), "the menu closes on an empty click");
+    Ok(())
+}
+
+#[test]
+fn clicking_move_to_trash_in_the_menu_moves_the_file() -> TestResult {
+    let tree = Tree::new("menu-trash")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
+    assert!(wait(&app, "Move to Trash"), "the menu opens");
+    click_text(&app, "Move to Trash");
+    assert!(app.wait_until(Duration::from_secs(5), || !tree.root.join("alpha.txt").exists()), "the file is trashed");
+    assert!(tree.root.join("beta.txt").exists(), "its neighbor stays");
+    assert!(!app.render().text().contains("Move to Trash"), "the menu closed");
+    Ok(())
+}
