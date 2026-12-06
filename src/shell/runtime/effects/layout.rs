@@ -15,7 +15,10 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
     );
     runtime.view.apply_layout(layout);
     runtime.menu.apply_layout(runtime.state.viewport(), menu_panel_kind(runtime.state.menu_view()));
-    runtime.sync_sidebar(app);
+    // A layout moves the file area, so its geometry, the status width, the top
+    // bar, and the sidebar all have to follow in the same update. A keyboard
+    // preview toggle takes this path with no further sync of its own.
+    runtime.sync_file_area(app);
 }
 
 pub(crate) fn terminal_visibility(runtime: &mut ShellRuntime, app: &App, visible: bool) {

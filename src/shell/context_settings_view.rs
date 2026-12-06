@@ -229,6 +229,15 @@ impl ContextSettingsView {
         self.ui_style = ui_style;
     }
 
+    /// Recolors both scrollbars after a theme change.
+    ///
+    /// The framework leaves an existing slider on the colors it was built
+    /// with, so they have to be pushed again like the file views and sidebar.
+    pub(crate) fn apply_theme(&self, theme: &Theme) {
+        self.scroll.scrollbar_colors(theme.thumb, theme.track);
+        self.add_scroll.scrollbar_colors(theme.thumb, theme.track);
+    }
+
     /// Shows or hides the page.
     pub(crate) fn set_visible(&mut self, visible: bool) {
         self.root.visible(visible);

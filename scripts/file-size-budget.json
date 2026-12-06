@@ -11,7 +11,7 @@
     "src/notify/model.rs": 849,
     "src/ops/mod.rs": 813,
     "src/shell/context_menu_view.rs": 650,
-    "src/shell/context_settings_view.rs": 743,
+    "src/shell/context_settings_view.rs": 747,
     "src/shell/runtime/input.rs": 737,
     "src/shell/runtime/mod.rs": 711,
     "src/shell/top_bar.rs": 799,

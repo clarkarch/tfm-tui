@@ -629,6 +629,12 @@ impl MenuView {
     /// Apply the current `OpenTUI` theme to every menu widget.
     pub(crate) fn apply_theme(&mut self, theme: OpenTheme) {
         self.theme = theme;
+        // The scroll boxes start with the app theme but the framework never
+        // recolors an existing widget, so the Settings and context-page
+        // scrollbars follow the palette here like the file views and sidebar.
+        self.settings_scroll.scrollbar_colors(theme.thumb, theme.track);
+        self.category_scroll.scrollbar_colors(theme.thumb, theme.track);
+        self.settings_context.apply_theme(&theme);
         self.panel_header.fg(theme.accent);
         self.help.title.fg(theme.accent);
         self.help.structural.fg(theme.muted);
