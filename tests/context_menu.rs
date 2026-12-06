@@ -132,13 +132,24 @@ fn a_disabled_right_click_changes_nothing() -> TestResult {
 fn right_click_on_a_selected_member_keeps_the_selection() -> TestResult {
     let tree = Tree::new("selected")?;
     let app = TestApp::new(100, 30);
-    let _shell = build(&app, &tree);
+    let mut loaded = tree.loaded();
+    loaded.config.context_menu.set_show_header(true);
+    support::no_open();
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.press("ctrl+a");
     app.render();
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
-    let _ = wait(&app, "Copy");
-    assert!(wait(&app, "Copy 2 items"), "the labels show the count");
+    assert!(wait(&app, "2 items"), "the menu opens");
+    let screen = app.render().text();
+    let lines: Vec<&str> = screen.lines().collect();
+    let row = lines.iter().position(|line| line.contains("Move to Trash")).expect("the menu rows");
+    let header = lines[..row]
+        .iter()
+        .rev()
+        .find(|line| line.contains("2 items"))
+        .unwrap_or_else(|| panic!("the menu header shows the amount:\n{screen}"));
+    assert!(!header.contains("alpha.txt"), "the header carries no file name: {header}");
     Ok(())
 }
 
@@ -359,7 +370,7 @@ fn a_left_click_on_a_disabled_row_keeps_the_menu_open() -> TestResult {
     assert!(wait(&app, "folder"), "the listing settles");
     let (folder_column, folder_row) = cell_of(&app, "folder");
     app.mouse(MouseEventKind::Down(MouseButton::Right), folder_column + 1, folder_row);
-    assert!(wait(&app, "Copy or cut"), "the menu opens with a disabled Paste row");
+    assert!(wait(&app, "Move to Trash"), "the menu opens with a disabled Paste row");
     click_text(&app, "Paste");
     app.advance(Duration::from_millis(80));
     assert!(app.render().text().contains("Move to Trash"), "the menu stays open after a disabled row click");

@@ -79,12 +79,6 @@ impl MenuTargets {
         }
     }
 
-    /// A count for the target header.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.items().len()
-    }
-
     /// Whether there are no items.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -556,7 +550,7 @@ impl ContextMenu {
         let reason = self.reason(command).map(str::to_owned);
         MenuRow::Command {
             command: MenuCommand::Builtin(command),
-            label: self.label(command),
+            label: Self::label(command),
             icon: command.icon().to_owned(),
             shortcut: self.shortcut_for(command),
             danger: command.danger(),
@@ -687,7 +681,6 @@ impl ContextMenu {
             BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash => {
                 Some("Select first")
             }
-            BuiltinCommand::Paste => Some("Copy or cut"),
             BuiltinCommand::Open => Some("Select one item"),
             _ => None,
         }
@@ -709,24 +702,8 @@ impl ContextMenu {
         matches!(&self.targets, MenuTargets::Place { open: Some(_), .. })
     }
 
-    fn label(&self, command: BuiltinCommand) -> String {
-        let count = self.targets.len();
-        match command {
-            BuiltinCommand::Copy | BuiltinCommand::Cut if count > 1 => format!("{} {count} items", command.label()),
-            BuiltinCommand::Duplicate if count > 1 => format!("Duplicate {count} items"),
-            BuiltinCommand::Rename if count > 1 => format!("Rename {count} items..."),
-            BuiltinCommand::Trash if count > 1 => format!("Trash {count} items"),
-            BuiltinCommand::Restore if count > 1 => format!("Restore {count} items"),
-            BuiltinCommand::DeleteForever if count > 1 => format!("Delete {count} items Permanently"),
-            BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash
-                if self.clicked_dir && count == 1 =>
-            {
-                format!("{} Folder", command.label())
-            }
-            BuiltinCommand::Paste if self.clipboard_len > 1 => format!("Paste {} items", self.clipboard_len),
-            BuiltinCommand::Paste => "Paste".to_owned(),
-            _ => command.label().to_owned(),
-        }
+    fn label(command: BuiltinCommand) -> String {
+        command.label().to_owned()
     }
 
     fn filter_rows(&mut self) {
@@ -991,13 +968,13 @@ mod tests {
     }
 
     #[test]
-    fn a_multi_selection_labels_the_target_count() {
+    fn a_multi_selection_keeps_plain_labels() {
         let document = ContextMenuSettings::default();
         let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
-        assert!(labels.contains(&"Copy 2 items"));
-        assert!(labels.contains(&"Trash 2 items"));
-        assert!(labels.iter().any(|label| label.starts_with("Rename 2 items...")));
+        assert!(labels.contains(&"Copy"));
+        assert!(labels.contains(&"Move to Trash"));
+        assert!(labels.contains(&"Rename"));
     }
 
     #[test]
@@ -1350,8 +1327,8 @@ mod tests {
             assert!(usize::from(MENU_WIDTH) >= fitted, "{command:?} needs {fitted} cells");
         }
 
-        // A disabled row keeps a plain label and puts its reason in the hint
-        // column, so the reason replaces the shortcut width.
+        // A disabled row puts its hint in the right column. Paste carries no
+        // reason, so it falls back to its shortcut there.
         let document = ContextMenuSettings::default();
         let menu = ContextMenu::build(Build {
             document: &document,
@@ -1370,20 +1347,22 @@ mod tests {
             .rows()
             .iter()
             .find_map(|row| match row {
-                super::MenuRow::Command { command: MenuCommand::Builtin(BuiltinCommand::Paste), reason, .. } => {
-                    Some((row, reason))
-                }
+                super::MenuRow::Command {
+                    command: MenuCommand::Builtin(BuiltinCommand::Paste),
+                    shortcut,
+                    reason,
+                    ..
+                } => Some((row, shortcut, reason)),
                 _ => None,
             })
             .expect("the disabled Paste row");
         assert!(!paste.0.actionable());
         assert_eq!(paste.0.label(), "Paste");
-        let reason = paste.1.as_deref().expect("the Paste row carries its reason");
-        assert_eq!(reason, "Copy or cut");
-        let fitted = paste.0.label().chars().count()
-            + reason.chars().count()
-            + (chrome - usize::from(super::super::context_menu_view::SHORTCUT_WIDTH));
-        assert!(usize::from(MENU_WIDTH) >= fitted, "the label plus reason needs {fitted} cells");
+        assert_eq!(paste.2.as_deref(), None);
+        let shortcut = paste.1.as_deref().expect("the Paste row falls back to its shortcut");
+        assert_eq!(shortcut, "ctrl+v");
+        let fitted = paste.0.label().chars().count() + chrome;
+        assert!(usize::from(MENU_WIDTH) >= fitted, "the label plus hint needs {fitted} cells");
     }
 
     #[test]
@@ -1410,7 +1389,7 @@ mod tests {
     fn a_multi_selection_keeps_open_and_rename_enabled() {
         let document = ContextMenuSettings::default();
         let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
-        for label in ["Open", "Rename 2 items..."] {
+        for label in ["Open", "Rename"] {
             let row = menu.rows().iter().find(|row| row.label() == label).expect(label);
             assert!(matches!(row, super::MenuRow::Command { enabled: true, .. }), "{label} stays enabled");
             assert!(matches!(row, super::MenuRow::Command { reason: None, .. }), "{label} needs no reason");
@@ -1439,7 +1418,7 @@ mod tests {
     }
 
     #[test]
-    fn paste_names_the_count_only_from_two_items() {
+    fn the_paste_label_stays_plain() {
         let document = ContextMenuSettings::default();
         let menu = |clipboard_len| {
             ContextMenu::build(Build {
@@ -1456,11 +1435,10 @@ mod tests {
             })
             .menu
         };
-        let one = menu(1);
-        let labels: Vec<&str> = one.rows().iter().map(super::MenuRow::label).collect();
-        assert!(labels.contains(&"Paste"), "{labels:?}");
-        let many = menu(3);
-        let labels: Vec<&str> = many.rows().iter().map(super::MenuRow::label).collect();
-        assert!(labels.contains(&"Paste 3 items"), "{labels:?}");
+        for clipboard_len in [1, 3] {
+            let menu = menu(clipboard_len);
+            let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+            assert!(labels.contains(&"Paste"), "{labels:?}");
+        }
     }
 }

@@ -84,8 +84,18 @@ fn open_page(app: &TestApp, tree: &Tree) -> tfm::shell::ShellHandle {
 }
 
 fn open_page_style(app: &TestApp, tree: &Tree, style: UiStyle) -> tfm::shell::ShellHandle {
+    open_page_with(app, tree, style, |_| {})
+}
+
+fn open_page_with(
+    app: &TestApp,
+    tree: &Tree,
+    style: UiStyle,
+    tweak: impl FnOnce(&mut ContextMenuSettings),
+) -> tfm::shell::ShellHandle {
     support::no_open();
-    let loaded = tree.loaded_style(style);
+    let mut loaded = tree.loaded_style(style);
+    tweak(&mut loaded.config.context_menu);
     let handle = tfm::shell::build_with_loaded_config_and_places(
         app,
         &Target { directory: tree.root.clone(), selected: None, explicit: true },
@@ -551,27 +561,27 @@ fn the_reorder_animation_finishes_and_stops_ticking() -> TestResult {
 }
 
 #[test]
-fn a_disabled_row_puts_its_reason_in_the_hint_column() -> TestResult {
+fn a_disabled_row_puts_its_hint_in_the_hint_column() -> TestResult {
     let tree = Tree::new("reason-hint")?;
     let app = TestApp::new(120, 30);
-    let _shell = open_page(&app, &tree);
+    let _shell = open_page_with(&app, &tree, UiStyle::Solid, |settings| settings.set_show_shortcuts(true));
     app.press("escape");
     app.render();
     app.mouse(MouseEventKind::Down(MouseButton::Right), 110, 5);
     assert!(
-        app.wait_until(Duration::from_secs(5), || app.render().text().contains("Copy or cut")),
-        "the menu opens with the disabled Paste row"
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("ctrl+v")),
+        "the menu opens with the disabled Paste row and its shortcut"
     );
     let screen = app.render().text();
     let line = screen
         .lines()
-        .find(|line| line.contains("Copy or cut"))
-        .unwrap_or_else(|| panic!("the disabled Paste row should show its reason:\n{screen}"));
-    assert!(line.contains("Paste"), "the reason sits beside the label: {line}");
+        .find(|line| line.contains("ctrl+v"))
+        .unwrap_or_else(|| panic!("the disabled Paste row should show its hint:\n{screen}"));
+    assert!(line.contains("Paste"), "the hint sits beside the label: {line}");
     assert!(!line.contains('·'), "the label stays plain: {line}");
     let label_x = line[..line.find("Paste").expect("the label")].chars().count();
-    let reason_x = line[..line.find("Copy or cut").expect("the reason")].chars().count();
-    assert!(reason_x > label_x + 4, "the reason sits in the right hint column: {line}");
+    let hint_x = line[..line.find("ctrl+v").expect("the hint")].chars().count();
+    assert!(hint_x > label_x + 4, "the hint sits in the right hint column: {line}");
     Ok(())
 }
 
