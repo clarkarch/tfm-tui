@@ -229,6 +229,47 @@ fn inline_rename_keeps_the_cursor_while_typing() -> TestResult {
 }
 
 #[test]
+fn a_recycled_slot_restores_the_rename_draft_and_keeps_typing_at_the_end() -> TestResult {
+    let tree = Tree::new("recycled-edit")?;
+    for index in 0..40 {
+        fs::write(tree.0.join(format!("file{index:02}.txt")), b"x")?;
+    }
+    let app = TestApp::new(120, 30);
+    let _shell = build(&app, &tree);
+    app.press("f2");
+    app.advance(Duration::from_millis(40));
+    // Prove the field owns the keyboard before scrolling it away.
+    app.press("x");
+    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("alpha.txtx")), "focus probe");
+    for _ in 0..200 {
+        if !app.render().text().contains("alpha.txt") {
+            break;
+        }
+        app.scroll(60, 10, true);
+        app.advance(Duration::from_millis(5));
+    }
+    assert!(!app.render().text().contains("alpha.txt"), "the row and its editor unmounted");
+    // With the editor unmounted only the model draft takes the key. Revealing
+    // the row remounts it into a recycled slot that still holds the older text,
+    // so the unfocused editor must reseed and keep that slot's caret.
+    app.press("y");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("alpha.txtxy")),
+        "the remounted editor reseeds from the draft:\n{}",
+        app.render().text()
+    );
+    app.press("z");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("alpha.txtxyz")),
+        "typing continues at the restored end:\n{}",
+        app.render().text()
+    );
+    app.press("enter");
+    assert!(app.wait_until(Duration::from_secs(5), || tree.0.join("alpha.txtxyz").exists()));
+    Ok(())
+}
+
+#[test]
 fn inline_rename_works_in_list_mode() -> TestResult {
     let tree = Tree::new("list-edit")?;
     let app = TestApp::new(120, 30);

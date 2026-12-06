@@ -115,11 +115,27 @@ impl Rows {
         if editing {
             let draft = context.inline.map_or_else(|| std::borrow::Cow::Borrowed(""), InlineEdit::display_draft);
             let session = context.inline.map(InlineEdit::session);
-            // A recycled slot can remount the same session with the text it held
-            // before the row scrolled away, so reseed on a text mismatch too.
-            if slot.editor_session != session || slot.editor.value().as_str() != draft.as_ref() {
+            // The draft trails the focused widget by one runtime event, so the
+            // mounted editor owns its own text: reseeding it from the lagging
+            // draft would rewind the line and park the caret at the end. A
+            // recycled slot can still hold an older session's text, so reseed
+            // an unfocused mismatch and keep that slot's caret in place.
+            let value = slot.editor.value();
+            let focused = slot.editor.is_focused();
+            if slot.editor_session != session || (!focused && value.as_str() != draft.as_ref()) {
+                let recycled = slot.editor_session == session;
+                // The mounted row was unmounted while editing, so the model may
+                // have grown past the slot's text. A caret that sat at the old
+                // end belongs at the new end, not one character short. Both
+                // offsets are display cells, as the cursor reports them.
+                let caret = recycled.then(|| (slot.editor.cursor_offset(), label::width_of(context.app, &value)));
                 slot.editor_session = session;
                 slot.editor.set_value(draft.as_ref());
+                if let Some((offset, old_end)) = caret {
+                    let end = label::width_of(context.app, draft.as_ref());
+                    let offset = if offset >= old_end { end } else { offset };
+                    let _ = slot.editor.buffer().set_cursor(0, offset);
+                }
             }
             let editor_fg = if context.inline.is_some_and(|edit| edit.error().is_some()) {
                 crate::shell::theme_adapter::to_open_color(context.resolved.feedback_error)
