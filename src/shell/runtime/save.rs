@@ -3,27 +3,43 @@
 //! ## States
 //!
 //! - `Idle` has no save queued or in flight.
-//! - `Saving { newest }` has one or more saves queued or in flight; `newest` is
-//!   the generation of the last submission.
+//! - `Saving { newest }` has an outstanding job; `newest` is the generation of
+//!   the last submission. Entries submitted after the job was enqueued are
+//!   pending and uncovered until that job settles or `flush` batches them.
 //!
 //! ## Events
 //!
-//! - `submit` stamps one change and queues it.
+//! - `submit` stamps one change and appends it in O(1).
 //! - `submit_reset` queues a whole-file reset that supersedes pending changes.
-//! - `settle` applies the result of one generation.
-//! - `retry` queues every pending change again for its writer.
-//! - `flush` waits for the queue to drain before shutdown.
+//! - `settle` applies the result of one generation and batches any entrant the
+//!   job did not cover.
+//! - `retry` re-stamps the newest pending entry per writer and schedules.
+//! - `flush` batches every uncovered entry before waiting for the queue.
 //!
 //! ## Invariants
 //!
 //! - One worker, so the file sees changes in submission order.
 //! - A save never runs on the event thread.
+//! - A submission only appends while a job is outstanding; the next settle (or
+//!   `flush`) batches the remainder, so a burst grows no per-submission work.
+//! - At most one queued job exists per writer. A settle or `flush` clears the
+//!   queued set and enqueues one job per writer carrying that writer's pending
+//!   work. An in-flight job is never cleared; its settle is stale but still
+//!   trims the entries it covered.
+//! - Every pending entry is covered before `flush` waits, except a failed
+//!   entry still waiting for its retry timer.
+//! - A submission marks its own entry when a job is outstanding; a settle only
+//!   schedules when some pending entry still asks for a job. A failed entry
+//!   that no newer submission touched waits for the retry timer.
+//! - A job performs one write per writer for its change batch. A reset writes
+//!   the defaults as its own first write and applies the changes that followed
+//!   it only when the reset succeeded.
 //! - Every queued change stays pending until a write that includes it succeeds,
-//!   so a failed change is retried by the next save instead of being lost.
-//! - A failed settle leaves the change pending, and `retry` re-queues the whole
-//!   pending set so a transient failure recovers without another change.
-//! - A job rewrites every pending change that shares its writer, oldest first,
-//!   and continues after a failure so a later change still lands.
+//!   so a failed change is retried by the retry timer instead of being lost.
+//! - A failed settle leaves the change pending; when it is the newest settle it
+//!   returns to `Idle` so the retry can run.
+//! - A job covers its writer's pending entries up to its generation. A job that
+//!   was cleared before it ran finds an empty covered set and settles `None`.
 //! - `last_error` stays set until a successful write clears every failed
 //!   change, or until a reset, so a failure cannot disappear behind a newer
 //!   success that did not include it.
@@ -57,12 +73,15 @@ struct SaveEntry {
     generation: u64,
     writer: Option<Arc<ConfigWriter>>,
     work: SaveWork,
+    /// Submitted while a job was outstanding, so a settle must batch it.
+    needs_job: bool,
 }
 
-/// One queued save. It carries every pending entry for its writer.
+/// One queued save. It carries one writer and every pending work for it.
 pub(crate) struct SaveJob {
     generation: u64,
-    entries: Vec<SaveEntry>,
+    writer: Option<Arc<ConfigWriter>>,
+    works: Vec<SaveWork>,
 }
 
 impl std::fmt::Debug for SaveJob {
@@ -70,7 +89,7 @@ impl std::fmt::Debug for SaveJob {
         formatter
             .debug_struct("SaveJob")
             .field("generation", &self.generation)
-            .field("entries", &self.entries.len())
+            .field("works", &self.works.len())
             .finish_non_exhaustive()
     }
 }
@@ -81,36 +100,50 @@ impl SaveJob {
         self.generation
     }
 
-    /// Run every entry this job covers.
+    /// How many work items this job covers. Test instrumentation.
+    #[cfg(test)]
+    pub(super) fn works_len(&self) -> usize {
+        self.works.len()
+    }
+
+    /// Run every work item this job covers for its one writer.
     ///
-    /// A failure in an older pending entry never stops a later one, so the job
-    /// reports an error only when any covered entry failed while still writing
-    /// the rest.
+    /// A reset writes the defaults first; the changes that followed it land in
+    /// a second batch only when the reset succeeded. Within a batch the whole
+    /// set patches one table, so a failure is reported once and the covered
+    /// entries stay pending for the retry.
     ///
     /// # Errors
     ///
-    /// Return the first failure text when an entry could not be written.
+    /// Return the first failure text when the writer could not be written.
     pub(crate) fn run(&self) -> Result<(), String> {
+        let Some(writer) = &self.writer else {
+            return Err("no config path was selected".to_owned());
+        };
         let mut first_error: Option<String> = None;
-        for entry in &self.entries {
-            let result = match &entry.writer {
-                None => Err("no config path was selected".to_owned()),
-                Some(writer) => match &entry.work {
-                    SaveWork::Change(change) => writer.save(change),
-                    SaveWork::Reset => writer.reset(),
-                }
-                .map_err(|error| error.to_string()),
-            };
-            if let Err(error) = result
-                && first_error.is_none()
-            {
-                first_error = Some(error);
-            }
+        let mut reset_landed = true;
+        if self.works.iter().any(|work| matches!(work, SaveWork::Reset))
+            && let Err(error) = writer.reset()
+        {
+            first_error = Some(error.to_string());
+            reset_landed = false;
         }
-        match first_error {
-            Some(error) => Err(error),
-            None => Ok(()),
+        let changes: Vec<&ConfigChange> = self
+            .works
+            .iter()
+            .filter_map(|work| match work {
+                SaveWork::Change(change) => Some(change),
+                SaveWork::Reset => None,
+            })
+            .collect();
+        if reset_landed
+            && !changes.is_empty()
+            && let Err(error) = writer.save_all(&changes)
+            && first_error.is_none()
+        {
+            first_error = Some(error.to_string());
         }
+        first_error.map_or(Ok(()), Err)
     }
 }
 
@@ -207,7 +240,11 @@ impl SaveState {
     /// Queue one change and return its generation.
     #[allow(clippy::needless_pass_by_value, reason = "the owned option keeps every save call site terse")]
     pub(crate) fn submit(&mut self, writer: Option<Arc<ConfigWriter>>, change: ConfigChange) -> u64 {
-        self.enqueue(SaveWork::Change(change), writer.as_ref())
+        let generation = self.next_generation();
+        let needs_job = matches!(self.phase, SavePhase::Saving { .. });
+        self.pending.push(SaveEntry { generation, writer, work: SaveWork::Change(change), needs_job });
+        self.note_submission(generation);
+        generation
     }
 
     /// Queue one reset and return its generation.
@@ -216,19 +253,82 @@ impl SaveState {
         self.pending.clear();
         self.failed.clear();
         self.last_error = None;
-        self.enqueue(SaveWork::Reset, writer.as_ref())
+        let generation = self.next_generation();
+        let needs_job = matches!(self.phase, SavePhase::Saving { .. });
+        self.pending.push(SaveEntry { generation, writer, work: SaveWork::Reset, needs_job });
+        self.note_submission(generation);
+        generation
     }
 
-    fn enqueue(&mut self, work: SaveWork, writer: Option<&Arc<ConfigWriter>>) -> u64 {
+    fn next_generation(&mut self) -> u64 {
         self.next_generation = self.next_generation.saturating_add(1);
-        let generation = self.next_generation;
-        self.phase = SavePhase::Saving { newest: generation };
-        self.pending.push(SaveEntry { generation, writer: writer.cloned(), work });
-        let entries = self.pending.iter().filter(|entry| same_writer(entry.writer.as_ref(), writer)).cloned().collect();
+        self.next_generation
+    }
+
+    /// Note one stamp without scanning the pending set.
+    ///
+    /// An idle queue starts a job now. While a job is outstanding the new entry
+    /// waits for its settle, which batches every uncovered entry in one job.
+    /// This keeps a submission O(1) during a burst.
+    fn note_submission(&mut self, generation: u64) {
+        match self.phase {
+            SavePhase::Idle => self.schedule(),
+            SavePhase::Saving { .. } => self.phase = SavePhase::Saving { newest: generation },
+        }
+    }
+
+    /// Start a job for every pending entry, one job per writer.
+    ///
+    /// Only called when no job is outstanding or from `flush`, which must cover
+    /// the remainder before it waits.
+    fn schedule(&mut self) {
+        if self.pending.is_empty() {
+            self.phase = SavePhase::Idle;
+            return;
+        }
         let processor = Arc::clone(&self.processor);
-        let pool = self.pool.get_or_insert_with(|| Arc::new(WorkPool::new(1, processor)));
-        pool.enqueue(SaveJob { generation, entries }, Priority::Visible(0), Duration::ZERO);
-        generation
+        let pool = if let Some(pool) = &self.pool {
+            Arc::clone(pool)
+        } else {
+            let pool = Arc::new(WorkPool::new(1, processor));
+            self.pool = Some(Arc::clone(&pool));
+            pool
+        };
+        self.enqueue_pending(&pool);
+    }
+
+    /// Enqueue the whole pending set on `pool`, one job per writer.
+    ///
+    /// Each job is stamped with its writer's last pending generation, so the
+    /// settle can find the covered prefix and a later submission stays newer.
+    fn enqueue_pending(&mut self, pool: &Arc<WorkPool<SaveJob>>) {
+        let mut groups: Vec<(Option<Arc<ConfigWriter>>, u64, Vec<SaveWork>)> = Vec::new();
+        for entry in &self.pending {
+            match groups.iter().position(|(writer, _, _)| same_writer(writer.as_ref(), entry.writer.as_ref())) {
+                Some(index) => {
+                    if let Some(group) = groups.get_mut(index) {
+                        group.1 = entry.generation;
+                        group.2.push(entry.work.clone());
+                    }
+                }
+                None => groups.push((entry.writer.clone(), entry.generation, vec![entry.work.clone()])),
+            }
+        }
+        self.phase =
+            SavePhase::Saving { newest: groups.iter().map(|(_, generation, _)| *generation).max().unwrap_or(0) };
+        for entry in &mut self.pending {
+            entry.needs_job = false;
+        }
+        pool.clear();
+        for (writer, generation, works) in groups {
+            pool.enqueue(SaveJob { generation, writer, works }, Priority::Visible(0), Duration::ZERO);
+        }
+    }
+
+    /// The queued job count across writers. Test instrumentation.
+    #[cfg(test)]
+    pub(super) fn queued(&self) -> usize {
+        self.pool.as_ref().map_or(0, |pool| pool.queued())
     }
 
     /// Re-queue every pending change once per writer.
@@ -258,58 +358,55 @@ impl SaveState {
         }
         let mut newest = None;
         for position in positions {
-            let Some(entry) = self.pending.get(position) else {
-                continue;
-            };
-            let writer = entry.writer.clone();
-            self.next_generation = self.next_generation.saturating_add(1);
-            let generation = self.next_generation;
+            let generation = self.next_generation();
             if let Some(entry) = self.pending.get_mut(position) {
                 entry.generation = generation;
             }
-            self.phase = SavePhase::Saving { newest: generation };
-            let entries = self
-                .pending
-                .iter()
-                .take(position.saturating_add(1))
-                .filter(|entry| same_writer(entry.writer.as_ref(), writer.as_ref()))
-                .cloned()
-                .collect();
-            let processor = Arc::clone(&self.processor);
-            let pool = self.pool.get_or_insert_with(|| Arc::new(WorkPool::new(1, processor)));
-            pool.enqueue(SaveJob { generation, entries }, Priority::Visible(0), Duration::ZERO);
             newest = Some(generation);
         }
+        for entry in &mut self.pending {
+            entry.needs_job = true;
+        }
+        self.schedule();
         newest
     }
 
     /// Settle one generation and return its result when it is still newest.
     pub(crate) fn settle(&mut self, generation: u64, result: Result<(), String>) -> Option<Result<(), String>> {
-        let covered: Vec<u64> = self.covered(generation);
-        match &result {
-            Ok(()) => {
-                let covered_set: BTreeSet<u64> = covered.into_iter().collect();
-                self.pending.retain(|entry| !covered_set.contains(&entry.generation));
-                for settled in &covered_set {
-                    self.failed.remove(settled);
+        let covered = self.covered(generation);
+        let newest = matches!(self.phase, SavePhase::Saving { newest } if newest == generation);
+        let had_covered = !covered.is_empty();
+        if had_covered {
+            match &result {
+                Ok(()) => {
+                    let covered_set: BTreeSet<u64> = covered.into_iter().collect();
+                    self.pending.retain(|entry| !covered_set.contains(&entry.generation));
+                    for settled in &covered_set {
+                        self.failed.remove(settled);
+                    }
+                    self.failed.retain(|failed| self.pending.iter().any(|entry| entry.generation == *failed));
+                    if self.failed.is_empty() {
+                        self.last_error = None;
+                    }
                 }
-                self.failed.retain(|failed| self.pending.iter().any(|entry| entry.generation == *failed));
-                if self.failed.is_empty() {
-                    self.last_error = None;
+                Err(error) => {
+                    for failed in &covered {
+                        self.failed.insert(*failed);
+                    }
+                    self.last_error = Some(error.clone());
                 }
             }
-            Err(error) => {
-                for failed in covered {
-                    self.failed.insert(failed);
-                }
-                self.last_error = Some(error.clone());
-            }
         }
-        if !matches!(self.phase, SavePhase::Saving { newest } if newest == generation) {
-            return None;
+        if newest {
+            self.phase = SavePhase::Idle;
         }
-        self.phase = SavePhase::Idle;
-        Some(result)
+        // A newer entry or a reset stays uncovered until a new job carries it.
+        // A failed entry that no newer submission touched waits for the retry
+        // timer instead of looping on its own failure.
+        if self.pending.iter().any(|entry| entry.needs_job) {
+            self.schedule();
+        }
+        if newest && had_covered { Some(result) } else { None }
     }
 
     /// The pending generations this generation's job covers, oldest first.
@@ -327,10 +424,22 @@ impl SaveState {
     }
 
     /// Wait for every queued save and stop the worker.
+    ///
+    /// The event loop stops before this runs, so no settle can cover the
+    /// entries submitted after the outstanding job. Enqueue one final batch
+    /// for them before waiting.
     pub(crate) fn flush(&mut self) {
-        let Some(mut pool) = self.pool.take() else {
+        if self.pending.is_empty() && self.pool.is_none() {
+            self.phase = SavePhase::Idle;
             return;
+        }
+        let mut pool = match self.pool.take() {
+            Some(pool) => pool,
+            None => Arc::new(WorkPool::new(1, Arc::clone(&self.processor))),
         };
+        if self.pending.iter().any(|entry| entry.needs_job) {
+            self.enqueue_pending(&pool);
+        }
         pool.wait_idle();
         if let Some(pool) = Arc::get_mut(&mut pool) {
             pool.shutdown();
@@ -464,33 +573,143 @@ pub(super) mod tests {
         assert!(wait_for(|| held.started() == 1), "the worker eventually picks it up");
         assert_eq!(directory.contents(), "", "nothing wrote while the worker was held");
         held.release();
-        held.next();
         assert!(state.settle(generation, Ok(())).is_some());
         assert!(!state.is_saving());
     }
 
     #[test]
-    fn two_queued_saves_reach_the_worker_in_submission_order() {
+    fn a_change_submitted_during_a_job_is_batched_after_it() {
         let directory = TempDirectory::new();
+        let writer = directory.writer();
         let (processor, held) = held_processor();
         let mut state = state_with(processor);
 
-        let first = state.submit(Some(directory.writer()), ConfigChange::ThemeMode(ThemeMode::Light));
-        let second = state.submit(Some(directory.writer()), ConfigChange::ThemeMode(ThemeMode::Dark));
+        let first = state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Light));
+        held.next();
+        let second = state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Dark));
+        assert_eq!(state.queued(), 0, "the submission waits for the in-flight settle");
 
-        let job_a = held.next();
         held.release();
+        assert_eq!(state.settle(first, Ok(())), None, "the older settle is stale");
         let job_b = held.next();
         held.release();
-        assert!(job_a.generation < job_b.generation, "the worker sees the older submission first");
-        let settled_first = job_a.generation;
-        let settled_second = job_b.generation;
-        assert_eq!(state.newest(), Some(second));
         assert!(first < second);
-        assert_eq!(state.settle(settled_first, Ok(())), None, "the older settle is stale");
+        assert_eq!(job_b.generation, second, "the batch is stamped by the uncovered submission");
+        assert_eq!(job_b.works_len(), 1, "only the uncovered change is batched");
+        assert_eq!(state.newest(), Some(job_b.generation));
         assert!(state.is_saving());
-        assert_eq!(state.settle(settled_second, Ok(())), Some(Ok(())));
+        assert_eq!(state.settle(job_b.generation, Ok(())), Some(Ok(())));
         assert!(!state.is_saving());
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn a_reset_and_a_following_change_write_in_two_batches() {
+        let directory = TempDirectory::new();
+        let writer = directory.writer();
+        let (processor, held) = held_processor();
+        let mut state = state_with(processor);
+
+        let reset = state.submit_reset(Some(Arc::clone(&writer)));
+        let reset_job = held.next();
+        let change = state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Light));
+        held.release();
+        reset_job.run().expect("the reset writes");
+        assert_eq!(state.settle(reset, Ok(())), None, "the reset settle is stale");
+        let job = held.next();
+        held.release();
+
+        assert_eq!(job.works_len(), 1, "the change waits for the reset outcome");
+        job.run().expect("the change writes");
+        assert_eq!(writer.writes(), 2, "a reset is its own first write");
+        let saved = directory.contents();
+        assert!(saved.contains("mode = \"light\""), "the following change still lands: {saved}");
+        assert!(saved.contains("[appearance]"), "the reset wrote the defaults first");
+        assert_eq!(state.settle(job.generation, Ok(())), Some(Ok(())));
+        assert_eq!(change, job.generation, "the batch covers the change");
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn a_failed_reset_keeps_the_following_change_pending() {
+        let directory = TempDirectory::new();
+        let path = directory.path.join("config.toml");
+        std::fs::create_dir(&path).expect("the holding directory");
+        let writer = directory.writer();
+        let (processor, held) = held_processor();
+        let mut state = state_with(processor);
+
+        let reset = state.submit_reset(Some(Arc::clone(&writer)));
+        let reset_job = held.next();
+        state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Light));
+        held.release();
+        let result = reset_job.run();
+        assert!(result.is_err(), "the reset fails against a directory");
+        assert_eq!(state.settle(reset, result), None, "the reset settle is stale");
+
+        let job = held.next();
+        held.release();
+        assert_eq!(job.works_len(), 2, "the retry batch keeps the reset ahead of the change");
+        let error = job.run().err().unwrap_or_default();
+        assert_eq!(writer.writes(), 2, "both attempts fail at the reset");
+        assert!(state.settle(job.generation, Err(error)).is_some_and(|result| result.is_err()));
+        assert_eq!(state.pending.len(), 2, "both the reset and the change stay pending");
+    }
+
+    #[test]
+    fn a_burst_keeps_one_queued_job_and_writes_once() {
+        let directory = TempDirectory::new();
+        let writer = directory.writer();
+        let (processor, held) = held_processor();
+        let mut state = state_with(processor);
+
+        let first = state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Light));
+        held.next();
+        for _ in 0..50 {
+            state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Dark));
+            assert_eq!(state.queued(), 0, "a submission only appends while the job is in flight");
+        }
+        assert_eq!(state.pending.len(), 51, "every submission stays pending until a write covers it");
+        held.release();
+        assert_eq!(state.settle(first, Ok(())), None, "the first settle is stale");
+        let job = held.next();
+        held.release();
+        assert_eq!(job.generation, state.newest().expect("a save is still outstanding"));
+        assert_eq!(job.works_len(), 50, "the single queued job covers the whole uncovered burst");
+        assert_eq!(writer.writes(), 0, "only the worker writes");
+        job.run().expect("the batch writes once");
+
+        assert_eq!(writer.writes(), 1, "one job is one write for its writer");
+        assert_eq!(state.settle(job.generation, Ok(())), Some(Ok(())));
+        assert!(state.pending.is_empty(), "the success covers the whole burst");
+        assert!(!state.is_saving());
+        let saved = directory.contents();
+        assert!(saved.contains("mode = \"dark\""), "the last value wins: {saved}");
+
+        let cleared = state.settle(first, Ok(()));
+        assert_eq!(cleared, None, "the cleared first job settles empty");
+    }
+
+    #[test]
+    #[allow(clippy::print_stderr, reason = "the stress timing is diagnostic output")]
+    fn stress_burst_submissions() {
+        let directory = TempDirectory::new();
+        let writer = directory.writer();
+        let (processor, held) = held_processor();
+        let mut state = state_with(processor);
+        let first = state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Light));
+        held.next();
+        let started = Instant::now();
+        for _ in 0..10_000 {
+            state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Dark));
+        }
+        eprintln!("10k submits took {:?}", started.elapsed());
+        assert_eq!(state.queued(), 0, "the burst never queues per submission");
+        held.release();
+        assert_eq!(state.settle(first, Ok(())), None);
+        let job = held.next();
+        held.release();
+        assert_eq!(job.works_len(), 10_000, "one batch carries the whole burst");
     }
 
     #[test]
@@ -498,16 +717,20 @@ pub(super) mod tests {
         let (processor, held) = held_processor();
         let mut state = state_with(processor);
         let first = state.submit(None, ConfigChange::ThemeMode(ThemeMode::Light));
+        held.next();
         let second = state.submit(None, ConfigChange::ThemeMode(ThemeMode::Dark));
 
         assert_eq!(state.settle(first, Err("old failure".to_owned())), None);
+        held.release();
+        let queued = held.next();
+        held.release();
+        assert_eq!(queued.generation, second, "the queued job covers both submissions");
+        assert_eq!(queued.works_len(), 2, "a failed first entry stays in the batch");
         assert_eq!(state.newest(), Some(second), "the newer submission still owns the state");
         assert_eq!(state.settle(second, Ok(())), Some(Ok(())), "the newest settle applies");
         assert!(!state.is_saving());
-
-        held.next();
-        held.release();
-        held.next();
+        assert!(state.pending.is_empty());
+        assert_eq!(state.last_error(), None, "the batch success clears the stale failure");
         held.release();
     }
 
@@ -525,6 +748,8 @@ pub(super) mod tests {
             move || {
                 std::thread::sleep(Duration::from_millis(60));
                 release.send(()).expect("the release sends");
+                std::thread::sleep(Duration::from_millis(10));
+                release.send(()).expect("the flush batch releases");
             }
         });
         state.flush();
@@ -580,16 +805,22 @@ mod review_tests {
             Arc::new(ConfigWriter::new(ConfigLocation { path: good.clone(), origin: ConfigOrigin::Default }));
 
         let first = state.submit(Some(bad_writer), ConfigChange::ThemeMode(ThemeMode::Light));
+        let job_a = held.next();
         let second = state.submit(
             Some(good_writer),
             ConfigChange::ThemeName(crate::theme::ThemeName::parse("github").expect("name")),
         );
 
-        let job_a = held.next();
         held.release();
         let first_result = job_a.run();
         assert!(first_result.is_err());
         assert_eq!(state.settle(first, first_result), None, "the older failure is swallowed");
+        let duplicate = held.next();
+        held.release();
+        let duplicate_generation = duplicate.generation;
+        let duplicate_result = duplicate.run();
+        assert!(duplicate_result.is_err(), "the bad writer job is re-queued for the same entries");
+        assert_eq!(state.settle(duplicate_generation, duplicate_result), None, "the same generation settles twice");
         let job_b = held.next();
         held.release();
         job_b.run().expect("the second save writes");
@@ -598,6 +829,13 @@ mod review_tests {
         let saved = std::fs::read_to_string(&good).expect("config");
         assert!(saved.contains("github"), "only the second change is on disk");
         assert!(!saved.contains("mode"), "the failed first change is absent: {saved}");
+
+        // The still-pending bad entry waits for the retry timer now.
+        let retry_generation = state.retry().expect("the failed writer retries");
+        assert!(retry_generation > second);
+        let retry = held.next();
+        held.release();
+        assert!(retry.run().is_err(), "the bad writer still fails");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -614,12 +852,12 @@ mod review_tests {
         let (processor, held) = super::tests::held_processor();
         let mut state = SaveState::with_processor(processor);
         let first = state.submit(Some(Arc::clone(&writer)), ConfigChange::ThemeMode(ThemeMode::Light));
+        let job_a = held.next();
         let second = state.submit(
             Some(Arc::clone(&writer)),
             ConfigChange::ThemeName(crate::theme::ThemeName::parse("github").expect("name")),
         );
 
-        let job_a = held.next();
         held.release();
         let first_result = job_a.run();
         assert!(first_result.is_err(), "the first change fails while the path is a directory");

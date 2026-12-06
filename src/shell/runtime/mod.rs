@@ -904,7 +904,7 @@ impl ShellRuntime {
                     effects::quit::quit(self, cx);
                 }
                 ShellEffect::SettingChanged { settings, change } => {
-                    self.apply_setting_change(cx, settings, &change);
+                    self.apply_setting_change(cx, settings, &change, true);
                 }
                 ShellEffect::ResetSettings => self.reset_settings(cx),
                 ShellEffect::ConfigChanged(change) => {
@@ -1290,6 +1290,8 @@ mod tests {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
             let _ = release.send(());
+            std::thread::sleep(Duration::from_millis(10));
+            let _ = release.send(());
         });
 
         runtime.borrow_mut().shutdown_work(&app);
@@ -1315,6 +1317,8 @@ mod tests {
         let run = std::thread::spawn(move || job.run());
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
+            let _ = release.send(());
+            std::thread::sleep(Duration::from_millis(10));
             let _ = release.send(());
         });
 
@@ -3303,5 +3307,42 @@ mod tests {
             }),
             "the external mode change applies without a restart"
         );
+        assert!(!runtime.borrow().save.is_saving(), "a reload applies without saving itself back");
+    }
+
+    #[test]
+    fn a_stale_successful_settle_refreshes_the_config_signatures() {
+        use crate::theme::{ThemeMode, ThemeName};
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let path = tree.root.join("config.toml");
+        std::fs::write(&path, "[appearance]\nname = \"github\"\n").expect("the config writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().writer =
+            Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+        let (processor, jobs, release) = held_save_processor();
+        runtime.borrow_mut().save.replace_processor(processor);
+
+        runtime.borrow_mut().save_config(&ConfigChange::ThemeMode(ThemeMode::Light));
+        let first = jobs.recv_timeout(Duration::from_secs(5)).expect("the first save reaches the worker");
+        // The first job is held in flight, so the second submission makes its
+        // settle stale when it lands.
+        runtime.borrow_mut().save_config(&ConfigChange::ThemeName(ThemeName::parse("dracula").expect("name")));
+
+        let generation = first.generation();
+        let result = first.run();
+        release.send(()).expect("the first job releases");
+        app.proxy().send(super::RuntimeEvent::ConfigSaved { generation, result }).expect("the stale settle sends");
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                let runtime = runtime.borrow();
+                runtime.config_signature.is_some() && runtime.config_file_signature.is_some()
+            }),
+            "a stale success still refreshes both signatures"
+        );
+        assert!(runtime.borrow().save.is_saving(), "the newer generation is still outstanding");
+        drop(release);
     }
 }

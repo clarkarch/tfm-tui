@@ -20,7 +20,6 @@ pub(crate) fn path_resolved(
 
 pub(crate) fn saved(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, generation: u64, result: &Result<(), String>) {
     if let Some(result) = runtime.save.settle(generation, result.clone()) {
-        let succeeded = result.is_ok();
         let error = runtime.save.last_error().map(str::to_owned);
         let event = match result {
             Ok(()) => match error {
@@ -30,14 +29,16 @@ pub(crate) fn saved(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, generation: u64
             Err(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
         };
         runtime.apply_state_event(cx, event);
-        if succeeded {
-            runtime.refresh_written_config();
+        if runtime.save.last_error().is_some() {
+            super::super::effects::quit::schedule_config_retry(runtime, cx.app());
+        } else {
+            super::super::effects::quit::cancel_config_retry(runtime, cx.app());
         }
     }
-    if runtime.save.last_error().is_some() {
-        super::super::effects::quit::schedule_config_retry(runtime, cx.app());
-    } else {
-        super::super::effects::quit::cancel_config_retry(runtime, cx.app());
+    // The worker wrote the file even when a newer submission already made this
+    // settle stale. Refresh both signatures so the watcher ignores the write.
+    if result.is_ok() {
+        runtime.refresh_written_config();
     }
 }
 

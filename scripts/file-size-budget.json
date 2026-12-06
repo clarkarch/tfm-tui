@@ -6,7 +6,7 @@
     "src/config/loader.rs": 1176,
     "src/config/schema.rs": 2056,
     "src/config/settings.rs": 1162,
-    "src/config/writer.rs": 793,
+    "src/config/writer.rs": 816,
     "src/icons/state.rs": 895,
     "src/notify/model.rs": 849,
     "src/ops/mod.rs": 813,

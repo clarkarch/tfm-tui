@@ -95,7 +95,13 @@ impl ShellRuntime {
         clippy::too_many_lines,
         reason = "one exhaustive dispatch keeps each live setting and its repaint together"
     )]
-    pub(super) fn apply_setting_change(&mut self, cx: &mut Cx<'_>, settings: ThemeSettings, change: &ConfigChange) {
+    pub(super) fn apply_setting_change(
+        &mut self,
+        cx: &mut Cx<'_>,
+        settings: ThemeSettings,
+        change: &ConfigChange,
+        persist: bool,
+    ) {
         match change {
             ConfigChange::ThemeName(_) | ConfigChange::ThemeMode(_) => {
                 for effect in self.theme.transition_and_resolve(ThemeEvent::SettingsChanged(settings)) {
@@ -265,7 +271,9 @@ impl ShellRuntime {
             ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
         }
 
-        self.save_config(change);
+        if persist {
+            self.save_config(change);
+        }
     }
 
     /// Queue one change for the save worker and return at once.
@@ -568,13 +576,19 @@ impl ShellRuntime {
         }
     }
 
+    /// Apply a change that came from a config reload, without saving it back.
+    ///
+    /// The reloaded file already holds the value; writing it again would feed
+    /// the watcher its own output.
     fn apply_reloaded_change(&mut self, cx: &mut Cx<'_>, change: &ConfigChange) {
         let settings = self.theme.request().settings().clone();
         let effects = self.state.apply_config_change(change.clone());
         for effect in effects {
             match effect {
-                ShellEffect::ConfigChanged(_) => self.apply_setting_change(cx, settings.clone(), change),
-                ShellEffect::SettingChanged { settings, change } => self.apply_setting_change(cx, settings, &change),
+                ShellEffect::ConfigChanged(_) => self.apply_setting_change(cx, settings.clone(), change, false),
+                ShellEffect::SettingChanged { settings, change } => {
+                    self.apply_setting_change(cx, settings, &change, false);
+                }
                 other => self.apply_effect(cx.app(), other),
             }
         }

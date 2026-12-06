@@ -371,16 +371,31 @@ fn layout_value(change: crate::browser::geometry::LayoutChange) -> Value {
 }
 
 /// The owner of atomic config writes for one selected location.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct ConfigWriter {
     location: ConfigLocation,
+    writes: AtomicU64,
 }
+
+impl Clone for ConfigWriter {
+    fn clone(&self) -> Self {
+        Self { location: self.location.clone(), writes: AtomicU64::new(self.writes.load(Ordering::Relaxed)) }
+    }
+}
+
+impl PartialEq for ConfigWriter {
+    fn eq(&self, other: &Self) -> bool {
+        self.location == other.location
+    }
+}
+
+impl Eq for ConfigWriter {}
 
 impl ConfigWriter {
     /// Create a writer for the startup-selected config location.
     #[must_use]
     pub const fn new(location: ConfigLocation) -> Self {
-        Self { location }
+        Self { location, writes: AtomicU64::new(0) }
     }
 
     /// The selected location, including the path that may be a symlink.
@@ -399,16 +414,40 @@ impl ConfigWriter {
     /// Return [`ConfigSaveError`] when the file cannot be read, parsed,
     /// rendered, written, or atomically replaced.
     pub fn save(&self, change: &ConfigChange) -> Result<(), ConfigSaveError> {
+        self.save_all(&[change])
+    }
+
+    /// Save several validated settings in one read/patch/write cycle.
+    ///
+    /// Changes patch the same normalized table in order and the file is
+    /// rendered, synced, and renamed once. Existing values outside the changed
+    /// keys survive, and a batch is rejected whole when any change has no
+    /// supported key.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ConfigSaveError`] when the file cannot be read, parsed,
+    /// rendered, written, or atomically replaced.
+    pub fn save_all(&self, changes: &[&ConfigChange]) -> Result<(), ConfigSaveError> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
         let path = &self.location.path;
         let mut table = Self::read_table(path)?;
         normalize_legacy_sections(&mut table);
-        patch_table(path, &mut table, change)?;
-        // A preset also sets the live type-to-search default, so a restart
-        // with the same preset keeps the same behavior.
-        if let ConfigChange::KeymapPreset(preset) = change {
-            patch_table(path, &mut table, &ConfigChange::TypeToSearch(!preset.disables_type_to_search()))?;
+        for change in changes {
+            patch_table(path, &mut table, change)?;
+            // A preset also sets the live type-to-search default, so a restart
+            // with the same preset keeps the same behavior.
+            if let ConfigChange::KeymapPreset(preset) = change {
+                patch_table(path, &mut table, &ConfigChange::TypeToSearch(!preset.disables_type_to_search()))?;
+            }
         }
         self.write_table(&table)
+    }
+
+    /// The number of write cycles this writer performed. Test instrumentation.
+    #[cfg_attr(not(test), allow(dead_code, reason = "only the tests read the counter"))]
+    pub(crate) fn writes(&self) -> u64 {
+        self.writes.load(Ordering::Relaxed)
     }
 
     /// Write a clean default config, regenerating every setting comment.
@@ -418,6 +457,7 @@ impl ConfigWriter {
     /// Return [`ConfigSaveError`] when the file cannot be written or atomically
     /// replaced.
     pub(crate) fn reset(&self) -> Result<(), ConfigSaveError> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
         self.write_table(&default_table())
     }
 
@@ -1062,6 +1102,54 @@ mod tests {
         assert!(contents.contains("notAKey = true"));
         assert!(contents.contains("[file-view]"));
         assert!(contents.contains("anything = 42"));
+    }
+
+    #[test]
+    fn a_batch_save_lands_every_change_in_one_write() {
+        let directory = TestDirectory::new("batch");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[appearance]\nnotAKey = true\n[file-view]\nanything = 42\n")
+            .expect("the config should be written");
+        let writer = writer(path.clone());
+        let mode = ConfigChange::ThemeMode(ThemeMode::Light);
+        let width = ConfigChange::SidebarWidth(30);
+
+        writer.save_all(&[&mode, &width]).expect("the batch should save");
+
+        assert_eq!(writer.writes(), 1, "the whole batch rewrites the file once");
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["appearance"]["mode"].as_str(), Some("light"));
+        assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(30));
+        assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
+        assert_eq!(table["file-view"]["anything"].as_integer(), Some(42));
+    }
+
+    #[test]
+    fn a_single_save_is_one_batch_write() {
+        let directory = TestDirectory::new("single-batch");
+        let path = directory.path().join("config.toml");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("the save should succeed");
+
+        assert_eq!(writer.writes(), 1, "save delegates to one batch write");
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        assert!(contents.contains("mode = \"light\""));
+    }
+
+    #[test]
+    fn a_later_batch_change_wins_over_an_earlier_one() {
+        let directory = TestDirectory::new("batch-order");
+        let path = directory.path().join("config.toml");
+        let writer = writer(path.clone());
+        let light = ConfigChange::ThemeMode(ThemeMode::Light);
+        let dark = ConfigChange::ThemeMode(ThemeMode::Dark);
+
+        writer.save_all(&[&light, &dark]).expect("the batch should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        assert!(contents.contains("mode = \"dark\""), "the last value wins: {contents}");
     }
 
     #[test]
