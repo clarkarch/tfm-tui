@@ -501,20 +501,7 @@ fn click_target(targets: &MenuTargets) -> Option<std::path::PathBuf> {
 fn title_for(paths: &[std::path::PathBuf]) -> String {
     match paths {
         [] => String::new(),
-        [_] => "1 item".to_owned(),
+        [one] => one.file_name().map_or_else(|| one.display().to_string(), |name| name.to_string_lossy().into_owned()),
         many => format!("{} items", many.len()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::title_for;
-    use std::path::PathBuf;
-
-    #[test]
-    fn the_item_title_is_only_the_amount() {
-        assert_eq!(title_for(&[]), "");
-        assert_eq!(title_for(&[PathBuf::from("/x/alpha.txt")]), "1 item");
-        assert_eq!(title_for(&[PathBuf::from("/x/a"), PathBuf::from("/x/b")]), "2 items");
     }
 }

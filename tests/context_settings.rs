@@ -373,6 +373,22 @@ fn an_extras_chevron_sets_the_switch_state() -> TestResult {
 }
 
 #[test]
+fn the_label_count_toggle_defaults_on_and_writes_both_ways() -> TestResult {
+    let tree = Tree::new("label-counts")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    click_text(&app, "Extras");
+    let text = app.render().text();
+    let line = text.lines().find(|line| line.contains("Count items in labels")).expect("the count row");
+    assert!(line.contains("On"), "the count defaults on:\n{line}");
+    click_row_arrow(&app, "Count items in labels", '‹');
+    assert!(wait_for_config(&tree, "label-counts = false"), "the left chevron turns the count off");
+    click_row_arrow(&app, "Count items in labels", '›');
+    assert!(wait_for_config(&tree, "label-counts = true"), "the right chevron turns the count on");
+    Ok(())
+}
+
+#[test]
 fn the_down_button_reorders_a_row() -> TestResult {
     let tree = Tree::new("move")?;
     let app = TestApp::new(120, 30);

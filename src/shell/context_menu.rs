@@ -79,6 +79,12 @@ impl MenuTargets {
         }
     }
 
+    /// The target item count.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items().len()
+    }
+
     /// Whether there are no items.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -550,7 +556,7 @@ impl ContextMenu {
         let reason = self.reason(command).map(str::to_owned);
         MenuRow::Command {
             command: MenuCommand::Builtin(command),
-            label: Self::label(command),
+            label: self.label(command),
             icon: command.icon().to_owned(),
             shortcut: self.shortcut_for(command),
             danger: command.danger(),
@@ -702,8 +708,21 @@ impl ContextMenu {
         matches!(&self.targets, MenuTargets::Place { open: Some(_), .. })
     }
 
-    fn label(command: BuiltinCommand) -> String {
-        command.label().to_owned()
+    fn label(&self, command: BuiltinCommand) -> String {
+        if !self.document.label_counts() {
+            return command.label().to_owned();
+        }
+        let count = self.targets.len();
+        match command {
+            BuiltinCommand::Copy | BuiltinCommand::Cut if count > 1 => format!("{} {count} items", command.label()),
+            BuiltinCommand::Duplicate if count > 1 => format!("Duplicate {count} items"),
+            BuiltinCommand::Rename if count > 1 => format!("Rename {count} items..."),
+            BuiltinCommand::Trash if count > 1 => format!("Trash {count} items"),
+            BuiltinCommand::Restore if count > 1 => format!("Restore {count} items"),
+            BuiltinCommand::DeleteForever if count > 1 => format!("Delete {count} items Permanently"),
+            BuiltinCommand::Paste if self.clipboard_len > 1 => format!("Paste {} items", self.clipboard_len),
+            _ => command.label().to_owned(),
+        }
     }
 
     fn filter_rows(&mut self) {
@@ -968,13 +987,33 @@ mod tests {
     }
 
     #[test]
-    fn a_multi_selection_keeps_plain_labels() {
+    fn a_multi_selection_labels_the_target_count() {
         let document = ContextMenuSettings::default();
         let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
-        assert!(labels.contains(&"Copy"));
-        assert!(labels.contains(&"Move to Trash"));
-        assert!(labels.contains(&"Rename"));
+        assert!(labels.contains(&"Copy 2 items"));
+        assert!(labels.contains(&"Trash 2 items"));
+        assert!(labels.iter().any(|label| label.starts_with("Rename 2 items...")));
+    }
+
+    #[test]
+    fn the_count_flag_off_keeps_plain_labels() {
+        let mut document = ContextMenuSettings::default();
+        document.set_label_counts(false);
+        let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Copy"), "{labels:?}");
+        assert!(labels.contains(&"Move to Trash"), "{labels:?}");
+        assert!(labels.contains(&"Rename"), "{labels:?}");
+    }
+
+    #[test]
+    fn a_single_item_never_carries_a_count() {
+        let document = ContextMenuSettings::default();
+        let menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Copy"), "{labels:?}");
+        assert!(!labels.iter().any(|label| label.contains("items")), "{labels:?}");
     }
 
     #[test]
@@ -1389,7 +1428,7 @@ mod tests {
     fn a_multi_selection_keeps_open_and_rename_enabled() {
         let document = ContextMenuSettings::default();
         let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
-        for label in ["Open", "Rename"] {
+        for label in ["Open", "Rename 2 items..."] {
             let row = menu.rows().iter().find(|row| row.label() == label).expect(label);
             assert!(matches!(row, super::MenuRow::Command { enabled: true, .. }), "{label} stays enabled");
             assert!(matches!(row, super::MenuRow::Command { reason: None, .. }), "{label} needs no reason");
@@ -1418,7 +1457,7 @@ mod tests {
     }
 
     #[test]
-    fn the_paste_label_stays_plain() {
+    fn paste_names_the_clipboard_count() {
         let document = ContextMenuSettings::default();
         let menu = |clipboard_len| {
             ContextMenu::build(Build {
@@ -1435,10 +1474,11 @@ mod tests {
             })
             .menu
         };
-        for clipboard_len in [1, 3] {
-            let menu = menu(clipboard_len);
-            let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
-            assert!(labels.contains(&"Paste"), "{labels:?}");
-        }
+        let one = menu(1);
+        let labels: Vec<&str> = one.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Paste"), "{labels:?}");
+        let many = menu(3);
+        let labels: Vec<&str> = many.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Paste 3 items"), "{labels:?}");
     }
 }

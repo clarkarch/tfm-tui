@@ -777,10 +777,11 @@ impl ContextSettingsView {
 }
 
 /// The Extras labels.
-pub(crate) const EXTRA_LABELS: [&str; 8] = [
+pub(crate) const EXTRA_LABELS: [&str; 9] = [
     "Enable right-click menus",
     "Show icons in menus",
     "Show shortcut hints",
+    "Count items in labels",
     "Show target header",
     "Show \"Customize this menu\" row",
     "Type-ahead",
@@ -793,10 +794,11 @@ fn extra_value(index: u8, document: &ContextMenuSettings) -> String {
         0 => document.enabled(),
         1 => document.show_icons(),
         2 => document.show_shortcuts(),
-        3 => document.show_header(),
-        4 => document.show_customize_row(),
-        5 => document.type_ahead(),
-        6 => document.animate_reorder(),
+        3 => document.label_counts(),
+        4 => document.show_header(),
+        5 => document.show_customize_row(),
+        6 => document.type_ahead(),
+        7 => document.animate_reorder(),
         _ => return format!("{} ms", document.reorder_ms()),
     };
     if on { "On".to_owned() } else { "Off".to_owned() }

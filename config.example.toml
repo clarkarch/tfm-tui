@@ -128,6 +128,7 @@ smooth-scroll-ms = 160                   # Burst drain budget in milliseconds, f
 enabled = true                           # Open the menu on right click.
 show-icons = true                        # Put a semantic icon on every command row.
 show-shortcuts = false                   # Right-align the live key binding for a command.
+label-counts = true                      # Add the item amount to Copy, Trash, Paste, and other labels.
 show-header = false                      # Name the clicked target above the rows.
 show-customize-row = false               # Put the editor shortcut at the bottom of every menu.
 type-ahead = true                        # Filter rows by typed label text.

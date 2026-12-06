@@ -364,6 +364,7 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
                     | "enabled"
                     | "show-icons"
                     | "show-shortcuts"
+                    | "label-counts"
                     | "show-header"
                     | "show-customize-row"
                     | "type-ahead"
@@ -581,6 +582,9 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 if let Some(value) = context_menu.show_shortcuts {
                     document.set_show_shortcuts(value);
                 }
+                if let Some(value) = context_menu.label_counts {
+                    document.set_label_counts(value);
+                }
                 if let Some(value) = context_menu.show_header {
                     document.set_show_header(value);
                 }
@@ -679,6 +683,7 @@ struct ContextMenuLoading {
     enabled: Option<bool>,
     show_icons: Option<bool>,
     show_shortcuts: Option<bool>,
+    label_counts: Option<bool>,
     show_header: Option<bool>,
     show_customize_row: Option<bool>,
     type_ahead: Option<bool>,
@@ -1159,6 +1164,7 @@ fn apply_context_menu(
                 super::schema::ContextMenuKey::Enabled => context.enabled = Some(enabled),
                 super::schema::ContextMenuKey::ShowIcons => context.show_icons = Some(enabled),
                 super::schema::ContextMenuKey::ShowShortcuts => context.show_shortcuts = Some(enabled),
+                super::schema::ContextMenuKey::LabelCounts => context.label_counts = Some(enabled),
                 super::schema::ContextMenuKey::ShowHeader => context.show_header = Some(enabled),
                 super::schema::ContextMenuKey::ShowCustomizeRow => context.show_customize_row = Some(enabled),
                 super::schema::ContextMenuKey::TypeAhead => context.type_ahead = Some(enabled),

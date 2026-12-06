@@ -87,10 +87,11 @@ impl ShellState {
             0 => document.set_enabled(!document.enabled()),
             1 => document.set_show_icons(!document.show_icons()),
             2 => document.set_show_shortcuts(!document.show_shortcuts()),
-            3 => document.set_show_header(!document.show_header()),
-            4 => document.set_show_customize_row(!document.show_customize_row()),
-            5 => document.set_type_ahead(!document.type_ahead()),
-            6 => document.set_animate_reorder(!document.animate_reorder()),
+            3 => document.set_label_counts(!document.label_counts()),
+            4 => document.set_show_header(!document.show_header()),
+            5 => document.set_show_customize_row(!document.show_customize_row()),
+            6 => document.set_type_ahead(!document.type_ahead()),
+            7 => document.set_animate_reorder(!document.animate_reorder()),
             _ => {
                 let value = document.reorder_ms().saturating_add(10).min(crate::config::context_menu::REORDER_MS_MAX);
                 document.set_reorder_ms(value);
@@ -116,10 +117,11 @@ impl ShellState {
             0 => document.set_enabled(up),
             1 => document.set_show_icons(up),
             2 => document.set_show_shortcuts(up),
-            3 => document.set_show_header(up),
-            4 => document.set_show_customize_row(up),
-            5 => document.set_type_ahead(up),
-            6 => document.set_animate_reorder(up),
+            3 => document.set_label_counts(up),
+            4 => document.set_show_header(up),
+            5 => document.set_show_customize_row(up),
+            6 => document.set_type_ahead(up),
+            7 => document.set_animate_reorder(up),
             _ => {
                 let next = if up {
                     document.reorder_ms().saturating_add(10).min(crate::config::context_menu::REORDER_MS_MAX)

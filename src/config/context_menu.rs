@@ -818,6 +818,7 @@ pub struct ContextMenuSettings {
     enabled: bool,
     show_icons: bool,
     show_shortcuts: bool,
+    label_counts: bool,
     show_header: bool,
     show_customize_row: bool,
     type_ahead: bool,
@@ -835,6 +836,7 @@ impl Default for ContextMenuSettings {
             enabled: true,
             show_icons: true,
             show_shortcuts: false,
+            label_counts: true,
             show_header: false,
             show_customize_row: false,
             type_ahead: true,
@@ -865,6 +867,12 @@ impl ContextMenuSettings {
     #[must_use]
     pub const fn show_icons(&self) -> bool {
         self.show_icons
+    }
+
+    /// Whether labels carry the item count.
+    #[must_use]
+    pub const fn label_counts(&self) -> bool {
+        self.label_counts
     }
 
     /// Whether shortcut hints show.
@@ -964,6 +972,11 @@ impl ContextMenuSettings {
         self.show_shortcuts = value;
     }
 
+    /// Sets the label count flag.
+    pub fn set_label_counts(&mut self, value: bool) {
+        self.label_counts = value;
+    }
+
     /// Sets the header flag.
     pub fn set_show_header(&mut self, value: bool) {
         self.show_header = value;
@@ -1053,6 +1066,7 @@ impl ContextMenuSettings {
         settings.enabled = boolean(table, "enabled", true);
         settings.show_icons = boolean(table, "show-icons", true);
         settings.show_shortcuts = boolean(table, "show-shortcuts", false);
+        settings.label_counts = boolean(table, "label-counts", true);
         settings.show_header = boolean(table, "show-header", false);
         settings.show_customize_row = boolean(table, "show-customize-row", false);
         settings.type_ahead = boolean(table, "type-ahead", true);
@@ -1283,6 +1297,7 @@ impl ContextMenuSettings {
         table.insert("enabled".to_owned(), Value::Boolean(self.enabled));
         table.insert("show-icons".to_owned(), Value::Boolean(self.show_icons));
         table.insert("show-shortcuts".to_owned(), Value::Boolean(self.show_shortcuts));
+        table.insert("label-counts".to_owned(), Value::Boolean(self.label_counts));
         table.insert("show-header".to_owned(), Value::Boolean(self.show_header));
         table.insert("show-customize-row".to_owned(), Value::Boolean(self.show_customize_row));
         table.insert("type-ahead".to_owned(), Value::Boolean(self.type_ahead));
