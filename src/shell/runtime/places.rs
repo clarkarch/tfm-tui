@@ -48,7 +48,12 @@ impl ShellRuntime {
             self.state.preview_open(),
             self.state.preview_width(),
         );
-        let (_, height) = layout.sidebar_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        let (_, height) = layout.sidebar_content_size(
+            viewport,
+            self.state.terminal_open(),
+            self.state.ui_style(),
+            self.state.sidebar().title(),
+        );
         usize::from(height).max(1)
     }
 
@@ -156,7 +161,12 @@ impl ShellRuntime {
             self.state.preview_open(),
             self.state.preview_width(),
         );
-        let area = layout.sidebar_content_size(viewport, self.state.terminal_open(), self.state.ui_style());
+        let area = layout.sidebar_content_size(
+            viewport,
+            self.state.terminal_open(),
+            self.state.ui_style(),
+            self.state.sidebar().title(),
+        );
         self.sidebar.set_viewport_height(area.1);
         let resolved = self.published_theme;
         // Outline resting surfaces are transparent; the theme background is

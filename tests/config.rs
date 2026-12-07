@@ -129,7 +129,8 @@ fn a_loaded_config_recolors_the_running_shell() -> Result<(), Box<dyn std::error
     let shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
     settle_listing(&app, &shell);
     let frame = app.render();
-    let brand = frame.cell(1, 0).expect("the brand starts in the second column");
+    let brand = frame.cell(1, 1).expect("the wordmark starts in the second column");
+    assert_eq!(brand.symbol, "▀");
     assert_eq!(brand.fg, OpenColor::rgb(0x58, 0xa6, 0xff));
     Ok(())
 }

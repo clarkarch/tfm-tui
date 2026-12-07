@@ -46,7 +46,8 @@
 //! - The shell never owns filesystem entries, preview data, or terminal process state.
 //! - Domain state does not use `Rc`, `Cell`, or `RefCell`.
 //! - Mounted widgets are recolored when the active `OpenTUI` theme changes.
-//! - The `tfm` wordmark sits at the top of the sidebar.
+//! - The sidebar title block sits above the places: the `tfm` wordmark and its
+//!   tagline by default, a `Files` wordmark, or kept blank rows.
 //! - The directory and selection bars belong to the file browser region.
 //! - The running interface style is one validated Solid or Outline value.
 //! - The running transparent-background mode is one validated Off or Force
@@ -85,6 +86,7 @@ mod row_view;
 pub(crate) mod runtime;
 mod scroll_glide;
 mod sidebar;
+mod sidebar_title;
 mod state;
 mod status;
 mod surfaces;

@@ -495,6 +495,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             ),
             sidebar: super::sidebar::SidebarSettings::new(
                 sidebar.width.unwrap_or(crate::config::SIDEBAR_WIDTH_DEFAULT),
+                sidebar.title.unwrap_or_default(),
                 sidebar.section_titles.unwrap_or(false),
                 sidebar.title_position.unwrap_or_default(),
                 crate::places::SectionVisibility::new(
@@ -793,6 +794,7 @@ fn apply_ui(
 #[derive(Default)]
 struct SidebarLoading {
     width: Option<u16>,
+    title: Option<super::sidebar::SidebarTitle>,
     section_titles: Option<bool>,
     title_position: Option<super::sidebar::TitlePosition>,
     show_recent: Option<bool>,
@@ -818,6 +820,7 @@ fn apply_sidebar(
                 }
             }
             Ok(SettingValue::TitlePosition(parsed)) => sidebar.title_position = Some(parsed),
+            Ok(SettingValue::SidebarTitle(parsed)) => sidebar.title = Some(parsed),
             Ok(SettingValue::FolderIcons(enabled)) => sidebar.folder_icons = Some(enabled),
             Ok(SettingValue::Boolean(enabled)) => match config_key {
                 ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles) => sidebar.section_titles = Some(enabled),
@@ -2025,6 +2028,35 @@ mod tests {
             .expect("the invalid position should fall back");
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(loaded.config.sidebar.title_position(), crate::config::TitlePosition::Left);
+    }
+
+    #[test]
+    fn the_sidebar_title_loads_migrates_and_falls_back() {
+        let path = TestPath::new("title-default");
+        let loaded = load_text(&path, "").expect("the default title should load");
+        assert_eq!(loaded.config.sidebar.title(), crate::config::SidebarTitle::Tfm);
+
+        let path = TestPath::new("title-files");
+        let loaded = load_text(&path, "[sidebar]\ntitle = \"files\"\n").expect("the title should load");
+        assert_eq!(loaded.warnings, Vec::new());
+        assert_eq!(loaded.config.sidebar.title(), crate::config::SidebarTitle::Files);
+
+        let path = TestPath::new("title-legacy-visible");
+        let loaded = load_text(&path, "[ui]\nsidebar-title = true\n").expect("the legacy boolean should migrate");
+        assert_eq!(loaded.config.sidebar.title(), crate::config::SidebarTitle::Tfm);
+
+        let path = TestPath::new("title-legacy-hidden");
+        let loaded = load_text(&path, "[ui]\nsidebar-title = false\n").expect("the legacy boolean should migrate");
+        assert_eq!(loaded.config.sidebar.title(), crate::config::SidebarTitle::None);
+        assert!(loaded.warnings.iter().any(|warning| matches!(
+            warning,
+            ConfigWarning::MovedSetting { from, .. } if from.as_str() == "ui.sidebar-title"
+        )));
+
+        let path = TestPath::new("title-invalid");
+        let loaded = load_text(&path, "[sidebar]\ntitle = \"Files\"\n").expect("the invalid title should fall back");
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(loaded.config.sidebar.title(), crate::config::SidebarTitle::Tfm);
     }
 
     #[test]

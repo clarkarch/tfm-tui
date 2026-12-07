@@ -2127,6 +2127,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sidebar_title_change_replaces_the_mode_and_keeps_the_other_settings() {
+        let mut state = state(140, 30);
+        state.apply_config_change(ConfigChange::SidebarTitle(crate::config::SidebarTitle::Files));
+        assert_eq!(state.sidebar().title(), crate::config::SidebarTitle::Files);
+        assert_eq!(state.sidebar().width(), crate::config::SIDEBAR_WIDTH_DEFAULT);
+        state.apply_config_change(ConfigChange::SidebarTitle(crate::config::SidebarTitle::None));
+        assert_eq!(state.sidebar().title(), crate::config::SidebarTitle::None);
+        state.apply_config_change(ConfigChange::SidebarSectionTitles(true));
+        assert_eq!(state.sidebar().title(), crate::config::SidebarTitle::None, "another change keeps the title");
+    }
+
+    #[test]
     fn a_context_menu_opens_and_closes_through_its_transitions() {
         let mut state = state(120, 24);
         let document = crate::config::ContextMenuSettings::default();

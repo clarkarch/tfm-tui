@@ -72,7 +72,7 @@ pub use performance::{
     THUMBNAILS_DEFAULT, WINDOWED_RENDERING_DEFAULT,
 };
 pub use preview::{PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings};
-pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, TitlePosition};
+pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, SidebarTitle, TitlePosition};
 pub use status_bar::{
     Alignment, BarPosition, CountStyle, STATUS_PADDING_DEFAULT, STATUS_PADDING_RANGE, SizeFormat, StatusBarSettings,
     StatusClick, StatusSurface, TRANSIENT_MS_DEFAULT, TRANSIENT_MS_RANGE,

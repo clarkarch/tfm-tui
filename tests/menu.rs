@@ -1705,7 +1705,11 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
         }
     }
     let y = hint_row.ok_or_else(|| io::Error::other("hint row"))?;
-    assert_eq!(frame.row(y).trim(), "↑/↓ or wheel to scroll", "the hint owns its row:\n{text}");
+    let row = frame.row(y);
+    let hint = "↑/↓ or wheel to scroll";
+    let column = row.find(hint).ok_or_else(|| io::Error::other("hint column"))?;
+    assert!(column >= 24, "the hint sits inside the panel: {row:?}");
+    assert!(row[column + hint.len()..].trim().is_empty(), "the hint owns the rest of its row: {row:?}");
     let _ = fs::remove_file(&path);
     let _ = fs::remove_dir(&dir);
     Ok(())

@@ -2,10 +2,11 @@
 
 use super::layout::{MAX_TERMINAL_HEIGHT, ShellLayout};
 use super::runtime::RuntimeEvent;
+use super::sidebar_title::SidebarTitleView;
 use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
 use super::status::StatusTone;
 use crate::config::status_bar::{BarPosition, StatusBarSettings};
-use crate::config::{TransparentBg, UiStyle};
+use crate::config::{SidebarTitle, TransparentBg, UiStyle};
 use crate::icons::IconSettings;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
@@ -26,7 +27,7 @@ struct SidebarWidgets {
     root: View,
     header: View,
     body: View,
-    brand: Text,
+    title: SidebarTitleView,
 }
 
 /// The widgets mounted in the file browser.
@@ -163,7 +164,7 @@ impl ShellView {
         let notice =
             View::new(app).row().height(1).bg(theme.background).padding_x(1).visible(false).child(&notice_text);
 
-        let sidebar = build_sidebar(app, &theme);
+        let sidebar = build_sidebar(app, &theme, &resolved);
         let files = build_files(app, target, &theme, proxy);
 
         let preview_title = Text::new(app, "Preview").fg(theme.muted).selectable(false);
@@ -247,7 +248,7 @@ impl ShellView {
         self.notice.bg(theme.background);
         self.workspace.bg(theme.background);
 
-        self.sidebar.brand.fg(theme.accent);
+        self.sidebar.title.apply_theme(&self.resolved);
         self.notice_text.fg(theme.warning);
         self.files.title.fg(theme.muted);
         self.files.message.caption.fg(theme.muted);
@@ -323,6 +324,11 @@ impl ShellView {
             .border_color(self.theme.border)
             .border(BorderStyle::Rounded)
             .border_sides(border_sides);
+    }
+
+    /// Paint the sidebar title mode with the published palette.
+    pub(crate) fn show_sidebar_title(&mut self, mode: SidebarTitle) {
+        self.sidebar.title.show(mode, &self.resolved);
     }
 
     /// Apply responsive region sizes and visibility.
@@ -554,13 +560,13 @@ impl ShellView {
     }
 }
 
-fn build_sidebar(app: &App, theme: &Theme) -> SidebarWidgets {
-    let brand = Text::new(app, "tfm").fg(theme.accent).bold().selectable(false);
-    let header = View::new(app).row().height(1).bg(theme.surface).padding_x(1).child(&brand);
+fn build_sidebar(app: &App, theme: &Theme, resolved: &ResolvedTheme) -> SidebarWidgets {
+    let title = SidebarTitleView::new(app, resolved);
+    let header = title.widget().clone().bg(theme.surface);
     let body = View::new(app).column().grow(1.0).bg(theme.surface);
     let root = View::new(app).column().width(24).bg(theme.surface).focusable(true).child(&header).child(&body);
 
-    SidebarWidgets { root, header, body, brand }
+    SidebarWidgets { root, header, body, title }
 }
 
 fn build_files(app: &App, _target: &Target, theme: &Theme, proxy: &AppProxy) -> FileWidgets {
@@ -639,10 +645,10 @@ fn attach_click_handlers(sidebar: &View, files: &View, preview: &View, terminal:
 mod tests {
     use super::ShellView;
     use crate::config::status_bar::StatusBarSettings;
-    use crate::config::{TransparentBg, UiStyle};
+    use crate::config::{SidebarTitle, TransparentBg, UiStyle};
     use crate::launch::Target;
     use crate::shell::layout::{MAX_TERMINAL_HEIGHT, ShellLayout, ShellViewport};
-    use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
+    use crate::theme::{Color, ResolvedTheme, TerminalThemeInput, ThemeSettings, resolve};
     use opentui::prelude::Widget;
     use opentui::testing::TestApp;
     use std::path::PathBuf;
@@ -660,6 +666,21 @@ mod tests {
             *resolution.theme(),
             StatusBarSettings::default(),
         )
+    }
+
+    fn resolved_theme() -> ResolvedTheme {
+        *resolve(&ThemeSettings::default(), &TerminalThemeInput::new()).expect("the default theme resolves").theme()
+    }
+
+    /// The first wordmark cell inside the sidebar, and its foreground.
+    fn wordmark_cell(frame: &opentui::testing::Capture) -> (u32, opentui::prelude::Color) {
+        (0..24)
+            .find_map(|x| frame.cell(x, 1).filter(|cell| cell.symbol == "█").map(|cell| (x, cell.fg)))
+            .expect("the wordmark paints a glyph on the second block row")
+    }
+
+    fn sidebar_text(frame: &opentui::testing::Capture, row: u32) -> String {
+        frame.row(row).chars().take(24).collect()
     }
 
     fn layout_for(height: u16) -> ShellLayout {
@@ -690,5 +711,80 @@ mod tests {
             assert_eq!(rows, f32::from(layout_for(height).terminal_height()), "viewport {height}");
             assert_eq!(rows, f32::from(expected_rows(height)), "round forty percent of viewport {height}");
         }
+    }
+
+    #[test]
+    fn the_default_title_paints_the_accent_wordmark_and_tagline() {
+        let app = TestApp::new(80, 24);
+        let resolved = resolved_theme();
+        let view = build(&app);
+        let frame = app.render();
+
+        assert_eq!(view.sidebar.header.rect().height, 5.0, "the block keeps five rows");
+        assert!(sidebar_text(&frame, 0).trim().is_empty(), "one blank row above the wordmark");
+        let (_, fg) = wordmark_cell(&frame);
+        assert_eq!(fg, crate::shell::theme_adapter::to_open_color(resolved.accent), "the wordmark takes the accent");
+        assert!(frame.row(3).starts_with("  terminal file manager"));
+        assert!(sidebar_text(&frame, 4).trim().is_empty(), "one blank row below the tagline");
+    }
+
+    #[test]
+    fn files_mode_paints_the_sidebar_color_without_a_tagline() {
+        let app = TestApp::new(80, 24);
+        let resolved = resolved_theme();
+        let mut view = build(&app);
+        view.show_sidebar_title(SidebarTitle::Files);
+        let frame = app.render();
+
+        assert_eq!(view.sidebar.header.rect().height, 4.0, "the block drops the tagline row");
+        let (_, fg) = wordmark_cell(&frame);
+        assert_eq!(fg, crate::shell::theme_adapter::to_open_color(resolved.text_sidebar));
+        assert!(!frame.text().contains("terminal file manager"));
+        assert!(sidebar_text(&frame, 3).trim().is_empty(), "one blank row below the wordmark");
+    }
+
+    #[test]
+    fn none_mode_keeps_the_block_rows_blank() {
+        let app = TestApp::new(80, 24);
+        let mut view = build(&app);
+        view.show_sidebar_title(SidebarTitle::None);
+        let frame = app.render();
+
+        assert_eq!(view.sidebar.header.rect().height, 5.0, "the block keeps its rows");
+        for row in 0..5 {
+            assert!(sidebar_text(&frame, row).trim().is_empty(), "row {row} paints nothing");
+        }
+    }
+
+    #[test]
+    fn a_narrow_sidebar_clips_the_wordmark() {
+        let app = TestApp::new(80, 24);
+        let mut view = build(&app);
+        view.show_sidebar_title(SidebarTitle::Files);
+        view.apply_layout(ShellLayout::calculate(
+            ShellViewport { width: 80, height: 24 },
+            12,
+            false,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+        ));
+        let frame = app.render();
+
+        assert_eq!(view.sidebar.header.rect().width, 12.0);
+        assert_ne!(frame.cell(11, 1).map(|cell| cell.symbol.as_str()), Some(" "), "the glyph is cut at the edge");
+    }
+
+    #[test]
+    fn a_theme_change_repaints_the_mounted_title() {
+        let app = TestApp::new(80, 24);
+        let mut view = build(&app);
+        view.show_sidebar_title(SidebarTitle::Files);
+        let mut next = resolved_theme();
+        next.text_sidebar = Color::from_rgb(0x11, 0x22, 0x33);
+        view.set_resolved_theme(next);
+        view.apply_theme(crate::shell::theme_adapter::to_opentui(&next, TransparentBg::Off));
+        let frame = app.render();
+
+        let (_, fg) = wordmark_cell(&frame);
+        assert_eq!(fg, crate::shell::theme_adapter::to_open_color(next.text_sidebar));
     }
 }

@@ -162,6 +162,14 @@ impl ShellRuntime {
                 self.sync_sidebar(cx.app());
                 self.sync_menu();
             }
+            ConfigChange::SidebarTitle(title) => {
+                // The block height is part of the places viewport, so the
+                // title lands before the layout and sidebar sync.
+                self.view.show_sidebar_title(*title);
+                self.apply_effect(cx.app(), ShellEffect::Layout);
+                self.sync_sidebar(cx.app());
+                self.sync_menu();
+            }
             ConfigChange::SidebarShowRecent(_)
             | ConfigChange::SidebarShowStarred(_)
             | ConfigChange::SidebarShowTrash(_)
@@ -420,6 +428,9 @@ impl ShellRuntime {
         let sidebar = self.state.sidebar();
         if sidebar.width() != config.sidebar.width() {
             changes.push(ConfigChange::SidebarWidth(config.sidebar.width()));
+        }
+        if sidebar.title() != config.sidebar.title() {
+            changes.push(ConfigChange::SidebarTitle(config.sidebar.title()));
         }
         if sidebar.section_titles() != config.sidebar.section_titles() {
             changes.push(ConfigChange::SidebarSectionTitles(config.sidebar.section_titles()));

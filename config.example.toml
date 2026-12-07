@@ -82,6 +82,7 @@ folder-icons = true                      # Show identity, lock, and link artwork
 # Places sidebar settings.
 sidebar-width = 24                       # Places sidebar width in cells, from 12 to 48.
 section-titles = false                   # Name each sidebar group instead of using dividers.
+title = "tfm"                            # Paint the accent tfm wordmark with its tagline, the sidebar-colored Files wordmark, or nothing above the sidebar.
 folder-icons = true                      # Show the XDG user folder identity icons.
 section-title-position = "left"          # Place section titles left, middle, or right.
 show-recent = true                       # Show the Recent place in the sidebar.

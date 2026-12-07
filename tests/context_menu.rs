@@ -248,7 +248,7 @@ fn a_sidebar_place_menu_hides_trash_rows() -> TestResult {
     let app = TestApp::new(100, 30);
     let _shell = build(&app, &tree);
     assert!(wait(&app, "alpha.txt"), "the listing settles");
-    app.mouse(MouseEventKind::Down(MouseButton::Right), 10, 1);
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 10, 5);
     let _ = wait(&app, "Open");
     let text = app.render().text();
     assert!(text.contains("Paste"), "{text}");
@@ -502,7 +502,7 @@ fn a_left_click_outside_the_menu_also_acts() -> TestResult {
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
     assert!(wait(&app, "New File"), "the menu opens");
-    app.click(5, 1);
+    app.click(5, 5);
     let _ = app.wait_until(Duration::from_millis(400), || false);
     let first = app.render().text().lines().next().unwrap_or_default().to_owned();
     assert!(first.contains("Home"), "the Home place opened: {first}");

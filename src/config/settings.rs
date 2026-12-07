@@ -81,6 +81,8 @@ pub(crate) enum SettingsRowId {
     TruncatePosition,
     /// The places sidebar width row.
     SidebarWidth,
+    /// The sidebar title row.
+    SidebarTitle,
     /// The sidebar section titles row.
     SectionTitles,
     /// The sidebar XDG folder icons row.
@@ -615,6 +617,7 @@ impl SettingsModel {
             | SettingsRowId::IconSize
             | SettingsRowId::ListRowHeight
             | SettingsRowId::SidebarWidth
+            | SettingsRowId::SidebarTitle
             | SettingsRowId::SectionTitles
             | SettingsRowId::SidebarFolderIcons
             | SettingsRowId::TitlePosition
@@ -842,7 +845,8 @@ impl SettingsModel {
                 direction,
                 ConfigChange::SidebarWidth,
             )),
-            SettingsRowId::SectionTitles
+            SettingsRowId::SidebarTitle
+            | SettingsRowId::SectionTitles
             | SettingsRowId::SidebarFolderIcons
             | SettingsRowId::TitlePosition
             | SettingsRowId::ShowRecent
@@ -1021,6 +1025,20 @@ impl SettingsModel {
     ) -> Option<SettingsAdjustment> {
         let visibility = context.sidebar().visibility();
         let (current, change): (bool, fn(bool) -> ConfigChange) = match id {
+            SettingsRowId::SidebarTitle => {
+                let choices = [
+                    super::sidebar::SidebarTitle::Tfm,
+                    super::sidebar::SidebarTitle::Files,
+                    super::sidebar::SidebarTitle::None,
+                ];
+                let current_index = choices.iter().position(|choice| *choice == context.sidebar().title())?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let title = *choices.get(next_index)?;
+                return Some(SettingsAdjustment {
+                    settings: self.settings.clone(),
+                    change: ConfigChange::SidebarTitle(title),
+                });
+            }
             SettingsRowId::SectionTitles => (context.sidebar().section_titles(), ConfigChange::SidebarSectionTitles),
             SettingsRowId::SidebarFolderIcons => (context.sidebar().folder_icons(), ConfigChange::SidebarFolderIcons),
             SettingsRowId::TitlePosition => {
@@ -1063,6 +1081,7 @@ impl SettingsModel {
             ConfigKey::ThumbnailFit => SettingsRowId::ThumbnailFit,
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
                 SidebarKey::Width => SettingsRowId::SidebarWidth,
+                SidebarKey::Title => SettingsRowId::SidebarTitle,
                 SidebarKey::SectionTitles => SettingsRowId::SectionTitles,
                 SidebarKey::FolderIcons => SettingsRowId::SidebarFolderIcons,
                 SidebarKey::TitlePosition => SettingsRowId::TitlePosition,
@@ -1179,6 +1198,7 @@ impl SettingsModel {
             SettingsRowId::Wrap => context.layout().wrap().label().to_owned(),
             SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
             SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
+            SettingsRowId::SidebarTitle => context.sidebar().title().label().to_owned(),
             SettingsRowId::SectionTitles => on_off(context.sidebar().section_titles()),
             SettingsRowId::SidebarFolderIcons => on_off(context.sidebar().folder_icons()),
             SettingsRowId::TitlePosition => context.sidebar().title_position().label().to_owned(),
@@ -1481,7 +1501,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 139);
+        assert_eq!(rows.len(), 140);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1503,56 +1523,57 @@ mod tests {
         assert_eq!(rows[18].id, SettingsRowId::FolderIcons);
         assert_eq!(rows[19].id, SettingsRowId::SidebarWidth);
         assert_eq!(rows[20].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[21].id, SettingsRowId::SidebarFolderIcons);
-        assert_eq!(rows[22].id, SettingsRowId::ShowRecent);
-        assert_eq!(rows[23].id, SettingsRowId::ShowStarred);
-        assert_eq!(rows[24].id, SettingsRowId::ShowTrash);
-        assert_eq!(rows[25].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[26].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[27].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[28].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[29].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[30].id, SettingsRowId::StatusEnabled);
-        assert_eq!(rows[31].id, SettingsRowId::StatusAlign);
-        assert_eq!(rows[32].id, SettingsRowId::StatusPadding);
-        assert_eq!(rows[33].id, SettingsRowId::StatusSurface);
-        assert_eq!(rows[34].id, SettingsRowId::StatusCount);
-        assert_eq!(rows[35].id, SettingsRowId::StatusShowSize);
-        assert_eq!(rows[36].id, SettingsRowId::StatusSizeFormat);
-        assert_eq!(rows[37].id, SettingsRowId::StatusShowHidden);
-        assert_eq!(rows[38].id, SettingsRowId::StatusShowBreakdown);
-        assert_eq!(rows[39].id, SettingsRowId::StatusShowSort);
-        assert_eq!(rows[40].id, SettingsRowId::StatusShowView);
-        assert_eq!(rows[41].id, SettingsRowId::StatusClick);
-        assert_eq!(rows[42].id, SettingsRowId::StatusPosition);
-        assert_eq!(rows[43].id, SettingsRowId::StatusTransient);
-        assert_eq!(rows[44].id, SettingsRowId::StatusTransientMs);
-        assert_eq!(rows[45].id, SettingsRowId::StatusTransientNavigation);
-        assert_eq!(rows[46].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[47].id, SettingsRowId::LoadingDelayMs);
-        assert_eq!(rows[48].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[49].id, SettingsRowId::SmoothScrolling);
-        assert_eq!(rows[50].id, SettingsRowId::SmoothScrollMs);
-        assert_eq!(rows[51].id, SettingsRowId::NotificationDurationMs);
-        assert_eq!(rows[52].id, SettingsRowId::NotificationDesktop);
-        assert_eq!(rows[53].id, SettingsRowId::NotificationAnimation);
-        assert_eq!(rows[54].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[55].id, SettingsRowId::ContextEnabled);
-        assert_eq!(rows[56].id, SettingsRowId::ContextShowIcons);
-        assert_eq!(rows[57].id, SettingsRowId::ContextShowShortcuts);
-        assert_eq!(rows[58].id, SettingsRowId::ContextLabelCounts);
-        assert_eq!(rows[59].id, SettingsRowId::ContextShowHeader);
-        assert_eq!(rows[60].id, SettingsRowId::ContextShowCustomizeRow);
-        assert_eq!(rows[61].id, SettingsRowId::ContextTypeAhead);
-        assert_eq!(rows[62].id, SettingsRowId::ContextAnimateReorder);
-        assert_eq!(rows[63].id, SettingsRowId::ContextReorderMs);
-        assert_eq!(rows[64].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[65].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[66].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[67].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[68].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[69].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[138].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[21].id, SettingsRowId::SidebarTitle);
+        assert_eq!(rows[22].id, SettingsRowId::SidebarFolderIcons);
+        assert_eq!(rows[23].id, SettingsRowId::ShowRecent);
+        assert_eq!(rows[24].id, SettingsRowId::ShowStarred);
+        assert_eq!(rows[25].id, SettingsRowId::ShowTrash);
+        assert_eq!(rows[26].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[27].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[28].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[29].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[30].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[31].id, SettingsRowId::StatusEnabled);
+        assert_eq!(rows[32].id, SettingsRowId::StatusAlign);
+        assert_eq!(rows[33].id, SettingsRowId::StatusPadding);
+        assert_eq!(rows[34].id, SettingsRowId::StatusSurface);
+        assert_eq!(rows[35].id, SettingsRowId::StatusCount);
+        assert_eq!(rows[36].id, SettingsRowId::StatusShowSize);
+        assert_eq!(rows[37].id, SettingsRowId::StatusSizeFormat);
+        assert_eq!(rows[38].id, SettingsRowId::StatusShowHidden);
+        assert_eq!(rows[39].id, SettingsRowId::StatusShowBreakdown);
+        assert_eq!(rows[40].id, SettingsRowId::StatusShowSort);
+        assert_eq!(rows[41].id, SettingsRowId::StatusShowView);
+        assert_eq!(rows[42].id, SettingsRowId::StatusClick);
+        assert_eq!(rows[43].id, SettingsRowId::StatusPosition);
+        assert_eq!(rows[44].id, SettingsRowId::StatusTransient);
+        assert_eq!(rows[45].id, SettingsRowId::StatusTransientMs);
+        assert_eq!(rows[46].id, SettingsRowId::StatusTransientNavigation);
+        assert_eq!(rows[47].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[48].id, SettingsRowId::LoadingDelayMs);
+        assert_eq!(rows[49].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[50].id, SettingsRowId::SmoothScrolling);
+        assert_eq!(rows[51].id, SettingsRowId::SmoothScrollMs);
+        assert_eq!(rows[52].id, SettingsRowId::NotificationDurationMs);
+        assert_eq!(rows[53].id, SettingsRowId::NotificationDesktop);
+        assert_eq!(rows[54].id, SettingsRowId::NotificationAnimation);
+        assert_eq!(rows[55].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[56].id, SettingsRowId::ContextEnabled);
+        assert_eq!(rows[57].id, SettingsRowId::ContextShowIcons);
+        assert_eq!(rows[58].id, SettingsRowId::ContextShowShortcuts);
+        assert_eq!(rows[59].id, SettingsRowId::ContextLabelCounts);
+        assert_eq!(rows[60].id, SettingsRowId::ContextShowHeader);
+        assert_eq!(rows[61].id, SettingsRowId::ContextShowCustomizeRow);
+        assert_eq!(rows[62].id, SettingsRowId::ContextTypeAhead);
+        assert_eq!(rows[63].id, SettingsRowId::ContextAnimateReorder);
+        assert_eq!(rows[64].id, SettingsRowId::ContextReorderMs);
+        assert_eq!(rows[65].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[66].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[67].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[68].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[69].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[70].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[139].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 70);
@@ -1933,6 +1954,7 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SidebarSettings::new(
                 24,
+                crate::config::SidebarTitle::Tfm,
                 true,
                 crate::config::TitlePosition::Left,
                 crate::places::SectionVisibility::default(),
@@ -1974,6 +1996,24 @@ mod tests {
             .adjust(SettingsRowId::TitlePosition, SettingDirection::Previous, &on)
             .expect("the position should cycle back");
         assert_eq!(adjustment.change, ConfigChange::SidebarTitlePosition(crate::config::TitlePosition::Right));
+    }
+
+    #[test]
+    fn the_sidebar_title_row_cycles_all_three_modes() {
+        let model = model();
+        let context = context(UiStyle::Solid);
+        let rows = model.rows("", &context, Some(super::SettingsCategory::Sidebar));
+        let row = rows.iter().find(|row| row.id == SettingsRowId::SidebarTitle).expect("the row exists");
+        assert_eq!(row.value, "tfm");
+
+        let adjustment = model
+            .adjust(SettingsRowId::SidebarTitle, SettingDirection::Next, &context)
+            .expect("the title should cycle");
+        assert_eq!(adjustment.change, ConfigChange::SidebarTitle(crate::config::SidebarTitle::Files));
+        let adjustment = model
+            .adjust(SettingsRowId::SidebarTitle, SettingDirection::Previous, &context)
+            .expect("the title should cycle back");
+        assert_eq!(adjustment.change, ConfigChange::SidebarTitle(crate::config::SidebarTitle::None));
     }
 
     #[test]

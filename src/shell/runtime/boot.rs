@@ -60,6 +60,7 @@ impl ShellRuntime {
 
         let mut view = ShellView::new(app, target, proxy, ui.style(), ui.transparent_bg(), resolved, status_bar);
         view.apply_theme(open_theme);
+        view.show_sidebar_title(state.sidebar().title());
         view.apply_layout(ShellLayout::calculate(
             state.viewport(),
             state.sidebar_width(),

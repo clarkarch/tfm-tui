@@ -57,6 +57,8 @@ pub enum ConfigChange {
     SidebarFolderIcons(bool),
     /// Change where named section titles sit.
     SidebarTitlePosition(super::sidebar::TitlePosition),
+    /// Change what sits above the places sidebar.
+    SidebarTitle(super::sidebar::SidebarTitle),
     /// Change whether the Recent place is shown.
     SidebarShowRecent(bool),
     /// Change whether the Starred place is shown.
@@ -166,6 +168,7 @@ impl ConfigChange {
             Self::SidebarSectionTitles(_) => ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles),
             Self::SidebarFolderIcons(_) => ConfigKey::Sidebar(super::schema::SidebarKey::FolderIcons),
             Self::SidebarTitlePosition(_) => ConfigKey::Sidebar(super::schema::SidebarKey::TitlePosition),
+            Self::SidebarTitle(_) => ConfigKey::Sidebar(super::schema::SidebarKey::Title),
             Self::SidebarShowRecent(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowRecent),
             Self::SidebarShowStarred(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowStarred),
             Self::SidebarShowTrash(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowTrash),
@@ -241,6 +244,7 @@ impl ConfigChange {
             | Self::SidebarSectionTitles(_)
             | Self::SidebarFolderIcons(_)
             | Self::SidebarTitlePosition(_)
+            | Self::SidebarTitle(_)
             | Self::SidebarShowRecent(_)
             | Self::SidebarShowStarred(_)
             | Self::SidebarShowTrash(_)
@@ -325,6 +329,7 @@ impl ConfigChange {
             Self::StatusBarPadding(value) | Self::StatusBarTransientMs(value) => Value::Integer(i64::from(*value)),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::SidebarTitlePosition(position) => Value::String(position.as_str().to_owned()),
+            Self::SidebarTitle(title) => Value::String(title.as_str().to_owned()),
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
             Self::BrowserLayout(change) => layout_value(*change),
             Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
@@ -1367,6 +1372,7 @@ mod tests {
         writer
             .save(&ConfigChange::SidebarTitlePosition(crate::config::TitlePosition::Right))
             .expect("the title position should save");
+        writer.save(&ConfigChange::SidebarTitle(crate::config::SidebarTitle::None)).expect("the title should save");
         writer.save(&ConfigChange::SidebarShowUserDirs(false)).expect("the user-dirs flag should save");
         writer.save(&ConfigChange::SidebarShowBookmarks(false)).expect("the bookmarks flag should save");
         writer.save(&ConfigChange::SidebarShowDevices(false)).expect("the devices flag should save");
@@ -1376,6 +1382,7 @@ mod tests {
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["sidebar"]["section-titles"].as_bool(), Some(true));
         assert_eq!(table["sidebar"]["section-title-position"].as_str(), Some("right"));
+        assert_eq!(table["sidebar"]["title"].as_str(), Some("none"));
         assert_eq!(table["sidebar"]["show-user-dirs"].as_bool(), Some(false));
         assert_eq!(table["sidebar"]["show-bookmarks"].as_bool(), Some(false));
         assert_eq!(table["sidebar"]["show-devices"].as_bool(), Some(false));

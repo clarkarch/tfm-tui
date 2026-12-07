@@ -59,11 +59,94 @@ impl fmt::Display for TitlePosition {
     }
 }
 
+/// What sits above the places sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarTitle {
+    /// The accent `tfm` wordmark and its tagline.
+    #[default]
+    Tfm,
+    /// The sidebar role `Files` wordmark without a tagline.
+    Files,
+    /// Nothing painted, with the block's rows kept.
+    None,
+}
+
+impl SidebarTitle {
+    /// Parse a stable mode name.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "tfm" => Some(Self::Tfm),
+            "files" => Some(Self::Files),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    /// The stable config name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tfm => "tfm",
+            Self::Files => "files",
+            Self::None => "none",
+        }
+    }
+
+    /// The human-readable name shown in Settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tfm => "tfm",
+            Self::Files => "Files",
+            Self::None => "None",
+        }
+    }
+
+    /// The rows the block keeps, painted or not.
+    #[must_use]
+    pub const fn height(self) -> u16 {
+        match self {
+            Self::Files => 4,
+            Self::Tfm | Self::None => 5,
+        }
+    }
+
+    /// The wordmark text.
+    #[must_use]
+    pub const fn wordmark(self) -> &'static str {
+        match self {
+            Self::Tfm => "tfm",
+            Self::Files => "Files",
+            Self::None => "",
+        }
+    }
+
+    /// Whether the wordmark paints.
+    #[must_use]
+    pub const fn wordmark_visible(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// Whether the tagline paints.
+    #[must_use]
+    pub const fn tagline_visible(self) -> bool {
+        matches!(self, Self::Tfm)
+    }
+}
+
+impl fmt::Display for SidebarTitle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// The validated places sidebar presentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "each bool is an independent sidebar setting")]
 pub struct SidebarSettings {
     width: u16,
+    title: SidebarTitle,
     section_titles: bool,
     title_position: TitlePosition,
     visibility: SectionVisibility,
@@ -74,6 +157,7 @@ impl Default for SidebarSettings {
     fn default() -> Self {
         Self {
             width: SIDEBAR_WIDTH_DEFAULT,
+            title: SidebarTitle::default(),
             section_titles: false,
             title_position: TitlePosition::default(),
             visibility: SectionVisibility::default(),
@@ -88,6 +172,7 @@ impl SidebarSettings {
     #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings")]
     pub fn new(
         width: u16,
+        title: SidebarTitle,
         section_titles: bool,
         title_position: TitlePosition,
         visibility: SectionVisibility,
@@ -95,6 +180,7 @@ impl SidebarSettings {
     ) -> Self {
         Self {
             width: width.clamp(SIDEBAR_WIDTH_RANGE.0, SIDEBAR_WIDTH_RANGE.1),
+            title,
             section_titles,
             title_position,
             visibility,
@@ -106,6 +192,12 @@ impl SidebarSettings {
     #[must_use]
     pub const fn width(self) -> u16 {
         self.width
+    }
+
+    /// What sits above the places sidebar.
+    #[must_use]
+    pub const fn title(self) -> SidebarTitle {
+        self.title
     }
 
     /// Whether sidebar groups are named instead of divided.
@@ -135,7 +227,7 @@ impl SidebarSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, TitlePosition};
+    use super::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, SidebarTitle, TitlePosition};
     use crate::places::SectionVisibility;
 
     #[test]
@@ -143,6 +235,7 @@ mod tests {
         let settings = SidebarSettings::default();
         assert_eq!(settings.width(), SIDEBAR_WIDTH_DEFAULT);
         assert_eq!(settings.width(), 24);
+        assert_eq!(settings.title(), SidebarTitle::Tfm, "the wordmark is the default title");
         assert!(!settings.section_titles(), "dividers are the default");
         assert_eq!(settings.title_position(), TitlePosition::Left, "titles default to the left edge");
         assert_eq!(settings.visibility(), SectionVisibility::default());
@@ -163,14 +256,32 @@ mod tests {
     }
 
     #[test]
+    fn titles_parse_and_keep_their_geometry() {
+        assert_eq!(SidebarTitle::parse("tfm"), Some(SidebarTitle::Tfm));
+        assert_eq!(SidebarTitle::parse("files"), Some(SidebarTitle::Files));
+        assert_eq!(SidebarTitle::parse("none"), Some(SidebarTitle::None));
+        assert_eq!(SidebarTitle::parse("Files"), None);
+        assert_eq!(SidebarTitle::default(), SidebarTitle::Tfm);
+        assert_eq!(SidebarTitle::Tfm.wordmark(), "tfm");
+        assert_eq!(SidebarTitle::Files.wordmark(), "Files");
+        assert_eq!(SidebarTitle::None.wordmark(), "");
+        assert_eq!((SidebarTitle::Tfm.height(), SidebarTitle::Files.height(), SidebarTitle::None.height()), (5, 4, 5));
+        assert!(SidebarTitle::Tfm.tagline_visible());
+        assert!(!SidebarTitle::Files.tagline_visible());
+        assert!(!SidebarTitle::None.wordmark_visible());
+        assert_eq!(SidebarTitle::Files.label(), "Files");
+        assert_eq!(SidebarTitle::None.as_str(), "none");
+    }
+
+    #[test]
     fn the_width_clamps_into_range() {
         let visibility = SectionVisibility::default();
         assert_eq!(
-            SidebarSettings::new(99, false, TitlePosition::Middle, visibility, true).width(),
+            SidebarSettings::new(99, SidebarTitle::Files, false, TitlePosition::Middle, visibility, true).width(),
             SIDEBAR_WIDTH_RANGE.1
         );
         assert_eq!(
-            SidebarSettings::new(1, false, TitlePosition::Middle, visibility, true).width(),
+            SidebarSettings::new(1, SidebarTitle::None, false, TitlePosition::Middle, visibility, true).width(),
             SIDEBAR_WIDTH_RANGE.0
         );
     }

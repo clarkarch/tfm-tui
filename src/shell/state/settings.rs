@@ -171,6 +171,7 @@ impl ShellState {
             }
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
             ConfigChange::SidebarWidth(_)
+            | ConfigChange::SidebarTitle(_)
             | ConfigChange::SidebarSectionTitles(_)
             | ConfigChange::SidebarFolderIcons(_)
             | ConfigChange::SidebarTitlePosition(_)
@@ -278,6 +279,17 @@ impl ShellState {
             ConfigChange::SidebarWidth(width) => {
                 self.sidebar = crate::config::SidebarSettings::new(
                     *width,
+                    self.sidebar.title(),
+                    self.sidebar.section_titles(),
+                    self.sidebar.title_position(),
+                    self.sidebar.visibility(),
+                    self.sidebar.folder_icons(),
+                );
+            }
+            ConfigChange::SidebarTitle(title) => {
+                self.sidebar = crate::config::SidebarSettings::new(
+                    self.sidebar.width(),
+                    *title,
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     self.sidebar.visibility(),
@@ -287,6 +299,7 @@ impl ShellState {
             ConfigChange::SidebarSectionTitles(enabled) => {
                 self.sidebar = crate::config::SidebarSettings::new(
                     self.sidebar.width(),
+                    self.sidebar.title(),
                     *enabled,
                     self.sidebar.title_position(),
                     self.sidebar.visibility(),
@@ -296,6 +309,7 @@ impl ShellState {
             ConfigChange::SidebarFolderIcons(enabled) => {
                 self.sidebar = crate::config::SidebarSettings::new(
                     self.sidebar.width(),
+                    self.sidebar.title(),
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     self.sidebar.visibility(),
@@ -305,6 +319,7 @@ impl ShellState {
             ConfigChange::SidebarTitlePosition(position) => {
                 self.sidebar = crate::config::SidebarSettings::new(
                     self.sidebar.width(),
+                    self.sidebar.title(),
                     self.sidebar.section_titles(),
                     *position,
                     self.sidebar.visibility(),
@@ -316,6 +331,7 @@ impl ShellState {
                     self.sidebar.visibility().with_recent(crate::places::GroupVisibility::from_bool(*enabled));
                 self.sidebar = crate::config::SidebarSettings::new(
                     self.sidebar.width(),
+                    self.sidebar.title(),
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
@@ -327,6 +343,7 @@ impl ShellState {
                     self.sidebar.visibility().with_starred(crate::places::GroupVisibility::from_bool(*enabled));
                 self.sidebar = crate::config::SidebarSettings::new(
                     self.sidebar.width(),
+                    self.sidebar.title(),
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
@@ -338,6 +355,7 @@ impl ShellState {
                     self.sidebar.visibility().with_trash(crate::places::GroupVisibility::from_bool(*enabled));
                 self.sidebar = crate::config::SidebarSettings::new(
                     self.sidebar.width(),
+                    self.sidebar.title(),
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
@@ -349,6 +367,7 @@ impl ShellState {
                     self.sidebar.visibility().with_user_dirs(crate::places::GroupVisibility::from_bool(*enabled));
                 self.sidebar = crate::config::SidebarSettings::new(
                     self.sidebar.width(),
+                    self.sidebar.title(),
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
@@ -360,6 +379,7 @@ impl ShellState {
                     self.sidebar.visibility().with_bookmarks(crate::places::GroupVisibility::from_bool(*enabled));
                 self.sidebar = crate::config::SidebarSettings::new(
                     self.sidebar.width(),
+                    self.sidebar.title(),
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,
@@ -371,6 +391,7 @@ impl ShellState {
                     self.sidebar.visibility().with_devices(crate::places::GroupVisibility::from_bool(*enabled));
                 self.sidebar = crate::config::SidebarSettings::new(
                     self.sidebar.width(),
+                    self.sidebar.title(),
                     self.sidebar.section_titles(),
                     self.sidebar.title_position(),
                     visibility,

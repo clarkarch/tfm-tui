@@ -115,7 +115,7 @@ impl ShellLayout {
 
     /// The usable sidebar content size for place rows.
     ///
-    /// Subtracts the Outline border and the wordmark header row. The notice
+    /// Subtracts the Outline border and the title block's rows. The notice
     /// row and terminal drawer stay reserved as in [`Self::calculate`]. Row
     /// padding is handled inside each row, not here.
     #[must_use]
@@ -124,6 +124,7 @@ impl ShellLayout {
         viewport: ShellViewport,
         terminal_open: bool,
         ui_style: UiStyle,
+        title: crate::config::SidebarTitle,
     ) -> (u16, u16) {
         let (horizontal_chrome, vertical_chrome) = match ui_style {
             UiStyle::Solid => (0, 0),
@@ -134,7 +135,7 @@ impl ShellLayout {
             .height
             .saturating_sub(GLOBAL_CHROME_ROWS)
             .saturating_sub(if terminal_open { self.terminal_height } else { 0 })
-            .saturating_sub(1)
+            .saturating_sub(title.height())
             .saturating_sub(vertical_chrome);
         (width, height)
     }
@@ -701,15 +702,25 @@ mod tests {
             crate::config::PREVIEW_WIDTH_DEFAULT,
         );
 
-        let (width, height) = layout.sidebar_content_size(viewport, false, UiStyle::Solid);
+        let (width, height) =
+            layout.sidebar_content_size(viewport, false, UiStyle::Solid, crate::config::SidebarTitle::Tfm);
         assert_eq!(width, 24);
-        assert_eq!(height, 24 - 1 - 1, "the notice row and the wordmark header");
+        assert_eq!(height, 24 - 1 - 5, "the notice row and the five-row title block");
 
-        let (outline_width, outline_height) = layout.sidebar_content_size(viewport, false, UiStyle::Outline);
+        let (outline_width, outline_height) =
+            layout.sidebar_content_size(viewport, false, UiStyle::Outline, crate::config::SidebarTitle::Tfm);
         assert_eq!(outline_width, 22);
         assert_eq!(outline_height, height - 2);
 
-        let (_, with_terminal) = layout.sidebar_content_size(viewport, true, UiStyle::Solid);
+        let (_, files_height) =
+            layout.sidebar_content_size(viewport, false, UiStyle::Solid, crate::config::SidebarTitle::Files);
+        assert_eq!(files_height, height + 1, "the Files title drops the tagline row");
+        let (_, none_height) =
+            layout.sidebar_content_size(viewport, false, UiStyle::Solid, crate::config::SidebarTitle::None);
+        assert_eq!(none_height, height, "the None title keeps the block's rows");
+
+        let (_, with_terminal) =
+            layout.sidebar_content_size(viewport, true, UiStyle::Solid, crate::config::SidebarTitle::Tfm);
         assert_eq!(with_terminal, height - layout.terminal_height());
     }
 

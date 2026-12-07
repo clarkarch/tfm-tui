@@ -461,6 +461,7 @@ impl StatusBarSettings {
             | ConfigChange::SidebarSectionTitles(_)
             | ConfigChange::SidebarFolderIcons(_)
             | ConfigChange::SidebarTitlePosition(_)
+            | ConfigChange::SidebarTitle(_)
             | ConfigChange::SidebarShowRecent(_)
             | ConfigChange::SidebarShowStarred(_)
             | ConfigChange::SidebarShowTrash(_)

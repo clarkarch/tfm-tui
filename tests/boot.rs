@@ -66,8 +66,7 @@ impl Drop for TempTree {
 
 fn text_cell<'a>(frame: &'a Capture, needle: &str) -> Result<&'a Cell, String> {
     for y in 0..frame.height {
-        if let Some(column) = frame.row(y).find(needle) {
-            let column = u32::try_from(column).map_err(|error| error.to_string())?;
+        if let Ok(column) = row_column(frame, y, needle) {
             return frame.cell(column, y).ok_or_else(|| format!("{needle:?} should have a cell"));
         }
     }
@@ -146,12 +145,14 @@ fn the_brand_and_browser_bars_live_in_their_regions() {
     let frame = app.render();
     let top = frame.row(0);
     let bottom = frame.row(23);
-    let brand_column = top.find("tfm").expect("the brand is in the top row");
+    // The wordmark block's first glyph row sits under one blank row.
+    let brand_column = row_column(&frame, 1, "▀").expect("the wordmark is in the sidebar block");
     let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
     let crumb_column = row_column(&frame, 0, &base).expect("the current crumb is in the top row");
     let status_column = bottom.find("0 selected").expect("the status bar is in the bottom row");
 
     assert!(brand_column < 24, "the brand belongs to the sidebar: {top:?}");
+    assert!(brand_column + 13 <= 24, "the wordmark fits the sidebar: {top:?}");
     assert!((24..88).contains(&crumb_column), "the directory bar belongs to the file area: {top:?}");
     assert!(status_column >= 24, "the status bar belongs to the file area: {bottom:?}");
     assert!(
@@ -229,8 +230,8 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
 
     app.press("f3");
     let initial = app.render();
-    let initial_brand = initial.cell(1, 0).expect("the brand starts in the second column");
-    assert_eq!(initial_brand.symbol, "t");
+    let initial_brand = initial.cell(1, 1).expect("the wordmark starts in the second column");
+    assert_eq!(initial_brand.symbol, "▀");
     assert_eq!(initial_brand.fg, OpenColor::rgb(0x7a, 0xa2, 0xf7));
     // Off nudges the published canvas one blue step above the raw preset
     // background so kitty opacity compositing cannot turn it see-through.
@@ -254,7 +255,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     );
     shell.set_theme(&settings).expect("the theme event is accepted");
     let updated = app.render();
-    let updated_brand = updated.cell(1, 0).expect("the brand remains in the second column");
+    let updated_brand = updated.cell(1, 1).expect("the wordmark remains in the second column");
     assert_eq!(updated_brand.fg, OpenColor::rgb(0x58, 0xa6, 0xff));
     assert_eq!(updated.cell(24, 0).expect("the file canvas remains in place").bg, OpenColor::rgb(0x0d, 0x11, 0x18));
     assert_eq!(updated.cell(0, 0).expect("the sidebar surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
@@ -265,7 +266,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     // The Home label starts after padding, the two-cell icon slot, and the
     // gap. Icon fallback glyphs are multi-byte, so a byte offset is not a
     // column here.
-    let home_label = updated.cell(4, 1).expect("the Home label has a cell");
+    let home_label = updated.cell(4, 5).expect("the Home label has a cell");
     assert_eq!(home_label.symbol, "H");
     assert_eq!(home_label.fg, OpenColor::rgb(0xc9, 0xd1, 0xd9), "sidebar labels follow the sidebar text role");
     let crumb_column = row_column(&updated, 0, "Root").expect("the breadcrumb base is visible");
@@ -313,7 +314,7 @@ fn changing_the_mode_recolors_existing_widgets() {
     );
     shell.set_theme(&settings).expect("the theme event is accepted");
     let updated = app.render();
-    let updated_brand = updated.cell(1, 0).expect("the brand remains in the second column");
+    let updated_brand = updated.cell(1, 1).expect("the wordmark remains in the second column");
     assert_eq!(updated_brand.fg, OpenColor::rgb(0x2e, 0x7d, 0xe9));
     assert_eq!(
         updated.cell(24, 0).expect("the file canvas starts after the sidebar").bg,
