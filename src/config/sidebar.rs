@@ -67,7 +67,7 @@ pub enum SidebarTitle {
     Tfm,
     /// The sidebar role `Files` wordmark without a tagline.
     Files,
-    /// Nothing painted, with the block's rows kept.
+    /// No block at all.
     None,
 }
 
@@ -103,12 +103,13 @@ impl SidebarTitle {
         }
     }
 
-    /// The rows the block keeps, painted or not.
+    /// The rows the block takes.
     #[must_use]
     pub const fn height(self) -> u16 {
         match self {
+            Self::Tfm => 5,
             Self::Files => 4,
-            Self::Tfm | Self::None => 5,
+            Self::None => 0,
         }
     }
 
@@ -265,7 +266,7 @@ mod tests {
         assert_eq!(SidebarTitle::Tfm.wordmark(), "tfm");
         assert_eq!(SidebarTitle::Files.wordmark(), "Files");
         assert_eq!(SidebarTitle::None.wordmark(), "");
-        assert_eq!((SidebarTitle::Tfm.height(), SidebarTitle::Files.height(), SidebarTitle::None.height()), (5, 4, 5));
+        assert_eq!((SidebarTitle::Tfm.height(), SidebarTitle::Files.height(), SidebarTitle::None.height()), (5, 4, 0));
         assert!(SidebarTitle::Tfm.tagline_visible());
         assert!(!SidebarTitle::Files.tagline_visible());
         assert!(!SidebarTitle::None.wordmark_visible());

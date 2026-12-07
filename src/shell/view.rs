@@ -744,16 +744,16 @@ mod tests {
     }
 
     #[test]
-    fn none_mode_keeps_the_block_rows_blank() {
+    fn none_mode_hides_the_block_and_moves_the_places_up() {
         let app = TestApp::new(80, 24);
         let mut view = build(&app);
         view.show_sidebar_title(SidebarTitle::None);
-        let frame = app.render();
+        let _ = app.render();
 
-        assert_eq!(view.sidebar.header.rect().height, 5.0, "the block keeps its rows");
-        for row in 0..5 {
-            assert!(sidebar_text(&frame, row).trim().is_empty(), "row {row} paints nothing");
-        }
+        // A hidden zero-height node still reports a one-cell paint box, but the
+        // flow gives it no row: the body starts at the top.
+        assert!(!view.sidebar.header.is_shown(), "the block is hidden");
+        assert_eq!(view.sidebar.body.rect().screen_y, 0.0, "the body takes the top row");
     }
 
     #[test]

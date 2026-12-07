@@ -12,10 +12,10 @@
 //!
 //! ## Invariants
 //!
-//! - The block keeps its mode height: five rows for `Tfm` and `None`, four for
-//!   `Files`, so the places viewport math and the paint agree.
+//! - The block takes its mode height: five rows for `Tfm`, four for `Files`,
+//!   and none for `None`, so the places viewport math and the paint agree.
 //! - `Tfm` paints the accent wordmark and the muted tagline. `Files` paints the
-//!   sidebar-role wordmark and no tagline. `None` paints neither.
+//!   sidebar-role wordmark and no tagline. `None` hides the block entirely.
 //! - The block clips at the sidebar edge, so a narrow sidebar never bleeds.
 //! - The wordmark never takes mouse selection; the sidebar root owns focus.
 
@@ -63,7 +63,7 @@ impl SidebarTitleView {
     /// Paint one mode with the current palette.
     pub(crate) fn show(&mut self, mode: SidebarTitle, resolved: &ResolvedTheme) {
         self.mode = mode;
-        self.root.height(mode.height());
+        self.root.visible(mode != SidebarTitle::None).height(mode.height());
         let wordmark = match mode {
             SidebarTitle::Files => resolved.text_sidebar,
             SidebarTitle::Tfm | SidebarTitle::None => resolved.accent,

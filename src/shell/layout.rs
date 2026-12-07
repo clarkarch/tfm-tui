@@ -717,7 +717,7 @@ mod tests {
         assert_eq!(files_height, height + 1, "the Files title drops the tagline row");
         let (_, none_height) =
             layout.sidebar_content_size(viewport, false, UiStyle::Solid, crate::config::SidebarTitle::None);
-        assert_eq!(none_height, height, "the None title keeps the block's rows");
+        assert_eq!(none_height, height + 5, "the None title drops the whole block");
 
         let (_, with_terminal) =
             layout.sidebar_content_size(viewport, true, UiStyle::Solid, crate::config::SidebarTitle::Tfm);
