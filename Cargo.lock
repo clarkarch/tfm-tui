@@ -326,8 +326,8 @@ dependencies = [
 
 [[package]]
 name = "opentui"
-version = "0.9.9"
-source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.9-fork.2#b156ef358d47f7faf82c84ed15c7598a21e9a01e"
+version = "0.9.13"
+source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.13-fork.1#d2a08fd70df925e9d34b13ab4bd67321f49ca7fd"
 dependencies = [
  "libc",
  "opentui-sys",
@@ -336,8 +336,8 @@ dependencies = [
 
 [[package]]
 name = "opentui-sys"
-version = "0.9.9"
-source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.9-fork.2#b156ef358d47f7faf82c84ed15c7598a21e9a01e"
+version = "0.9.13"
+source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.13-fork.1#d2a08fd70df925e9d34b13ab4bd67321f49ca7fd"
 
 [[package]]
 name = "png"
