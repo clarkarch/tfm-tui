@@ -48,6 +48,7 @@
 
 pub mod geometry;
 pub mod history;
+mod search;
 
 use crate::browser::geometry::display_name;
 use crate::fs::listing::{Entry, EntryKind, ListingError, SymlinkKind};
@@ -135,7 +136,7 @@ pub enum LoadingStage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FocusRequest {
     /// Focus the first visible entry.
-    None,
+    First,
     /// Focus nothing, leaving the listing without a focus highlight.
     Skip,
     /// Keep the current focused path when it is still visible.
@@ -419,8 +420,8 @@ pub enum Event {
     ToggleView,
     /// Adopt one file view, as a keymap preset implies.
     SetView(ViewMode),
-    /// Replace every preference, keeping focus and selection by path.
-    ResetPreferences(Preferences),
+    /// Replace every preference; the bool seeds a first entry when unfocused.
+    ResetPreferences(Preferences, bool),
     /// Choose a sort mode.
     SetSort(SortMode),
     /// Reverse the sort direction.
@@ -616,7 +617,7 @@ impl Browser {
     pub fn transition(&mut self, event: Event) -> Effect {
         match event {
             Event::Navigate { location, selected } => {
-                let focus = selected.as_ref().map_or(FocusRequest::None, |path| FocusRequest::Path(path.clone()));
+                let focus = selected.as_ref().map_or(FocusRequest::Skip, |path| FocusRequest::Path(path.clone()));
                 self.navigate(location, focus)
             }
             Event::NavigateUnfocused { location } => self.navigate(location, FocusRequest::Skip),
@@ -626,7 +627,7 @@ impl Browser {
             Event::StatsLoaded { generation, updates, resort } => self.stats_loaded(generation, &updates, resort),
             Event::MoveFocus(move_) => self.move_focus(move_, false),
             Event::FocusFirst => {
-                self.restore_focus(FocusRequest::None);
+                self.restore_focus(FocusRequest::First);
                 Effect::None
             }
             Event::SetSelection(paths) => self.set_selection(paths),
@@ -649,7 +650,7 @@ impl Browser {
                 self.preferences.view = view;
                 Effect::None
             }
-            Event::ResetPreferences(preferences) => self.reset_preferences(preferences),
+            Event::ResetPreferences(preferences, focus_first) => self.reset_preferences(preferences, focus_first),
             Event::SetSort(mode) => self.set_sort(mode),
             Event::ReverseSort => self.reverse_sort(),
             Event::ZoomIn => self.zoom(1),
@@ -1172,11 +1173,11 @@ impl Browser {
         Effect::None
     }
 
-    fn reset_preferences(&mut self, preferences: Preferences) -> Effect {
+    fn reset_preferences(&mut self, preferences: Preferences, select_first: bool) -> Effect {
         self.preferences = preferences;
         self.resort();
         self.rebuild_visible();
-        self.repair_search_focus(true);
+        self.repair_search_focus(select_first);
         self.schedule_search_if_recursive();
         let rearm = self.rearm_filter();
         if rearm == Effect::None { self.effect_after_search() } else { rearm }
@@ -1374,51 +1375,6 @@ impl Browser {
         self.bump_search_generation();
     }
 
-    fn activate_search(&mut self) -> Effect {
-        if !self.searching() {
-            return Effect::None;
-        }
-        let pending_rank = matches!(
-            self.search,
-            Search::Open { scope: SearchScope::Filter(FilterPhase::Pending | FilterPhase::Ranking { .. }), .. }
-        );
-        let chosen = if pending_rank {
-            let query = self.query().unwrap_or_default().to_owned();
-            let entries = self.ready_entries();
-            let indices = rank_filtered(entries, &query, self.preferences);
-            let first_file = indices.iter().find_map(|index| {
-                let entry = entries.get(*index)?;
-                (!entry.is_directory()).then(|| (entry.path.clone(), entry.kind))
-            });
-            let first_directory = indices.iter().find_map(|index| {
-                let entry = entries.get(*index)?;
-                entry.is_directory().then(|| (entry.path.clone(), entry.kind))
-            });
-            first_directory.or(first_file)
-        } else {
-            let chosen = self
-                .visible_entries()
-                .into_iter()
-                .find(|entry| matches!(entry.kind, EntryKind::Directory | EntryKind::Symlink(SymlinkKind::Directory)));
-            chosen.or_else(|| self.visible_entries().into_iter().next()).map(|entry| (entry.path.clone(), entry.kind))
-        };
-        self.close_search_scope();
-        match chosen {
-            Some((path, EntryKind::Directory | EntryKind::Symlink(SymlinkKind::Directory))) => {
-                self.restore_focus(FocusRequest::Preserve);
-                Effect::Navigate { location: Location::Directory(path), selected: None }
-            }
-            Some((path, _)) => {
-                self.restore_focus(FocusRequest::Preserve);
-                Effect::OpenFile { path }
-            }
-            None => {
-                self.restore_focus(FocusRequest::None);
-                Effect::None
-            }
-        }
-    }
-
     /// Keep the focused path visible, otherwise select the first match, or
     /// leave no focus when the listing is empty.
     fn repair_search_focus(&mut self, select_first: bool) {
@@ -1505,7 +1461,7 @@ impl Browser {
     fn restore_focus(&mut self, request: FocusRequest) {
         let paths = self.visible_paths();
         let selected = match request {
-            FocusRequest::None => paths.first().cloned(),
+            FocusRequest::First => paths.first().cloned(),
             FocusRequest::Skip => None,
             FocusRequest::Preserve => self.focused_path().filter(|path| paths.contains(path)).or_else(|| {
                 self.selection_anchor().filter(|path| paths.contains(path)).or_else(|| paths.first().cloned())
@@ -2545,7 +2501,7 @@ mod tests {
     }
 
     #[test]
-    fn activation_opens_a_directory_before_a_file() {
+    fn activation_opens_the_focused_hit_not_the_ranked_first() {
         let mut browser =
             started(vec![entry("a", EntryKind::File, None), entry("cat-dir", EntryKind::Directory, None)]);
         browser.transition(Event::OpenSearch { query: "cat".to_owned(), recursive: true });
@@ -2558,6 +2514,29 @@ mod tests {
                 hit("cat-dir", EntryKind::Directory, RankClass::Prefix),
             ]),
         });
+        browser.transition(Event::MoveFocus(FocusMove::Next));
+
+        let effect = browser.transition(Event::ActivateSearch);
+
+        assert_eq!(effect, Effect::OpenFile { path: PathBuf::from("cat-file") });
+        assert!(matches!(browser.search(), Search::Closed));
+    }
+
+    #[test]
+    fn activation_falls_back_to_a_directory_before_a_file_without_focus() {
+        let mut browser =
+            started(vec![entry("a", EntryKind::File, None), entry("cat-dir", EntryKind::Directory, None)]);
+        browser.transition(Event::OpenSearch { query: "cat".to_owned(), recursive: true });
+        let generation = browser.search_generation();
+        browser.transition(Event::SearchDue { generation });
+        browser.transition(Event::SearchLoaded {
+            generation,
+            outcome: SearchOutcome::Found(vec![
+                hit("cat-file", EntryKind::File, RankClass::Prefix),
+                hit("cat-dir", EntryKind::Directory, RankClass::Prefix),
+            ]),
+        });
+        browser.focus = Focus::None;
 
         let effect = browser.transition(Event::ActivateSearch);
 
@@ -2565,7 +2544,6 @@ mod tests {
             effect,
             Effect::Navigate { location: Location::Directory(PathBuf::from("cat-dir")), selected: None }
         );
-        assert!(matches!(browser.search(), Search::Closed));
     }
 
     #[test]

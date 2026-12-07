@@ -907,7 +907,7 @@ impl ShellRuntime {
                 ShellEffect::SettingChanged { settings, change } => {
                     self.apply_setting_change(cx, settings, &change, true);
                 }
-                ShellEffect::ResetSettings => self.reset_settings(cx),
+                ShellEffect::ResetSettings(changes) => self.reset_settings(cx, &changes),
                 ShellEffect::ConfigChanged(change) => {
                     if matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_)) {
                         self.reload_bindings(cx.app());
@@ -946,7 +946,7 @@ impl ShellRuntime {
             ShellEffect::NavigatePath(location) => effects::navigation::navigate(self, app, location),
             // ResetSettings and ConfigChanged are handled where the Cx is
             // available; they never reach this widget-only path.
-            ShellEffect::ResetSettings => effects::settings::reset(self, app),
+            ShellEffect::ResetSettings(changes) => effects::settings::reset(self, app, changes),
             ShellEffect::ConfigChanged(change) => effects::settings::config_changed(self, app, change),
             ShellEffect::SettingChanged { settings, change } => {
                 effects::settings::setting_changed(self, app, settings, change);

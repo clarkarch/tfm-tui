@@ -13,6 +13,7 @@ use crate::config::settings::{SettingsContext, settings_getters};
 use crate::config::writer::ConfigChange;
 use crate::config::{StatusBarSettings, TransparentBg, UiStyle};
 use crate::icons::{IconMode, IconSettings};
+use crate::shell::overlay::OverlayState;
 use crate::theme::ThemeSettings;
 
 settings_getters! {
@@ -424,6 +425,125 @@ impl ShellState {
             effects.push(ShellEffect::MenuChanged);
         }
         effects
+    }
+
+    /// Restore every live setting to its default.
+    ///
+    /// Returns one [`ConfigChange`] per restored setting so the runtime can
+    /// replay each through the normal live-apply path. The state is already at
+    /// the defaults when this returns; the changes only drive the visuals.
+    #[allow(clippy::too_many_lines, reason = "one default per live setting keeps the reset complete")]
+    pub(super) fn reset_to_defaults(&mut self) -> Vec<ConfigChange> {
+        use crate::browser::geometry::LayoutChange;
+
+        let ui = crate::config::UiSettings::default();
+        let icons = IconSettings::default();
+        let layout = crate::browser::geometry::BrowserLayout::default();
+        let sidebar = crate::config::SidebarSettings::default();
+        let visibility = sidebar.visibility();
+        let status = StatusBarSettings::default();
+        let notifications = crate::config::NotificationSettings::default();
+        let preset = crate::keys::presets::KeymapPreset::default();
+        let overlay = OverlayState::default();
+
+        self.ui_style = ui.style();
+        self.transparent_bg = ui.transparent_bg();
+        self.thumbnail_fit = ui.thumbnail_fit();
+        self.icons = icons;
+        self.browser_layout = layout;
+        self.sidebar = sidebar;
+        self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
+        self.loading_delay_ms = crate::config::LOADING_DELAY_MS_DEFAULT;
+        self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
+        self.preview_open = false;
+        self.preview_width = crate::config::PREVIEW_WIDTH_DEFAULT;
+        self.file_view = preset.browser_view();
+        self.type_to_search = !preset.disables_type_to_search();
+        self.search_arrow_navigation = true;
+        self.recursive_search = false;
+        self.match_highlight = true;
+        self.hidden_muted = true;
+        self.folder_icons = true;
+        self.status_bar = status;
+        self.overlay = overlay;
+        self.windowed_rendering = crate::config::WINDOWED_RENDERING_DEFAULT;
+        self.smooth_scrolling = crate::config::SMOOTH_SCROLLING_DEFAULT;
+        self.smooth_scroll_ms = crate::config::SMOOTH_SCROLL_MS_DEFAULT;
+        self.notifications = notifications;
+        self.thumbnails = crate::config::THUMBNAILS_DEFAULT;
+        self.thumbnail_file_cap = crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB;
+        self.thumbnail_cache = crate::config::THUMBNAIL_CACHE_DEFAULT;
+        self.key_config = crate::keys::config::KeyConfig::default();
+        self.binding_errors.clear();
+        self.reset_context_settings();
+        if let Some(capture) = self.capture_mut() {
+            *capture = crate::keys::capture::CaptureState::Idle;
+        }
+        vec![
+            ConfigChange::UiStyle(ui.style()),
+            ConfigChange::TransparentBg(ui.transparent_bg()),
+            ConfigChange::ThumbnailFit(ui.thumbnail_fit()),
+            ConfigChange::IconStyle(icons.style()),
+            ConfigChange::ForcedGlyphs(icons.forced_glyphs()),
+            ConfigChange::BrowserLayout(LayoutChange::TileWidth(layout.tile_width())),
+            ConfigChange::BrowserLayout(LayoutChange::TileHeight(layout.tile_height())),
+            ConfigChange::BrowserLayout(LayoutChange::Gap(layout.gap())),
+            ConfigChange::BrowserLayout(LayoutChange::IconSize(layout.icon_size())),
+            ConfigChange::BrowserLayout(LayoutChange::ListRowHeight(layout.list_row_height())),
+            ConfigChange::BrowserLayout(LayoutChange::Wrap(layout.wrap())),
+            ConfigChange::BrowserLayout(LayoutChange::Truncate(layout.truncate())),
+            ConfigChange::SidebarWidth(sidebar.width()),
+            ConfigChange::SidebarTitle(sidebar.title()),
+            ConfigChange::SidebarSectionTitles(sidebar.section_titles()),
+            ConfigChange::SidebarTitlePosition(sidebar.title_position()),
+            ConfigChange::SidebarFolderIcons(sidebar.folder_icons()),
+            ConfigChange::SidebarShowRecent(visibility.recent()),
+            ConfigChange::SidebarShowStarred(visibility.starred()),
+            ConfigChange::SidebarShowTrash(visibility.trash()),
+            ConfigChange::SidebarShowUserDirs(visibility.user_dirs()),
+            ConfigChange::SidebarShowBookmarks(visibility.bookmarks()),
+            ConfigChange::SidebarShowDevices(visibility.devices()),
+            ConfigChange::DoubleClickMs(self.double_click_ms),
+            ConfigChange::LoadingDelayMs(self.loading_delay_ms),
+            ConfigChange::WheelStep(self.wheel_step),
+            ConfigChange::PreviewWidth(self.preview_width),
+            ConfigChange::PreviewEnabled(self.preview_open),
+            ConfigChange::TypeToSearch(self.type_to_search),
+            ConfigChange::SearchArrowNavigation(self.search_arrow_navigation),
+            ConfigChange::RecursiveSearch(self.recursive_search),
+            ConfigChange::MatchHighlight(self.match_highlight),
+            ConfigChange::HiddenMuted(self.hidden_muted),
+            ConfigChange::FolderIcons(self.folder_icons),
+            ConfigChange::StatusBarEnabled(status.enabled()),
+            ConfigChange::StatusBarAlign(status.align()),
+            ConfigChange::StatusBarPadding(status.padding()),
+            ConfigChange::StatusBarSurface(status.surface()),
+            ConfigChange::StatusBarCount(status.count()),
+            ConfigChange::StatusBarShowSize(status.show_size()),
+            ConfigChange::StatusBarSizeFormat(status.size_format()),
+            ConfigChange::StatusBarShowHidden(status.show_hidden()),
+            ConfigChange::StatusBarShowBreakdown(status.show_breakdown()),
+            ConfigChange::StatusBarShowSort(status.show_sort()),
+            ConfigChange::StatusBarShowView(status.show_view()),
+            ConfigChange::StatusBarClick(status.click()),
+            ConfigChange::StatusBarPosition(status.position()),
+            ConfigChange::StatusBarTransient(status.transient()),
+            ConfigChange::StatusBarTransientMs(status.transient_ms()),
+            ConfigChange::StatusBarTransientNavigation(status.transient_navigation()),
+            ConfigChange::DebugOverlay(overlay.visible()),
+            ConfigChange::DebugOverlayCorner(overlay.corner()),
+            ConfigChange::WindowedRendering(self.windowed_rendering),
+            ConfigChange::SmoothScrolling(self.smooth_scrolling),
+            ConfigChange::SmoothScrollMs(self.smooth_scroll_ms),
+            ConfigChange::NotificationDurationMs(notifications.duration().get()),
+            ConfigChange::NotificationDesktop(notifications.desktop()),
+            ConfigChange::NotificationAnimation(notifications.animation()),
+            ConfigChange::Thumbnails(self.thumbnails),
+            ConfigChange::ThumbnailFileCap(self.thumbnail_file_cap),
+            ConfigChange::ThumbnailCache(self.thumbnail_cache),
+            ConfigChange::ContextMenuDocument(self.context_menu.clone()),
+            ConfigChange::KeymapPreset(preset),
+        ]
     }
 
     pub(super) fn theme_settings_changed(&mut self, settings: ThemeSettings) -> Vec<ShellEffect> {

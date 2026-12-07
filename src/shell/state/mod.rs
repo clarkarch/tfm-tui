@@ -544,8 +544,9 @@ pub(crate) enum ShellEffect {
         /// The exact config change to persist.
         change: ConfigChange,
     },
-    /// Reset every setting to its default and save.
-    ResetSettings,
+    /// Reset every setting to its default and save. The payload lists one
+    /// change per restored setting so the runtime replays every live surface.
+    ResetSettings(Vec<ConfigChange>),
     /// Persist one config change without theme settings attached.
     ConfigChanged(ConfigChange),
     /// Close the context menu.
@@ -1070,7 +1071,7 @@ mod tests {
 
         let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
 
-        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert!(effects.iter().any(|effect| matches!(effect, ShellEffect::ResetSettings(_))));
         assert!(!state.overlay().visible());
         assert_eq!(state.overlay().corner(), crate::config::OverlayCorner::TopRight);
     }
@@ -1088,7 +1089,7 @@ mod tests {
         let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
         let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
 
-        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert!(effects.iter().any(|effect| matches!(effect, ShellEffect::ResetSettings(_))));
         assert!(state.windowed_rendering(), "reset restores the on default");
     }
 
@@ -1107,7 +1108,7 @@ mod tests {
         let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
         let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
 
-        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert!(effects.iter().any(|effect| matches!(effect, ShellEffect::ResetSettings(_))));
         assert!(!state.smooth_scrolling(), "reset restores the off default");
         assert_eq!(state.smooth_scroll_ms(), crate::config::SMOOTH_SCROLL_MS_DEFAULT);
     }
@@ -1809,9 +1810,47 @@ mod tests {
 
         let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
 
-        assert!(effects.contains(&ShellEffect::ResetSettings));
+        assert!(effects.iter().any(|effect| matches!(effect, ShellEffect::ResetSettings(_))));
         assert_eq!(state.transparent_bg(), crate::config::TransparentBg::Off);
         assert_eq!(state.ui_style(), UiStyle::Solid);
+    }
+
+    #[test]
+    fn reset_restores_the_thumbnail_fit_and_replays_it() {
+        let mut state = state(120, 24);
+        let _ = state.apply_config_change(ConfigChange::ThumbnailFit(crate::config::ThumbnailFit::Crop));
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+
+        assert_eq!(state.thumbnail_fit(), crate::config::ThumbnailFit::Fit, "the fit is back at Fit");
+        let changes = effects
+            .iter()
+            .find_map(|effect| match effect {
+                ShellEffect::ResetSettings(changes) => Some(changes),
+                _ => None,
+            })
+            .expect("the reset reports one change per setting");
+        assert!(
+            changes.contains(&ConfigChange::ThumbnailFit(crate::config::ThumbnailFit::Fit)),
+            "the runtime is told to refit the thumbnails"
+        );
+    }
+
+    #[test]
+    fn reset_moves_a_focused_preview_back_to_files() {
+        let mut state = state(120, 24);
+        let _ = state.transition(ShellEvent::TogglePreview);
+        let _ = state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+
+        let _ = state.transition(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults));
+        let _ = state.transition(ShellEvent::EscapeMenu);
+
+        assert!(!state.preview_open());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
     }
 
     #[test]

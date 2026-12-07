@@ -17,6 +17,10 @@ pub(crate) fn click(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, index: usize, m
 }
 
 pub(crate) fn hover(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, index: Option<usize>) {
+    // Motion inside one row, or a redundant enter, repaints nothing.
+    if runtime.hovered == index {
+        return;
+    }
     runtime.hovered = index;
     runtime.sync_file_area(cx.app());
 }

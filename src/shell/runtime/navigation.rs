@@ -72,13 +72,14 @@ impl ShellRuntime {
         if matches!(
             event,
             BrowserEvent::Navigate { .. }
+                | BrowserEvent::NavigateUnfocused { .. }
                 | BrowserEvent::Refresh
                 | BrowserEvent::ToggleHiddenFiles
                 | BrowserEvent::ZoomIn
                 | BrowserEvent::ZoomOut
                 | BrowserEvent::SetSort(_)
                 | BrowserEvent::ReverseSort
-                | BrowserEvent::ResetPreferences(_)
+                | BrowserEvent::ResetPreferences(..)
                 | BrowserEvent::ListingLoaded { .. }
                 | BrowserEvent::ListingFailed { .. }
                 | BrowserEvent::OpenSearch { .. }

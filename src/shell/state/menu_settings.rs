@@ -8,9 +8,6 @@
 use super::{MenuView, SettingsPane, SettingsSearch, ShellEffect, ShellMode, ShellState};
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
-use crate::config::{StatusBarSettings, TransparentBg, UiStyle};
-use crate::icons::IconSettings;
-use crate::shell::overlay::OverlayState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettingsPaneFocus {
@@ -437,37 +434,13 @@ impl ShellState {
             return vec![ShellEffect::MenuChanged];
         }
         if row == SettingsRowId::ResetDefaults {
-            self.ui_style = UiStyle::default();
-            self.transparent_bg = TransparentBg::default();
-            self.icons = IconSettings::default();
-            self.browser_layout = crate::browser::geometry::BrowserLayout::default();
-            self.sidebar = crate::config::SidebarSettings::default();
-            self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
-            self.loading_delay_ms = crate::config::LOADING_DELAY_MS_DEFAULT;
-            self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
-            self.preview_open = false;
-            self.preview_width = crate::config::PREVIEW_WIDTH_DEFAULT;
-            self.type_to_search = true;
-            self.search_arrow_navigation = true;
-            self.recursive_search = false;
-            self.match_highlight = true;
-            self.hidden_muted = true;
-            self.folder_icons = true;
-            self.status_bar = StatusBarSettings::default();
-            self.overlay = OverlayState::default();
-            self.windowed_rendering = crate::config::WINDOWED_RENDERING_DEFAULT;
-            self.smooth_scrolling = crate::config::SMOOTH_SCROLLING_DEFAULT;
-            self.smooth_scroll_ms = crate::config::SMOOTH_SCROLL_MS_DEFAULT;
-            self.notifications = crate::config::NotificationSettings::default();
-            self.thumbnails = crate::config::THUMBNAILS_DEFAULT;
-            self.thumbnail_file_cap = crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB;
-            self.thumbnail_cache = crate::config::THUMBNAIL_CACHE_DEFAULT;
-            self.key_config = crate::keys::config::KeyConfig::default();
-            self.reset_context_settings();
-            if let Some(capture) = self.capture_mut() {
-                *capture = crate::keys::capture::CaptureState::Idle;
-            }
-            return vec![ShellEffect::Layout, ShellEffect::MenuChanged, ShellEffect::ResetSettings];
+            let changes = self.reset_to_defaults();
+            let mut effects = vec![ShellEffect::Layout, ShellEffect::MenuChanged];
+            // Closing Defaults can hide the preview focus a live disable
+            // would strand, so repair the suspended restore target too.
+            effects.extend(self.repair_hidden_preview_focus());
+            effects.push(ShellEffect::ResetSettings(changes));
+            return effects;
         }
         self.adjust_setting(row, SettingDirection::Next)
     }

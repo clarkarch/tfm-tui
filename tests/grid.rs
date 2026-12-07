@@ -2525,3 +2525,98 @@ fn a_recycled_list_editor_reseeds_from_the_model_after_scrolling_away() -> TestR
     );
     Ok(())
 }
+
+#[test]
+fn a_rebuild_under_a_stationary_pointer_does_not_hover_a_tile() -> TestResult {
+    let tree = three_entries("stationary")?;
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
+    seed_focus(&app);
+    let frame = app.render();
+    let resting = background(&frame, "beta.rs")?;
+    let (x, y) = find(&frame, "alpha.txt")?;
+    app.hover(x, y);
+    assert_ne!(background(&app.render(), "alpha.txt")?, resting, "the hover paints");
+
+    // Park the pointer on the tile and rebuild the listing with keys. The
+    // synthetic hover a repaint fires must not light the tile that lands
+    // under the stationary pointer.
+    let settled = shell.settled_count();
+    app.press("enter");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the folder opens");
+    let settled = shell.settled_count();
+    app.press("backspace");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "backspace returns");
+
+    let returned = app.render();
+    let under = returned.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell"))?.bg;
+    assert_eq!(under, resting, "the rebuild alone does not hover");
+
+    app.hover(x, y);
+    assert_ne!(background(&app.render(), "alpha.txt")?, resting, "real motion lights the hover again");
+    Ok(())
+}
+
+#[test]
+fn clicking_the_reset_row_leaves_the_listing_unfocused_and_unselected() -> TestResult {
+    let tree = three_entries("resetfocus")?;
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
+    let frame = app.render();
+    let resting = background(&frame, "beta.rs")?;
+
+    app.press("escape");
+    app.press("down");
+    app.press("enter");
+    let frame = app.render();
+    let (x, y) = find(&frame, "Advanced")?;
+    app.click(x, y);
+    let frame = app.render();
+    let (x, y) = find(&frame, "Reset settings")?;
+    app.click(x, y);
+    app.press("escape");
+    app.advance(Duration::from_millis(220));
+
+    let frame = app.render();
+    assert!(frame.text().contains("0 selected"), "reset seeds no selection:\n{}", frame.text());
+    let alpha = background(&frame, "alpha.txt")?;
+    assert_eq!(alpha, resting, "no tile is focused or hovered after the reset");
+    Ok(())
+}
+
+#[test]
+fn navigation_does_not_focus_the_first_entry() -> TestResult {
+    let tree = TempTree::new("navfocus")?;
+    tree.dir("folder")?;
+    tree.file("folder/one.txt", b"1")?;
+    tree.file("folder/two.txt", b"2")?;
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
+    let frame = app.render();
+    let resting = background(&frame, "folder")?;
+    let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
+
+    // Opening a folder with keys, then returning by the parent crumb, must
+    // leave the landing listing unfocused.
+    seed_focus(&app);
+    let settled = shell.settled_count();
+    app.press("enter");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the folder opens");
+    app.advance(Duration::from_millis(2600));
+    let inside = app.render();
+    assert_eq!(background(&inside, "one.txt")?, resting, "opening a folder does not focus its first entry");
+    assert!(inside.text().contains("0 selected"), "opening selects nothing:\n{}", inside.text());
+
+    let (crumb_x, crumb_y) = find(&inside, &base)?;
+    let settled = shell.settled_count();
+    app.click(crumb_x, crumb_y);
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the crumb returns");
+    app.advance(Duration::from_millis(2600));
+    let returned = app.render();
+    assert_eq!(background(&returned, "folder")?, resting, "the crumb does not focus the first entry");
+    assert!(returned.text().contains("0 selected"), "the crumb selects nothing:\n{}", returned.text());
+    Ok(())
+}

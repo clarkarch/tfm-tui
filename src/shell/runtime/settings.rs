@@ -19,9 +19,12 @@ use std::sync::Arc;
 
 impl ShellRuntime {
     /// Restore every setting to its default, live and on disk.
-    pub(super) fn reset_settings(&mut self, cx: &mut Cx<'_>) {
+    ///
+    /// The state already reset its fields and handed back one change per
+    /// setting. Every change replays through [`Self::apply_setting_change`]
+    /// without persisting, so a new setting cannot silently skip its surface.
+    pub(super) fn reset_settings(&mut self, cx: &mut Cx<'_>, changes: &[ConfigChange]) {
         let defaults = ThemeSettings::default();
-        self.state.reset_context_settings();
         super::dispatch::status::cancel_timer(self, cx.app());
         let focused = self.notify.focused();
         let cleared = self.notify.clear();
@@ -31,34 +34,31 @@ impl ShellRuntime {
         let (visible, corner) = (self.state.overlay().visible(), self.state.overlay().corner());
         super::effects::overlay::apply(self, cx.app(), visible, corner);
         let _ = self.status.transition(StatusEvent::TransientCleared);
-        self.view.apply_status_settings(self.state.status_bar());
-        // The state already restored the defaults. Bring the mounted style
-        // and mode fields along before republishing, or the surfaces keep
-        // the old Outline/Force treatment.
-        self.view.apply_ui_style(self.state.ui_style());
-        self.view.apply_transparent_bg(self.state.transparent_bg());
-        self.menu.apply_ui_style(self.state.ui_style());
-        self.context_view.apply_ui_style(self.state.ui_style());
-        self.dialog_view.apply_ui_style(self.state.ui_style());
-        self.icon_runtime.set_transparent_bg(self.state.transparent_bg());
         for effect in self.theme.transition_and_resolve(ThemeEvent::SettingsChanged(defaults.clone())) {
             if let ThemeEffect::Publish { resolution } = effect {
                 self.publish_theme(cx, resolution.theme());
             }
         }
-        for effect in self.state.transition(ShellEvent::ThemeSettingsChanged(defaults)) {
+        for effect in self.state.transition(ShellEvent::ThemeSettingsChanged(defaults.clone())) {
             self.apply_effect(cx.app(), effect);
         }
+        // The browsing preferences (hidden files, sort, zoom, view) are not
+        // plain shell state, so reset them through the browser's own path.
         let preset = KeymapPreset::default();
-        self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(preset.default_preferences()));
+        self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(preset.default_preferences(), false));
+        for change in changes {
+            self.apply_setting_change(cx, defaults.clone(), change, false);
+        }
+        // The key config reset directly, so install the default table once
+        // instead of replaying one change per action.
         self.reload_bindings(cx.app());
-        let effects = self.places.transition(places::Event::VisibilityChanged(self.state.sidebar().visibility()));
-        self.apply_places_effects(cx.app(), effects);
+        // Every change already synced its own surface; one final pass covers
+        // ordering drift between changes.
+        self.sync_file_area(cx.app());
+        self.sync_menu();
         let writer = self.writer.as_ref().map(Arc::clone);
         self.save.submit_reset(writer);
         self.push_success(cx.app(), "Settings reset", "Every setting is back at its default.");
-        self.sync_file_area(cx.app());
-        self.sync_menu();
     }
 
     pub(super) fn show_notice(&mut self, app: &App, message: String) {
@@ -371,11 +371,26 @@ impl ShellRuntime {
 
         let preferences = self.browser.preferences();
         if *preferences != config.browser.preferences() {
-            self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(config.browser.preferences()));
+            self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(config.browser.preferences(), true));
         }
         let layout = self.state.browser_layout();
         let target = config.browser.layout();
         let mut changes = Vec::new();
+        if self.state.ui_style() != config.ui.style() {
+            changes.push(ConfigChange::UiStyle(config.ui.style()));
+        }
+        if self.state.transparent_bg() != config.ui.transparent_bg() {
+            changes.push(ConfigChange::TransparentBg(config.ui.transparent_bg()));
+        }
+        if self.state.thumbnail_fit() != config.ui.thumbnail_fit() {
+            changes.push(ConfigChange::ThumbnailFit(config.ui.thumbnail_fit()));
+        }
+        if self.state.icons().style() != config.icons.style() {
+            changes.push(ConfigChange::IconStyle(config.icons.style()));
+        }
+        if self.state.icons().forced_glyphs() != config.icons.forced_glyphs() {
+            changes.push(ConfigChange::ForcedGlyphs(config.icons.forced_glyphs()));
+        }
         if layout.tile_width() != target.tile_width() {
             changes.push(ConfigChange::BrowserLayout(crate::browser::geometry::LayoutChange::TileWidth(
                 target.tile_width(),

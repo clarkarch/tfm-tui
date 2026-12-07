@@ -422,7 +422,7 @@ fn arrows_move_the_match_selection_while_the_box_stays_open() -> TestResult {
 
     app.press("enter");
     let opened = app.render();
-    assert!(opened.row(0).contains("cat-a"), "enter opens the best ranked match:\n{}", opened.text());
+    assert!(opened.row(0).contains("cat-b"), "enter opens the moved focus:\n{}", opened.text());
     Ok(())
 }
 

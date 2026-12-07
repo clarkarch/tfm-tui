@@ -246,17 +246,28 @@ impl Rows {
         let right_proxy = self.proxy.clone();
         let right_index = index.clone();
         root.on_mouse(move |cx, event| {
-            if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {
-                cx.stop_propagation();
-                let index = usize::try_from(right_index.get()).unwrap_or(usize::MAX);
-                let _ = right_proxy.send(RuntimeEvent::ContextClick { index, column: event.x, row: event.y });
+            match event.kind {
+                MouseEventKind::Down(MouseButton::Right) => {
+                    cx.stop_propagation();
+                    let index = usize::try_from(right_index.get()).unwrap_or(usize::MAX);
+                    let _ = right_proxy.send(RuntimeEvent::ContextClick { index, column: event.x, row: event.y });
+                }
+                // Enter on real pointer motion. The framework also re-fires
+                // hover after any repaint; a rebuild under a stationary
+                // pointer must not light the row that happened to land under
+                // it, so motion alone drives the hover.
+                MouseEventKind::Moved => {
+                    let index = usize::try_from(right_index.get()).unwrap_or(usize::MAX);
+                    let _ = right_proxy.send(RuntimeEvent::FileHover(Some(index)));
+                }
+                _ => {}
             }
         });
         let hover_proxy = self.proxy.clone();
-        let hover_index = index.clone();
         root.on_hover(move |_, hovered| {
-            let index = hovered.then(|| usize::try_from(hover_index.get()).unwrap_or(usize::MAX));
-            let _ = hover_proxy.send(RuntimeEvent::FileHover(index));
+            if !hovered {
+                let _ = hover_proxy.send(RuntimeEvent::FileHover(None));
+            }
         });
 
         self.canvas.add(&root);

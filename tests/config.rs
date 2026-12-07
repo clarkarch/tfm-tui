@@ -155,6 +155,32 @@ fn a_loaded_ui_style_selects_the_outlined_workspace() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn a_ui_style_edit_applies_live_from_the_config_file() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("shell-live-ui-style");
+    file.write("")?;
+    let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
+
+    support::no_open();
+    let app = TestApp::new(120, 24);
+    let places = TempPlaces::new("shell-live-ui-style")?;
+    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
+    settle_listing(&app, &shell);
+    assert_ne!(app.render().cell(0, 0).expect("origin").symbol, "╭", "starts solid");
+
+    file.write("[appearance]\nui-style = \"outline\"\n")?;
+    let mut outlined = false;
+    for _ in 0..20 {
+        app.advance(Duration::from_millis(200));
+        if app.render().cell(0, 0).is_some_and(|cell| cell.symbol == "╭") {
+            outlined = true;
+            break;
+        }
+    }
+    assert!(outlined, "the [appearance] edit reloaded live");
+    Ok(())
+}
+
+#[test]
 fn the_shell_keeps_all_warnings_and_shows_the_first() -> Result<(), Box<dyn std::error::Error>> {
     let file = TempFile::new("shell-warnings");
     file.write("[appearance]\nmode = \"blue\"\nnotAKey = true\n")?;
