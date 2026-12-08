@@ -478,7 +478,12 @@ impl ShellRuntime {
         }
         let mut entries = Vec::new();
         for from in payload.paths() {
-            if crate::ops::is_within_or_equal(&from, &destination) {
+            // Skip a source already in the destination and one that contains
+            // it: neither can land as a move, and both read as "already here"
+            // rather than as the ops ancestor failure.
+            if crate::ops::is_within_or_equal(&destination, &from)
+                || crate::ops::is_within_or_equal(&from, &destination)
+            {
                 continue;
             }
             let Some(name) = from.file_name().map(ToOwned::to_owned) else {

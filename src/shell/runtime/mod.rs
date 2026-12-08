@@ -4110,6 +4110,18 @@ mod tests {
     }
 
     #[test]
+    fn a_file_dropped_into_its_own_folder_says_already_here() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        let cell = row_cell(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", cell.0, cell.1 + 4)));
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Already here"));
+    }
+
+    #[test]
     fn a_drop_on_a_folder_inside_trash_refuses() {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
