@@ -1,6 +1,7 @@
-//! The local pointer gesture: `Idle`, `Pressed`, `Tripped`, or `Band`.
+//! The local pointer gesture: `Idle`, `Pressed`, `Tripped`, or `Band`, and the
+//! outgoing OSC session behind it.
 //!
-//! ## States
+//! ## Local states
 //!
 //! - `Idle`: no gesture.
 //! - `Pressed`: a press landed on an entry. The payload is armed and, for a
@@ -11,10 +12,22 @@
 //! - `Band`: a background press. The marquee is hidden until the pointer moves
 //!   more than the threshold and commits the covered entries on release.
 //!
+//! ## Session states
+//!
+//! - `Idle`: no outgoing drag session.
+//! - `Negotiating`: the terminal offered a drag and this machine answered with
+//!   the frames, waiting for the terminal's accept, op, or end frame.
+//! - `Dragging`: the terminal started the drag. The op, the hover, serve
+//!   requests, and the self-drop all live here.
+//! - `Ending`: the drag is over and the 700 ms epilogue is armed. The payload is
+//!   snapshotted so a move cleanup cannot read a newer session.
+//!
 //! ## Events
 //!
 //! [`DndEvent`] is the whole input: a press, a move, a resolved hover, a
-//! release, an accepted terminal offer, a lost button-up, or a cancel.
+//! release, an accepted terminal offer, a lost button-up, a cancel, and the
+//! terminal's session frames (`Op`, `Landed`, `End`, `SendRequest`,
+//! `TimerFired`, `Shutdown`, `SelfHover`, `SelfDrop`).
 //!
 //! ## Invariants
 //!
@@ -25,15 +38,29 @@
 //! - Only the pointer passing the threshold trips a press or shows a band.
 //! - A payload path is never its own hover target.
 //! - A band exists only from a background press and commits only when tripped.
-//! - An accepted offer clears the gesture: the terminal owns the pointer then.
+//! - Accepting an offer clears the local gesture: the terminal owns the pointer then.
+//! - An offer is accepted only from `Pressed` or `Tripped` with `ctrl == false`
+//!   and an armed payload. A live session, a held control, or no payload
+//!   declines.
+//! - Every session is stamped with a rising token. A frame or timer for another
+//!   token changes nothing.
+//! - `End` for the live token replaces its epilogue timer instead of stacking one.
+//! - A canceled end is immediate and never runs the epilogue.
+//! - Only the epilogue reads the snapshot, and only it trashes a move or reports
+//!   the sent count.
+//! - `Shutdown` cancels the epilogue, clears the session, and is idempotent.
 //!
 //! The band's covered paths are a projection the runtime refreshes with
 //! [`Dnd::set_band_hits`] after each move, because only the runtime knows the
 //! cell-to-entry mapping. That setter never changes the phase and emits no
 //! effect.
 
+use crate::notify::Level;
 use crate::places::model::PlaceKey;
 use std::path::{Path, PathBuf};
+
+/// The epilogue delay that lets a self-drop answer a canceled terminal end.
+pub(super) const END_EPILOGUE_MS: u64 = 700;
 
 /// One armed path of a gesture payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +178,19 @@ pub struct PressMods {
     pub alt: bool,
 }
 
-/// One event the runtime feeds the local gesture.
+/// The operation the terminal announced for the live drag.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Op {
+    /// No op frame arrived. The sources must survive.
+    #[default]
+    Unannounced,
+    /// The terminal copies.
+    Copy,
+    /// The terminal moves, so the source cleanup trashes the payload.
+    Move,
+}
+
+/// One event the runtime feeds the local gesture or the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DndEvent {
     /// A press landed on an entry with its already-resolved payload.
@@ -173,8 +212,26 @@ pub enum DndEvent {
     Hover(Option<Target>),
     /// The left button came up.
     Release(Point),
-    /// A terminal accepted the offer.
-    OfferAccepted,
+    /// The terminal offered a drag at the pointer.
+    Offer,
+    /// The terminal announced the operation it will perform.
+    Op(Op),
+    /// The terminal dropped the drag back on this window, with the target under
+    /// the drop cell (or none).
+    SelfDrop(Option<Target>),
+    /// The drag moved over this window, resolving a target (or a gap).
+    SelfHover(Option<Target>),
+    /// The terminal wants the data at one zero-based MIME index.
+    SendRequest(u32),
+    /// The terminal finished the drag.
+    End {
+        /// Whether the user canceled instead of dropping.
+        canceled: bool,
+    },
+    /// A session token's epilogue timer came due.
+    TimerFired(u64),
+    /// The shell is shutting down.
+    Shutdown,
     /// The button-up was lost; the gesture still ends.
     LostUp,
     /// Escape or another mode cancelled the gesture.
@@ -196,6 +253,71 @@ pub enum DndEffect {
     Select(Vec<PathBuf>),
     /// A background release without movement: clear the selection.
     EmptyClick,
+    /// Write one byte-exact OSC frame.
+    Write(Vec<u8>),
+    /// Serve the payload entry at one zero-based index.
+    Serve(u32),
+    /// Route a finished self-drop to a target, or reject it when absent.
+    SelfDrop(Option<Target>),
+    /// Trash these source paths.
+    Trash(Vec<PathBuf>),
+    /// Push one toast.
+    Notify {
+        /// The toast level.
+        level: Level,
+        /// The toast title.
+        title: String,
+        /// The toast message.
+        message: String,
+    },
+    /// Arm the epilogue timer for one token.
+    ArmTimer {
+        /// The session token the timer must match.
+        token: u64,
+        /// The delay.
+        ms: u64,
+    },
+    /// Cancel the armed epilogue timer.
+    CancelTimer,
+}
+
+/// The session phase.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Live {
+    /// No session.
+    #[default]
+    Idle,
+    /// The offer was answered; the terminal has not started the drag yet.
+    Negotiating {
+        /// The session token.
+        token: u64,
+        /// The offered payload.
+        payload: Payload,
+    },
+    /// The terminal owns the pointer.
+    Dragging {
+        /// The session token.
+        token: u64,
+        /// The offered payload.
+        payload: Payload,
+        /// The announced operation.
+        op: Op,
+        /// The hover target under the drag.
+        hover: Option<Target>,
+        /// Whether a self-drop already finished.
+        self_done: bool,
+    },
+    /// The drag ended and the epilogue is armed.
+    Ending {
+        /// The session token.
+        token: u64,
+        /// The snapshot of the payload.
+        payload: Payload,
+        /// The announced operation.
+        op: Op,
+        /// Whether a self-drop already finished.
+        self_done: bool,
+    },
 }
 
 /// The gesture state.
@@ -239,10 +361,15 @@ enum Local {
     },
 }
 
-/// The one owner of the local gesture.
+/// The one owner of the local gesture and the outgoing session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Dnd {
     local: Local,
+    live: Live,
+    /// The rising session token.
+    next_token: u64,
+    /// The injected log path; `None` resolves the environment default.
+    log_path: Option<PathBuf>,
     /// The toggle the last release owed, readable after the transition.
     committed: Option<PendingToggle>,
 }
@@ -254,10 +381,95 @@ impl Dnd {
         Self::default()
     }
 
+    /// The same machine with an injected log file.
+    #[must_use]
+    pub fn with_log_path(mut self, path: PathBuf) -> Self {
+        self.log_path = Some(path);
+        self
+    }
+
+    /// Append one diagnostics line.
+    pub fn log(&self, text: &str) {
+        match &self.log_path {
+            Some(path) => crate::dnd::log::write(path, text),
+            None => crate::dnd::log::write(&crate::dnd::log::path(), text),
+        }
+    }
+
     /// Whether any gesture owns the pointer.
     #[must_use]
     pub const fn is_live(&self) -> bool {
         !matches!(self.local, Local::Idle)
+    }
+
+    /// Whether the local gesture or the session owns the pointer.
+    #[must_use]
+    pub const fn owns_pointer(&self) -> bool {
+        self.is_live() || self.is_session_live()
+    }
+
+    /// Whether a session is negotiating or dragging.
+    #[must_use]
+    pub const fn is_session_live(&self) -> bool {
+        matches!(self.live, Live::Negotiating { .. } | Live::Dragging { .. })
+    }
+
+    /// Why a terminal offer would be declined, or `None` when it is accepted.
+    ///
+    /// The runtime checks the open menus and dialogs itself; this covers every
+    /// state fact the machine owns.
+    #[must_use]
+    pub fn offer_refusal(&self) -> Option<&'static str> {
+        if !matches!(self.live, Live::Idle) {
+            return Some("session live");
+        }
+        match &self.local {
+            Local::Pressed { payload, ctrl, .. } | Local::Tripped { payload, ctrl, .. } => {
+                if *ctrl {
+                    Some("ctrl held")
+                } else if payload.is_empty() {
+                    Some("no payload")
+                } else {
+                    None
+                }
+            }
+            Local::Idle | Local::Band { .. } => Some("no press"),
+        }
+    }
+
+    /// Whether a terminal offer would be accepted.
+    #[must_use]
+    pub fn can_accept_offer(&self) -> bool {
+        self.offer_refusal().is_none()
+    }
+
+    /// The session payload, while a session holds one.
+    #[must_use]
+    pub fn session_payload(&self) -> Option<&Payload> {
+        match &self.live {
+            Live::Negotiating { payload, .. } | Live::Dragging { payload, .. } | Live::Ending { payload, .. } => {
+                Some(payload)
+            }
+            Live::Idle => None,
+        }
+    }
+
+    /// The live session token.
+    #[must_use]
+    pub const fn session_token(&self) -> Option<u64> {
+        match &self.live {
+            Live::Negotiating { token, .. } | Live::Dragging { token, .. } | Live::Ending { token, .. } => Some(*token),
+            Live::Idle => None,
+        }
+    }
+
+    /// The announced operation.
+    #[must_use]
+    pub const fn op(&self) -> Op {
+        match &self.live {
+            Live::Dragging { op, .. } | Live::Ending { op, .. } => *op,
+            Live::Idle | Live::Negotiating { .. } => Op::Unannounced,
+        }
     }
 
     /// Whether the gesture passed the threshold.
@@ -341,12 +553,15 @@ impl Dnd {
             DndEvent::Move(at) => self.moved(at, threshold),
             DndEvent::Hover(target) => self.hovered(target),
             DndEvent::Release(at) => self.released(at, threshold),
-            DndEvent::OfferAccepted | DndEvent::Cancel => {
-                let effects = self.end_effects();
-                self.committed = None;
-                self.local = Local::Idle;
-                effects
-            }
+            DndEvent::Offer => self.offered(),
+            DndEvent::Op(op) => self.operated(op),
+            DndEvent::SelfDrop(target) => self.landed(target),
+            DndEvent::SelfHover(target) => self.self_hovered(target),
+            DndEvent::SendRequest(index) => self.serve(index),
+            DndEvent::End { canceled } => self.ended(canceled),
+            DndEvent::TimerFired(token) => self.timer_fired(token),
+            DndEvent::Shutdown => self.shutdown(),
+            DndEvent::Cancel => self.cancelled(),
             DndEvent::LostUp => self.lost_up(),
         }
     }
@@ -402,6 +617,189 @@ impl Dnd {
         }
         hover.clone_from(&target);
         vec![DndEffect::Hover(target)]
+    }
+
+    /// The offered payload when an offer would be accepted, cloned for the session.
+    fn offered_payload(&self) -> Option<Payload> {
+        if !matches!(self.live, Live::Idle) {
+            return None;
+        }
+        match &self.local {
+            Local::Pressed { payload, ctrl: false, .. } | Local::Tripped { payload, ctrl: false, .. } => {
+                (!payload.is_empty()).then(|| payload.clone())
+            }
+            Local::Idle
+            | Local::Pressed { ctrl: true, .. }
+            | Local::Tripped { ctrl: true, .. }
+            | Local::Band { .. } => None,
+        }
+    }
+
+    /// Accept a terminal offer: clear the gesture, present the data, and start.
+    ///
+    /// The frames go out in the protocol's fixed order: agree, the chunked
+    /// present, the badge, then start.
+    fn offered(&mut self) -> Vec<DndEffect> {
+        let Some(payload) = self.offered_payload() else {
+            return Vec::new();
+        };
+        let mut effects = self.end_effects();
+        self.committed = None;
+        self.local = Local::Idle;
+        self.next_token = self.next_token.wrapping_add(1);
+        let token = self.next_token;
+        let count = count(&payload);
+        let uri_list = crate::dnd::protocol::uri_list(&payload);
+        effects.push(DndEffect::Write(crate::dnd::protocol::agree_drag()));
+        effects.extend(crate::dnd::protocol::present(&uri_list).into_iter().map(DndEffect::Write));
+        effects.push(DndEffect::Write(crate::dnd::protocol::badge(payload.len())));
+        effects.push(DndEffect::Write(crate::dnd::protocol::start_drag()));
+        effects.push(DndEffect::StatusDrag(count));
+        self.live = Live::Negotiating { token, payload };
+        effects
+    }
+
+    /// Promote a negotiating session once the terminal starts drag traffic.
+    fn dragging(&mut self) {
+        if let Live::Negotiating { token, payload } = &self.live {
+            self.live = Live::Dragging {
+                token: *token,
+                payload: payload.clone(),
+                op: Op::Unannounced,
+                hover: None,
+                self_done: false,
+            };
+        }
+    }
+
+    /// Record the announced operation, starting the drag if it was only offered.
+    fn operated(&mut self, op: Op) -> Vec<DndEffect> {
+        self.dragging();
+        if let Live::Dragging { op: slot, .. } = &mut self.live {
+            *slot = op;
+        }
+        Vec::new()
+    }
+
+    /// Track the self-drop hover under the drag.
+    fn self_hovered(&mut self, target: Option<Target>) -> Vec<DndEffect> {
+        self.dragging();
+        let Live::Dragging { payload, hover, .. } = &mut self.live else {
+            return Vec::new();
+        };
+        let target = target.filter(|target| target.path().is_none_or(|path| !payload.contains(path)));
+        if *hover == target {
+            return Vec::new();
+        }
+        hover.clone_from(&target);
+        vec![DndEffect::Hover(target)]
+    }
+
+    /// Finish a self-drop on the current hover, or reject it.
+    fn landed(&mut self, target: Option<Target>) -> Vec<DndEffect> {
+        self.dragging();
+        let Live::Dragging { payload, hover, self_done, .. } = &mut self.live else {
+            return Vec::new();
+        };
+        let stored = hover.clone();
+        *hover = None;
+        let target = target.or(stored).filter(|target| target.path().is_none_or(|path| !payload.contains(path)));
+        *self_done = target.is_some();
+        vec![DndEffect::Hover(None), DndEffect::SelfDrop(target)]
+    }
+
+    /// Ask the runtime to serve one payload entry.
+    fn serve(&mut self, index: u32) -> Vec<DndEffect> {
+        match self.live {
+            Live::Negotiating { .. } | Live::Dragging { .. } | Live::Ending { .. } => vec![DndEffect::Serve(index)],
+            Live::Idle => Vec::new(),
+        }
+    }
+
+    /// Handle the terminal's end frame.
+    fn ended(&mut self, canceled: bool) -> Vec<DndEffect> {
+        let (token, payload, op, self_done) = match &self.live {
+            Live::Negotiating { token, payload } => (*token, payload.clone(), Op::Unannounced, false),
+            Live::Dragging { token, payload, op, self_done, .. } | Live::Ending { token, payload, op, self_done } => {
+                (*token, payload.clone(), *op, *self_done)
+            }
+            Live::Idle => return Vec::new(),
+        };
+        let was_ending = matches!(self.live, Live::Ending { .. });
+        let mut effects = vec![DndEffect::Hover(None), DndEffect::StatusClear];
+        if canceled {
+            self.live = Live::Idle;
+            if was_ending {
+                effects.push(DndEffect::CancelTimer);
+            }
+            if !self_done {
+                effects.push(DndEffect::Notify {
+                    level: Level::Info,
+                    title: "Drag".to_owned(),
+                    message: "drag cancelled".to_owned(),
+                });
+            }
+        } else {
+            self.live = Live::Ending { token, payload, op, self_done };
+            effects.push(DndEffect::CancelTimer);
+            effects.push(DndEffect::ArmTimer { token, ms: END_EPILOGUE_MS });
+        }
+        effects
+    }
+
+    /// Run the epilogue for one token: trash a move, else report the send.
+    fn timer_fired(&mut self, token: u64) -> Vec<DndEffect> {
+        let Live::Ending { token: live, payload, op, .. } = &self.live else {
+            return Vec::new();
+        };
+        if *live != token {
+            return Vec::new();
+        }
+        let op = *op;
+        let paths = payload.paths();
+        let mut effects = vec![DndEffect::CancelTimer];
+        match op {
+            Op::Move => effects.push(DndEffect::Trash(paths)),
+            Op::Copy | Op::Unannounced => effects.push(DndEffect::Notify {
+                level: Level::Success,
+                title: "Drag & drop".to_owned(),
+                message: format!("Sent {}", item_count(paths.len())),
+            }),
+        }
+        effects.push(DndEffect::StatusClear);
+        self.live = Live::Idle;
+        effects
+    }
+
+    /// Stop everything for a quit.
+    fn shutdown(&mut self) -> Vec<DndEffect> {
+        let session = !matches!(self.live, Live::Idle);
+        let local = self.is_live();
+        if !session && !local {
+            return Vec::new();
+        }
+        let mut effects = self.end_effects();
+        self.committed = None;
+        self.local = Local::Idle;
+        self.live = Live::Idle;
+        effects.push(DndEffect::Hover(None));
+        effects.push(DndEffect::StatusClear);
+        effects.push(DndEffect::CancelTimer);
+        effects
+    }
+
+    /// End the gesture, and cancel a negotiating or dragging session with `t=E`.
+    fn cancelled(&mut self) -> Vec<DndEffect> {
+        let mut effects = self.end_effects();
+        self.committed = None;
+        self.local = Local::Idle;
+        if self.is_session_live() {
+            effects.push(DndEffect::Hover(None));
+            effects.push(DndEffect::StatusClear);
+            effects.push(DndEffect::Write(crate::dnd::protocol::cancel_drag()));
+            self.live = Live::Idle;
+        }
+        effects
     }
 
     /// End the gesture on a release, with the release cell as the last move.
@@ -461,9 +859,14 @@ fn count(payload: &Payload) -> u32 {
     u32::try_from(payload.len()).unwrap_or(u32::MAX)
 }
 
+/// One `"N item(s)"` label.
+fn item_count(items: usize) -> String {
+    if items == 1 { "1 item".to_owned() } else { format!("{items} items") }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Dnd, DndEffect, DndEvent, Payload, PendingItem, PendingToggle, PressMods, Target};
+    use super::{Dnd, DndEffect, DndEvent, Op, Payload, PendingItem, PendingToggle, PressMods, Target};
 
     fn item(name: &str) -> PendingItem {
         PendingItem { path: format!("/t/{name}").into(), is_dir: false }
@@ -485,6 +888,13 @@ mod tests {
                 mods: PressMods { ctrl: true, shift: false, alt: false },
                 at: (10, 10),
             },
+            1,
+        )
+    }
+
+    fn press_plain(machine: &mut Dnd, names: &[&str], pending: Option<PendingToggle>) -> Vec<DndEffect> {
+        machine.transition(
+            DndEvent::PressEntry { payload: payload(names), pending, mods: PressMods::default(), at: (10, 10) },
             1,
         )
     }
@@ -606,15 +1016,74 @@ mod tests {
     #[test]
     fn an_accepted_offer_clears_the_gesture() {
         let mut machine = Dnd::new();
-        let _ = press(&mut machine, &["a"], Some(toggle("a", false)));
+        let _ = press_plain(&mut machine, &["a"], Some(toggle("a", false)));
         let _ = machine.transition(DndEvent::Move((10, 12)), 1);
         let _ = machine.transition(DndEvent::Hover(Some(folder("dir"))), 1);
-        let effects = machine.transition(DndEvent::OfferAccepted, 1);
+        let effects = machine.transition(DndEvent::Offer, 1);
         assert!(effects.contains(&DndEffect::Hover(None)));
         assert!(effects.contains(&DndEffect::Freeze(false)));
         assert!(!machine.is_live());
         assert_eq!(machine.payload(), None);
         assert_eq!(machine.pending(), None, "the terminal owns the pointer, so no toggle");
+        assert!(machine.is_session_live());
+        let writes: Vec<&Vec<u8>> = effects
+            .iter()
+            .filter_map(|effect| if let DndEffect::Write(frame) = effect { Some(frame) } else { None })
+            .collect();
+        assert_eq!(writes.len(), 5, "agree, present data, present EOF, badge, and start");
+        assert_eq!(writes.first().map(|frame| frame.as_slice()), Some(&b"\x1b]72;t=o:o=3;text/uri-list\x1b\\"[..]));
+        assert_eq!(writes.last().map(|frame| frame.as_slice()), Some(&b"\x1b]72;t=P:x=-1\x1b\\"[..]));
+    }
+
+    #[test]
+    fn an_op_promotes_a_negotiating_offer_to_dragging() {
+        let mut machine = Dnd::new();
+        let _ = press_plain(&mut machine, &["a"], None);
+        let _ = machine.transition(DndEvent::Offer, 1);
+        assert!(machine.is_session_live());
+        let _ = machine.transition(DndEvent::Op(Op::Move), 1);
+        assert_eq!(machine.op(), Op::Move);
+        let _ = machine.transition(DndEvent::End { canceled: false }, 1);
+        assert!(machine.transition(DndEvent::TimerFired(1), 1).contains(&DndEffect::Trash(vec!["/t/a".into()])));
+    }
+
+    #[test]
+    fn a_self_drop_from_negotiating_starts_the_drag() {
+        let mut machine = Dnd::new();
+        let _ = press_plain(&mut machine, &["a"], None);
+        let _ = machine.transition(DndEvent::Offer, 1);
+        let effects = machine.transition(DndEvent::SelfDrop(Some(folder("dir"))), 1);
+        assert!(effects.contains(&DndEffect::SelfDrop(Some(folder("dir")))));
+    }
+
+    #[test]
+    fn an_offer_from_a_ctrl_press_is_refused() {
+        let mut machine = Dnd::new();
+        let _ = press(&mut machine, &["a"], None);
+        assert_eq!(machine.offer_refusal(), Some("ctrl held"));
+        assert_eq!(machine.transition(DndEvent::Offer, 1), Vec::new());
+        assert!(!machine.is_session_live());
+    }
+
+    #[test]
+    fn an_offer_without_a_press_or_payload_is_refused() {
+        let mut machine = Dnd::new();
+        assert_eq!(machine.offer_refusal(), Some("no press"));
+        let _ = machine.transition(DndEvent::PressBackground((1, 1)), 1);
+        assert_eq!(machine.offer_refusal(), Some("no press"));
+        let _ = press_plain(&mut machine, &[], None);
+        assert_eq!(machine.offer_refusal(), Some("no payload"));
+    }
+
+    #[test]
+    fn a_session_token_refuses_every_later_offer() {
+        let mut machine = Dnd::new();
+        let _ = press_plain(&mut machine, &["a"], None);
+        let _ = machine.transition(DndEvent::Offer, 1);
+        assert_eq!(machine.offer_refusal(), Some("session live"));
+        let _ = press_plain(&mut machine, &["b"], None);
+        assert_eq!(machine.transition(DndEvent::Offer, 1), Vec::new());
+        assert_eq!(machine.session_token(), Some(1));
     }
 
     #[test]
@@ -662,7 +1131,7 @@ mod tests {
         assert_eq!(machine.transition(DndEvent::Release((0, 0)), 1), Vec::new());
         assert_eq!(machine.transition(DndEvent::Cancel, 1), Vec::new());
         assert_eq!(machine.transition(DndEvent::LostUp, 1), Vec::new());
-        assert_eq!(machine.transition(DndEvent::OfferAccepted, 1), Vec::new());
+        assert_eq!(machine.transition(DndEvent::Offer, 1), Vec::new());
         assert_eq!(machine.transition(DndEvent::Move((1, 1)), 1), Vec::new());
         assert_eq!(machine.transition(DndEvent::Hover(Some(Target::Terminal)), 1), Vec::new());
         assert!(machine.origin().is_none());

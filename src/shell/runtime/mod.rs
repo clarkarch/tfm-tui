@@ -29,6 +29,7 @@ mod boot;
 mod context_menu;
 mod dialogs;
 mod dispatch;
+mod dnd;
 mod edit;
 mod effects;
 mod event;
@@ -218,6 +219,8 @@ struct ShellRuntime {
     click_state: ClickState,
     /// The local pointer gesture.
     dnd: crate::dnd::Dnd,
+    /// The armed outgoing-session epilogue timer.
+    dnd_timer: Option<TimerId>,
     /// The painted drop target, always projected from `dnd.hover()`.
     dnd_hover: Option<crate::dnd::Target>,
     capture_gate: CaptureGate,
@@ -306,6 +309,8 @@ impl ShellRuntime {
                 dispatch::gesture::background_release(self, cx, *column, *row);
             }
             RuntimeEvent::GestureCancel => dispatch::gesture::cancel(self, cx),
+            RuntimeEvent::DndReply(reply) => dnd::reply(self, cx, reply),
+            RuntimeEvent::DndTimer { token } => dnd::timer(self, cx, *token),
             RuntimeEvent::ContextClick { index, column, row } => {
                 dispatch::context::click(self, cx, *index, *column, *row);
             }
@@ -512,6 +517,7 @@ impl ShellRuntime {
             return;
         }
         self.shut_down = true;
+        dnd::shutdown(self, app);
         effects::quit::cancel_config_retry(self, app);
         self.cancel_search_work(app);
         self.cancel_loading_work(app);
@@ -585,7 +591,7 @@ impl ShellRuntime {
             }
         }
         self.capture_gate.sync(self.state.capture());
-        self.gesture_gate.sync(self.dnd.is_live());
+        self.gesture_gate.sync(self.dnd.owns_pointer());
         self.type_search_gate.sync(self.state.type_to_search());
         self.search_arrow_gate.sync(self.state.search_arrow_navigation());
     }
@@ -3497,5 +3503,381 @@ mod tests {
         let _ = band_drag(&app, &runtime);
         let _ = app.render();
         assert_eq!(runtime.borrow().grid.mounted_indices(), before, "the marquee only moves its own node");
+    }
+
+    /// Drain every queued terminal write and return the OSC 72 frames in order.
+    fn dnd_frames(app: &TestApp) -> Vec<Vec<u8>> {
+        let session = app.session();
+        let mut output = Vec::new();
+        let mut buffer = vec![0_u8; 64 * 1024];
+        while let Some(ticket) = session.read_output(&mut buffer).expect("the output reads") {
+            let len = ticket.len();
+            output.extend_from_slice(buffer.get(..len).expect("the read fits the buffer"));
+            session.complete_output(ticket, true).expect("the output completes");
+        }
+        let mut frames = Vec::new();
+        let mut index = 0;
+        while let Some(offset) =
+            output.get(index..).and_then(|rest| rest.windows(4).position(|pair| pair == b"\x1b]72"))
+        {
+            let start = index.saturating_add(offset);
+            let Some(rest) = output.get(start..) else {
+                break;
+            };
+            let Some(end) = rest.windows(2).position(|pair| pair == b"\x1b\\") else {
+                break;
+            };
+            let frame = rest.get(..end.saturating_add(2)).expect("the frame end").to_vec();
+            if frame.starts_with(b"\x1b]72;") {
+                frames.push(frame);
+            }
+            index = start.saturating_add(end).saturating_add(2);
+        }
+        frames
+    }
+
+    /// One literal reply frame.
+    fn dnd_frame(meta: &str) -> Vec<u8> {
+        format!("\x1b]72;{meta}\x1b\\").into_bytes()
+    }
+
+    /// Inject one reply and settle it.
+    fn dnd_reply(app: &TestApp, frame: &[u8]) {
+        app.proxy().send(super::RuntimeEvent::DndReply(frame.to_vec())).expect("the reply sends");
+        app.advance(Duration::ZERO);
+    }
+
+    /// Press one mounted row with the given modifiers.
+    fn dnd_press(
+        app: &TestApp,
+        runtime: &Rc<std::cell::RefCell<ShellRuntime>>,
+        index: u32,
+        modifiers: Modifiers,
+    ) -> (u16, u16) {
+        let cell = row_cell(app, runtime, index);
+        pointer(app, opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left), cell, modifiers);
+        cell
+    }
+
+    /// Accept one offer for a fresh session and clear its negotiation frames.
+    fn dnd_session(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>, index: u32) -> (u16, u16) {
+        let cell = dnd_press(app, runtime, index, Modifiers::NONE);
+        dnd_reply(app, &dnd_frame("t=o:x=1"));
+        let _ = dnd_frames(app);
+        cell
+    }
+
+    /// The index of the first frame starting with `prefix`.
+    fn frame_index(frames: &[Vec<u8>], prefix: &[u8]) -> Option<usize> {
+        frames.iter().position(|frame| frame.starts_with(prefix))
+    }
+
+    #[test]
+    fn a_ctrl_press_declines_an_offer() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_press(&app, &runtime, 1, Modifiers::CTRL);
+        dnd_reply(&app, &dnd_frame("t=o:x=1"));
+        assert!(!runtime.borrow().dnd.is_session_live());
+        assert_eq!(dnd_frames(&app).len(), 0);
+    }
+
+    #[test]
+    fn an_open_menu_declines_an_offer() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_press(&app, &runtime, 1, Modifiers::NONE);
+        let _ = runtime
+            .borrow_mut()
+            .state
+            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        dnd_reply(&app, &dnd_frame("t=o:x=1"));
+        assert!(!runtime.borrow().dnd.is_session_live());
+        assert_eq!(dnd_frames(&app).len(), 0);
+    }
+
+    #[test]
+    fn an_offer_without_a_payload_declines() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = runtime.borrow_mut().dnd.transition(
+            crate::dnd::DndEvent::PressEntry {
+                payload: crate::dnd::Payload::default(),
+                pending: None,
+                mods: crate::dnd::PressMods::default(),
+                at: (1, 1),
+            },
+            1,
+        );
+        dnd_reply(&app, &dnd_frame("t=o:x=1"));
+        assert!(!runtime.borrow().dnd.is_session_live());
+        assert_eq!(dnd_frames(&app).len(), 0);
+    }
+
+    #[test]
+    fn an_accepted_offer_writes_agree_present_badge_and_start_in_order() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_press(&app, &runtime, 1, Modifiers::NONE);
+        dnd_reply(&app, &dnd_frame("t=o:x=1"));
+        let frames = dnd_frames(&app);
+        let agree = frame_index(&frames, b"\x1b]72;t=o:o=3").expect("the agree frame");
+        let present: Vec<usize> = frames
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| frame.starts_with(b"\x1b]72;t=p:x=0"))
+            .map(|(index, _)| index)
+            .collect();
+        assert!(present.len() >= 2, "the present data and its end frame");
+        let badge = frame_index(&frames, b"\x1b]72;t=p:x=-1").expect("the badge frame");
+        let start = frame_index(&frames, b"\x1b]72;t=P:x=-1").expect("the start frame");
+        assert!(agree < present.first().copied().unwrap_or(usize::MAX));
+        assert!(present.last().copied().unwrap_or(0) < badge);
+        assert!(badge < start);
+        assert_eq!(runtime.borrow().dnd.session_payload().map(crate::dnd::Payload::len), Some(1));
+    }
+
+    #[test]
+    fn a_self_hover_agrees_on_a_folder_and_rejects_a_gap() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        let folder = row_cell(&app, &runtime, 0);
+        dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", folder.0, folder.1)));
+        let frames = dnd_frames(&app);
+        assert!(frames.iter().any(|frame| frame.starts_with(b"\x1b]72;t=m:o=2")));
+        assert!(matches!(runtime.borrow().dnd_hover, Some(crate::dnd::Target::Folder { .. })));
+
+        dnd_reply(&app, &dnd_frame("t=m:x=0:y=0"));
+        let frames = dnd_frames(&app);
+        assert!(frames.iter().any(|frame| frame.starts_with(b"\x1b]72;t=m:o=0")));
+        assert!(runtime.borrow().dnd_hover.is_none());
+    }
+
+    #[test]
+    fn a_self_drop_on_a_folder_moves_the_payload() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        let folder = row_cell(&app, &runtime, 0);
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", folder.0, folder.1)));
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=2")));
+        assert!(
+            app.wait_until(Duration::from_secs(5), || tree.root.join("a-folder/b.txt").is_file()),
+            "the payload moves into the folder"
+        );
+    }
+
+    #[test]
+    fn a_self_drop_on_a_gap_cancels() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=M:x=0:y=0"));
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=0")));
+        assert!(tree.root.join("b.txt").is_file());
+    }
+
+    #[test]
+    fn an_announced_move_trashes_the_sources() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=o:o=2"));
+        dnd_reply(&app, &dnd_frame("t=E;OK"));
+        dnd_reply(&app, &dnd_frame("t=e:x=4:y=0"));
+        app.advance(Duration::from_millis(800));
+        assert!(app.wait_until(Duration::from_secs(5), || !tree.root.join("b.txt").exists()), "the source is trashed");
+    }
+
+    #[test]
+    fn an_unannounced_end_keeps_the_sources_and_reports_the_send() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=e:x=4:y=0"));
+        app.advance(Duration::from_millis(800));
+        assert!(tree.root.join("b.txt").is_file(), "the source survives");
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Sent 1 item"));
+    }
+
+    #[test]
+    fn a_canceled_end_that_is_not_a_self_drop_reports_the_cancel() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=e:x=4:y=1"));
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("drag cancelled"));
+        assert!(!runtime.borrow().dnd.is_session_live());
+    }
+
+    #[test]
+    fn an_older_token_cannot_clear_a_newer_payload() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=e:x=4:y=0"));
+        app.advance(Duration::from_millis(800));
+        let _ = dnd_session(&app, &runtime, 2);
+        assert_eq!(runtime.borrow().dnd.session_token(), Some(2));
+
+        app.proxy().send(super::RuntimeEvent::DndTimer { token: 1 }).expect("the stale timer sends");
+        app.advance(Duration::ZERO);
+        assert_eq!(runtime.borrow().dnd.session_token(), Some(2));
+        assert!(runtime.borrow().dnd.session_payload().is_some_and(|payload| {
+            payload.items().first().is_some_and(|item| item.path == tree.root.join("c.txt"))
+        }));
+    }
+
+    #[test]
+    fn duplicate_ends_keep_only_one_timer() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=e:x=4:y=0"));
+        app.advance(Duration::from_millis(400));
+        dnd_reply(&app, &dnd_frame("t=e:x=4:y=0"));
+        app.advance(Duration::from_millis(400));
+        assert!(runtime.borrow().dnd.session_payload().is_some(), "the older timer was replaced");
+        assert!(!app.render().text().contains("Sent 1 item"));
+        app.advance(Duration::from_millis(400));
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Sent 1 item"));
+    }
+
+    #[test]
+    fn a_served_file_matches_its_bytes() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=k:x=1"));
+        assert_eq!(
+            dnd_frames(&app),
+            [b"\x1b]72;t=k:x=1:m=0;eA\x1b\\".to_vec(), b"\x1b]72;t=k:x=1:m=0\x1b\\".to_vec(),]
+        );
+    }
+
+    #[test]
+    fn a_send_request_answers_the_uri_list() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=e:x=5:y=0"));
+        let path = runtime
+            .borrow()
+            .dnd
+            .session_payload()
+            .and_then(|payload| payload.items().first().map(|item| item.path.clone()))
+            .expect("the pressed entry");
+        let list = format!("{}\r\n", crate::fs::uri::path_to_uri(&path));
+        assert_eq!(dnd_frames(&app), crate::dnd::protocol::serve_data("t=e:y=0", list.as_bytes()));
+    }
+
+    #[test]
+    fn a_send_request_for_an_unknown_mime_answers_einval() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=e:x=5:y=3"));
+        assert_eq!(dnd_frames(&app), [b"\x1b]72;t=E;EINVAL\x1b\\".to_vec()]);
+    }
+
+    #[test]
+    fn a_served_symlink_reports_its_target() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        std::os::unix::fs::symlink("b.txt", tree.root.join("link")).expect("the link");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 4);
+        dnd_reply(&app, &dnd_frame("t=k:x=1"));
+        assert_eq!(
+            dnd_frames(&app),
+            [b"\x1b]72;t=k:x=1:X=1:m=0;Yi50eHQ\x1b\\".to_vec(), b"\x1b]72;t=k:x=1:X=1:m=0\x1b\\".to_vec(),]
+        );
+    }
+
+    #[test]
+    fn a_served_directory_walks_breadth_first() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        std::fs::write(tree.root.join("a-folder/one"), b"z").expect("the child");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 0);
+        dnd_reply(&app, &dnd_frame("t=k:x=1"));
+        assert_eq!(
+            dnd_frames(&app),
+            [
+                b"\x1b]72;t=k:x=1:X=2:m=0;b25l\x1b\\".to_vec(),
+                b"\x1b]72;t=k:x=1:X=2:m=0\x1b\\".to_vec(),
+                b"\x1b]72;t=k:x=1:Y=2:y=1:m=0;eg\x1b\\".to_vec(),
+                b"\x1b]72;t=k:x=1:Y=2:y=1:m=0\x1b\\".to_vec(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_out_of_range_serve_answers_einval() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=k:x=99"));
+        assert_eq!(dnd_frames(&app), [b"\x1b]72;t=E;EINVAL\x1b\\".to_vec()]);
+        assert!(runtime.borrow().dnd.is_session_live(), "the session survives");
+    }
+
+    #[test]
+    fn an_ok_ack_is_silent_and_another_error_toasts() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=E;OK"));
+        assert_eq!(dnd_frames(&app).len(), 0);
+        assert!(!app.render().text().contains("Drag failed"));
+
+        dnd_reply(&app, &dnd_frame("t=E;ENOENT"));
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Drag failed"));
+        assert!(!runtime.borrow().dnd.is_session_live());
+    }
+
+    #[test]
+    fn escape_cancels_a_live_session_with_its_frame() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        app.press("escape");
+        assert!(dnd_frames(&app).iter().any(|frame| frame.as_slice() == b"\x1b]72;t=E:y=-1\x1b\\".as_slice()));
+        assert!(!runtime.borrow().dnd.is_session_live());
+    }
+
+    #[test]
+    fn quit_writes_both_disable_frames() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().shutdown_work(&app);
+        let frames = dnd_frames(&app);
+        assert!(frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=o:x=2\x1b\\".as_slice()));
+        assert!(frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=A\x1b\\".as_slice()));
     }
 }

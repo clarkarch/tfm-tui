@@ -29,6 +29,7 @@ use crate::browser::Event as BrowserEvent;
 use crate::dnd::{DndEffect, DndEvent, Payload, PendingItem, PendingToggle, Point, PressMods, Target};
 use crate::fs::location::Location;
 use crate::fs::virtual_places::trash_files_dir;
+use crate::notify::Level;
 use crate::places::PlaceTarget;
 use crate::shell::state::{ShellEvent, WorkspaceRegion};
 use opentui::prelude::{App, Cx, Modifiers};
@@ -74,7 +75,7 @@ impl ShellRuntime {
     }
 
     /// Resolve the drop target under one cell, per the plan's hit order.
-    fn drop_target(&self, column: u16, row: u16) -> Option<Target> {
+    pub(super) fn drop_target(&self, column: u16, row: u16) -> Option<Target> {
         if self.state.terminal_open() && self.view.terminal_contains_point(column, row) {
             return Some(Target::Terminal);
         }
@@ -147,7 +148,8 @@ impl ShellRuntime {
     }
 
     /// Apply one gesture effect.
-    fn apply_dnd_effects(&mut self, app: &App, effects: Vec<DndEffect>) {
+    #[allow(clippy::too_many_lines, reason = "one effect sink keeps every gesture paint and frame in order")]
+    pub(super) fn apply_dnd_effects(&mut self, app: &App, effects: Vec<DndEffect>) {
         let mut sync = false;
         for effect in effects {
             match effect {
@@ -176,9 +178,20 @@ impl ShellRuntime {
                     self.apply_browser_event(app, BrowserEvent::EmptyAreaClick);
                     sync = true;
                 }
+                DndEffect::Write(frame) => super::dnd::write(self, app, &frame),
+                DndEffect::Serve(index) => super::dnd::serve(self, app, index),
+                DndEffect::SelfDrop(target) => super::dnd::self_drop(self, app, target),
+                DndEffect::Trash(paths) => self.trash_paths(app, paths),
+                DndEffect::Notify { level, title, message } => match level {
+                    Level::Info => self.push_info(app, &title, &message),
+                    Level::Success => self.push_success(app, &title, &message),
+                    Level::Error => self.push_error(app, &title, &message),
+                },
+                DndEffect::ArmTimer { token, ms } => super::dnd::arm_timer(self, app, token, ms),
+                DndEffect::CancelTimer => super::dnd::cancel_timer(self, app),
             }
         }
-        self.gesture_gate.sync(self.dnd.is_live());
+        self.gesture_gate.sync(self.dnd.owns_pointer());
         if sync {
             self.sync_file_area(app);
         }
@@ -189,7 +202,7 @@ impl ShellRuntime {
     /// Returns whether a gesture was live, so the caller knows the cancel
     /// already synced the file area and need not do it twice.
     pub(super) fn cancel_dnd(&mut self, app: &App) -> bool {
-        if !self.dnd.is_live() {
+        if !self.dnd.owns_pointer() {
             return false;
         }
         self.click_state = ClickState::None;

@@ -18,6 +18,7 @@
 use crate::fs::uri::file_uri_to_path;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 /// The one MIME type the protocol always carries.
@@ -161,6 +162,23 @@ pub fn present(uri_list: &[u8]) -> Vec<Vec<u8>> {
     chunked("t=p:x=0", uri_list)
 }
 
+/// The `text/uri-list` payload of one drag payload: one `file://` line per
+/// item, CRLF separated, with a trailing slash on every directory.
+///
+/// A directory URL without the slash is read as a file by the far side.
+#[must_use]
+pub fn uri_list(payload: &super::state::Payload) -> Vec<u8> {
+    let mut out = Vec::new();
+    for item in payload.items() {
+        out.extend_from_slice(crate::fs::uri::path_to_uri(&item.path).as_bytes());
+        if item.is_dir && !item.path.as_os_str().as_bytes().ends_with(b"/") {
+            out.push(b'/');
+        }
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
 /// The cursor badge for `items` items: `t=p:x=-1:y=0:X=..:Y=1:o=0:m=0;<b64>`.
 ///
 /// The text is the count label, one cell tall, with two cells of padding in the
@@ -194,6 +212,12 @@ pub fn finish_self_drop() -> Vec<u8> {
 #[must_use]
 pub fn cancel_drop() -> Vec<u8> {
     frame("t=r:o=0")
+}
+
+/// Cancels the whole drag from the source side: `t=E:y=-1`.
+#[must_use]
+pub fn cancel_drag() -> Vec<u8> {
+    frame("t=E:y=-1")
 }
 
 /// Accepts an incoming drop as a copy: `t=m:o=1;text/uri-list`.
@@ -359,12 +383,30 @@ pub fn decode_uri_list(text: &[u8]) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MIME_URI_LIST, MetaKind, agree_drag, agree_incoming, agree_self_drop, badge, cancel_drop, decode_uri_list,
-        disable_frames, enable_frames, finish_incoming, finish_self_drop, parse_meta, present, reject_hover,
-        release_remote_dir, request_remote, request_remote_child, serve_data, serve_error, split_sequence, start_drag,
-        start_incoming,
+        MIME_URI_LIST, MetaKind, agree_drag, agree_incoming, agree_self_drop, badge, cancel_drag, cancel_drop,
+        decode_uri_list, disable_frames, enable_frames, finish_incoming, finish_self_drop, parse_meta, present,
+        reject_hover, release_remote_dir, request_remote, request_remote_child, serve_data, serve_error,
+        split_sequence, start_drag, start_incoming,
     };
     use std::path::PathBuf;
+
+    #[test]
+    fn a_uri_list_ends_directories_with_a_slash() {
+        let payload = super::super::state::Payload::new(vec![
+            super::super::state::PendingItem { path: PathBuf::from("/t/a b"), is_dir: false },
+            super::super::state::PendingItem { path: PathBuf::from("/t/dir"), is_dir: true },
+        ]);
+        assert_eq!(super::uri_list(&payload), b"file:///t/a%20b\r\nfile:///t/dir/\r\n");
+    }
+
+    #[test]
+    fn a_uri_list_keeps_one_trailing_slash() {
+        let payload = super::super::state::Payload::new(vec![super::super::state::PendingItem {
+            path: PathBuf::from("/t/dir/"),
+            is_dir: true,
+        }]);
+        assert_eq!(super::uri_list(&payload), b"file:///t/dir/\r\n");
+    }
 
     /// The base64 of 3072 `a` bytes: exactly the 4096 character chunk limit.
     fn at_limit() -> String {
@@ -404,6 +446,7 @@ mod tests {
         assert_eq!(reject_hover(), b"\x1b]72;t=m:o=0\x1b\\");
         assert_eq!(finish_self_drop(), b"\x1b]72;t=r:o=2\x1b\\");
         assert_eq!(cancel_drop(), b"\x1b]72;t=r:o=0\x1b\\");
+        assert_eq!(cancel_drag(), b"\x1b]72;t=E:y=-1\x1b\\");
         assert_eq!(agree_incoming(), b"\x1b]72;t=m:o=1;text/uri-list\x1b\\");
         assert_eq!(start_incoming(2), b"\x1b]72;t=r:x=2\x1b\\");
         assert_eq!(finish_incoming(), b"\x1b]72;t=r:o=1\x1b\\");

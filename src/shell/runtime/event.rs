@@ -109,6 +109,13 @@ pub(crate) enum RuntimeEvent {
     },
     /// The local gesture was cancelled, by Escape or a competing mode.
     GestureCancel,
+    /// One complete OSC 72 reply, byte-exact.
+    DndReply(Vec<u8>),
+    /// An outgoing-session epilogue timer came due.
+    DndTimer {
+        /// The session token the timer belongs to.
+        token: u64,
+    },
     /// A file tile or row was right-clicked.
     ContextClick {
         /// The visible index.

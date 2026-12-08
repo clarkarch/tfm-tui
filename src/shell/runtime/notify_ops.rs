@@ -311,7 +311,7 @@ impl ShellRuntime {
         let sources = clipboard.paths.clone();
         let mut entries = Vec::with_capacity(sources.len());
         for from in sources {
-            let Some(name) = from.file_name() else {
+            let Some(name) = from.file_name().map(ToOwned::to_owned) else {
                 continue;
             };
             let target = destination.join(name);
@@ -366,6 +366,11 @@ impl ShellRuntime {
             return;
         }
         let sources = self.operation_paths(app);
+        self.trash_paths(app, sources);
+    }
+
+    /// Move explicit sources to the user Trash.
+    pub(super) fn trash_paths(&mut self, app: &App, sources: Vec<PathBuf>) {
         if sources.is_empty() {
             self.push_info(app, "Nothing selected", "Select a file or folder first.");
             return;
@@ -451,7 +456,43 @@ impl ShellRuntime {
         self.batches.insert(batch_id, batch);
     }
 
-    /// Submit one job per entry and start its delayed progress toast.
+    /// Move a dropped payload into one destination folder.
+    pub(super) fn move_into(&mut self, app: &App, destination: PathBuf, payload: &crate::dnd::Payload) {
+        let is_dir = sys::stat::lstat(&destination).is_ok_and(|stat| sys::stat::is_dir(&stat));
+        if !is_dir {
+            self.push_info(app, "Drops need a real folder", "Drop onto a directory.");
+            return;
+        }
+        let Some((home, data_home)) = self
+            .places_environment
+            .as_ref()
+            .map(|environment| (environment.home().to_path_buf(), environment.data_home().to_path_buf()))
+        else {
+            self.push_error(app, "Move failed", "The home directory is not set.");
+            return;
+        };
+        let table = sys::mounts::MountTable::read().unwrap_or_default();
+        if crate::fs::trash::is_in_trash_files(&home, &data_home, &table, &destination) {
+            self.push_info(app, "Can't move into Trash", "Drop onto a folder outside the Trash.");
+            return;
+        }
+        let mut entries = Vec::new();
+        for from in payload.paths() {
+            if crate::ops::is_within_or_equal(&from, &destination) {
+                continue;
+            }
+            let Some(name) = from.file_name().map(ToOwned::to_owned) else {
+                continue;
+            };
+            entries.push((from, destination.join(name)));
+        }
+        if entries.is_empty() {
+            self.push_info(app, "Already here", "The selection is already in this folder.");
+            return;
+        }
+        self.start_batch(app, "Moving", "Move", ProgressUnit::Members, true, destination, entries);
+    }
+
     #[allow(
         clippy::too_many_arguments,
         clippy::fn_params_excessive_bools,

@@ -242,6 +242,21 @@ pub(super) fn install_with_icon_setup(
         let _ = paste_proxy.send(RuntimeEvent::InlinePaste(text.to_owned()));
     });
 
+    let reply_proxy = proxy.clone();
+    app.on_reply(move |_, bytes| {
+        let _ = reply_proxy.send(RuntimeEvent::DndReply(bytes.to_vec()));
+    });
+    app.defer(|cx| {
+        for frame in crate::dnd::protocol::enable_frames(&crate::dnd::machine_id::machine_id()) {
+            let label = if frame.starts_with(b"\x1b]72;t=o") { "enable drag" } else { "enable drop" };
+            let failed = !cx.app().write(&frame);
+            crate::dnd::log::write(
+                &crate::dnd::log::path(),
+                &format!("write {label} {} bytes{}", frame.len(), if failed { " failed" } else { "" }),
+            );
+        }
+    });
+
     let settled = Arc::clone(&runtime.settled);
     let icons_pending = Arc::clone(&runtime.icons_pending);
     let desktop_sent = Arc::clone(&runtime.desktop_sent);

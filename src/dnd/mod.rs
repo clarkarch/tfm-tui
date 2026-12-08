@@ -35,8 +35,11 @@
 //! - Nothing in `incoming` holds a raw path that a far machine chose without
 //!   basename and separator validation.
 
+pub mod log;
 pub mod machine_id;
 pub mod protocol;
 mod state;
 
-pub use state::{BandRect, Dnd, DndEffect, DndEvent, Payload, PendingItem, PendingToggle, Point, PressMods, Target};
+pub use state::{
+    BandRect, Dnd, DndEffect, DndEvent, Op, Payload, PendingItem, PendingToggle, Point, PressMods, Target,
+};

@@ -168,7 +168,7 @@ impl Rows {
     }
 }
 
-/// Translate wheel events into vertical scroll steps of `<|place_holder_mm_span_0442|>` terminal cells.
+/// Translate wheel events into vertical scroll steps of one terminal cell.
 ///
 /// The adapter owns wheel handling so every scroll surface behaves the same,
 /// independent of how the framework routes wheel hits through wrapped rows.
