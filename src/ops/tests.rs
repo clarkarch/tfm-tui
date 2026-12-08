@@ -1,6 +1,7 @@
 use super::r#move::{Transfer, choose, run_with};
 use super::{
     Conflict, CopyJob, DeleteJob, Engine, EventSink, Fault, Job, Landing, MoveJob, OpControls, OpEvent, Outcome,
+    is_within_or_equal,
 };
 use crate::work::Priority;
 use std::collections::HashMap;
@@ -596,4 +597,14 @@ fn cancelling_a_paused_copy_wakes_the_worker() {
     std::thread::sleep(Duration::from_millis(50));
     handle.controls().cancel();
     assert_eq!(wait_settle(&receiver), Outcome::Cancelled);
+}
+
+#[test]
+fn a_path_is_within_itself_or_below_an_ancestor_only() {
+    let outer = std::path::Path::new("/a/b");
+    assert!(is_within_or_equal(outer, outer));
+    assert!(is_within_or_equal(outer, std::path::Path::new("/a/b/c")));
+    assert!(!is_within_or_equal(outer, std::path::Path::new("/a")));
+    assert!(!is_within_or_equal(outer, std::path::Path::new("/a/bc")));
+    assert!(is_within_or_equal(std::path::Path::new("/"), std::path::Path::new("/a")));
 }

@@ -74,6 +74,15 @@ mod trash;
 mod undo;
 
 pub use command::{CommandMode, CommandOutcome, CommandSpec, run_once, run_once_with_timeout, shell_quote};
+
+/// Whether `inner` is `outer` or sits below it, by path components.
+///
+/// A component prefix, not a byte prefix: `/a/b` is inside `/a` while `/a/bc`
+/// is not.
+#[must_use]
+pub fn is_within_or_equal(outer: &std::path::Path, inner: &std::path::Path) -> bool {
+    inner == outer || inner.starts_with(outer)
+}
 pub use undo::{HISTORY_CAP, History, UndoBatch, UndoStep};
 
 use crate::fs::identity::FileId;

@@ -10,7 +10,8 @@
 //! - Keep decoded bytes together in one filesystem path.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 /// Explain why a local file URI could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +35,15 @@ impl fmt::Display for UriError {
 }
 
 impl std::error::Error for UriError {}
+
+/// Encode one filesystem path as a local `file://` URI.
+///
+/// Percent-encoding leaves `/` alone, so the path structure survives. A
+/// directory URL needs its trailing slash added by the caller.
+#[must_use]
+pub fn path_to_uri(path: &Path) -> String {
+    format!("file://{}", crate::fs::name::percent_encode(path.as_os_str().as_bytes()))
+}
 
 /// Decode one local `file://` URI into one filesystem path.
 ///
@@ -121,9 +131,9 @@ fn bytes_to_path(bytes: Vec<u8>) -> Result<PathBuf, UriError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{UriError, file_uri_to_path};
+    use super::{UriError, file_uri_to_path, path_to_uri};
     use std::ffi::OsString;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn decodes_percent_escaped_spaces() {
@@ -171,5 +181,28 @@ mod tests {
     #[test]
     fn leaves_repeated_slashes_and_dot_segments_for_canonicalization() {
         assert_eq!(file_uri_to_path("file:///tmp//a/../b"), Ok(PathBuf::from("/tmp//a/../b")));
+    }
+
+    #[test]
+    fn encodes_a_uri_list_link_for_every_segment() {
+        let path = PathBuf::from("/tmp/a b/c%20d#e?f");
+        let uri = path_to_uri(&path);
+        assert_eq!(uri, "file:///tmp/a%20b/c%2520d%23e%3Ff");
+        assert_eq!(file_uri_to_path(&uri), Ok(path));
+    }
+
+    #[test]
+    fn the_directory_slash_stays_the_callers_job() {
+        assert_eq!(path_to_uri(Path::new("/tmp/a b")), "file:///tmp/a%20b");
+        assert_eq!(path_to_uri(Path::new("/")), "file:///");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_path_round_trips() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let path = PathBuf::from(OsString::from_vec(vec![b'/', b'a', 0xff, b' ', b'b']));
+        assert_eq!(file_uri_to_path(&path_to_uri(&path)), Ok(path));
     }
 }

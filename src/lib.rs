@@ -6,6 +6,7 @@
 pub mod browser;
 pub mod cli;
 pub mod config;
+pub mod dnd;
 pub mod fs;
 pub mod icons;
 pub mod keys;

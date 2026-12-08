@@ -146,6 +146,15 @@ pub fn all_roots(home: &Path, data_home: &Path, table: &sys::mounts::MountTable)
     roots
 }
 
+/// Whether `path` is a trash `files` directory or below one.
+///
+/// The roots come from [`all_roots`], so the answer covers the home trash and
+/// every per-user mount root the table reaches.
+#[must_use]
+pub fn is_in_trash_files(home: &Path, data_home: &Path, table: &sys::mounts::MountTable, path: &Path) -> bool {
+    all_roots(home, data_home, table).iter().any(|root| path == root.files || path.starts_with(&root.files))
+}
+
 /// Counts the entries in every `files` directory.
 #[must_use]
 pub fn count_entries(roots: &[TrashRoot]) -> usize {
@@ -389,7 +398,10 @@ pub fn wait_until(condition: impl Fn() -> bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{TrashPlace, TrashRoot, claim, info_body, iso_utc, parse_info, read_info, remove_info, resolve_place};
+    use super::{
+        TrashPlace, TrashRoot, claim, info_body, is_in_trash_files, iso_utc, parse_info, read_info, remove_info,
+        resolve_place,
+    };
     use crate::sys;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
@@ -585,5 +597,29 @@ mod tests {
         let root = tree.home();
         root.ensure().expect("the trash should prepare");
         assert!(sys::stat::stat(&root.info).is_ok());
+    }
+
+    #[test]
+    fn a_path_below_a_trash_files_directory_is_flagged() {
+        let data_home = Path::new("/home/me/.local/share");
+        let home_rows = TrashRoot::home(data_home).files;
+        let child = home_rows.join("gone.txt");
+        let table = MountTable::parse("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n");
+        assert!(is_in_trash_files(Path::new("/home/me"), data_home, &table, &home_rows));
+        assert!(is_in_trash_files(Path::new("/home/me"), data_home, &table, &child));
+        // A byte prefix is not enough: the name must be a whole path component.
+        let sibling = PathBuf::from(format!("{}x", home_rows.display()));
+        assert!(!is_in_trash_files(Path::new("/home/me"), data_home, &table, &sibling));
+        assert!(!is_in_trash_files(Path::new("/home/me"), data_home, &table, Path::new("/tmp/a")));
+    }
+
+    #[test]
+    fn a_per_user_mount_trash_is_flagged() {
+        let data_home = Path::new("/home/me/.local/share");
+        let table =
+            MountTable::parse("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:2 / /media/me/Stick rw - vfat /dev/sdb1 rw\n");
+        let mount_root = TrashRoot::mount(Path::new("/media/me/Stick"), sys::proc::uid()).files;
+        assert!(is_in_trash_files(Path::new("/home/me"), data_home, &table, &mount_root));
+        assert!(is_in_trash_files(Path::new("/home/me"), data_home, &table, &mount_root.join("x")));
     }
 }
