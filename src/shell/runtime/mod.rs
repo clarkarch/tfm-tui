@@ -19,6 +19,7 @@
 //! - [`icons`]: icon presentation, graphics capability, and repaint.
 //! - [`manage`]: the floating menu and its Settings rows.
 //! - [`notify_ops`]: operation submission, progress batches, and outcome toasts.
+//! - [`terminal`]: the embedded terminal host and its paste seam.
 //!
 //! The runtime owns no invariants of its own beyond "one owner updates the
 //! mounted widgets from one source of truth": every state change goes through
@@ -49,6 +50,7 @@ mod resolve;
 mod save;
 mod search;
 mod settings;
+mod terminal;
 pub(crate) mod thumbs;
 mod topbar;
 
@@ -183,6 +185,8 @@ pub(super) struct ShellStartup<'a> {
 struct ShellRuntime {
     state: ShellState,
     view: ShellView,
+    /// The embedded terminal behind the drawer, the paste seam for a drop.
+    terminal_host: Box<dyn terminal::TerminalHost>,
     menu: MenuView,
     context_view: super::context_menu_view::ContextMenuView,
     context_gate: super::context_menu_view::ContextMenuGate,
@@ -3879,5 +3883,280 @@ mod tests {
         let frames = dnd_frames(&app);
         assert!(frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=o:x=2\x1b\\".as_slice()));
         assert!(frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=A\x1b\\".as_slice()));
+    }
+
+    /// The background a drop-hovered file row paints: the same surface as a
+    /// selection.
+    fn row_hover_bg(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> opentui::prelude::Color {
+        let resolved = runtime.borrow().published_theme;
+        let (surface, _) = crate::shell::surfaces::selected_colors(&resolved, resolved.surface_base);
+        crate::shell::theme_adapter::to_open_color(surface)
+    }
+
+    /// The background a drop-hovered place row paints.
+    fn place_hover_bg(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> opentui::prelude::Color {
+        let runtime = runtime.borrow();
+        let resolved = runtime.published_theme;
+        let base = crate::shell::surfaces::selection_base(&resolved, runtime.state.ui_style());
+        let (surface, _) = crate::shell::surfaces::selected_colors(&resolved, base);
+        crate::shell::theme_adapter::to_open_color(surface)
+    }
+
+    /// One cell inside the mounted place row with this flattened index.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::as_conversions,
+        reason = "test-only cell math over a small, non-negative rect"
+    )]
+    fn place_cell(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>, index: usize) -> (u16, u16) {
+        use opentui::widget::Widget;
+        let _ = app.render();
+        let runtime = runtime.borrow();
+        let rect = runtime.sidebar.widget().rect();
+        let left = u16::try_from(rect.screen_x.round().max(0.0) as u64).unwrap_or(0);
+        let top = u16::try_from(rect.screen_y.round().max(0.0) as u64).unwrap_or(0);
+        let right = left.saturating_add(u16::try_from(rect.width.max(1.0) as u64).unwrap_or(1)).saturating_sub(1);
+        let bottom = top.saturating_add(u16::try_from(rect.height.max(1.0) as u64).unwrap_or(1)).saturating_sub(1);
+        for row in top..=bottom {
+            for column in left..=right {
+                if runtime.sidebar.place_for_point(column, row) == Some(index) {
+                    return (column, row);
+                }
+            }
+        }
+        panic!("place {index} is not mounted");
+    }
+
+    /// The first cell of the drawer's title row.
+    fn drawer_title(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> (u16, u16) {
+        let runtime = runtime.borrow();
+        let top = (0..32).find(|row| runtime.view.terminal_contains_point(1, *row)).expect("the drawer is open");
+        (1, top)
+    }
+
+    /// One cell inside the drawer, scanned from the bottom of the screen.
+    fn terminal_cell(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> (u16, u16) {
+        let _ = app.render();
+        let runtime = runtime.borrow();
+        (60, (0..32).rev().find(|row| runtime.view.terminal_contains_point(60, *row)).expect("the drawer is open"))
+    }
+
+    /// The backgrounds across the row around one cell.
+    fn row_backgrounds(app: &TestApp, cell: (u16, u16)) -> Vec<Option<opentui::prelude::Color>> {
+        let (x, y) = cell_at(cell.0, cell.1);
+        let frame = app.render();
+        (x.saturating_sub(8)..x.saturating_add(8)).map(|column| frame.cell(column, y).map(|paint| paint.bg)).collect()
+    }
+
+    #[test]
+    fn a_folder_hover_paints_the_row_and_leaving_it_rests() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let folder = row_cell(&app, &runtime, 0);
+        let _ = dnd_session(&app, &runtime, 1);
+        assert!(!row_backgrounds(&app, folder).contains(&Some(row_hover_bg(&runtime))), "the folder starts at rest");
+
+        dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", folder.0, folder.1)));
+        assert!(matches!(runtime.borrow().dnd_hover, Some(crate::dnd::Target::Folder { .. })));
+        assert!(
+            row_backgrounds(&app, folder).contains(&Some(row_hover_bg(&runtime))),
+            "the hovered row paints the selected surface"
+        );
+
+        dnd_reply(&app, &dnd_frame("t=m:x=0:y=0"));
+        assert!(runtime.borrow().dnd_hover.is_none());
+        assert!(
+            !row_backgrounds(&app, folder).contains(&Some(row_hover_bg(&runtime))),
+            "leaving the row returns it to rest"
+        );
+    }
+
+    #[test]
+    fn a_place_hover_paints_the_place_row() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let home = place_cell(&app, &runtime, 0);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", home.0, home.1)));
+        assert!(matches!(runtime.borrow().dnd_hover, Some(crate::dnd::Target::Place { .. })));
+        let (x, y) = cell_at(home.0, home.1);
+        assert_eq!(app.render().cell(x, y).map(|cell| cell.bg), Some(place_hover_bg(&runtime)));
+
+        dnd_reply(&app, &dnd_frame("t=m:x=100:y=0"));
+        assert!(runtime.borrow().dnd_hover.is_none());
+        assert_ne!(
+            app.render().cell(x, y).map(|cell| cell.bg),
+            Some(place_hover_bg(&runtime)),
+            "leaving the place returns it to rest"
+        );
+    }
+
+    #[test]
+    fn the_terminal_cues_only_while_open_and_the_placeholder_refuses_the_drop() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_session(&app, &runtime, 1);
+
+        dnd_reply(&app, &dnd_frame("t=m:x=60:y=30"));
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=m:o=0")));
+        assert!(runtime.borrow().dnd_hover.is_none(), "a closed drawer takes no hover");
+
+        app.press("f4");
+        assert!(runtime.borrow().state.terminal_open(), "f4 opens the drawer");
+        let cell = terminal_cell(&app, &runtime);
+        dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", cell.0, cell.1)));
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=m:o=2")));
+        assert_eq!(runtime.borrow().dnd_hover, Some(crate::dnd::Target::Terminal));
+        let accent = crate::shell::theme_adapter::to_open_color(runtime.borrow().published_theme.accent);
+        let title = drawer_title(&runtime);
+        assert_eq!(
+            app.render().cell(u32::from(title.0), u32::from(title.1)).map(|paint| paint.fg),
+            Some(accent),
+            "the drawer cue takes the accent"
+        );
+
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", cell.0, cell.1)));
+        let frames = dnd_frames(&app);
+        assert!(frames.iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=0")), "the placeholder refuses");
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Terminal paste is"), "the toast wraps inside the panel");
+        assert_eq!(
+            app.render().cell(u32::from(title.0), u32::from(title.1)).map(|paint| paint.fg),
+            Some(crate::shell::theme_adapter::to_open_color(runtime.borrow().published_theme.text_muted)),
+            "the cue clears after the refusal"
+        );
+    }
+
+    #[test]
+    fn a_pane_self_drop_moves_into_the_current_folder() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        runtime.borrow_mut().apply_browser_event(
+            &app,
+            BrowserEvent::Navigate { location: Location::Directory(tree.root.join("a-folder")), selected: None },
+        );
+        wait_listing_ready(&app, &runtime);
+
+        let (_, bottom) = pane_corners(&runtime);
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", bottom.0, bottom.1)));
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=2")));
+        assert!(
+            app.wait_until(Duration::from_secs(5), || tree.root.join("a-folder/b.txt").is_file()),
+            "the payload moves into the current folder"
+        );
+    }
+
+    #[test]
+    fn a_place_self_drop_moves_into_the_place() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        let home = place_cell(&app, &runtime, 0);
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", home.0, home.1)));
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=2")));
+        assert!(
+            app.wait_until(Duration::from_secs(5), || tree.places_home.join("b.txt").is_file()),
+            "the payload moves into the place"
+        );
+    }
+
+    #[test]
+    fn a_virtual_location_self_drop_cancels() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let starred = tree.places_home.join(".local").join("state").join("tfm");
+        std::fs::create_dir_all(&starred).expect("the starred directory");
+        std::fs::write(starred.join("starred.list"), format!("{}\n", tree.root.join("b.txt").display()))
+            .expect("the starred list");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::NavigateUnfocused { location: Location::Starred });
+        wait_listing_ready(&app, &runtime);
+
+        let (_, bottom) = pane_corners(&runtime);
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", bottom.0, bottom.1)));
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=0")));
+        assert!(tree.root.join("b.txt").is_file(), "a virtual pane is no destination");
+    }
+
+    #[test]
+    fn a_drop_into_the_sources_own_folder_says_already_here() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        std::fs::create_dir_all(tree.root.join("a-folder/nested")).expect("the nested folder");
+        let runtime = thumbnail_runtime(&app, &tree);
+        // The payload is the folder itself, so a drop on a folder it contains
+        // asks to move a directory into its own tree.
+        let _ = dnd_session(&app, &runtime, 0);
+        runtime.borrow_mut().apply_browser_event(
+            &app,
+            BrowserEvent::Navigate { location: Location::Directory(tree.root.join("a-folder")), selected: None },
+        );
+        wait_listing_ready(&app, &runtime);
+
+        let nested = row_cell(&app, &runtime, 0);
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", nested.0, nested.1)));
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Already here"));
+        assert!(tree.root.join("a-folder/nested").is_dir(), "the folder stays put");
+    }
+
+    #[test]
+    fn a_drop_on_a_folder_inside_trash_refuses() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let trash = tree.places().data_home().join("Trash").join("files");
+        std::fs::create_dir_all(trash.join("inner")).expect("the trashed folder");
+        std::fs::write(trash.join("loose.txt"), b"x").expect("the trashed file");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(
+            &app,
+            BrowserEvent::Navigate { location: Location::Directory(trash.clone()), selected: None },
+        );
+        wait_listing_ready(&app, &runtime);
+
+        let _ = dnd_session(&app, &runtime, 1);
+        let folder = row_cell(&app, &runtime, 0);
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", folder.0, folder.1)));
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Can't move into"), "the toast wraps inside the panel");
+        assert!(trash.join("loose.txt").is_file(), "the source stays put");
+    }
+
+    #[test]
+    fn a_list_view_resolves_the_row_under_the_pointer() {
+        use crate::browser::ViewMode;
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
+        let _ = app.render();
+        let pressed = runtime.borrow().list.cell_for_index(1).expect("the pressed row mounts");
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            pressed,
+            Modifiers::NONE,
+        );
+        dnd_reply(&app, &dnd_frame("t=o:x=1"));
+        let _ = dnd_frames(&app);
+
+        let folder = runtime.borrow().list.cell_for_index(0).expect("the folder row mounts");
+        dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", folder.0, folder.1)));
+        assert!(
+            matches!(
+                runtime.borrow().dnd_hover.as_ref(),
+                Some(crate::dnd::Target::Folder { path, .. }) if path == &tree.root.join("a-folder")
+            ),
+            "the row under the pointer is the folder"
+        );
     }
 }

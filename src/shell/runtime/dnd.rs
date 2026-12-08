@@ -19,6 +19,7 @@
 //! - An offer is declined while a menu, toolbar, dialog, or context menu is
 //!   open, before the machine's own refusal reasons.
 //! - A cell frame with a negative or absent coordinate resolves no target.
+//! - A terminal drop pastes through the host: a refusal cancels the drop.
 //! - The epilogue timer is remembered by id, so a second arm cancels the first.
 //! - A serve failure answers its POSIX name and keeps the session alive.
 
@@ -169,9 +170,16 @@ pub(super) fn self_drop(runtime: &mut ShellRuntime, app: &App, target: Option<Ta
             write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
         }
         Some(Target::Terminal) => {
-            runtime.dnd.log("self drop terminal placeholder");
-            runtime.push_info(app, "Terminal", "Terminal paste is not ready");
-            write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
+            let paths = runtime.dnd.session_payload().map(crate::dnd::Payload::paths).unwrap_or_default();
+            runtime.dnd.log(&format!("self drop terminal {}", super::terminal::paste_text(&paths)));
+            if runtime.terminal_host.paste_paths(&paths) {
+                runtime.dnd.log("self drop pasted");
+                write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
+            } else {
+                runtime.dnd.log("self drop terminal refused");
+                runtime.push_info(app, "Terminal", "Terminal paste is not ready");
+                write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
+            }
         }
         Some(target) => {
             let Some(destination) = resolve(runtime, &target) else {

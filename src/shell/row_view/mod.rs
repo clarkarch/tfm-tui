@@ -578,8 +578,8 @@ impl RowView {
         if rect.width <= 0.0 || rect.height <= 0.0 {
             return None;
         }
-        let x = u16::try_from((rect.screen_x + (f64::from(rect.width) / 2.0)).round() as i64).ok()?;
-        let y = u16::try_from((rect.screen_y + (f64::from(rect.height) / 2.0)).round() as i64).ok()?;
+        let x = u16::try_from((rect.screen_x + (f64::from(rect.width) - 1.0) / 2.0).round() as i64).ok()?;
+        let y = u16::try_from((rect.screen_y + (f64::from(rect.height) - 1.0) / 2.0).round() as i64).ok()?;
         Some((x, y))
     }
 

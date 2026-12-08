@@ -16,6 +16,7 @@
 //! ## Invariants
 //!
 //! - Hit targets are resolved here; the machine never sees a cell or a widget.
+//! - The terminal drawer is a target only while its host reports it open.
 //! - The payload is built here, so the machine only stores it.
 //! - Every effect is applied in one place, so the status line, the hover paint,
 //!   the window freeze, and the band commit cannot drift apart.
@@ -76,7 +77,7 @@ impl ShellRuntime {
 
     /// Resolve the drop target under one cell, per the plan's hit order.
     pub(super) fn drop_target(&self, column: u16, row: u16) -> Option<Target> {
-        if self.state.terminal_open() && self.view.terminal_contains_point(column, row) {
+        if self.terminal_host.is_open() && self.view.terminal_contains_point(column, row) {
             return Some(Target::Terminal);
         }
         if let Some(index) = self.sidebar.place_for_point(column, row) {

@@ -23,6 +23,8 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
 
 pub(crate) fn terminal_visibility(runtime: &mut ShellRuntime, app: &App, visible: bool) {
     runtime.view.set_terminal_visible(visible);
+    // The host follows the drawer, so a closed drawer is never a drop target.
+    runtime.terminal_host = Box::new(super::super::terminal::PlaceholderTerminal::new(visible));
     // The drawer changes the workspace height, so every scroll
     // viewport must re-derive its explicit height.
     runtime.sync_file_area(app);

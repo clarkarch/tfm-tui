@@ -67,7 +67,8 @@ impl ShellRuntime {
             state.preview_open(),
             state.preview_width(),
         ));
-        view.set_terminal_visible(state.terminal_open());
+        let terminal_open = state.terminal_open();
+        view.set_terminal_visible(terminal_open);
         view.set_notice(state.notice());
         view.set_focus(state.focus_target());
 
@@ -137,6 +138,7 @@ impl ShellRuntime {
         let mut runtime = Self {
             state,
             view,
+            terminal_host: Box::new(super::terminal::PlaceholderTerminal::new(terminal_open)),
             menu,
             context_view,
             context_gate,
