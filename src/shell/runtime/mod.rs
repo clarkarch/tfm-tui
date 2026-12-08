@@ -3599,22 +3599,19 @@ mod tests {
         dnd_reply(app, &dnd_frame(&format!("t=r:x={index}:y={sub}:m=0;")));
     }
 
-    /// The remote staging directories that exist right now.
-    fn remote_dirs() -> Vec<PathBuf> {
-        let prefix = format!("tfm-remote-{}-", std::process::id());
-        let mut names: Vec<PathBuf> = std::fs::read_dir(std::env::temp_dir())
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| {
-                        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&prefix))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort();
-        names
+    /// One fetch response chunk naming a directory with `handle`.
+    fn remote_dir(app: &TestApp, index: u32, sub: u32, handle: u32, names: &[u8]) {
+        dnd_reply(app, &dnd_frame(&format!("t=r:x={index}:y={sub}:X={handle}:m=1;{}", b64(names))));
+    }
+
+    /// One fetch response for a child of the open directory `handle`.
+    fn remote_child(app: &TestApp, handle: u32, number: u32, bytes: &[u8]) {
+        dnd_reply(app, &dnd_frame(&format!("t=r:x={number}:Y={handle}:m=1;{}", b64(bytes))));
+    }
+
+    /// The empty frame that settles one child.
+    fn remote_child_eof(app: &TestApp, handle: u32, number: u32) {
+        dnd_reply(app, &dnd_frame(&format!("t=r:x={number}:Y={handle}:m=0;")));
     }
 
     /// Start one remote drop whose only entry is a file.
@@ -4064,14 +4061,14 @@ mod tests {
         let tree = gesture_tree();
         std::fs::write(tree.root.join("a"), b"local").expect("the local name is taken");
         let runtime = thumbnail_runtime(&app, &tree);
-        let before = remote_dirs();
         let _ = app.render();
         let _ = dnd_frames(&app);
 
         remote_drop(&app, b"file:///far/a\r\nfile:///far2/a");
         let frames = dnd_frames(&app);
         assert!(frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=r:x=1:y=1\x1b\\".as_slice()));
-        assert!(runtime.borrow().remote.staging().is_some(), "the first request creates staging");
+        let staging = runtime.borrow().remote.staging().map(std::path::Path::to_path_buf);
+        let staging = staging.expect("the first request creates staging");
 
         remote_serve(&app, 1, 1, false, b"one", true);
         remote_eof(&app, 1, 1);
@@ -4089,7 +4086,35 @@ mod tests {
         assert_eq!(std::fs::read(tree.root.join("a (copy)")).expect("the first"), b"one");
         assert_eq!(std::fs::read(tree.root.join("a (copy) (copy)")).expect("the second"), b"two");
         assert!(runtime.borrow().remote.staging().is_none());
-        assert_eq!(remote_dirs(), before, "the batch removes staging after its last job");
+        assert!(!staging.exists(), "the batch removes staging after its last job");
+    }
+
+    #[test]
+    fn a_repeated_directory_name_keeps_its_children_together() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_frames(&app);
+
+        remote_drop(&app, b"file:///far/d\r\nfile:///far2/d");
+        let _ = dnd_frames(&app);
+        remote_dir(&app, 1, 1, 3, b"one\0");
+        remote_eof(&app, 1, 1);
+        remote_child(&app, 3, 1, b"one");
+        remote_child_eof(&app, 3, 1);
+        let _ = dnd_frames(&app);
+        remote_dir(&app, 1, 2, 4, b"two\0");
+        remote_eof(&app, 1, 2);
+        remote_child(&app, 4, 1, b"two");
+        remote_child_eof(&app, 4, 1);
+        assert!(runtime.borrow().remote.staging().is_none());
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                tree.root.join("d/one").is_file() && tree.root.join("d (copy)/two").is_file()
+            }),
+            "each copy keeps its own child"
+        );
     }
 
     #[test]
@@ -4117,7 +4142,6 @@ mod tests {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
         let runtime = thumbnail_runtime(&app, &tree);
-        let before = remote_dirs();
         let _ = app.render();
         let _ = dnd_frames(&app);
 
@@ -4130,7 +4154,7 @@ mod tests {
         assert!(!staging.exists(), "leaving removes the staging directory");
         assert!(!runtime.borrow().dnd.incoming().is_live());
         assert_eq!(dnd_frames(&app), Vec::<Vec<u8>>::new());
-        assert_eq!(remote_dirs(), before);
+        assert!(runtime.borrow().remote.staging().is_none());
     }
 
     #[test]

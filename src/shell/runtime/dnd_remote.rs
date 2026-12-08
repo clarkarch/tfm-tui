@@ -17,6 +17,8 @@
 //!   is unique per process and token.
 //! - Every staged name is validated by the fetch machine; this adapter only
 //!   dedupes an occupied name with [`crate::fs::name::copy_name`].
+//! - A deduped top-level name is remembered so the children that follow it land
+//!   under the deduped name instead of the original.
 //! - Only top-level entries are recorded as staged paths.
 //! - A request timeout replaces the previous one, because one request is
 //!   pending at a time.
@@ -29,7 +31,7 @@ use crate::sys;
 use opentui::app::{App, AppProxy, TimerId};
 use rustix::io::Errno;
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,6 +45,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub(super) struct Remote {
     staging: Option<PathBuf>,
     staged: Vec<PathBuf>,
+    roots: HashMap<OsString, OsString>,
     timeouts: HashMap<u64, TimerId>,
 }
 
@@ -126,8 +129,17 @@ impl Remote {
             dnd.log("fetch stage has no staging directory");
             return;
         };
-        let joined = staging.join(name);
-        let top = name.components().count() == 1;
+        let mut parts = name.iter();
+        let Some(first) = parts.next() else {
+            return;
+        };
+        // A repeated top-level name is stored under a free one, so the children
+        // that follow it must land under the freed name too.
+        let root = self.roots.get(first).cloned().unwrap_or_else(|| first.to_owned());
+        let top = parts.as_path().as_os_str().is_empty();
+        // `join` of an empty path leaves a trailing slash, which an exclusive
+        // create rejects as a directory.
+        let joined = if top { staging.join(&root) } else { staging.join(&root).join(parts.as_path()) };
         for attempt in 0_u32.. {
             let candidate = if attempt == 0 {
                 joined.clone()
@@ -140,6 +152,9 @@ impl Remote {
             match create(&candidate, effect) {
                 Ok(()) => {
                     if top {
+                        if let Some(actual) = candidate.file_name().map(ToOwned::to_owned) {
+                            self.roots.insert(first.to_owned(), actual);
+                        }
                         self.staged.push(candidate);
                     }
                     return;
@@ -175,6 +190,7 @@ impl Remote {
 
     /// The staging directory, taken so only the batch removes it.
     pub(super) fn take_staging(&mut self) -> Option<PathBuf> {
+        self.roots.clear();
         self.staging.take()
     }
 
@@ -189,6 +205,7 @@ impl Remote {
             super::notify_ops::remove_staging(&staging);
         }
         self.staged.clear();
+        self.roots.clear();
     }
 
     /// Cancel every armed request timer.
