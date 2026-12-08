@@ -40,10 +40,12 @@
 //!   nothing, so the terminal's own retries cannot reset a live drop.
 
 pub mod incoming;
+mod local;
 pub mod log;
 pub mod machine_id;
 pub mod protocol;
 pub mod remote;
+mod session;
 mod state;
 
 pub use incoming::{Effect as IncomingEffect, Event as IncomingEvent, Incoming};

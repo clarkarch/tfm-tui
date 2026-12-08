@@ -1,0 +1,89 @@
+//! The local pointer gesture transitions behind `Dnd::transition`.
+//!
+//! `Local` itself and the shared readers stay in `state.rs`; this module owns
+//! the press, trip, hover, band, and release bodies. Exactly one of `Pressed`
+//! and `Band` can exist, and only `Pressed` can trip.
+
+use super::state::{Dnd, DndEffect, Local, Point, Target, count, past};
+use std::path::PathBuf;
+
+impl Dnd {
+    /// Store a hover target that is not itself armed.
+    pub(super) fn hovered(&mut self, target: Option<Target>) -> Vec<DndEffect> {
+        let Local::Tripped { payload, hover, .. } = &mut self.local else {
+            return Vec::new();
+        };
+        let target = target.filter(|target| target.path().is_none_or(|path| !payload.contains(path)));
+        if *hover == target {
+            return Vec::new();
+        }
+        hover.clone_from(&target);
+        vec![DndEffect::Hover(target)]
+    }
+    /// Handle pointer motion for the two geometric states.
+    pub(super) fn moved(&mut self, at: Point, threshold: u16) -> Vec<DndEffect> {
+        match &mut self.local {
+            Local::Pressed { payload, origin, ctrl, .. } => {
+                if !past(*origin, at, threshold) {
+                    return Vec::new();
+                }
+                let payload = payload.clone();
+                let ctrl = *ctrl;
+                let origin = *origin;
+                self.local = Local::Tripped { payload: payload.clone(), ctrl, origin, hover: None };
+                vec![DndEffect::StatusDrag(count(&payload)), DndEffect::Freeze(true)]
+            }
+            Local::Tripped { .. } | Local::Idle => Vec::new(),
+            Local::Band { origin, current, tripped, .. } => {
+                let origin = *origin;
+                *current = at;
+                if !*tripped && past(origin, at, threshold) {
+                    *tripped = true;
+                }
+                Vec::new()
+            }
+        }
+    }
+    /// End a band: select the covered paths, or report the empty click.
+    pub(super) fn end_press(&mut self) -> Vec<DndEffect> {
+        if matches!(self.local, Local::Idle) {
+            return Vec::new();
+        }
+        let effects = self.end_effects();
+        if let Local::Pressed { pending, .. } = &self.local {
+            self.committed = pending.clone();
+        }
+        self.local = Local::Idle;
+        effects
+    }
+    pub(super) fn end_band(&mut self, moved: bool, hits: &[PathBuf]) -> Vec<DndEffect> {
+        let mut effects = self.end_effects();
+        if moved {
+            effects.push(DndEffect::Select(hits.to_vec()));
+        } else {
+            effects.push(DndEffect::EmptyClick);
+        }
+        self.local = Local::Idle;
+        effects
+    }
+    /// End a press or a trip: commit the pending toggle, if the press still
+    /// carried one, and return to `Idle`.
+    /// End a gesture whose button-up never arrived.
+    pub(super) fn lost_up(&mut self) -> Vec<DndEffect> {
+        if let Local::Band { tripped, hits, .. } = &self.local {
+            let (moved, hits) = (*tripped, hits.clone());
+            return self.end_band(moved, &hits);
+        }
+        self.end_press()
+    }
+    /// End the gesture on a release, with the release cell as the last move.
+    pub(super) fn released(&mut self, at: Point, threshold: u16) -> Vec<DndEffect> {
+        if let Local::Band { origin, current, tripped, hits } = &mut self.local {
+            let moved = *tripped || past(*origin, at, threshold);
+            *current = at;
+            let hits = hits.clone();
+            return self.end_band(moved, &hits);
+        }
+        self.end_press()
+    }
+}

@@ -283,7 +283,7 @@ pub enum DndEffect {
 
 /// The session phase.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-enum Live {
+pub(super) enum Live {
     /// No session.
     #[default]
     Idle,
@@ -322,7 +322,7 @@ enum Live {
 
 /// The gesture state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-enum Local {
+pub(super) enum Local {
     /// No gesture.
     #[default]
     Idle,
@@ -364,14 +364,14 @@ enum Local {
 /// The one owner of the local gesture and the outgoing session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Dnd {
-    local: Local,
-    live: Live,
+    pub(super) local: Local,
+    pub(super) live: Live,
     /// The rising session token.
     next_token: u64,
     /// The injected log path; `None` resolves the environment default.
     log_path: Option<PathBuf>,
     /// The toggle the last release owed, readable after the transition.
-    committed: Option<PendingToggle>,
+    pub(super) committed: Option<PendingToggle>,
 }
 
 impl Dnd {
@@ -567,7 +567,7 @@ impl Dnd {
     }
 
     /// The effects that return everything a live gesture touched to rest.
-    fn end_effects(&self) -> Vec<DndEffect> {
+    pub(super) fn end_effects(&self) -> Vec<DndEffect> {
         let mut effects = Vec::new();
         if self.is_live() {
             effects.push(DndEffect::StatusClear);
@@ -581,64 +581,6 @@ impl Dnd {
         effects
     }
 
-    /// Handle pointer motion for the two geometric states.
-    fn moved(&mut self, at: Point, threshold: u16) -> Vec<DndEffect> {
-        match &mut self.local {
-            Local::Pressed { payload, origin, ctrl, .. } => {
-                if !past(*origin, at, threshold) {
-                    return Vec::new();
-                }
-                let payload = payload.clone();
-                let ctrl = *ctrl;
-                let origin = *origin;
-                self.local = Local::Tripped { payload: payload.clone(), ctrl, origin, hover: None };
-                vec![DndEffect::StatusDrag(count(&payload)), DndEffect::Freeze(true)]
-            }
-            Local::Tripped { .. } | Local::Idle => Vec::new(),
-            Local::Band { origin, current, tripped, .. } => {
-                let origin = *origin;
-                *current = at;
-                if !*tripped && past(origin, at, threshold) {
-                    *tripped = true;
-                }
-                Vec::new()
-            }
-        }
-    }
-
-    /// Store a hover target that is not itself armed.
-    fn hovered(&mut self, target: Option<Target>) -> Vec<DndEffect> {
-        let Local::Tripped { payload, hover, .. } = &mut self.local else {
-            return Vec::new();
-        };
-        let target = target.filter(|target| target.path().is_none_or(|path| !payload.contains(path)));
-        if *hover == target {
-            return Vec::new();
-        }
-        hover.clone_from(&target);
-        vec![DndEffect::Hover(target)]
-    }
-
-    /// The offered payload when an offer would be accepted, cloned for the session.
-    fn offered_payload(&self) -> Option<Payload> {
-        if !matches!(self.live, Live::Idle) {
-            return None;
-        }
-        match &self.local {
-            Local::Pressed { payload, ctrl: false, .. } | Local::Tripped { payload, ctrl: false, .. } => {
-                (!payload.is_empty()).then(|| payload.clone())
-            }
-            Local::Idle
-            | Local::Pressed { ctrl: true, .. }
-            | Local::Tripped { ctrl: true, .. }
-            | Local::Band { .. } => None,
-        }
-    }
-
-    /// Accept a terminal offer: clear the gesture, present the data, and start.
-    ///
-    /// The frames go out in the protocol's fixed order: agree, the chunked
-    /// present, the badge, then start.
     fn offered(&mut self) -> Vec<DndEffect> {
         let Some(payload) = self.offered_payload() else {
             return Vec::new();
@@ -659,135 +601,6 @@ impl Dnd {
         effects
     }
 
-    /// Promote a negotiating session once the terminal starts drag traffic.
-    fn dragging(&mut self) {
-        if let Live::Negotiating { token, payload } = &self.live {
-            self.live = Live::Dragging {
-                token: *token,
-                payload: payload.clone(),
-                op: Op::Unannounced,
-                hover: None,
-                self_done: false,
-            };
-        }
-    }
-
-    /// Record the announced operation, starting the drag if it was only offered.
-    fn operated(&mut self, op: Op) -> Vec<DndEffect> {
-        self.dragging();
-        if let Live::Dragging { op: slot, .. } = &mut self.live {
-            *slot = op;
-        }
-        Vec::new()
-    }
-
-    /// Track the self-drop hover under the drag.
-    fn self_hovered(&mut self, target: Option<Target>) -> Vec<DndEffect> {
-        self.dragging();
-        let Live::Dragging { payload, hover, .. } = &mut self.live else {
-            return Vec::new();
-        };
-        let target = target.filter(|target| target.path().is_none_or(|path| !payload.contains(path)));
-        if *hover == target {
-            return Vec::new();
-        }
-        hover.clone_from(&target);
-        vec![DndEffect::Hover(target)]
-    }
-
-    /// Finish a self-drop on the current hover, or reject it.
-    fn landed(&mut self, target: Option<Target>) -> Vec<DndEffect> {
-        self.dragging();
-        let Live::Dragging { payload, hover, self_done, .. } = &mut self.live else {
-            return Vec::new();
-        };
-        let stored = hover.clone();
-        *hover = None;
-        let target = target.or(stored).filter(|target| target.path().is_none_or(|path| !payload.contains(path)));
-        *self_done = target.is_some();
-        vec![DndEffect::Hover(None), DndEffect::SelfDrop(target)]
-    }
-
-    /// Ask the runtime to serve one payload entry.
-    fn serve(&mut self, index: u32) -> Vec<DndEffect> {
-        match self.live {
-            Live::Negotiating { .. } | Live::Dragging { .. } | Live::Ending { .. } => vec![DndEffect::Serve(index)],
-            Live::Idle => Vec::new(),
-        }
-    }
-
-    /// Handle the terminal's end frame.
-    fn ended(&mut self, canceled: bool) -> Vec<DndEffect> {
-        let (token, payload, op, self_done) = match &self.live {
-            Live::Negotiating { token, payload } => (*token, payload.clone(), Op::Unannounced, false),
-            Live::Dragging { token, payload, op, self_done, .. } | Live::Ending { token, payload, op, self_done } => {
-                (*token, payload.clone(), *op, *self_done)
-            }
-            Live::Idle => return Vec::new(),
-        };
-        let was_ending = matches!(self.live, Live::Ending { .. });
-        let mut effects = vec![DndEffect::Hover(None), DndEffect::StatusClear];
-        if canceled {
-            self.live = Live::Idle;
-            if was_ending {
-                effects.push(DndEffect::CancelTimer);
-            }
-            if !self_done {
-                effects.push(DndEffect::Notify {
-                    level: Level::Info,
-                    title: "Drag".to_owned(),
-                    message: "drag cancelled".to_owned(),
-                });
-            }
-        } else {
-            self.live = Live::Ending { token, payload, op, self_done };
-            effects.push(DndEffect::CancelTimer);
-            effects.push(DndEffect::ArmTimer { token, ms: END_EPILOGUE_MS });
-        }
-        effects
-    }
-
-    /// Run the epilogue for one token: trash a move, else report the send.
-    fn timer_fired(&mut self, token: u64) -> Vec<DndEffect> {
-        let Live::Ending { token: live, payload, op, .. } = &self.live else {
-            return Vec::new();
-        };
-        if *live != token {
-            return Vec::new();
-        }
-        let op = *op;
-        let paths = payload.paths();
-        let mut effects = vec![DndEffect::CancelTimer];
-        match op {
-            Op::Move => effects.push(DndEffect::Trash(paths)),
-            Op::Copy | Op::Unannounced => effects.push(DndEffect::Notify {
-                level: Level::Success,
-                title: "Drag & drop".to_owned(),
-                message: format!("Sent {}", item_count(paths.len())),
-            }),
-        }
-        effects.push(DndEffect::StatusClear);
-        self.live = Live::Idle;
-        effects
-    }
-
-    /// Stop everything for a quit.
-    fn shutdown(&mut self) -> Vec<DndEffect> {
-        let session = !matches!(self.live, Live::Idle);
-        let local = self.is_live();
-        if !session && !local {
-            return Vec::new();
-        }
-        let mut effects = self.end_effects();
-        self.committed = None;
-        self.local = Local::Idle;
-        self.live = Live::Idle;
-        effects.push(DndEffect::Hover(None));
-        effects.push(DndEffect::StatusClear);
-        effects.push(DndEffect::CancelTimer);
-        effects
-    }
-
     /// End the gesture, and cancel a negotiating or dragging session with `t=E`.
     fn cancelled(&mut self) -> Vec<DndEffect> {
         let mut effects = self.end_effects();
@@ -801,66 +614,20 @@ impl Dnd {
         }
         effects
     }
-
-    /// End the gesture on a release, with the release cell as the last move.
-    fn released(&mut self, at: Point, threshold: u16) -> Vec<DndEffect> {
-        if let Local::Band { origin, current, tripped, hits } = &mut self.local {
-            let moved = *tripped || past(*origin, at, threshold);
-            *current = at;
-            let hits = hits.clone();
-            return self.end_band(moved, &hits);
-        }
-        self.end_press()
-    }
-
-    /// End a gesture whose button-up never arrived.
-    fn lost_up(&mut self) -> Vec<DndEffect> {
-        if let Local::Band { tripped, hits, .. } = &self.local {
-            let (moved, hits) = (*tripped, hits.clone());
-            return self.end_band(moved, &hits);
-        }
-        self.end_press()
-    }
-
-    /// End a press or a trip: commit the pending toggle, if the press still
-    /// carried one, and return to `Idle`.
-    fn end_press(&mut self) -> Vec<DndEffect> {
-        if matches!(self.local, Local::Idle) {
-            return Vec::new();
-        }
-        let effects = self.end_effects();
-        if let Local::Pressed { pending, .. } = &self.local {
-            self.committed = pending.clone();
-        }
-        self.local = Local::Idle;
-        effects
-    }
-
-    /// End a band: select the covered paths, or report the empty click.
-    fn end_band(&mut self, moved: bool, hits: &[PathBuf]) -> Vec<DndEffect> {
-        let mut effects = self.end_effects();
-        if moved {
-            effects.push(DndEffect::Select(hits.to_vec()));
-        } else {
-            effects.push(DndEffect::EmptyClick);
-        }
-        self.local = Local::Idle;
-        effects
-    }
 }
 
 /// Whether a move from `origin` to `at` passes `threshold` cells.
-const fn past(origin: Point, at: Point, threshold: u16) -> bool {
+pub(super) const fn past(origin: Point, at: Point, threshold: u16) -> bool {
     origin.0.abs_diff(at.0) > threshold || origin.1.abs_diff(at.1) > threshold
 }
 
 /// The drag count of one payload.
-fn count(payload: &Payload) -> u32 {
+pub(super) fn count(payload: &Payload) -> u32 {
     u32::try_from(payload.len()).unwrap_or(u32::MAX)
 }
 
 /// One `"N item(s)"` label.
-fn item_count(items: usize) -> String {
+pub(super) fn item_count(items: usize) -> String {
     if items == 1 { "1 item".to_owned() } else { format!("{items} items") }
 }
 
