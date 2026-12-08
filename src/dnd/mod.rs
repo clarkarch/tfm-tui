@@ -5,11 +5,13 @@
 //!
 //! - the **local gesture**, `Idle`, `Pressed`, `Tripped`, or `Band`;
 //! - the **outgoing session**, `Negotiating`, `Dragging`, or `Ending`;
-//! - the **incoming drop**, `Idle`, `Negotiating`, `Receiving`, or `Fetching`.
+//! - the **incoming drop**, `Idle`, `Negotiating`, `Receiving`, or `Fetching`,
+//!   and inside `Fetching` the **remote fetch**, `Idle`, `Entries`, or
+//!   `Children`.
 //!
 //! Every event is listed in the plan's state sections; the runtime adapter is
-//! their only caller. This module keeps the pure pieces, so phase 1 ships the
-//! wire format and the machine id while `state.rs` lands with phase 2.
+//! their only caller. The incoming drop and the remote fetch are pure: they
+//! return frames to write and staging effects, and touch no filesystem.
 //!
 //! ## Invariants
 //!
@@ -34,12 +36,18 @@
 //!   jobs settles.
 //! - Nothing in `incoming` holds a raw path that a far machine chose without
 //!   basename and separator validation.
+//! - A refused enter or ready writes its reject frame; a dropped one does
+//!   nothing, so the terminal's own retries cannot reset a live drop.
 
+pub mod incoming;
 pub mod log;
 pub mod machine_id;
 pub mod protocol;
+pub mod remote;
 mod state;
 
+pub use incoming::{Effect as IncomingEffect, Event as IncomingEvent, Incoming};
+pub use remote::{Effect as FetchEffect, Event as FetchEvent, Fetch};
 pub use state::{
     BandRect, Dnd, DndEffect, DndEvent, Op, Payload, PendingItem, PendingToggle, Point, PressMods, Target,
 };

@@ -1,0 +1,570 @@
+//! The incoming drop handshake: agree, request `text/uri-list`, reassemble, and
+//! hand the drop to either the local decoder or the remote fetch.
+//!
+//! ## States
+//!
+//! - `Idle`: no drop.
+//! - `Negotiating`: the terminal moved a drag into the window and the client
+//!   agreed. Only the `text/uri-list` index is held.
+//! - `Receiving`: the drop landed and the data request is out. Chunks accumulate
+//!   and the remote marker is sticky once seen.
+//! - `Fetching`: the payload was a URI list of the far machine's files, and the
+//!   [`super::remote::Fetch`] stages them before the handshake ends.
+//!
+//! ## Events
+//!
+//! [`Event`] is `Enter`, `Ready`, `Data`, `Continue`, `Report`, `Leave`,
+//! `Fetch`, or `Shutdown`.
+//!
+//! ## Invariants
+//!
+//! - [`Incoming::transition`] is the only mutator; every field stays private.
+//! - One drop at a time: `Enter` is refused unless the machine is `Idle`, and a
+//!   refusal for a missing `text/uri-list` also writes the reject frame.
+//! - A chunk is matched to the receiving index; another index is ignored, and a
+//!   keyless `Continue` is accepted there too.
+//! - Only an empty chunk with `more == false` ends the reception.
+//! - The drop ends through exactly one of: a local payload, a staged remote
+//!   fetch, a report, a leave, or a shutdown. Every ending lands in `Idle`.
+//! - A report clears the drop so the next enter is accepted again.
+//! - The finish frame is written when the data is ours: at once for a decoded
+//!   local payload, and only after the last remote byte is staged.
+//! - A fetch is aborted on leave and on shutdown, and its staging is cancelled.
+
+use super::protocol;
+use super::remote;
+use std::path::PathBuf;
+
+/// One effect the runtime applies after a transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// Write one frame: an agreement, a request, a finish, or a cancel.
+    Write(Vec<u8>),
+    /// The handshake is over; land what [`Self::Drop`] or [`Self::Staged`] gave.
+    Finish,
+    /// Cancel the drop and tear the staging down silently.
+    Cancel,
+    /// Show a terminal report as a toast.
+    ReportToast(String),
+    /// Land these decoded local paths.
+    Drop(Vec<PathBuf>),
+    /// Land whatever the runtime staged.
+    Staged,
+    /// Apply one fetch effect.
+    Fetch(remote::Effect),
+}
+
+/// One event the runtime feeds the incoming machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A drag moved into the window; the payload is the resolved index of
+    /// `text/uri-list` in the offered MIME list, when it offered one.
+    Enter {
+        /// The one-based index of `text/uri-list`, if the list had it.
+        mime_index: Option<u32>,
+    },
+    /// The drop landed on the window with the same resolved index.
+    Ready {
+        /// The one-based index of `text/uri-list` in the drop's MIME list.
+        mime_index: Option<u32>,
+    },
+    /// One data chunk carrying its MIME index.
+    Data {
+        /// The `x` key of the frame.
+        mime_index: Option<u32>,
+        /// Whether the frame carried `X=1`, the remote marker.
+        remote: bool,
+        /// Whether more chunks follow.
+        more: bool,
+        /// The decoded bytes.
+        bytes: Vec<u8>,
+    },
+    /// One keyless continuation chunk.
+    Continue {
+        /// Whether the frame carried `X=1`, the remote marker.
+        remote: bool,
+        /// Whether more chunks follow.
+        more: bool,
+        /// The decoded bytes.
+        bytes: Vec<u8>,
+    },
+    /// A terminal error report, terminal for the drop.
+    Report {
+        /// The `POSIX` error name.
+        errno: String,
+        /// The optional description.
+        description: String,
+    },
+    /// The drag left the window.
+    Leave,
+    /// One fetch event for the remote walk.
+    Fetch(remote::Event),
+    /// The shell is quitting.
+    Shutdown,
+}
+
+/// The incoming drop phase.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum State {
+    /// No drop.
+    #[default]
+    Idle,
+    /// The drag is over the window and the client agreed.
+    Negotiating {
+        /// The one-based `text/uri-list` index.
+        mime_index: u32,
+    },
+    /// The drop is landing and its payload is being received.
+    Receiving {
+        /// The one-based `text/uri-list` index.
+        mime_index: u32,
+        /// Whether the terminal marked the drop as a far machine's.
+        remote: bool,
+        /// The chunks received so far.
+        chunks: Vec<Vec<u8>>,
+    },
+    /// The payload named remote files and they are being staged.
+    Fetching {
+        /// The walk that stages them.
+        fetch: remote::Fetch,
+    },
+}
+
+/// The one owner of the incoming drop.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Incoming {
+    state: State,
+}
+
+impl Incoming {
+    /// A machine with no drop.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether a drop owns the handshake.
+    #[must_use]
+    pub const fn is_live(&self) -> bool {
+        !matches!(self.state, State::Idle)
+    }
+
+    /// Whether a remote fetch is staging the payload.
+    #[must_use]
+    pub const fn is_fetching(&self) -> bool {
+        matches!(self.state, State::Fetching { .. })
+    }
+
+    /// Apply one event and return its effects.
+    pub fn transition(&mut self, event: Event) -> Vec<Effect> {
+        match event {
+            Event::Enter { mime_index } => self.entered(mime_index),
+            Event::Ready { mime_index } => self.ready(mime_index),
+            Event::Data { mime_index, remote, more, bytes } => self.received(mime_index, remote, more, bytes),
+            Event::Continue { remote, more, bytes } => self.chunk(remote, more, bytes),
+            Event::Report { errno, description } => self.reported(&errno, &description),
+            Event::Leave => self.left(),
+            Event::Fetch(event) => self.fetch(event),
+            Event::Shutdown => self.shutdown(),
+        }
+    }
+
+    /// Agree to a drag entry, or refuse one without `text/uri-list`.
+    fn entered(&mut self, mime_index: Option<u32>) -> Vec<Effect> {
+        if self.is_live() {
+            return Vec::new();
+        }
+        match mime_index {
+            Some(index) => {
+                self.state = State::Negotiating { mime_index: index };
+                vec![Effect::Write(protocol::agree_incoming())]
+            }
+            None => vec![Effect::Write(protocol::reject_hover())],
+        }
+    }
+
+    /// Request the payload for a landing drop.
+    fn ready(&mut self, mime_index: Option<u32>) -> Vec<Effect> {
+        let negotiated = match &self.state {
+            State::Negotiating { mime_index } => Some(*mime_index),
+            State::Idle => None,
+            State::Receiving { .. } | State::Fetching { .. } => return Vec::new(),
+        };
+        let Some(index) = mime_index.or(negotiated) else {
+            self.state = State::Idle;
+            return vec![Effect::Write(protocol::cancel_drop())];
+        };
+        self.state = State::Receiving { mime_index: index, remote: false, chunks: Vec::new() };
+        vec![Effect::Write(protocol::start_incoming(index))]
+    }
+
+    /// Accept one data chunk only for the receiving index.
+    #[allow(clippy::fn_params_excessive_bools, reason = "the two flags are independent wire facts: remote and chunked")]
+    fn received(&mut self, mime_index: Option<u32>, remote: bool, more: bool, bytes: Vec<u8>) -> Vec<Effect> {
+        let State::Receiving { mime_index: index, .. } = &self.state else {
+            return Vec::new();
+        };
+        if mime_index != Some(*index) {
+            return Vec::new();
+        }
+        self.chunk(remote, more, bytes)
+    }
+
+    /// Store one chunk and end the reception on the empty terminator.
+    #[allow(clippy::fn_params_excessive_bools, reason = "the two flags are independent wire facts: remote and chunked")]
+    fn chunk(&mut self, remote: bool, more: bool, bytes: Vec<u8>) -> Vec<Effect> {
+        let State::Receiving { remote: marked, chunks, .. } = &mut self.state else {
+            return Vec::new();
+        };
+        *marked |= remote;
+        let end = !more && bytes.is_empty();
+        chunks.push(bytes);
+        if end { self.finish() } else { Vec::new() }
+    }
+
+    /// The payload is ours: decode it, or hand a remote list to the fetch.
+    fn finish(&mut self) -> Vec<Effect> {
+        let State::Receiving { mime_index, remote, chunks } = std::mem::take(&mut self.state) else {
+            return Vec::new();
+        };
+        let mut payload = Vec::new();
+        for chunk in chunks {
+            payload.extend_from_slice(&chunk);
+        }
+        if remote {
+            let mut fetch = remote::Fetch::new(mime_index);
+            let uri_list = String::from_utf8_lossy(&payload).lines().map(str::to_owned).collect();
+            let effects = fetch.transition(remote::Event::Start { uri_list });
+            self.state = State::Fetching { fetch };
+            return effects.into_iter().map(Effect::Fetch).collect();
+        }
+        let mut effects = vec![Effect::Write(protocol::finish_incoming())];
+        effects.push(Effect::Drop(protocol::decode_uri_list(&payload)));
+        effects.push(Effect::Finish);
+        effects
+    }
+
+    /// Clear the drop on a terminal report and toast it.
+    fn reported(&mut self, errno: &str, description: &str) -> Vec<Effect> {
+        if !self.is_live() {
+            return Vec::new();
+        }
+        let mut effects = vec![Effect::Write(protocol::cancel_drop()), Effect::Cancel];
+        effects.extend(self.drain_fetch());
+        effects.push(Effect::ReportToast(report_text(errno, description)));
+        effects
+    }
+
+    /// Clear the drop because the drag left.
+    fn left(&mut self) -> Vec<Effect> {
+        if !self.is_live() {
+            return Vec::new();
+        }
+        if self.is_fetching() {
+            let mut effects = vec![Effect::Cancel];
+            effects.extend(self.drain_fetch());
+            return effects;
+        }
+        self.state = State::Idle;
+        Vec::new()
+    }
+
+    /// Clear the drop and the shutdown leaves the frames to the quit path.
+    fn shutdown(&mut self) -> Vec<Effect> {
+        if !self.is_live() {
+            return Vec::new();
+        }
+        let mut effects = vec![Effect::Cancel];
+        effects.extend(self.drain_fetch());
+        self.state = State::Idle;
+        effects
+    }
+
+    /// Abort the fetch silently and pass its releases on.
+    fn drain_fetch(&mut self) -> Vec<Effect> {
+        let State::Fetching { mut fetch } = std::mem::take(&mut self.state) else {
+            return Vec::new();
+        };
+        fetch
+            .transition(remote::Event::Abort)
+            .into_iter()
+            .filter_map(|effect| match effect {
+                remote::Effect::Abort(_) => None,
+                other => Some(Effect::Fetch(other)),
+            })
+            .collect()
+    }
+
+    /// Forward one fetch event and settle the handshake on its ending.
+    fn fetch(&mut self, event: remote::Event) -> Vec<Effect> {
+        let State::Fetching { fetch } = &mut self.state else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        let mut toast = None;
+        let mut finished = false;
+        for effect in fetch.transition(event) {
+            match effect {
+                remote::Effect::Finish => finished = true,
+                remote::Effect::Abort(message) => toast = Some(message),
+                other => effects.push(Effect::Fetch(other)),
+            }
+        }
+        if finished {
+            self.state = State::Idle;
+            let mut all = vec![Effect::Write(protocol::finish_incoming())];
+            all.extend(effects);
+            all.push(Effect::Staged);
+            all.push(Effect::Finish);
+            return all;
+        }
+        if let Some(message) = toast {
+            self.state = State::Idle;
+            let mut all = vec![Effect::Write(protocol::cancel_drop()), Effect::Cancel];
+            all.extend(effects);
+            all.push(Effect::ReportToast(message));
+            return all;
+        }
+        effects
+    }
+}
+
+/// The toast text of one terminal report.
+fn report_text(errno: &str, description: &str) -> String {
+    if description.is_empty() {
+        format!("Drop failed: {errno}")
+    } else {
+        format!("Drop failed: {errno} ({description})")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Effect, Event, Incoming, remote};
+
+    const AGREE: &[u8] = b"\x1b]72;t=m:o=1;text/uri-list\x1b\\";
+    const REJECT: &[u8] = b"\x1b]72;t=m:o=0\x1b\\";
+    const FINISH: &[u8] = b"\x1b]72;t=r:o=1\x1b\\";
+    const CANCEL: &[u8] = b"\x1b]72;t=r:o=0\x1b\\";
+
+    fn request(index: u32) -> Vec<u8> {
+        format!("\x1b]72;t=r:x={index}\x1b\\").into_bytes()
+    }
+
+    fn write(bytes: &[u8]) -> Effect {
+        Effect::Write(bytes.to_vec())
+    }
+
+    fn keys(index: u32, sub: u32) -> remote::Keys {
+        remote::Keys { index: Some(index), sub: Some(sub), ..remote::Keys::default() }
+    }
+
+    fn entered(machine: &mut Incoming, index: Option<u32>) -> Vec<Effect> {
+        machine.transition(Event::Enter { mime_index: index })
+    }
+
+    fn ready(machine: &mut Incoming, index: Option<u32>) -> Vec<Effect> {
+        machine.transition(Event::Ready { mime_index: index })
+    }
+
+    #[allow(clippy::fn_params_excessive_bools, reason = "the two flags are independent wire facts")]
+    fn data(machine: &mut Incoming, index: Option<u32>, remote: bool, more: bool, bytes: &[u8]) -> Vec<Effect> {
+        machine.transition(Event::Data { mime_index: index, remote, more, bytes: bytes.to_vec() })
+    }
+
+    fn continued(machine: &mut Incoming, more: bool, bytes: &[u8]) -> Vec<Effect> {
+        machine.transition(Event::Continue { remote: false, more, bytes: bytes.to_vec() })
+    }
+
+    /// A remote drop whose first entry is a directory, so a handle stays open.
+    fn fetching(machine: &mut Incoming) {
+        let _ = entered(machine, Some(1));
+        let _ = ready(machine, Some(1));
+        let _ = data(machine, Some(1), true, true, b"file:///far/dir");
+        let _ = data(machine, Some(1), true, false, b"");
+        let _ = machine.transition(Event::Fetch(remote::Event::Chunk {
+            keys: keys(1, 1),
+            served: remote::Served::Directory(9),
+            more: true,
+            payload: b"a\0b\0".to_vec(),
+        }));
+        let _ = machine.transition(Event::Fetch(remote::Event::Eof { keys: keys(1, 1) }));
+    }
+
+    #[test]
+    fn a_local_drop_agrees_requests_assembles_and_finishes() {
+        let mut machine = Incoming::new();
+        assert_eq!(entered(&mut machine, Some(1)), vec![write(AGREE)]);
+        assert_eq!(ready(&mut machine, Some(1)), vec![Effect::Write(request(1))]);
+        assert_eq!(data(&mut machine, Some(1), false, true, b"file:///tmp/a\r\n"), Vec::new());
+        assert_eq!(data(&mut machine, Some(1), false, true, b"file:///tmp/b"), Vec::new());
+        assert_eq!(
+            data(&mut machine, Some(1), false, false, b""),
+            vec![write(FINISH), Effect::Drop(vec!["/tmp/a".into(), "/tmp/b".into()]), Effect::Finish,]
+        );
+        assert!(!machine.is_live());
+    }
+
+    #[test]
+    fn an_enter_without_a_uri_list_is_refused() {
+        let mut machine = Incoming::new();
+        assert_eq!(entered(&mut machine, None), vec![write(REJECT)]);
+        assert!(!machine.is_live());
+    }
+
+    #[test]
+    fn a_ready_without_a_uri_list_is_cancelled() {
+        let mut machine = Incoming::new();
+        assert_eq!(ready(&mut machine, None), vec![write(CANCEL)]);
+        assert!(!machine.is_live());
+    }
+
+    #[test]
+    fn a_second_enter_and_a_second_ready_while_live_do_nothing() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        assert_eq!(entered(&mut machine, Some(1)), Vec::new());
+        let _ = ready(&mut machine, Some(1));
+        assert_eq!(entered(&mut machine, Some(1)), Vec::new());
+        assert_eq!(ready(&mut machine, Some(1)), Vec::new());
+    }
+
+    #[test]
+    fn keyless_continuations_extend_the_received_chunks() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = ready(&mut machine, Some(1));
+        assert_eq!(continued(&mut machine, true, b"file:///t"), Vec::new());
+        assert_eq!(continued(&mut machine, true, b"mp/a"), Vec::new());
+        assert_eq!(
+            continued(&mut machine, false, b""),
+            vec![write(FINISH), Effect::Drop(vec!["/tmp/a".into()]), Effect::Finish]
+        );
+    }
+
+    #[test]
+    fn a_chunk_for_another_index_is_ignored() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(2));
+        let _ = ready(&mut machine, Some(2));
+        assert_eq!(data(&mut machine, Some(1), false, true, b"file:///tmp/a"), Vec::new());
+        assert_eq!(
+            data(&mut machine, Some(2), false, false, b""),
+            vec![write(FINISH), Effect::Drop(Vec::new()), Effect::Finish]
+        );
+    }
+
+    #[test]
+    fn a_later_chunk_marks_the_drop_remote_and_fetches() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = ready(&mut machine, Some(1));
+        let _ = data(&mut machine, Some(1), false, true, b"file:///far/");
+        let _ = data(&mut machine, Some(1), true, true, b"x");
+        let effects = data(&mut machine, Some(1), true, false, b"");
+        assert_eq!(
+            effects,
+            vec![
+                Effect::Fetch(remote::Effect::Request(remote::Request::File { index: 1, sub: 1 })),
+                Effect::Fetch(remote::Effect::ArmTimeout { token: 1, ms: remote::TIMEOUT_MS }),
+            ]
+        );
+        assert!(machine.is_fetching());
+        assert!(!effects.contains(&write(FINISH)), "the finish waits for the staging");
+    }
+
+    #[test]
+    fn a_finished_fetch_finishes_the_handshake() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = ready(&mut machine, Some(1));
+        let _ = data(&mut machine, Some(1), true, true, b"file:///far/a");
+        let _ = data(&mut machine, Some(1), true, false, b"");
+        let _ = machine.transition(Event::Fetch(remote::Event::Chunk {
+            keys: keys(1, 1),
+            served: remote::Served::File,
+            more: true,
+            payload: b"data".to_vec(),
+        }));
+        let effects = machine.transition(Event::Fetch(remote::Event::Eof { keys: keys(1, 1) }));
+        assert_eq!(
+            effects,
+            vec![
+                write(FINISH),
+                Effect::Fetch(remote::Effect::Entry {
+                    name: "a".into(),
+                    directory: false,
+                    kind: remote::EntryKind::File,
+                    bytes: b"data".to_vec(),
+                }),
+                Effect::Staged,
+                Effect::Finish,
+            ]
+        );
+        assert!(!machine.is_live());
+    }
+
+    #[test]
+    fn a_failed_fetch_cancels_and_toasts() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = ready(&mut machine, Some(1));
+        let _ = data(&mut machine, Some(1), true, true, b"file:///far/a");
+        let _ = data(&mut machine, Some(1), true, false, b"");
+        let effects = machine.transition(Event::Fetch(remote::Event::Report {
+            keys: keys(1, 1),
+            errno: "EPERM".to_owned(),
+            description: String::new(),
+        }));
+        assert_eq!(
+            effects,
+            vec![write(CANCEL), Effect::Cancel, Effect::ReportToast("the remote drop failed: EPERM".to_owned()),]
+        );
+        assert!(!machine.is_live());
+    }
+
+    #[test]
+    fn a_report_clears_the_drop_so_the_next_enter_is_accepted() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = ready(&mut machine, Some(1));
+        let _ = data(&mut machine, Some(1), false, true, b"file:///tmp/a");
+        assert_eq!(
+            machine.transition(Event::Report { errno: "ENOENT".to_owned(), description: "gone".to_owned() }),
+            vec![write(CANCEL), Effect::Cancel, Effect::ReportToast("Drop failed: ENOENT (gone)".to_owned()),]
+        );
+        assert_eq!(entered(&mut machine, Some(1)), vec![write(AGREE)]);
+    }
+
+    #[test]
+    fn leaving_mid_fetch_cancels_silently_and_releases_the_handle() {
+        let mut machine = Incoming::new();
+        fetching(&mut machine);
+        assert_eq!(
+            machine.transition(Event::Leave),
+            vec![Effect::Cancel, Effect::Fetch(remote::Effect::ReleaseHandle(9))]
+        );
+        assert!(!machine.is_live());
+        assert_eq!(entered(&mut machine, Some(1)), vec![write(AGREE)]);
+    }
+
+    #[test]
+    fn leaving_before_the_drop_clears_without_a_frame() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        assert_eq!(machine.transition(Event::Leave), Vec::new());
+        assert!(!machine.is_live());
+        assert_eq!(machine.transition(Event::Leave), Vec::new());
+    }
+
+    #[test]
+    fn shutdown_clears_without_a_frame_and_releases_the_handle() {
+        let mut machine = Incoming::new();
+        fetching(&mut machine);
+        assert_eq!(
+            machine.transition(Event::Shutdown),
+            vec![Effect::Cancel, Effect::Fetch(remote::Effect::ReleaseHandle(9))]
+        );
+        assert!(!machine.is_live());
+    }
+}
