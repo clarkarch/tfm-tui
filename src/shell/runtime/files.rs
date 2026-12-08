@@ -5,7 +5,7 @@
 //! browser, so every handler forwards an event and the next sync rebuilds the
 //! active view.
 
-use super::{ClickState, ShellRuntime};
+use super::ShellRuntime;
 use crate::browser::geometry::{GridGeometry, tile_metrics};
 use crate::browser::{Event as BrowserEvent, FocusMove, Phase, ViewMode};
 use crate::fs::listing::{Entry, EntryKind};
@@ -16,8 +16,9 @@ use crate::shell::grid::GridPaint;
 use crate::shell::layout::ShellLayout;
 use crate::shell::status::{StatusEvent, StatusSummary};
 use crate::shell::view::{FileMessage, FileMessagePaint};
-use opentui::prelude::{App, Modifiers};
-use std::time::{Duration, Instant, SystemTime};
+use opentui::prelude::App;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 /// The braille frames of the running-search indicator.
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -68,7 +69,7 @@ pub(super) fn loading_frame(forced: bool, index: u8) -> &'static str {
 /// Recent, Starred, and the trash directory get their place name; a folder
 /// gets its basename, or its full path when it has no basename.
 #[must_use]
-pub(super) fn loading_caption(location: &Location, trash_dir: Option<&std::path::Path>) -> String {
+pub(super) fn loading_caption(location: &Location, trash_dir: Option<&Path>) -> String {
     match location {
         Location::Recent => "loading recent files…".to_owned(),
         Location::Starred => "loading starred…".to_owned(),
@@ -177,51 +178,6 @@ impl ShellRuntime {
         .max(1)
     }
 
-    pub(super) fn handle_file_click(&mut self, cx: &mut opentui::prelude::Cx<'_>, index: usize, modifiers: Modifiers) {
-        let Some(path) = self.browser.visible_entries().get(index).map(|entry| entry.path.clone()) else {
-            return;
-        };
-        if self.state.inline_path().is_some_and(|editing| editing != path) {
-            self.settle_inline_before_navigation(cx.app());
-        }
-        // A tile click stops propagation, so the file region must claim focus
-        // itself or a later bare key never reaches type-to-search.
-        self.apply_state_event(
-            cx,
-            crate::shell::state::ShellEvent::FocusRegion(crate::shell::state::WorkspaceRegion::Files),
-        );
-        let app = cx.app();
-        if modifiers.contains(Modifiers::CTRL) {
-            self.click_state = ClickState::None;
-            self.apply_browser_event(app, BrowserEvent::ToggleAt { path });
-            return;
-        }
-        if modifiers.contains(Modifiers::SHIFT) || modifiers.contains(Modifiers::ALT) {
-            self.click_state = ClickState::None;
-            self.apply_browser_event(app, BrowserEvent::RangeTo { path });
-            return;
-        }
-        let now = Instant::now();
-        let double_click = matches!(
-            &self.click_state,
-            ClickState::Armed { path: previous, at }
-                if *previous == path && now.duration_since(*at) <= self.double_click_window()
-        );
-        self.apply_browser_event(app, BrowserEvent::Click { path: path.clone() });
-        if double_click {
-            self.click_state = ClickState::None;
-            self.apply_browser_event(app, BrowserEvent::OpenFocused);
-        } else {
-            self.click_state = ClickState::Armed { path, at: now };
-            // The click moved native focus to the tile; hand it back so the
-            // search box keeps owning the typing.
-            let mode = self.state.toolbar_mode().cloned();
-            if mode == Some(crate::shell::state::ToolbarMode::Search) {
-                self.top_bar.focus_toolbar(mode.as_ref());
-            }
-        }
-    }
-
     /// The configured window in which a second plain click opens the entry.
     pub(super) fn double_click_window(&self) -> Duration {
         Duration::from_millis(u64::from(self.state.double_click_ms()))
@@ -294,6 +250,7 @@ impl ShellRuntime {
                     self.hovered,
                     (content_width, content_height),
                     inline.as_ref(),
+                    self.dnd_hover.as_ref(),
                     &mut paint,
                 );
             }
@@ -304,6 +261,7 @@ impl ShellRuntime {
                     self.hovered,
                     (content_width, content_height),
                     inline.as_ref(),
+                    self.dnd_hover.as_ref(),
                     &mut paint,
                     SystemTime::now(),
                 );
@@ -393,7 +351,7 @@ impl ShellRuntime {
         self.sync_top_bar(app);
 
         let settings = self.state.status_bar();
-        let _ = self.status.transition(StatusEvent::SummaryChanged);
+        let _ = self.status.transition(StatusEvent::SummaryChanged, settings);
         let visible = self.browser.visible_entries();
         let selection = self.browser.selection();
         let selected = selection.len();

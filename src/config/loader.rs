@@ -529,6 +529,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             ),
             behavior: super::behavior::BehaviorSettings::new(
                 behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
+                behavior.drag_threshold_cells.unwrap_or(crate::config::DRAG_THRESHOLD_CELLS_DEFAULT),
                 behavior.loading_delay_ms.unwrap_or(crate::config::LOADING_DELAY_MS_DEFAULT),
                 behavior.wheel_step.unwrap_or(crate::config::WHEEL_STEP_DEFAULT),
                 behavior.smooth_scrolling.unwrap_or(crate::config::SMOOTH_SCROLLING_DEFAULT),
@@ -620,6 +621,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
 #[derive(Default)]
 struct BehaviorLoading {
     double_click_ms: Option<u16>,
+    drag_threshold_cells: Option<u16>,
     loading_delay_ms: Option<u16>,
     wheel_step: Option<u16>,
     smooth_scrolling: Option<bool>,
@@ -931,6 +933,9 @@ fn apply_behavior(
                     match config_key {
                         ConfigKey::Behavior(super::schema::BehaviorKey::DoubleClickMs) => {
                             behavior.double_click_ms = Some(size);
+                        }
+                        ConfigKey::Behavior(super::schema::BehaviorKey::DragThresholdCells) => {
+                            behavior.drag_threshold_cells = Some(size);
                         }
                         ConfigKey::Behavior(super::schema::BehaviorKey::LoadingDelayMs) => {
                             behavior.loading_delay_ms = Some(size);
@@ -1270,6 +1275,7 @@ fn fallback_for(key: ConfigKey, error: &super::schema::ValidationError) -> Strin
             let behavior = super::behavior::BehaviorSettings::default();
             match key {
                 BehaviorKey::DoubleClickMs => behavior.double_click_ms().to_string(),
+                BehaviorKey::DragThresholdCells => behavior.drag_threshold_cells().to_string(),
                 BehaviorKey::LoadingDelayMs => behavior.loading_delay_ms().to_string(),
                 BehaviorKey::WheelStep => format!(
                     "{} (range {}..={})",

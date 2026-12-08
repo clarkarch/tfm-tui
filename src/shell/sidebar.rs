@@ -73,6 +73,8 @@ pub(crate) struct SidebarPaint<'a> {
     pub(crate) area: (u16, u16),
     /// The browser's current location, for the Selected highlight.
     pub(crate) current_location: &'a Location,
+    /// The place under a live drop, painted like a selection.
+    pub(crate) drop_index: Option<usize>,
 }
 
 /// One display row in the sidebar body.
@@ -307,7 +309,7 @@ impl SidebarView {
             folder_icons: paint.folder_icons,
         };
         for (index, place) in flat.iter().enumerate() {
-            let emphasis = if opens_directory(place, paint.current_location) {
+            let emphasis = if opens_directory(place, paint.current_location) || paint.drop_index == Some(index) {
                 Emphasis::Selected
             } else if cursor == Some(index) {
                 Emphasis::Focused

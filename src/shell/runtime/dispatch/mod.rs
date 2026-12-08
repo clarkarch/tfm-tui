@@ -8,6 +8,7 @@ pub(super) mod config;
 pub(super) mod context;
 pub(super) mod dialog;
 pub(super) mod files;
+pub(super) mod gesture;
 pub(super) mod inline;
 pub(super) mod input;
 pub(super) mod listing;

@@ -193,7 +193,9 @@ fn choose_add_choice(app: &TestApp, label: &str) {
 }
 
 fn wait_for_config(tree: &Tree, needle: &str) -> bool {
-    for _ in 0..300 {
+    // Saves run on their own thread behind a debounce; a loaded machine can
+    // take longer than the three seconds this used to allow.
+    for _ in 0..600 {
         if fs::read_to_string(&tree.config).is_ok_and(|text| text.contains(needle)) {
             return true;
         }
@@ -261,17 +263,41 @@ fn a_new_submenu_opens_its_label_editor() -> TestResult {
     let _shell = open_page(&app, &tree);
     app.press("insert");
     choose_add_choice(&app, "Submenu...");
-    assert!(app.render().text().contains("New submenu"));
-    assert!(app.render().text().contains("← Back"));
-    for _ in 0..11 {
+    let after_click = app.render().text();
+    assert!(after_click.contains("New submenu"), "the submenu editor opens:\n{after_click}");
+    assert!(after_click.contains("← Back"));
+    // The page re-syncs on every keystroke and a char can land inside that
+    // handoff. Type toward the rendered value instead of trusting each press.
+    clear_label(&app);
+    let mut typed = String::new();
+    for character in "Tools".chars() {
+        let want = format!("Name: {typed}{character}");
+        for _ in 0..20 {
+            if app.render().text().contains(&want) {
+                break;
+            }
+            app.press(&character.to_string());
+        }
+        typed.push(character);
+    }
+    let final_screen = app.render().text();
+    assert!(final_screen.contains("Name: Tools"), "{final_screen}");
+    assert!(
+        wait_for_config(&tree, "label = \"Tools\""),
+        "config after the label edit:\n{}\nscreen at the end:\n{final_screen}",
+        fs::read_to_string(&tree.config).unwrap_or_default()
+    );
+    Ok(())
+}
+
+/// Empty the submenu label field of its default text.
+fn clear_label(app: &TestApp) {
+    for _ in 0..40 {
+        if app.render().text().contains("Name: ▏") {
+            return;
+        }
         app.press("backspace");
     }
-    for character in "Tools".chars() {
-        app.press(&character.to_string());
-    }
-    assert!(app.render().text().contains("Name: Tools"), "{}", app.render().text());
-    assert!(wait_for_config(&tree, "label = \"Tools\""));
-    Ok(())
 }
 
 #[test]

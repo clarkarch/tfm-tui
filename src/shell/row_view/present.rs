@@ -54,7 +54,9 @@ impl Rows {
     /// Diff one mounted row against its plan.
     #[allow(clippy::too_many_lines, reason = "one row's text, colors, and thumbnail diff together")]
     fn present_slot(&mut self, at: usize, index: u32, entry: &Entry, browser: &Browser, context: &mut RowContext<'_>) {
-        let emphasis = if context.selection.contains(&entry.path) {
+        let emphasis = if context.selection.contains(&entry.path)
+            || context.drop_hover.and_then(crate::dnd::Target::path) == Some(entry.path.as_path())
+        {
             Emphasis::Selected
         } else if context.focused == Some(&entry.path) {
             Emphasis::Focused

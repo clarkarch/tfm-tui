@@ -73,6 +73,8 @@ pub enum ConfigChange {
     SidebarShowDevices(bool),
     /// Change the double-click window.
     DoubleClickMs(u16),
+    /// Change the drag threshold in cells.
+    DragThresholdCells(u16),
     /// Change the delay before the loading placeholder paints.
     LoadingDelayMs(u16),
     /// Change the wheel step per notch.
@@ -176,6 +178,7 @@ impl ConfigChange {
             Self::SidebarShowBookmarks(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowBookmarks),
             Self::SidebarShowDevices(_) => ConfigKey::Sidebar(super::schema::SidebarKey::ShowDevices),
             Self::DoubleClickMs(_) => ConfigKey::Behavior(super::schema::BehaviorKey::DoubleClickMs),
+            Self::DragThresholdCells(_) => ConfigKey::Behavior(super::schema::BehaviorKey::DragThresholdCells),
             Self::LoadingDelayMs(_) => ConfigKey::Behavior(super::schema::BehaviorKey::LoadingDelayMs),
             Self::WheelStep(_) => ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep),
             Self::PreviewWidth(_) => ConfigKey::Preview(super::schema::PreviewKey::Width),
@@ -252,6 +255,7 @@ impl ConfigChange {
             | Self::SidebarShowBookmarks(_)
             | Self::SidebarShowDevices(_)
             | Self::DoubleClickMs(_)
+            | Self::DragThresholdCells(_)
             | Self::LoadingDelayMs(_)
             | Self::WheelStep(_)
             | Self::PreviewWidth(_)
@@ -334,6 +338,7 @@ impl ConfigChange {
             Self::BrowserLayout(change) => layout_value(*change),
             Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
             Self::DoubleClickMs(ms) | Self::LoadingDelayMs(ms) => Value::Integer(i64::from(*ms)),
+            Self::DragThresholdCells(cells) => Value::Integer(i64::from(*cells)),
             Self::WheelStep(step) | Self::ThumbnailFileCap(step) | Self::SmoothScrollMs(step) => {
                 Value::Integer(i64::from(*step))
             }

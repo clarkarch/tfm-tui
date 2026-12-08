@@ -3,18 +3,7 @@
 use super::super::ShellRuntime;
 use crate::browser::Event as BrowserEvent;
 use crate::shell::state::{ShellEvent, WorkspaceRegion};
-use opentui::prelude::{Cx, Modifiers};
-
-pub(crate) fn click(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, index: usize, modifiers: Modifiers) {
-    // Tile and row clicks stop propagation, so the outside-click
-    // fallback never sees them. Close a path editor or sort popup
-    // here, but keep an open search box so result clicks and
-    // typing can carry on.
-    if runtime.state.toolbar_mode() != Some(&crate::shell::state::ToolbarMode::Search) {
-        runtime.apply_state_event(cx, ShellEvent::CloseToolbar);
-    }
-    runtime.handle_file_click(cx, index, modifiers);
-}
+use opentui::prelude::Cx;
 
 pub(crate) fn hover(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, index: Option<usize>) {
     // Motion inside one row, or a redundant enter, repaints nothing.
@@ -41,5 +30,11 @@ pub(crate) fn empty_click(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
         }
     }
     runtime.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+    // A background press is already a live band when this click lands, and the
+    // band's own release decides between a clear and a marquee commit. Clearing
+    // here as well would wipe the selection the band just made.
+    if runtime.gesture_live() {
+        return;
+    }
     runtime.apply_browser_event(cx.app(), BrowserEvent::EmptyAreaClick);
 }

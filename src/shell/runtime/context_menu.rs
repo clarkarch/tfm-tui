@@ -86,9 +86,9 @@ impl ShellRuntime {
             self.apply_effect(cx.app(), effect);
         }
         if let Some(index) = self.grid.index_for_point(column, row) {
-            self.handle_file_click(cx, index, modifiers);
+            self.handle_file_click(cx, index, modifiers, column, row);
         } else if let Some(index) = self.list.index_for_point(column, row) {
-            self.handle_file_click(cx, index, modifiers);
+            self.handle_file_click(cx, index, modifiers, column, row);
         } else if let Some(index) = self.sidebar.place_for_point(column, row) {
             self.handle_place_click(cx, index);
         } else if let Some(click) = self.top_bar.control_for_point(column, row) {

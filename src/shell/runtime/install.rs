@@ -159,6 +159,7 @@ pub(super) fn install_with_icon_setup(
     let type_search = runtime.type_search_gate.clone();
     let search_arrows = runtime.search_arrow_gate.clone();
     let toast_gate = runtime.toast_gate.clone();
+    let gesture_gate = runtime.gesture_gate.clone();
     let context_gate = runtime.context_gate.clone();
     let dialog_gate = runtime.dialog_gate.clone();
     input::install_input_handlers(
@@ -173,6 +174,7 @@ pub(super) fn install_with_icon_setup(
         type_search,
         search_arrows,
         toast_gate,
+        gesture_gate,
         context_gate,
         dialog_gate,
     );

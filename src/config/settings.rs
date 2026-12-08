@@ -6,6 +6,7 @@ use super::schema::{
     AdvancedKey, BehaviorKey, ConfigKey, FileViewKey, NotificationKey, PerformanceKey, PreviewKey, SettingSpec,
     SettingsCategory, SidebarKey, StatusBarKey, visible_specs,
 };
+use super::settings::labels::{mode_label, next_index, row_matches, theme_label};
 use super::status_bar::{
     Alignment, BarPosition, CountStyle, SizeFormat, StatusBarSettings, StatusClick, StatusSurface,
 };
@@ -21,8 +22,10 @@ use crate::keys::action::Action;
 use crate::keys::config::KeyConfig;
 use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
-use std::ops::Range;
 
+mod labels;
+
+pub(crate) use labels::match_ranges;
 /// Emit plain getters for a live settings snapshot. The field and the getter
 /// share a name, so each setting stays one short table row.
 macro_rules! settings_getters {
@@ -103,6 +106,8 @@ pub(crate) enum SettingsRowId {
     ShowDevices,
     /// The double-click window row.
     DoubleClickMs,
+    /// The drag threshold row.
+    DragThresholdCells,
     /// The loading placeholder delay row.
     LoadingDelayMs,
     /// The wheel step per notch: list rows or grid cells.
@@ -267,6 +272,8 @@ settings_context! {
     sidebar: super::sidebar::SidebarSettings,
     /// The double-click window in milliseconds.
     double_click_ms: u16,
+    /// The movement in cells before a press becomes a drag.
+    drag_threshold_cells: u16,
     /// The delay before the loading placeholder paints.
     loading_delay_ms: u16,
     /// The wheel step per notch.
@@ -358,6 +365,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) fn double_click_ms(&self) -> u16 {
         self.double_click_ms
+    }
+
+    /// The movement in cells before a press becomes a drag.
+    #[must_use]
+    pub(crate) const fn drag_threshold_cells(&self) -> u16 {
+        self.drag_threshold_cells
     }
 
     /// The delay before the loading placeholder paints.
@@ -628,6 +641,7 @@ impl SettingsModel {
             | SettingsRowId::ShowBookmarks
             | SettingsRowId::ShowDevices
             | SettingsRowId::DoubleClickMs
+            | SettingsRowId::DragThresholdCells
             | SettingsRowId::LoadingDelayMs
             | SettingsRowId::WheelStep
             | SettingsRowId::PreviewWidth
@@ -862,6 +876,14 @@ impl SettingsModel {
                 50,
                 direction,
                 ConfigChange::DoubleClickMs,
+            )),
+            SettingsRowId::DragThresholdCells => Some(size_adjustment(
+                self,
+                context.drag_threshold_cells(),
+                crate::config::DRAG_THRESHOLD_CELLS_RANGE,
+                1,
+                direction,
+                ConfigChange::DragThresholdCells,
             )),
             SettingsRowId::LoadingDelayMs => Some(size_adjustment(
                 self,
@@ -1120,6 +1142,7 @@ impl SettingsModel {
             },
             ConfigKey::Behavior(behavior_key) => match behavior_key {
                 BehaviorKey::DoubleClickMs => SettingsRowId::DoubleClickMs,
+                BehaviorKey::DragThresholdCells => SettingsRowId::DragThresholdCells,
                 BehaviorKey::LoadingDelayMs => SettingsRowId::LoadingDelayMs,
                 BehaviorKey::WheelStep => SettingsRowId::WheelStep,
                 BehaviorKey::SmoothScrolling => SettingsRowId::SmoothScrolling,
@@ -1209,6 +1232,7 @@ impl SettingsModel {
             SettingsRowId::ShowBookmarks => on_off(context.sidebar().visibility().bookmarks()),
             SettingsRowId::ShowDevices => on_off(context.sidebar().visibility().devices()),
             SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
+            SettingsRowId::DragThresholdCells => format!("{} cells", context.drag_threshold_cells()),
             SettingsRowId::LoadingDelayMs => format!("{} ms", context.loading_delay_ms()),
             SettingsRowId::WheelStep => match context.view() {
                 crate::config::BrowserView::Grid => format!("{} cells", context.wheel_step()),
@@ -1360,71 +1384,6 @@ fn boolean_row(id: SettingsRowId, document: &super::context_menu::ContextMenuSet
     }
 }
 
-fn row_matches(row: &SettingsRow, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    !match_ranges(row.label, query).is_empty()
-        || !match_ranges(row.help, query).is_empty()
-        || !match_ranges(&row.value, query).is_empty()
-}
-
-/// The byte ranges of every non-overlapping, ASCII-case-insensitive query
-/// occurrence in one text.
-///
-/// Ranges stay on character boundaries, so a caller can tint the text without
-/// re-slicing it.
-pub(crate) fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    while let Some(rest) = text.get(start..) {
-        let Some(position) = rest.char_indices().find_map(|(offset, _)| {
-            rest.get(offset..offset + query.len())
-                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(query))
-                .then_some(offset)
-        }) else {
-            break;
-        };
-        let from = start + position;
-        let to = from + query.len();
-        if text.get(from..to).is_none() {
-            start = from + 1;
-            continue;
-        }
-        ranges.push(from..to);
-        start = to;
-    }
-    ranges
-}
-
-fn next_index(current: usize, length: usize, direction: SettingDirection) -> usize {
-    match direction {
-        SettingDirection::Previous => current.checked_sub(1).unwrap_or(length - 1),
-        SettingDirection::Next => (current + 1) % length,
-    }
-}
-
-fn theme_label(name: &ThemeName) -> String {
-    if name.is_system() {
-        return "System".to_owned();
-    }
-    builtin_themes()
-        .find(|theme| theme.slug == name.as_str())
-        .map_or_else(|| name.as_str().to_owned(), |theme| theme.label.to_owned())
-}
-
-fn mode_label(mode: ThemeMode) -> String {
-    match mode {
-        ThemeMode::Dark => "Dark".to_owned(),
-        ThemeMode::Light => "Light".to_owned(),
-        ThemeMode::System => "System".to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
@@ -1471,6 +1430,7 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
@@ -1501,7 +1461,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 140);
+        assert_eq!(rows.len(), 141);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1550,30 +1510,31 @@ mod tests {
         assert_eq!(rows[45].id, SettingsRowId::StatusTransientMs);
         assert_eq!(rows[46].id, SettingsRowId::StatusTransientNavigation);
         assert_eq!(rows[47].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[48].id, SettingsRowId::LoadingDelayMs);
-        assert_eq!(rows[49].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[50].id, SettingsRowId::SmoothScrolling);
-        assert_eq!(rows[51].id, SettingsRowId::SmoothScrollMs);
-        assert_eq!(rows[52].id, SettingsRowId::NotificationDurationMs);
-        assert_eq!(rows[53].id, SettingsRowId::NotificationDesktop);
-        assert_eq!(rows[54].id, SettingsRowId::NotificationAnimation);
-        assert_eq!(rows[55].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[56].id, SettingsRowId::ContextEnabled);
-        assert_eq!(rows[57].id, SettingsRowId::ContextShowIcons);
-        assert_eq!(rows[58].id, SettingsRowId::ContextShowShortcuts);
-        assert_eq!(rows[59].id, SettingsRowId::ContextLabelCounts);
-        assert_eq!(rows[60].id, SettingsRowId::ContextShowHeader);
-        assert_eq!(rows[61].id, SettingsRowId::ContextShowCustomizeRow);
-        assert_eq!(rows[62].id, SettingsRowId::ContextTypeAhead);
-        assert_eq!(rows[63].id, SettingsRowId::ContextAnimateReorder);
-        assert_eq!(rows[64].id, SettingsRowId::ContextReorderMs);
-        assert_eq!(rows[65].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[66].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[67].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[68].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[69].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[70].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[139].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[48].id, SettingsRowId::DragThresholdCells);
+        assert_eq!(rows[49].id, SettingsRowId::LoadingDelayMs);
+        assert_eq!(rows[50].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[51].id, SettingsRowId::SmoothScrolling);
+        assert_eq!(rows[52].id, SettingsRowId::SmoothScrollMs);
+        assert_eq!(rows[53].id, SettingsRowId::NotificationDurationMs);
+        assert_eq!(rows[54].id, SettingsRowId::NotificationDesktop);
+        assert_eq!(rows[55].id, SettingsRowId::NotificationAnimation);
+        assert_eq!(rows[56].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[57].id, SettingsRowId::ContextEnabled);
+        assert_eq!(rows[58].id, SettingsRowId::ContextShowIcons);
+        assert_eq!(rows[59].id, SettingsRowId::ContextShowShortcuts);
+        assert_eq!(rows[60].id, SettingsRowId::ContextLabelCounts);
+        assert_eq!(rows[61].id, SettingsRowId::ContextShowHeader);
+        assert_eq!(rows[62].id, SettingsRowId::ContextShowCustomizeRow);
+        assert_eq!(rows[63].id, SettingsRowId::ContextTypeAhead);
+        assert_eq!(rows[64].id, SettingsRowId::ContextAnimateReorder);
+        assert_eq!(rows[65].id, SettingsRowId::ContextReorderMs);
+        assert_eq!(rows[66].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[67].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[68].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[69].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[70].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[71].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[140].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 70);
@@ -1718,6 +1679,7 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::List,
@@ -1757,6 +1719,7 @@ mod tests {
             BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
@@ -1804,6 +1767,7 @@ mod tests {
             BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
@@ -1860,6 +1824,15 @@ mod tests {
         assert_eq!(adjustment.change, ConfigChange::DoubleClickMs(250));
 
         let adjustment = model
+            .adjust(SettingsRowId::DragThresholdCells, SettingDirection::Next, &context(UiStyle::Solid))
+            .expect("the drag threshold should step up");
+        assert_eq!(adjustment.change, ConfigChange::DragThresholdCells(2));
+        let adjustment = model
+            .adjust(SettingsRowId::DragThresholdCells, SettingDirection::Previous, &context(UiStyle::Solid))
+            .expect("a threshold at the bottom wraps to the top");
+        assert_eq!(adjustment.change, ConfigChange::DragThresholdCells(crate::config::DRAG_THRESHOLD_CELLS_RANGE.1));
+
+        let adjustment = model
             .adjust(SettingsRowId::LoadingDelayMs, SettingDirection::Next, &context(UiStyle::Solid))
             .expect("the loading delay should adjust");
         assert_eq!(adjustment.change, ConfigChange::LoadingDelayMs(200));
@@ -1889,6 +1862,7 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
@@ -1961,6 +1935,7 @@ mod tests {
                 true,
             ),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
@@ -2282,6 +2257,7 @@ mod tests {
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,

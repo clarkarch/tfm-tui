@@ -1,0 +1,356 @@
+//! The local pointer gesture: press, drag, release, and cancel.
+//!
+//! ## States
+//!
+//! [`crate::dnd::Dnd`] owns `Idle`, `Pressed`, `Tripped`, and `Band`. This
+//! adapter is its only caller: it resolves the target under a cell, feeds the
+//! machine, and applies the effects the machine answers with.
+//!
+//! ## Events
+//!
+//! One row press arms the payload and the deferred toggle, motion trips the
+//! threshold, motion then resolves a hover target, a release either commits the
+//! toggle (an untripped press) or the band (a tripped background press), and
+//! Escape cancels without committing anything.
+//!
+//! ## Invariants
+//!
+//! - Hit targets are resolved here; the machine never sees a cell or a widget.
+//! - The payload is built here, so the machine only stores it.
+//! - Every effect is applied in one place, so the status line, the hover paint,
+//!   the window freeze, and the band commit cannot drift apart.
+//! - The release cell is authoritative: the last band hits are recomputed from
+//!   it before the machine commits.
+//! - The gesture gate follows `Dnd::is_live` after every feed, so Escape and the
+//!   key layer never need the runtime.
+
+use super::{ClickState, ShellRuntime};
+use crate::browser::Event as BrowserEvent;
+use crate::dnd::{DndEffect, DndEvent, Payload, PendingItem, PendingToggle, Point, PressMods, Target};
+use crate::fs::location::Location;
+use crate::fs::virtual_places::trash_files_dir;
+use crate::places::PlaceTarget;
+use crate::shell::state::{ShellEvent, WorkspaceRegion};
+use opentui::prelude::{App, Cx, Modifiers};
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Instant;
+
+/// Framework-boundary gate that a live local gesture feeds the Escape key.
+///
+/// Escape cancels the gesture instead of opening the menu, so the key closure
+/// needs the fact without borrowing the runtime.
+#[derive(Debug, Clone)]
+pub(super) struct GestureGate(Rc<Cell<bool>>);
+
+impl GestureGate {
+    pub(super) fn new() -> Self {
+        Self(Rc::new(Cell::new(false)))
+    }
+
+    pub(super) fn sync(&self, live: bool) {
+        self.0.set(live);
+    }
+
+    pub(super) fn is_live(&self) -> bool {
+        self.0.get()
+    }
+}
+
+impl ShellRuntime {
+    /// One context-menu pass-through click: a press and a release at the same
+    /// cell, so the selection rules stay in one place.
+    pub(super) fn handle_file_click(
+        &mut self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        modifiers: Modifiers,
+        column: u16,
+        row: u16,
+    ) {
+        self.press(cx, index, modifiers, column, row);
+        self.release(cx, column, row);
+    }
+
+    /// Resolve the drop target under one cell, per the plan's hit order.
+    fn drop_target(&self, column: u16, row: u16) -> Option<Target> {
+        if self.state.terminal_open() && self.view.terminal_contains_point(column, row) {
+            return Some(Target::Terminal);
+        }
+        if let Some(index) = self.sidebar.place_for_point(column, row) {
+            let place = self.places.place_at(index)?;
+            let PlaceTarget::Openable(Location::Directory(path)) = &place.target else {
+                return None;
+            };
+            return Some(Target::Place { key: place.key(), trash: self.in_trash_files(path) });
+        }
+        // A directory row is its own target; anything else falls through to
+        // the pane, which is a target only for a real directory. Only the
+        // active view is consulted: the hidden view keeps stale row rects.
+        let row_index = match self.browser.preferences().view {
+            crate::browser::ViewMode::Grid => self.grid.index_for_point(column, row),
+            crate::browser::ViewMode::List => self.list.index_for_point(column, row),
+        };
+        if let Some(entry) =
+            row_index.and_then(|index| self.browser.visible_entries().get(index).map(|entry| (*entry).clone()))
+        {
+            let armed = self.dnd.payload().is_some_and(|payload| payload.contains(entry.path.as_path()));
+            if entry.is_directory() && !armed {
+                return Some(Target::Folder { path: entry.path.clone(), trash: self.in_trash_files(&entry.path) });
+            }
+        }
+        let in_pane = match self.browser.preferences().view {
+            crate::browser::ViewMode::Grid => self.grid.contains_point(column, row),
+            crate::browser::ViewMode::List => self.list.contains_point(column, row),
+        };
+        if in_pane {
+            let Location::Directory(cwd) = self.browser.location() else {
+                return None;
+            };
+            return Some(Target::Folder { path: cwd.clone(), trash: self.in_trash_files(cwd) });
+        }
+        None
+    }
+
+    /// Whether a local gesture is live.
+    pub(super) fn gesture_live(&self) -> bool {
+        self.dnd.is_live()
+    }
+
+    /// Whether one path is inside the trash files directory.
+    fn in_trash_files(&self, path: &Path) -> bool {
+        self.places_environment.as_ref().is_some_and(|environment| path == trash_files_dir(environment.data_home()))
+    }
+
+    /// One armed payload item for a path.
+    fn payload_item(&self, path: &Path) -> PendingItem {
+        let is_dir = self.browser.visible_entries().iter().any(|entry| entry.path == path && entry.is_directory());
+        PendingItem { path: path.to_path_buf(), is_dir }
+    }
+
+    /// The armed payload for the live selection.
+    fn selection_payload(&self) -> Vec<PendingItem> {
+        self.browser.selection().iter().map(|path| self.payload_item(path)).collect()
+    }
+
+    /// The configured drag threshold in cells.
+    fn drag_threshold(&self) -> u16 {
+        self.state.drag_threshold_cells()
+    }
+
+    /// Feed one local gesture event and apply its effects.
+    fn feed_dnd(&mut self, app: &App, event: DndEvent) {
+        let threshold = self.drag_threshold();
+        let effects = self.dnd.transition(event, threshold);
+        self.apply_dnd_effects(app, effects);
+    }
+
+    /// Apply one gesture effect.
+    fn apply_dnd_effects(&mut self, app: &App, effects: Vec<DndEffect>) {
+        let mut sync = false;
+        for effect in effects {
+            match effect {
+                DndEffect::StatusDrag(count) => {
+                    super::dispatch::status::show_drag(self, app, count);
+                    sync = true;
+                }
+                DndEffect::StatusClear => {
+                    super::dispatch::status::clear(self, app);
+                    sync = true;
+                }
+                DndEffect::Hover(target) => {
+                    self.dnd_hover = target;
+                    self.view.set_terminal_drop(matches!(self.dnd_hover, Some(Target::Terminal)));
+                    sync = true;
+                }
+                DndEffect::Freeze(frozen) => {
+                    self.grid.freeze_window(frozen);
+                    self.list.freeze_window(frozen);
+                }
+                DndEffect::Select(paths) => {
+                    self.apply_browser_event(app, BrowserEvent::SetSelection(paths));
+                    sync = true;
+                }
+                DndEffect::EmptyClick => {
+                    self.apply_browser_event(app, BrowserEvent::EmptyAreaClick);
+                    sync = true;
+                }
+            }
+        }
+        self.gesture_gate.sync(self.dnd.is_live());
+        if sync {
+            self.sync_file_area(app);
+        }
+    }
+
+    /// Cancel any live gesture and clear what it painted.
+    ///
+    /// Returns whether a gesture was live, so the caller knows the cancel
+    /// already synced the file area and need not do it twice.
+    pub(super) fn cancel_dnd(&mut self, app: &App) -> bool {
+        if !self.dnd.is_live() {
+            return false;
+        }
+        self.click_state = ClickState::None;
+        self.view.set_band(None);
+        self.feed_dnd(app, DndEvent::Cancel);
+        true
+    }
+
+    /// A left press landed on one row: arm the payload and the deferred toggle.
+    pub(super) fn press(&mut self, cx: &mut Cx<'_>, index: usize, modifiers: Modifiers, column: u16, row: u16) {
+        let Some(path) = self.browser.visible_entries().get(index).map(|entry| entry.path.clone()) else {
+            return;
+        };
+        let app = cx.app();
+        self.cancel_dnd(app);
+        if self.state.inline_path().is_some_and(|editing| editing != path) {
+            self.settle_inline_before_navigation(app);
+        }
+        // A row press stops propagation, so the file region must claim focus
+        // itself or a later bare key never reaches type-to-search.
+        self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        if self.state.toolbar_mode() != Some(&crate::shell::state::ToolbarMode::Search) {
+            self.apply_state_event(cx, ShellEvent::CloseToolbar);
+        }
+        self.apply_state_event(cx, ShellEvent::CloseContextMenu);
+        let selected = self.browser.selection().contains(&path);
+        let at: Point = (column, row);
+        let ctrl = modifiers.contains(Modifiers::CTRL);
+        let extend = modifiers.contains(Modifiers::SHIFT) || modifiers.contains(Modifiers::ALT);
+        let mods =
+            PressMods { ctrl, shift: modifiers.contains(Modifiers::SHIFT), alt: modifiers.contains(Modifiers::ALT) };
+        if ctrl {
+            let mut items = self.selection_payload();
+            if !selected {
+                items.push(self.payload_item(&path));
+            }
+            self.click_state = ClickState::None;
+            self.feed_dnd(
+                app,
+                DndEvent::PressEntry {
+                    payload: Payload::new(items),
+                    pending: Some(PendingToggle { path, selected: !selected }),
+                    mods,
+                    at,
+                },
+            );
+            return;
+        }
+        if extend {
+            self.click_state = ClickState::None;
+            self.apply_browser_event(app, BrowserEvent::RangeTo { path: path.clone() });
+            let items = self.selection_payload();
+            self.feed_dnd(app, DndEvent::PressEntry { payload: Payload::new(items), pending: None, mods, at });
+            return;
+        }
+        let now = Instant::now();
+        let double_click = matches!(
+            &self.click_state,
+            ClickState::Armed { path: previous, at }
+                if *previous == path && now.duration_since(*at) <= self.double_click_window()
+        );
+        self.apply_browser_event(app, BrowserEvent::Click { path: path.clone() });
+        let items = if double_click {
+            self.click_state = ClickState::None;
+            vec![self.payload_item(&path)]
+        } else {
+            self.click_state = ClickState::Armed { path: path.clone(), at: now };
+            // The press moved native focus to the tile; hand it back so the
+            // search box keeps owning the typing.
+            let toolbar_mode = self.state.toolbar_mode().cloned();
+            if toolbar_mode == Some(crate::shell::state::ToolbarMode::Search) {
+                self.top_bar.focus_toolbar(toolbar_mode.as_ref());
+            }
+            let selection = self.browser.selection();
+            if selected && selection.len() > 1 { self.selection_payload() } else { vec![self.payload_item(&path)] }
+        };
+        let payload = Payload::new(items);
+        self.feed_dnd(app, DndEvent::PressEntry { payload, pending: None, mods, at });
+        if double_click {
+            self.apply_browser_event(app, BrowserEvent::OpenFocused);
+        }
+    }
+
+    /// The pointer moved while a row holds the press.
+    pub(super) fn drag(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        if !self.dnd.is_live() {
+            return;
+        }
+        let app = cx.app();
+        self.feed_dnd(app, DndEvent::Move((column, row)));
+        if !self.dnd.is_live() {
+            return;
+        }
+        let target = self.drop_target(column, row);
+        self.feed_dnd(app, DndEvent::Hover(target));
+        self.sync_file_area(app);
+    }
+
+    /// The left button came up after a row press.
+    pub(super) fn release(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        if !self.dnd.is_live() {
+            return;
+        }
+        let app = cx.app();
+        self.view.set_band(None);
+        self.feed_dnd(app, DndEvent::Release((column, row)));
+        if let Some(pending) = self.dnd.pending().cloned() {
+            self.click_state = ClickState::None;
+            self.apply_browser_event(app, BrowserEvent::ToggleAt { path: pending.path });
+        }
+        self.sync_file_area(app);
+    }
+
+    /// A left press landed on the empty pane background.
+    pub(super) fn background_press(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        let app = cx.app();
+        self.cancel_dnd(app);
+        self.view.set_band(None);
+        self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        self.feed_dnd(app, DndEvent::PressBackground((column, row)));
+    }
+
+    /// The pointer moved while the pane background holds the press.
+    pub(super) fn background_drag(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        if !self.dnd.is_live() {
+            return;
+        }
+        let app = cx.app();
+        self.feed_dnd(app, DndEvent::Move((column, row)));
+        let hits = self.dnd.band_rect().map(|rect| self.band_paths(rect)).unwrap_or_default();
+        self.dnd.set_band_hits(hits);
+        // The marquee is its own absolute node, so a cell of motion only moves
+        // it instead of rebuilding the row window.
+        self.view.set_band(self.dnd.band_rect());
+    }
+
+    /// The left button came up after a background press.
+    ///
+    /// The release cell is authoritative: the reported position is fed as the
+    /// final move, the covered paths are recomputed from it, and only then does
+    /// the machine commit, so a last drag cell that never arrived cannot leave
+    /// the band one cell short.
+    pub(super) fn background_release(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        if !self.dnd.is_live() {
+            return;
+        }
+        let app = cx.app();
+        self.feed_dnd(app, DndEvent::Move((column, row)));
+        let hits = self.dnd.band_rect().map(|rect| self.band_paths(rect)).unwrap_or_default();
+        self.dnd.set_band_hits(hits);
+        self.view.set_band(None);
+        self.feed_dnd(app, DndEvent::Release((column, row)));
+    }
+
+    /// The paths whose mounted rows overlap one inclusive cell rectangle.
+    fn band_paths(&self, rect: (u16, u16, u16, u16)) -> Vec<PathBuf> {
+        let entries = self.browser.visible_entries();
+        let indexes = match self.browser.preferences().view {
+            crate::browser::ViewMode::Grid => self.grid.indexes_in_rect(rect),
+            crate::browser::ViewMode::List => self.list.indexes_in_rect(rect),
+        };
+        indexes.into_iter().filter_map(|index| entries.get(index).map(|entry| entry.path.clone())).collect()
+    }
+}

@@ -177,6 +177,22 @@ impl Rows {
         }
     }
 
+    /// The empty root for one slot, sized and laid out for the current style.
+    fn blank_root(&self) -> View {
+        let root = View::new(&self.app).absolute().mouse_pointer(MousePointer::POINTER);
+        match self.geometry {
+            RowGeometry::Grid { metrics, .. } => root
+                .column()
+                .width(metrics.width())
+                .height(metrics.height())
+                .justify(Justify::Start)
+                .align_items(Align::Center),
+            RowGeometry::List { row_height, usable_width, .. } => {
+                root.row().width(usable_width).height(row_height).gap(1).align_items(Align::Center)
+            }
+        }
+    }
+
     /// Build one free row slot.
     fn build_slot(&self) -> Slot {
         let label_width = self.geometry.label_width();
@@ -210,19 +226,7 @@ impl Rows {
         editor.on_click(|cx, _| cx.stop_propagation());
         let slot_size = self.geometry.icon_slot();
         let icon = crate::icons::view::IconView::new(&self.app, slot_size.width(), slot_size.height());
-        let mut root = View::new(&self.app).absolute().mouse_pointer(MousePointer::POINTER);
-        root = match self.geometry {
-            RowGeometry::Grid { metrics, .. } => root
-                .column()
-                .width(metrics.width())
-                .height(metrics.height())
-                .justify(Justify::Start)
-                .align_items(Align::Center),
-            RowGeometry::List { row_height, usable_width, .. } => {
-                root.row().width(usable_width).height(row_height).gap(1).align_items(Align::Center)
-            }
-        };
-        root = root.child(icon.slot()).child(&editor).child(&label);
+        let mut root = self.blank_root().child(icon.slot()).child(&editor).child(&label);
         let size = (self.style == RowStyle::List)
             .then(|| Text::new(&self.app, "").width(SIZE_WIDTH).align(Alignment::Right).selectable(false));
         let modified =
@@ -237,28 +241,38 @@ impl Rows {
 
         let index = std::rc::Rc::new(std::cell::Cell::new(0));
         let proxy = self.proxy.clone();
-        let click_index = index.clone();
-        root.on_click(move |cx, event| {
-            let index = usize::try_from(click_index.get()).unwrap_or(usize::MAX);
-            let _ = proxy.send(RuntimeEvent::FileClick { index, modifiers: event.modifiers });
-            cx.stop_propagation();
-        });
-        let right_proxy = self.proxy.clone();
-        let right_index = index.clone();
+        let row_index = index.clone();
         root.on_mouse(move |cx, event| {
+            let index = usize::try_from(row_index.get()).unwrap_or(usize::MAX);
             match event.kind {
+                // The selection moves at the press so the payload is armed
+                // before the first drag cell, and the trailing click is gone.
+                MouseEventKind::Down(MouseButton::Left) => {
+                    cx.stop_propagation();
+                    let _ = proxy.send(RuntimeEvent::FilePress {
+                        index,
+                        modifiers: event.modifiers,
+                        column: event.x,
+                        row: event.y,
+                    });
+                }
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    let _ = proxy.send(RuntimeEvent::FileDrag { column: event.x, row: event.y });
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    cx.stop_propagation();
+                    let _ = proxy.send(RuntimeEvent::FileRelease { column: event.x, row: event.y });
+                }
                 MouseEventKind::Down(MouseButton::Right) => {
                     cx.stop_propagation();
-                    let index = usize::try_from(right_index.get()).unwrap_or(usize::MAX);
-                    let _ = right_proxy.send(RuntimeEvent::ContextClick { index, column: event.x, row: event.y });
+                    let _ = proxy.send(RuntimeEvent::ContextClick { index, column: event.x, row: event.y });
                 }
                 // Enter on real pointer motion. The framework also re-fires
                 // hover after any repaint; a rebuild under a stationary
                 // pointer must not light the row that happened to land under
                 // it, so motion alone drives the hover.
                 MouseEventKind::Moved => {
-                    let index = usize::try_from(right_index.get()).unwrap_or(usize::MAX);
-                    let _ = right_proxy.send(RuntimeEvent::FileHover(Some(index)));
+                    let _ = proxy.send(RuntimeEvent::FileHover(Some(index)));
                 }
                 _ => {}
             }

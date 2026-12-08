@@ -147,6 +147,8 @@ pub enum PreviewKey {
 pub enum BehaviorKey {
     /// The double-click window in milliseconds.
     DoubleClickMs,
+    /// The movement in cells before a press becomes a drag.
+    DragThresholdCells,
     /// The delay before the loading placeholder paints.
     LoadingDelayMs,
     /// The wheel step per notch.
@@ -1201,6 +1203,20 @@ const DOUBLE_CLICK_MS_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const DRAG_THRESHOLD_CELLS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Behavior(BehaviorKey::DragThresholdCells),
+    section: "behavior",
+    toml_key: "drag-threshold-cells",
+    kind: SettingKind::Integer,
+    label: "Drag threshold",
+    category: SettingsCategory::Behavior,
+    default_text: "1",
+    help: "Cells of movement before a press becomes a drag, from 1 to 5.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 const LOADING_DELAY_MS_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Behavior(BehaviorKey::LoadingDelayMs),
     section: "behavior",
@@ -1598,6 +1614,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         STATUS_BAR_TRANSIENT_MS_SPEC,
         STATUS_BAR_TRANSIENT_NAVIGATION_SPEC,
         DOUBLE_CLICK_MS_SPEC,
+        DRAG_THRESHOLD_CELLS_SPEC,
         LOADING_DELAY_MS_SPEC,
         WHEEL_STEP_SPEC,
         SMOOTH_SCROLLING_SPEC,
@@ -1860,6 +1877,9 @@ fn validate_sidebar(key: SidebarKey, value: &Value) -> Result<SettingValue, Vali
 fn validate_behavior(key: BehaviorKey, value: &Value) -> Result<SettingValue, ValidationError> {
     match key {
         BehaviorKey::DoubleClickMs => validate_size(value, DOUBLE_CLICK_MS_RANGE, ValidationError::double_click_ms),
+        BehaviorKey::DragThresholdCells => {
+            validate_size(value, crate::config::DRAG_THRESHOLD_CELLS_RANGE, ValidationError::drag_threshold_cells)
+        }
         BehaviorKey::LoadingDelayMs => {
             validate_size(value, crate::config::LOADING_DELAY_MS_RANGE, ValidationError::loading_delay_ms)
         }
@@ -2412,6 +2432,10 @@ impl ValidationError {
         Self { expected: "an integer from 100 to 2000", fallback: "300" }
     }
 
+    fn drag_threshold_cells() -> Self {
+        Self { expected: "an integer from 1 to 5", fallback: "1" }
+    }
+
     fn loading_delay_ms() -> Self {
         Self { expected: "an integer from 0 to 5000", fallback: "150" }
     }
@@ -2567,7 +2591,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 183);
+        assert_eq!(rows.len(), 184);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2594,7 +2618,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 73);
+        assert_eq!(rows.len(), 74);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2646,39 +2670,40 @@ mod tests {
         assert_eq!(rows[47].label, "Transient duration");
         assert_eq!(rows[48].label, "Navigation messages");
         assert_eq!(rows[49].label, "Double-click window");
-        assert_eq!(rows[50].label, "Loading delay");
-        assert_eq!(rows[51].label, "Wheel step");
-        assert_eq!(rows[52].label, "Smooth scrolling");
-        assert_eq!(rows[53].label, "Smooth scroll duration");
-        assert_eq!(rows[54].label, "Toast duration");
-        assert_eq!(rows[55].label, "Desktop notifications");
-        assert_eq!(rows[56].label, "Toast animation");
-        assert_eq!(rows[57].label, "Keymap preset");
-        assert_eq!(rows[58].label, "Right-click menus");
-        assert_eq!(rows[59].label, "Show icons");
-        assert_eq!(rows[60].label, "Show shortcut hints");
-        assert_eq!(rows[61].label, "Count items in labels");
-        assert_eq!(rows[62].label, "Show target header");
-        assert_eq!(rows[63].label, "Show Customize this menu");
-        assert_eq!(rows[64].label, "Type-ahead");
-        assert_eq!(rows[65].label, "Animate reordering");
-        assert_eq!(rows[66].label, "Reorder length");
-        assert_eq!(rows[67].label, "Windowed rendering");
-        assert_eq!(rows[68].label, "Thumbnails");
-        assert_eq!(rows[69].label, "Thumbnail file cap");
-        assert_eq!(rows[70].label, "Thumbnail cache");
-        assert_eq!(rows[71].label, "Debug overlay");
-        assert_eq!(rows[72].label, "Corner");
+        assert_eq!(rows[50].label, "Drag threshold");
+        assert_eq!(rows[51].label, "Loading delay");
+        assert_eq!(rows[52].label, "Wheel step");
+        assert_eq!(rows[53].label, "Smooth scrolling");
+        assert_eq!(rows[54].label, "Smooth scroll duration");
+        assert_eq!(rows[55].label, "Toast duration");
+        assert_eq!(rows[56].label, "Desktop notifications");
+        assert_eq!(rows[57].label, "Toast animation");
+        assert_eq!(rows[58].label, "Keymap preset");
+        assert_eq!(rows[59].label, "Right-click menus");
+        assert_eq!(rows[60].label, "Show icons");
+        assert_eq!(rows[61].label, "Show shortcut hints");
+        assert_eq!(rows[62].label, "Count items in labels");
+        assert_eq!(rows[63].label, "Show target header");
+        assert_eq!(rows[64].label, "Show Customize this menu");
+        assert_eq!(rows[65].label, "Type-ahead");
+        assert_eq!(rows[66].label, "Animate reordering");
+        assert_eq!(rows[67].label, "Reorder length");
+        assert_eq!(rows[68].label, "Windowed rendering");
+        assert_eq!(rows[69].label, "Thumbnails");
+        assert_eq!(rows[70].label, "Thumbnail file cap");
+        assert_eq!(rows[71].label, "Thumbnail cache");
+        assert_eq!(rows[72].label, "Debug overlay");
+        assert_eq!(rows[73].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..20].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[20..31].iter().all(|row| row.category == SettingsCategory::Sidebar));
         assert!(rows[31..33].iter().all(|row| row.category == SettingsCategory::Preview));
         assert!(rows[33..49].iter().all(|row| row.category == SettingsCategory::StatusBar));
-        assert!(rows[49..57].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[57].category, SettingsCategory::Keys);
-        assert!(rows[58..67].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[67..71].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[71..73].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[49..58].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[58].category, SettingsCategory::Keys);
+        assert!(rows[59..68].iter().all(|row| row.category == SettingsCategory::ContextMenu));
+        assert!(rows[68..72].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[72..74].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             4,
@@ -2698,34 +2723,34 @@ mod tests {
         assert_eq!(rows[18].help, "Tint dot-prefixed entries and their icons in the muted text color.");
         assert_eq!(rows[19].help, "Show identity, lock, and link artwork on folder tiles.");
         assert_eq!(rows[23].help, "Show the XDG user folder identity icons.");
-        assert_eq!(rows[54].help, "Milliseconds a toast stays, from 1000 to 10000.");
-        assert_eq!(rows[55].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
-        assert_eq!(rows[56].help, "Slide and fade toasts, and reflow the stack with motion.");
-        assert_eq!(rows[58].help, "Open the menu on right click.");
-        assert_eq!(rows[67].help, "Mount only the visible rows plus a small overscan.");
+        assert_eq!(rows[55].help, "Milliseconds a toast stays, from 1000 to 10000.");
+        assert_eq!(rows[56].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
+        assert_eq!(rows[57].help, "Slide and fade toasts, and reflow the stack with motion.");
+        assert_eq!(rows[59].help, "Open the menu on right click.");
+        assert_eq!(rows[68].help, "Mount only the visible rows plus a small overscan.");
         assert_eq!(
-            rows[50].help,
+            rows[51].help,
             "Delay before the loading placeholder paints, from 0 to 5000; 0 paints it at once and large values keep the previous listing."
         );
-        assert_eq!(rows[52].help, "Glide wheel notches and focus reveals instead of jumping.");
-        assert_eq!(rows[53].help, "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[68].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[69].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[70].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[71].help, "Show native frame statistics. Costs one repaint per second while idle.");
-        assert_eq!(rows[72].help, "Choose where the panel sits.");
-        assert!(rows[52].tradeoff.is_some());
+        assert_eq!(rows[53].help, "Glide wheel notches and focus reveals instead of jumping.");
+        assert_eq!(rows[54].help, "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.");
+        assert_eq!(rows[69].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[70].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[71].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[72].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[73].help, "Choose where the panel sits.");
         assert!(rows[53].tradeoff.is_some());
         assert!(rows[54].tradeoff.is_some());
         assert!(rows[55].tradeoff.is_some());
         assert!(rows[56].tradeoff.is_some());
         assert!(rows[57].tradeoff.is_some());
-        assert!(rows[67].tradeoff.is_some());
+        assert!(rows[58].tradeoff.is_some());
         assert!(rows[68].tradeoff.is_some());
         assert!(rows[69].tradeoff.is_some());
         assert!(rows[70].tradeoff.is_some());
         assert!(rows[71].tradeoff.is_some());
-        assert!(rows[72].tradeoff.is_none());
+        assert!(rows[72].tradeoff.is_some());
+        assert!(rows[73].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());
@@ -2753,40 +2778,40 @@ mod tests {
             rows[47].gate,
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Transient), equals: "true" })
         );
-        assert_eq!(rows[51].gate, None);
         assert_eq!(rows[52].gate, None);
+        assert_eq!(rows[53].gate, None);
         assert_eq!(
-            rows[53].gate,
+            rows[54].gate,
             Some(SettingGate { key: ConfigKey::Behavior(super::BehaviorKey::SmoothScrolling), equals: "true" })
         );
-        assert_eq!(rows[54].gate, None);
         assert_eq!(rows[55].gate, None);
         assert_eq!(rows[56].gate, None);
         assert_eq!(rows[57].gate, None);
         assert_eq!(rows[58].gate, None);
-        assert_eq!(rows[60].gate, None);
+        assert_eq!(rows[59].gate, None);
         assert_eq!(rows[61].gate, None);
         assert_eq!(rows[62].gate, None);
         assert_eq!(rows[63].gate, None);
         assert_eq!(rows[64].gate, None);
         assert_eq!(rows[65].gate, None);
+        assert_eq!(rows[66].gate, None);
         assert_eq!(
-            rows[66].gate,
+            rows[67].gate,
             Some(SettingGate { key: ConfigKey::ContextMenu(super::ContextMenuKey::AnimateReorder), equals: "true" })
         );
-        assert_eq!(rows[67].gate, None);
         assert_eq!(rows[68].gate, None);
-        assert_eq!(
-            rows[69].gate,
-            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
-        );
+        assert_eq!(rows[69].gate, None);
         assert_eq!(
             rows[70].gate,
             Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
         );
-        assert_eq!(rows[71].gate, None);
         assert_eq!(
-            rows[72].gate,
+            rows[71].gate,
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+        );
+        assert_eq!(rows[72].gate, None);
+        assert_eq!(
+            rows[73].gate,
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
         );
     }

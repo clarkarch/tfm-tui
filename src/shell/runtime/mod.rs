@@ -31,7 +31,9 @@ mod dialogs;
 mod dispatch;
 mod edit;
 mod effects;
+mod event;
 mod files;
+mod gesture;
 mod handle;
 mod icons;
 mod input;
@@ -53,7 +55,7 @@ use super::grid::GridView;
 use super::layout::ShellLayout;
 use super::list::ListView;
 use super::menu_view::MenuView;
-use super::notify_view::{ProgressAction, ToastView};
+use super::notify_view::ToastView;
 use super::sidebar::SidebarView;
 pub(crate) use super::state::WorkspaceRegion;
 use super::state::{MenuOpenSource, ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState};
@@ -67,24 +69,25 @@ use crate::config::{ConfigLocation, SidebarSettings, UiSettings};
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
 use crate::icons::runtime::{GraphicsSupport, IconRuntime};
-use crate::keys::capture::CaptureEvent;
 use crate::keys::config::KeyConfig;
 use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
 use crate::notify::{Effect as ToastEffect, NotificationApi, ToastDraft, ToastId};
-use crate::ops::{Engine, EventSink as OpEventSink, OpEvent};
-use crate::places::{DeviceProbe, PlacesEnvironment, PlacesState};
+use crate::ops::{Engine, EventSink as OpEventSink};
+use crate::places::{PlacesEnvironment, PlacesState};
 pub(crate) use crate::shell::state::menu_settings::selected_settings_row;
 use crate::theme::{ResolvedTheme, TerminalThemeInput, ThemeController, ThemeEvent};
 use crate::work::WorkPool;
 use opentui::app::ProxyError;
 use opentui::app::TimerId;
-use opentui::prelude::{App, AppProxy, Cx, Modifiers};
+use opentui::prelude::{App, AppProxy, Cx};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+/// The runtime event enum, one owner of every accepted message.
+pub(crate) use event::RuntimeEvent;
 pub use handle::ShellHandle;
 use input::{CaptureGate, ToastGate};
 pub(super) use install::{ShellInstall, install};
@@ -129,357 +132,6 @@ pub(crate) enum MenuKey {
     Delete,
     /// A printable character, used to start or extend the Settings search.
     Char(char),
-}
-
-/// A message sent to the shell runtime.
-#[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant, reason = "a menu or dialog payload is one live mode")]
-pub(crate) enum RuntimeEvent {
-    /// A pure shell state event.
-    State(ShellEvent),
-    /// A resolved core action.
-    Action(crate::keys::action::Action),
-    /// Persist one keybinding change.
-    KeyChange(ConfigChange),
-    /// One pressed key while a binding capture is active.
-    CapturePress(String),
-    /// Resolve or cancel an active binding capture.
-    Capture(CaptureEvent),
-    /// A worker resolved path-editor text.
-    PathResolved {
-        /// The stamped resolve generation.
-        generation: u64,
-        /// The resolved location or failure.
-        result: Result<Location, String>,
-    },
-    /// A worker settled one config save.
-    ConfigSaved {
-        /// The stamped save generation.
-        generation: u64,
-        /// The failure text, when the write failed.
-        result: Result<(), String>,
-    },
-    /// The config watcher polled the selected file.
-    ConfigWatch,
-    /// The retry delay after a failed save expired.
-    ConfigRetry,
-    /// A file tile or row was clicked.
-    FileClick {
-        /// The index of the entry in the visible listing.
-        index: usize,
-        /// The modifiers held during the click.
-        modifiers: Modifiers,
-    },
-    /// The pointer entered or left a file tile or row.
-    FileHover(Option<usize>),
-    /// A file view's scroll moved and its window changed.
-    ///
-    /// It carries no position because the handler reads the live scroll
-    /// position. The entered rows mount with a blank label for the frame that
-    /// moved them, so an icon can trail by one frame until the next sync
-    /// presents it.
-    FileViewScrolled(crate::browser::ViewMode),
-    /// The empty file-area background was clicked.
-    FileEmptyClick,
-    /// A file tile or row was right-clicked.
-    ContextClick {
-        /// The visible index.
-        index: usize,
-        /// The pointer column.
-        column: u16,
-        /// The pointer row.
-        row: u16,
-    },
-    /// The empty file-area background was right-clicked.
-    ContextEmptyClick {
-        /// The pointer column.
-        column: u16,
-        /// The pointer row.
-        row: u16,
-    },
-    /// A sidebar place was right-clicked.
-    ContextPlaceClick {
-        /// The flattened place index.
-        index: usize,
-        /// The pointer column.
-        column: u16,
-        /// The pointer row.
-        row: u16,
-    },
-    /// Close the context menu.
-    CloseContextMenu,
-    /// Right click at one cell while a menu is open.
-    ContextRetarget {
-        /// The pointer column.
-        column: u16,
-        /// The pointer row.
-        row: u16,
-    },
-    /// Left click outside an open menu, with the pointer cell to pass through.
-    ContextPassThrough {
-        /// The pointer column.
-        column: u16,
-        /// The pointer row.
-        row: u16,
-        /// The click modifiers.
-        modifiers: Modifiers,
-    },
-    /// Move the dialog action cursor.
-    DialogMove(bool),
-    /// Move the focused command editor field.
-    DialogFocus(bool),
-    /// Replace one command editor text field.
-    DialogText {
-        /// The field.
-        field: crate::shell::dialog::EditorField,
-        /// The new value.
-        value: String,
-    },
-    /// Toggle or cycle the focused dialog field.
-    DialogToggle(bool),
-    /// Type into a dialog text field.
-    DialogType(char),
-    /// Remove one dialog character.
-    DialogBackspace,
-    /// Activate one dialog action.
-    DialogActivate(usize),
-    /// Open the command editor for one command or a new one.
-    OpenCommandEditor(Option<crate::config::CustomCommandId>),
-    /// A command test settled.
-    CommandTested {
-        /// The stamped generation.
-        generation: u64,
-        /// The output text.
-        output: String,
-    },
-    /// Escape the dialog.
-    DialogEscape,
-    /// Replace the bulk-rename stem from its input.
-    DialogStem(String),
-    /// Select one bulk numbering style.
-    DialogStyle(crate::fs::bulk_rename::NumberStyle),
-    /// Move the bulk numbering style forward or back.
-    DialogCycleStyle(bool),
-    /// Copy the bulk field's selection.
-    DialogCopy,
-    /// Copy the inline editor's selection.
-    InlineCopy,
-    /// Replace the inline editor draft from its input widget.
-    InlineChanged(String),
-    /// Append one inline character while the editor row is unmounted.
-    InlineType(char),
-    /// Remove one inline character while the editor row is unmounted.
-    InlineBackspace,
-    /// Append pasted text while the editor row is unmounted.
-    InlinePaste(String),
-    /// Move the context-menu cursor.
-    ContextMenuMove(crate::shell::context_menu::Move),
-    /// Hover one context-menu row.
-    ContextMenuHover {
-        /// Which panel the hover came from.
-        area: crate::shell::context_menu::MenuArea,
-        /// The hovered row, or `None` when the pointer left.
-        index: Option<usize>,
-    },
-    /// Type one filter character.
-    ContextMenuType(char),
-    /// Remove one filter character.
-    ContextMenuBackspace,
-    /// Escape: clear the filter or close.
-    ContextMenuEscape,
-    /// Activate one row, or the selected row, from one panel.
-    ContextMenuActivate {
-        /// Which panel the click came from.
-        area: crate::shell::context_menu::MenuArea,
-        /// The clicked row, or the selected row.
-        index: Option<usize>,
-    },
-    /// Open the submenu on the selected row.
-    ContextMenuOpenSelected,
-    /// Close the open submenu.
-    ContextMenuCloseSubmenu,
-    /// The status bar was clicked.
-    StatusBarClick,
-    /// A status transient timer came due.
-    StatusBarTransientExpired {
-        /// The generation the timer was stamped with.
-        generation: u64,
-    },
-    /// A sidebar place row was clicked.
-    PlaceClick {
-        /// The index of the place in the flattened place list.
-        index: usize,
-    },
-    /// The pointer entered or left a sidebar place.
-    PlaceHover(Option<crate::places::PlaceKey>),
-    /// One device probe settled.
-    DevicesProbed {
-        /// The generation of the probe that settled.
-        generation: u64,
-        /// The probe outcome.
-        outcome: DeviceProbe,
-    },
-    /// A theme state event.
-    Theme(ThemeEvent),
-    /// Open the floating menu with the current theme settings.
-    OpenMenu(MenuOpenSource),
-    /// Route one key through the floating menu.
-    MenuKey(MenuKey),
-    /// The terminal changed its cell-grid size.
-    TerminalResized {
-        /// The new width in cells.
-        width: u16,
-        /// The new height in cells.
-        height: u16,
-    },
-    /// The terminal reported its physical pixel size.
-    PixelResolution {
-        /// The terminal width in pixels.
-        width: u32,
-        /// The terminal height in pixels.
-        height: u32,
-    },
-    /// A top-bar control was clicked.
-    /// A right click on the sort control while menus are enabled.
-    SortRightClick,
-    TopBarClick(super::top_bar::TopBarClick),
-    /// The pointer entered or left a top-bar control.
-    TopBarHover {
-        /// The hovered control.
-        target: super::top_bar::TopBarHover,
-        /// Whether the pointer is over it.
-        hovered: bool,
-    },
-    /// The toolbar input changed its value.
-    ToolbarChanged(String),
-    /// The toolbar input submitted its value.
-    ToolbarSubmit(String),
-    /// A printable key started or extended the search.
-    SearchTyped(char),
-    /// The search box submitted.
-    SearchSubmit,
-    /// One spinner frame elapsed.
-    SpinnerTick,
-    /// A debounced search came due.
-    SearchDue {
-        /// The stamped generation.
-        generation: u64,
-    },
-    /// One thumbnail worker settled.
-    ThumbnailSettled(crate::thumbs::pool::ThumbnailResult),
-    /// One icon raster worker settled.
-    RasterSettled(crate::icons::runtime::RasterResult),
-    /// A filter rank worker settled.
-    FilterRanked {
-        /// The stamped search generation.
-        generation: u64,
-        /// The listing generation the job ranked.
-        listing_generation: u64,
-        /// The matching paths into the ready listing.
-        paths: Vec<PathBuf>,
-    },
-    /// A search worker settled.
-    SearchSettled {
-        /// The stamped generation.
-        generation: u64,
-        /// The walk outcome.
-        outcome: crate::fs::search::SearchOutcome,
-    },
-    /// A listing worker settled.
-    ListingSettled {
-        /// The stamped listing generation.
-        generation: u64,
-        /// The scan outcome.
-        outcome: listing::ListingOutcome,
-        /// Whether the scan collected metadata for every entry.
-        full: bool,
-    },
-    /// The loading delay expired for one generation.
-    LoadingPlaceholderDue {
-        /// The stamped listing generation.
-        generation: u64,
-    },
-    /// Push one toast draft.
-    ToastPush(ToastDraft),
-    /// Start one progress toast.
-    ToastProgressStart {
-        /// The operation name.
-        verb: String,
-        /// What the counters mean.
-        unit: crate::notify::ProgressUnit,
-        /// The total, when known.
-        total: Option<u64>,
-        /// The operation controls.
-        control: Arc<dyn crate::notify::ProgressControl>,
-    },
-    /// Dismiss one toast.
-    ToastDismiss(ToastId),
-    /// Dismiss every toast.
-    ToastDismissAll,
-    /// Dismiss the newest visible toast.
-    ToastDismissNewest,
-    /// Pointer hover changed over one toast.
-    ToastHover {
-        /// The toast.
-        id: ToastId,
-        /// Whether the pointer entered or left.
-        hovered: bool,
-    },
-    /// One toast card was clicked.
-    ToastClick(ToastId),
-    /// One toast expiry timer came due.
-    ToastExpire {
-        /// The toast.
-        id: ToastId,
-        /// The stamped generation.
-        generation: u64,
-    },
-    /// One expanded collapse timer came due.
-    ToastCollapse {
-        /// The toast.
-        id: ToastId,
-        /// The stamped generation.
-        generation: u64,
-    },
-    /// One toast fade finished.
-    ToastFadeFinished {
-        /// The toast.
-        id: ToastId,
-        /// The fade token.
-        token: u64,
-    },
-    /// One progress label was clicked.
-    ToastProgress {
-        /// The progress toast.
-        id: ToastId,
-        /// The requested control.
-        action: ProgressAction,
-    },
-    /// The terminal gained or lost focus.
-    TerminalFocus(bool),
-    /// One operation emitted an event.
-    Op(OpEvent),
-    /// The progress-toast delay for one batch came due.
-    OpToastDue {
-        /// The batch.
-        batch: u64,
-        /// The stamped generation.
-        generation: u64,
-    },
-    /// The stats debounce came due.
-    StatsDue {
-        /// The stamped listing generation.
-        generation: u64,
-    },
-    /// A stats worker settled.
-    StatsSettled {
-        /// The stamped listing generation.
-        generation: u64,
-        /// One patch per stat'ed path.
-        updates: Vec<crate::fs::listing::StatUpdate>,
-        /// Whether the pass covered every entry and the browser must re-sort.
-        full: bool,
-    },
 }
 
 /// The double-click detector state. Only plain clicks arm or compare it.
@@ -564,6 +216,10 @@ struct ShellRuntime {
     sidebar: SidebarView,
     keybindings: KeyBindings,
     click_state: ClickState,
+    /// The local pointer gesture.
+    dnd: crate::dnd::Dnd,
+    /// The painted drop target, always projected from `dnd.hover()`.
+    dnd_hover: Option<crate::dnd::Target>,
     capture_gate: CaptureGate,
     repeat_gate: input::RepeatGate,
     type_search_gate: input::TypeSearchGate,
@@ -604,6 +260,7 @@ struct ShellRuntime {
     notify: NotificationApi,
     toasts: ToastView,
     toast_gate: ToastGate,
+    gesture_gate: gesture::GestureGate,
     toast_expiry: std::collections::HashMap<ToastId, (TimerId, Instant, u64)>,
     toast_collapse: std::collections::HashMap<ToastId, (TimerId, u64)>,
     desktop_sent: Arc<std::sync::Mutex<Vec<String>>>,
@@ -633,12 +290,22 @@ impl ShellRuntime {
             RuntimeEvent::KeyChange(change) => dispatch::input::key_change(self, cx, change),
             RuntimeEvent::CapturePress(shortcut) => dispatch::input::capture_press(self, cx, shortcut),
             RuntimeEvent::Capture(event) => dispatch::input::capture(self, cx, event),
-            RuntimeEvent::FileClick { index, modifiers } => {
-                dispatch::files::click(self, cx, *index, *modifiers);
-            }
             RuntimeEvent::FileHover(index) => dispatch::files::hover(self, cx, *index),
             RuntimeEvent::FileViewScrolled(view) => dispatch::files::view_scrolled(self, cx, *view),
             RuntimeEvent::FileEmptyClick => dispatch::files::empty_click(self, cx),
+            RuntimeEvent::FilePress { index, modifiers, column, row } => {
+                dispatch::gesture::press(self, cx, *index, *modifiers, *column, *row);
+            }
+            RuntimeEvent::FileDrag { column, row } => dispatch::gesture::drag(self, cx, *column, *row),
+            RuntimeEvent::FileRelease { column, row } => dispatch::gesture::release(self, cx, *column, *row),
+            RuntimeEvent::BackgroundPress { column, row } => {
+                dispatch::gesture::background_press(self, cx, *column, *row);
+            }
+            RuntimeEvent::BackgroundDrag { column, row } => dispatch::gesture::background_drag(self, cx, *column, *row),
+            RuntimeEvent::BackgroundRelease { column, row } => {
+                dispatch::gesture::background_release(self, cx, *column, *row);
+            }
+            RuntimeEvent::GestureCancel => dispatch::gesture::cancel(self, cx),
             RuntimeEvent::ContextClick { index, column, row } => {
                 dispatch::context::click(self, cx, *index, *column, *row);
             }
@@ -918,6 +585,7 @@ impl ShellRuntime {
             }
         }
         self.capture_gate.sync(self.state.capture());
+        self.gesture_gate.sync(self.dnd.is_live());
         self.type_search_gate.sync(self.state.type_to_search());
         self.search_arrow_gate.sync(self.state.search_arrow_navigation());
     }
@@ -979,6 +647,7 @@ mod tests {
     use crate::places;
     use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent, ShellNotice, ShellNoticeKind};
     use crate::theme::ThemeSettings;
+    use opentui::prelude::Modifiers;
     use opentui::testing::TestApp;
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -1061,8 +730,30 @@ mod tests {
             runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
             runtime.refresh_thumbnail_policy(app);
         }
+        install_test_keys(app, &runtime);
         wait_listing_ready(app, &runtime);
         runtime
+    }
+
+    /// Install the key layer the shell install would mount, so a test can type.
+    fn install_test_keys(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) {
+        let runtime = runtime.borrow();
+        super::input::install_input_handlers(
+            app,
+            &app.proxy(),
+            &runtime.menu.input_adapter(),
+            &runtime.top_bar.input_adapter(),
+            runtime.view.focus_adapter(),
+            runtime.keybindings.keymap(),
+            runtime.capture_gate.clone(),
+            runtime.repeat_gate.clone(),
+            runtime.type_search_gate.clone(),
+            runtime.search_arrow_gate.clone(),
+            runtime.toast_gate.clone(),
+            runtime.gesture_gate.clone(),
+            runtime.context_gate.clone(),
+            runtime.dialog_gate.clone(),
+        );
     }
 
     fn thumbnail_runtime_with_gate(
@@ -1110,6 +801,7 @@ mod tests {
             runtime.thumbs.replace_test_gate(Arc::clone(&gate));
             runtime.refresh_thumbnail_policy(app);
         }
+        install_test_keys(app, &runtime);
         wait_listing_ready(app, &runtime);
         (runtime, gate, held)
     }
@@ -3346,5 +3038,464 @@ mod tests {
         );
         assert!(runtime.borrow().save.is_saving(), "the newer generation is still outstanding");
         drop(release);
+    }
+    /// A temp tree holding one subdirectory and three files, named in sort order.
+    fn gesture_tree() -> TempTree {
+        let tree = TempTree::new();
+        std::fs::create_dir_all(tree.root.join("a-folder")).expect("the folder is created");
+        for name in ["b.txt", "c.txt", "d.txt"] {
+            std::fs::write(tree.root.join(name), b"x").expect("the file is created");
+        }
+        tree
+    }
+
+    /// One pointer event with modifiers.
+    fn pointer(app: &TestApp, kind: opentui::prelude::MouseEventKind, at: (u16, u16), modifiers: Modifiers) {
+        app.event(opentui::prelude::Event::Mouse(opentui::prelude::MouseEvent { kind, x: at.0, y: at.1, modifiers }));
+    }
+
+    /// The centre cell of one mounted row.
+    fn row_cell(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>, index: u32) -> (u16, u16) {
+        let _ = app.render();
+        runtime.borrow().grid.cell_for_index(index).expect("the row is mounted for the hit test")
+    }
+
+    /// The selected paths of one runtime.
+    fn selection(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> Vec<PathBuf> {
+        runtime.borrow().browser.selection().iter().cloned().collect()
+    }
+
+    /// The active file pane's top-left and bottom-right cells.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::as_conversions,
+        reason = "test-only cell math over a small, non-negative rect"
+    )]
+    fn pane_corners(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> ((u16, u16), (u16, u16)) {
+        use opentui::widget::Widget;
+        let runtime = runtime.borrow();
+        let rect = match runtime.browser.preferences().view {
+            crate::browser::ViewMode::Grid => runtime.grid.widget().rect(),
+            crate::browser::ViewMode::List => runtime.list.widget().rect(),
+        };
+        let left = u16::try_from(rect.screen_x.round().max(0.0) as u64).unwrap_or(0);
+        let top = u16::try_from(rect.screen_y.round().max(0.0) as u64).unwrap_or(0);
+        let right = left.saturating_add(u16::try_from(rect.width.max(1.0) as u64).unwrap_or(1)).saturating_sub(1);
+        let bottom = top.saturating_add(u16::try_from(rect.height.max(1.0) as u64).unwrap_or(1)).saturating_sub(1);
+        ((left, top), (right, bottom))
+    }
+
+    /// One cell as a screen pair.
+    fn cell_at(x: u16, y: u16) -> (u32, u32) {
+        (u32::from(x), u32::from(y))
+    }
+
+    /// Every rounded corner glyph painted in one cell rectangle.
+    fn corner_cells(app: &TestApp, (left, top): (u16, u16), (right, bottom): (u16, u16)) -> Vec<(u16, u16, String)> {
+        let frame = app.render();
+        let mut found = Vec::new();
+        for y in top..=bottom {
+            for x in left..=right {
+                let (cx, cy) = cell_at(x, y);
+                if let Some(cell) = frame.cell(cx, cy)
+                    && matches!(cell.symbol.as_str(), "╭" | "╮" | "╰" | "╯")
+                {
+                    found.push((x, y, cell.symbol.clone()));
+                }
+            }
+        }
+        found
+    }
+
+    /// Paint one background press and drag to the opposite pane corner.
+    fn band_drag(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> ((u16, u16), (u16, u16)) {
+        let (top_left, bottom_right) = pane_corners(runtime);
+        pointer(
+            app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            bottom_right,
+            Modifiers::NONE,
+        );
+        pointer(
+            app,
+            opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left),
+            top_left,
+            Modifiers::NONE,
+        );
+        (top_left, bottom_right)
+    }
+
+    #[test]
+    fn a_plain_press_selects_and_the_release_does_not_reselect() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let cell = row_cell(&app, &runtime, 1);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            cell,
+            Modifiers::NONE,
+        );
+        assert_eq!(selection(&runtime).len(), 1, "the press selects at once");
+        let pressed = selection(&runtime);
+        pointer(&app, opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), cell, Modifiers::NONE);
+        assert_eq!(selection(&runtime), pressed, "the release keeps exactly the pressed item");
+        assert_eq!(
+            runtime.borrow().state.focus_target(),
+            crate::shell::state::FocusTarget::Workspace(crate::shell::state::WorkspaceRegion::Files)
+        );
+    }
+
+    #[test]
+    fn a_ctrl_press_defers_its_toggle_to_the_release() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let cell = row_cell(&app, &runtime, 1);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            cell,
+            Modifiers::CTRL,
+        );
+        assert!(selection(&runtime).is_empty(), "the ctrl press changes nothing yet");
+        pointer(&app, opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), cell, Modifiers::CTRL);
+        assert_eq!(selection(&runtime).len(), 1, "the release toggles once");
+
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            cell,
+            Modifiers::CTRL,
+        );
+        assert_eq!(selection(&runtime).len(), 1, "the second press still defers");
+        pointer(&app, opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), cell, Modifiers::CTRL);
+        assert!(selection(&runtime).is_empty(), "the second release toggles back off once");
+    }
+
+    #[test]
+    fn shifted_presses_extend_the_range_from_the_anchor() {
+        for modifiers in [Modifiers::SHIFT, Modifiers::ALT] {
+            let app = TestApp::new(120, 32);
+            let tree = gesture_tree();
+            let runtime = thumbnail_runtime(&app, &tree);
+            let first = row_cell(&app, &runtime, 0);
+            pointer(
+                &app,
+                opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+                first,
+                Modifiers::NONE,
+            );
+            pointer(
+                &app,
+                opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+                first,
+                Modifiers::NONE,
+            );
+
+            let far = row_cell(&app, &runtime, 2);
+            pointer(&app, opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left), far, modifiers);
+            pointer(&app, opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), far, modifiers);
+            assert_eq!(selection(&runtime).len(), 3, "{modifiers:?} extends through the entry");
+        }
+    }
+
+    #[test]
+    fn a_second_plain_press_opens_and_a_modified_one_does_not() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let folder = row_cell(&app, &runtime, 0);
+
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            folder,
+            Modifiers::NONE,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+            folder,
+            Modifiers::NONE,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            folder,
+            Modifiers::NONE,
+        );
+        assert!(
+            matches!(runtime.borrow().browser.location(), Location::Directory(path) if path == &tree.root.join("a-folder")),
+            "the second plain press opens the folder"
+        );
+
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let folder = row_cell(&app, &runtime, 0);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            folder,
+            Modifiers::NONE,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+            folder,
+            Modifiers::NONE,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            folder,
+            Modifiers::SHIFT,
+        );
+        assert!(
+            matches!(runtime.borrow().browser.location(), Location::Directory(path) if path == &tree.root),
+            "a modified second press stays in the folder"
+        );
+    }
+
+    #[test]
+    fn a_release_after_tripping_never_toggles() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let cell = row_cell(&app, &runtime, 1);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            cell,
+            Modifiers::CTRL,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left),
+            (cell.0, cell.1 + 4),
+            Modifiers::CTRL,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+            (cell.0, cell.1 + 4),
+            Modifiers::CTRL,
+        );
+        assert!(selection(&runtime).is_empty(), "the tripped release commits no toggle");
+    }
+
+    #[test]
+    fn the_drag_status_appears_only_past_the_threshold() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let cell = row_cell(&app, &runtime, 1);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            cell,
+            Modifiers::NONE,
+        );
+        let _ = app.render();
+        assert!(!app.render().text().contains("Dragging"), "a press below the threshold shows no count");
+
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left),
+            (cell.0, cell.1 + 3),
+            Modifiers::NONE,
+        );
+        assert!(app.render().text().contains("Dragging 1 item"), "the count paints past the threshold");
+
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+            (cell.0, cell.1 + 3),
+            Modifiers::NONE,
+        );
+        let text = app.render().text();
+        assert!(!text.contains("Dragging"), "the release returns the summary");
+        assert!(text.contains("1 selected"), "the summary is back");
+    }
+
+    #[test]
+    fn the_mounted_window_does_not_change_during_a_gesture() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let cell = row_cell(&app, &runtime, 1);
+        let before = runtime.borrow().grid.mounted_indices();
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            cell,
+            Modifiers::NONE,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left),
+            (cell.0, cell.1 + 3),
+            Modifiers::NONE,
+        );
+        let _ = app.render();
+        assert_eq!(runtime.borrow().grid.mounted_indices(), before, "the frozen window keeps its rows");
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+            (cell.0, cell.1 + 3),
+            Modifiers::NONE,
+        );
+        assert!(!runtime.borrow().gesture_live());
+    }
+
+    #[test]
+    fn escape_cancels_without_toggling() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let cell = row_cell(&app, &runtime, 1);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            cell,
+            Modifiers::CTRL,
+        );
+        assert!(runtime.borrow().gesture_gate.is_live(), "the gate follows the gesture");
+        app.press("escape");
+        assert!(!runtime.borrow().gesture_live(), "escape ends the gesture");
+        assert!(selection(&runtime).is_empty(), "the pending toggle stays uncommitted");
+        assert!(runtime.borrow().state.context_menu().is_none(), "escape did not open the menu");
+    }
+
+    #[test]
+    fn a_background_click_clears_and_a_moved_band_selects() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let first = row_cell(&app, &runtime, 0);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            first,
+            Modifiers::NONE,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+            first,
+            Modifiers::NONE,
+        );
+        assert_eq!(selection(&runtime).len(), 1);
+
+        let (top_left, bottom_right) = pane_corners(&runtime);
+        app.click(top_left.0, bottom_right.1);
+        assert!(selection(&runtime).is_empty(), "a click on emptiness clears");
+
+        app.drag(bottom_right, top_left);
+        assert_eq!(selection(&runtime).len(), 4, "the band covers every entry");
+    }
+
+    #[test]
+    fn a_background_press_alone_paints_no_marquee() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let (top_left, bottom_right) = pane_corners(&runtime);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            bottom_right,
+            Modifiers::NONE,
+        );
+        assert!(corner_cells(&app, top_left, bottom_right).is_empty(), "a press below the threshold paints no box");
+    }
+
+    #[test]
+    fn a_grid_band_drag_paints_rounded_corners_at_the_pane_corners() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let (top_left, bottom_right) = band_drag(&app, &runtime);
+        let frame = app.render();
+        let (x, y) = cell_at(bottom_right.0, bottom_right.1);
+        assert_eq!(frame.cell(x, y).map(|cell| cell.symbol.as_str()), Some("╯"), "bottom-right corner");
+        let (x, y) = cell_at(top_left.0, top_left.1);
+        assert_eq!(frame.cell(x, y).map(|cell| cell.symbol.as_str()), Some("╭"), "top-left corner");
+    }
+
+    #[test]
+    fn a_list_band_drag_paints_rounded_corners_at_the_pane_corners() {
+        use crate::browser::ViewMode;
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
+        let _ = app.render();
+        let (top_left, bottom_right) = band_drag(&app, &runtime);
+        let frame = app.render();
+        let (x, y) = cell_at(bottom_right.0, bottom_right.1);
+        assert_eq!(frame.cell(x, y).map(|cell| cell.symbol.as_str()), Some("╯"), "bottom-right corner");
+        let (x, y) = cell_at(top_left.0, top_left.1);
+        assert_eq!(frame.cell(x, y).map(|cell| cell.symbol.as_str()), Some("╭"), "top-left corner");
+    }
+
+    #[test]
+    fn a_band_release_removes_every_border_cell() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let (top_left, bottom_right) = band_drag(&app, &runtime);
+        assert_eq!(corner_cells(&app, top_left, bottom_right).len(), 4, "the rectangle paints four corners");
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+            top_left,
+            Modifiers::NONE,
+        );
+        assert!(corner_cells(&app, top_left, bottom_right).is_empty(), "the release removes every border cell");
+    }
+
+    #[test]
+    fn escape_cancels_a_band_and_keeps_the_selection() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let first = row_cell(&app, &runtime, 0);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            first,
+            Modifiers::NONE,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+            first,
+            Modifiers::NONE,
+        );
+        let selected = selection(&runtime);
+        let (top_left, bottom_right) = band_drag(&app, &runtime);
+        assert_eq!(corner_cells(&app, top_left, bottom_right).len(), 4, "the band is live");
+        app.press("escape");
+        assert!(corner_cells(&app, top_left, bottom_right).is_empty(), "escape removes every border cell");
+        assert_eq!(selection(&runtime), selected, "the band never changed the selection");
+    }
+
+    #[test]
+    fn a_band_drag_keeps_the_mounted_window() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let before = runtime.borrow().grid.mounted_indices();
+        let _ = band_drag(&app, &runtime);
+        let _ = app.render();
+        assert_eq!(runtime.borrow().grid.mounted_indices(), before, "the marquee only moves its own node");
     }
 }

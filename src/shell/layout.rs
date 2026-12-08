@@ -510,6 +510,17 @@ pub(crate) fn point_inside(rect: opentui::prelude::Rect, column: u16, row: u16) 
         && row < rect.screen_y + f64::from(rect.height)
 }
 
+/// One laid-out screen coordinate as a non-negative cell.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "screen cell coordinates are small, finite, and non-negative"
+)]
+pub(crate) fn screen_cell(value: f64) -> u16 {
+    u16::try_from(value.max(0.0).round() as u64).unwrap_or(u16::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FloatingLayoutProfile, FloatingPanelKind, ShellLayout, ShellViewport, floating_panel_layout};

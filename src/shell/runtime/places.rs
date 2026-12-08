@@ -187,6 +187,12 @@ impl ShellRuntime {
             selection_base,
             area,
             current_location: self.browser.location(),
+            drop_index: self.dnd_hover.as_ref().and_then(|target| match target {
+                crate::dnd::Target::Place { key, .. } => {
+                    self.places.places().iter().position(|place| place.key() == *key)
+                }
+                crate::dnd::Target::Folder { .. } | crate::dnd::Target::Terminal => None,
+            }),
         };
         self.sidebar.sync(&self.places, &mut paint);
     }

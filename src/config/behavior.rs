@@ -8,6 +8,10 @@ pub const DOUBLE_CLICK_MS_RANGE: (u16, u16) = (100, 2000);
 pub const LOADING_DELAY_MS_DEFAULT: u16 = 150;
 /// The inclusive loading delay range.
 pub const LOADING_DELAY_MS_RANGE: (u16, u16) = (0, 5000);
+/// The default drag threshold in cells.
+pub const DRAG_THRESHOLD_CELLS_DEFAULT: u16 = 1;
+/// The inclusive drag threshold range.
+pub const DRAG_THRESHOLD_CELLS_RANGE: (u16, u16) = (1, 5);
 /// The default wheel step per notch.
 pub const WHEEL_STEP_DEFAULT: u16 = 1;
 /// The inclusive wheel step range.
@@ -23,6 +27,7 @@ pub const SMOOTH_SCROLL_MS_RANGE: (u16, u16) = (0, 800);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BehaviorSettings {
     double_click_ms: u16,
+    drag_threshold_cells: u16,
     loading_delay_ms: u16,
     wheel_step: u16,
     smooth_scrolling: bool,
@@ -33,6 +38,7 @@ impl Default for BehaviorSettings {
     fn default() -> Self {
         Self {
             double_click_ms: DOUBLE_CLICK_MS_DEFAULT,
+            drag_threshold_cells: DRAG_THRESHOLD_CELLS_DEFAULT,
             loading_delay_ms: LOADING_DELAY_MS_DEFAULT,
             wheel_step: WHEEL_STEP_DEFAULT,
             smooth_scrolling: SMOOTH_SCROLLING_DEFAULT,
@@ -46,6 +52,7 @@ impl BehaviorSettings {
     #[must_use]
     pub fn new(
         double_click_ms: u16,
+        drag_threshold_cells: u16,
         loading_delay_ms: u16,
         wheel_step: u16,
         smooth_scrolling: bool,
@@ -53,6 +60,8 @@ impl BehaviorSettings {
     ) -> Self {
         Self {
             double_click_ms: double_click_ms.clamp(DOUBLE_CLICK_MS_RANGE.0, DOUBLE_CLICK_MS_RANGE.1),
+            drag_threshold_cells: drag_threshold_cells
+                .clamp(DRAG_THRESHOLD_CELLS_RANGE.0, DRAG_THRESHOLD_CELLS_RANGE.1),
             loading_delay_ms: loading_delay_ms.clamp(LOADING_DELAY_MS_RANGE.0, LOADING_DELAY_MS_RANGE.1),
             wheel_step: wheel_step.clamp(WHEEL_STEP_RANGE.0, WHEEL_STEP_RANGE.1),
             smooth_scrolling,
@@ -64,6 +73,12 @@ impl BehaviorSettings {
     #[must_use]
     pub const fn double_click_ms(self) -> u16 {
         self.double_click_ms
+    }
+
+    /// The movement in cells before a press becomes a drag.
+    #[must_use]
+    pub const fn drag_threshold_cells(self) -> u16 {
+        self.drag_threshold_cells
     }
 
     /// The delay before the loading placeholder paints.
@@ -100,8 +115,9 @@ impl BehaviorSettings {
 #[cfg(test)]
 mod tests {
     use super::{
-        BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, LOADING_DELAY_MS_DEFAULT, LOADING_DELAY_MS_RANGE,
-        SMOOTH_SCROLL_MS_DEFAULT, SMOOTH_SCROLL_MS_RANGE, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
+        BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, DRAG_THRESHOLD_CELLS_DEFAULT, DRAG_THRESHOLD_CELLS_RANGE,
+        LOADING_DELAY_MS_DEFAULT, LOADING_DELAY_MS_RANGE, SMOOTH_SCROLL_MS_DEFAULT, SMOOTH_SCROLL_MS_RANGE,
+        WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
     };
 
     #[test]
@@ -109,6 +125,8 @@ mod tests {
         let settings = BehaviorSettings::default();
         assert_eq!(settings.double_click_ms(), DOUBLE_CLICK_MS_DEFAULT);
         assert_eq!(settings.double_click_ms(), 300);
+        assert_eq!(settings.drag_threshold_cells(), DRAG_THRESHOLD_CELLS_DEFAULT);
+        assert_eq!(settings.drag_threshold_cells(), 1);
         assert_eq!(settings.loading_delay_ms(), LOADING_DELAY_MS_DEFAULT);
         assert_eq!(settings.loading_delay_ms(), 150);
         assert_eq!(settings.wheel_step(), WHEEL_STEP_DEFAULT);
@@ -119,8 +137,9 @@ mod tests {
 
     #[test]
     fn sizes_clamp_into_range() {
-        let settings = BehaviorSettings::new(50, 9_000, 99, false, 1_000);
+        let settings = BehaviorSettings::new(50, 99, 9_000, 99, false, 1_000);
         assert_eq!(settings.double_click_ms(), 100);
+        assert_eq!(settings.drag_threshold_cells(), DRAG_THRESHOLD_CELLS_RANGE.1);
         assert_eq!(settings.loading_delay_ms(), LOADING_DELAY_MS_RANGE.1);
         assert_eq!(settings.wheel_step(), WHEEL_STEP_RANGE.1);
         assert!(!settings.smooth_scrolling());

@@ -371,7 +371,7 @@ mod tests {
         let stamp =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |value| value.as_nanos());
         let marker = std::env::temp_dir().join(format!("tfm-cmd-detached-{}-{stamp}", std::process::id()));
-        let line = format!("sleep 0.3; touch '{}'", marker.display());
+        let line = format!("sleep 1; touch '{}'", marker.display());
         let sink: crate::ops::EventSink = Arc::new(|_| {});
         let controls = OpControls::default();
         let spec = CommandSpec::new(
@@ -382,8 +382,10 @@ mod tests {
         );
         let started = std::time::Instant::now();
         assert!(run(&sink, &controls, crate::ops::OpId::new(5), &spec).is_ok());
-        assert!(started.elapsed() < std::time::Duration::from_millis(250));
-        for _ in 0..100 {
+        // A blocking wait would take the whole second; only the spawn is on the
+        // caller, so half a second still fails a regression under load.
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        for _ in 0..300 {
             if marker.exists() {
                 let _ = std::fs::remove_file(&marker);
                 return;

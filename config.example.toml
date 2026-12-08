@@ -119,6 +119,7 @@ transient-navigation = true              # Name the target folder after navigati
 [behavior]
 # Interaction threshold settings.
 double-click-ms = 300                    # Milliseconds between two clicks that open an entry, from 100 to 2000.
+drag-threshold-cells = 1                 # Cells of movement before a press becomes a drag, from 1 to 5.
 loading-delay-ms = 150                   # Delay before the loading placeholder paints, from 0 to 5000; 0 paints it at once and large values keep the previous listing.
 wheel-step = 1                           # Wheel notch step, from 1 to 20: rows in list view, cells in grid view.
 smooth-scrolling = false                 # Glide wheel notches and focus reveals instead of jumping.

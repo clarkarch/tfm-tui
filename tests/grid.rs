@@ -1299,8 +1299,12 @@ fn capturing_a_free_key_rebinds_and_saves() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("ctrl+shift+c"), "the row shows the new binding:\n{text}");
-    let saved = fs::read_to_string(&config)?;
-    assert!(saved.contains("ctrl+shift+c"), "the binding was saved:\n{saved}");
+    // The save runs on its own worker, so wait for the file instead of racing it.
+    assert!(
+        app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config)
+            .is_ok_and(|saved| saved.contains("ctrl+shift+c"))),
+        "the binding was saved"
+    );
     Ok(())
 }
 

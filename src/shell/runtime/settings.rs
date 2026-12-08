@@ -33,7 +33,7 @@ impl ShellRuntime {
         self.notify.set_focused(focused);
         let (visible, corner) = (self.state.overlay().visible(), self.state.overlay().corner());
         super::effects::overlay::apply(self, cx.app(), visible, corner);
-        let _ = self.status.transition(StatusEvent::TransientCleared);
+        let _ = self.status.transition(StatusEvent::TransientCleared, self.state.status_bar());
         for effect in self.theme.transition_and_resolve(ThemeEvent::SettingsChanged(defaults.clone())) {
             if let ThemeEffect::Publish { resolution } = effect {
                 self.publish_theme(cx, resolution.theme());
@@ -182,6 +182,7 @@ impl ShellRuntime {
                 self.sync_menu();
             }
             ConfigChange::DoubleClickMs(_)
+            | ConfigChange::DragThresholdCells(_)
             | ConfigChange::LoadingDelayMs(_)
             | ConfigChange::TypeToSearch(_)
             | ConfigChange::SearchArrowNavigation(_) => {
@@ -200,7 +201,7 @@ impl ShellRuntime {
             | ConfigChange::StatusBarPadding(_)
             | ConfigChange::StatusBarPosition(_)
             | ConfigChange::StatusBarSurface(_) => {
-                let _ = self.status.transition(StatusEvent::SettingsChanged);
+                let _ = self.status.transition(StatusEvent::SettingsChanged, self.state.status_bar());
                 self.view.apply_status_settings(self.state.status_bar());
                 if matches!(
                     change,
@@ -479,6 +480,9 @@ impl ShellRuntime {
 
         if self.state.double_click_ms() != config.behavior.double_click_ms() {
             changes.push(ConfigChange::DoubleClickMs(config.behavior.double_click_ms()));
+        }
+        if self.state.drag_threshold_cells() != config.behavior.drag_threshold_cells() {
+            changes.push(ConfigChange::DragThresholdCells(config.behavior.drag_threshold_cells()));
         }
         if self.state.loading_delay_ms() != config.behavior.loading_delay_ms() {
             changes.push(ConfigChange::LoadingDelayMs(config.behavior.loading_delay_ms()));

@@ -39,14 +39,41 @@ pub(crate) enum StatusMessage {
         /// The target folder name.
         target: String,
     },
+    /// A live pointer gesture is carrying this many items.
+    Drag {
+        /// The carried item count.
+        count: u32,
+    },
 }
 
 impl StatusMessage {
     fn text(&self) -> String {
         match self {
             Self::Navigation { target } => format!("→ {target}"),
+            Self::Drag { count } => drag_text(*count),
         }
     }
+
+    /// How long the message lives, when it is timed at all.
+    ///
+    /// A drag message stays until the gesture ends, so it has no deadline and
+    /// arms no timer.
+    fn deadline_ms(&self, settings: StatusBarSettings) -> Option<u64> {
+        match self {
+            Self::Navigation { .. } => Some(u64::from(settings.transient_ms())),
+            Self::Drag { .. } => None,
+        }
+    }
+
+    /// Whether the message is a drag count.
+    const fn is_drag(&self) -> bool {
+        matches!(self, Self::Drag { .. })
+    }
+}
+
+/// The drag line for one carried count.
+fn drag_text(count: u32) -> String {
+    if count == 1 { "Dragging 1 item".to_owned() } else { format!("Dragging {count} items") }
 }
 
 /// Which text color the line should use.
@@ -118,8 +145,16 @@ impl StatusModel {
         &self.content
     }
 
+    /// Whether the live content is a drag count.
+    #[must_use]
+    pub(crate) fn is_drag(&self) -> bool {
+        matches!(&self.content, StatusContent::Transient { message, .. } if message.is_drag())
+    }
+
     /// Apply one event and return its effects.
-    pub(crate) fn transition(&mut self, event: StatusEvent) -> Vec<StatusEffect> {
+    ///
+    /// The bar settings decide which messages are timed at all.
+    pub(crate) fn transition(&mut self, event: StatusEvent, settings: StatusBarSettings) -> Vec<StatusEffect> {
         match event {
             StatusEvent::SummaryChanged => {
                 if matches!(self.content, StatusContent::Transient { .. }) {
@@ -130,8 +165,9 @@ impl StatusModel {
             }
             StatusEvent::TransientShown(message) => {
                 self.generation = self.generation.saturating_add(1);
+                let deadline = message.deadline_ms(settings);
                 self.content = StatusContent::Transient { message, generation: self.generation };
-                vec![StatusEffect::Deadline(self.generation)]
+                deadline.map_or_else(|| vec![StatusEffect::Repaint], |_| vec![StatusEffect::Deadline(self.generation)])
             }
             StatusEvent::TransientExpired(generation) => {
                 if matches!(&self.content, StatusContent::Transient { generation: current, .. } if *current == generation)
@@ -269,6 +305,10 @@ mod tests {
         }
     }
 
+    fn bar() -> StatusBarSettings {
+        StatusBarSettings::default()
+    }
+
     fn enabled() -> StatusBarSettings {
         StatusBarSettings::default()
             .apply(&ConfigChange::StatusBarShowHidden(true))
@@ -328,10 +368,10 @@ mod tests {
     #[test]
     fn a_transient_overlays_and_reclaims_the_summary() {
         let mut model = StatusModel::new();
-        let effects =
-            model.transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "Target".to_owned() }));
+        let effects = model
+            .transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "Target".to_owned() }), bar());
         assert_eq!(effects, vec![super::StatusEffect::Deadline(1)]);
-        model.transition(StatusEvent::SummaryChanged);
+        model.transition(StatusEvent::SummaryChanged, bar());
         assert_eq!(
             model.content(),
             &StatusContent::Transient {
@@ -340,28 +380,28 @@ mod tests {
             }
         );
 
-        assert_eq!(model.transition(StatusEvent::TransientExpired(1)), vec![super::StatusEffect::Repaint]);
+        assert_eq!(model.transition(StatusEvent::TransientExpired(1), bar()), vec![super::StatusEffect::Repaint]);
         assert_eq!(model.content(), &StatusContent::Summary);
     }
 
     #[test]
     fn an_older_generation_cannot_expire_a_newer_message() {
         let mut model = StatusModel::new();
-        model.transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "One".to_owned() }));
-        model.transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "Two".to_owned() }));
+        model.transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "One".to_owned() }), bar());
+        model.transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "Two".to_owned() }), bar());
 
-        assert_eq!(model.transition(StatusEvent::TransientExpired(1)), Vec::new());
+        assert_eq!(model.transition(StatusEvent::TransientExpired(1), bar()), Vec::new());
         assert!(matches!(
             model.content(),
             StatusContent::Transient { message: StatusMessage::Navigation { target }, .. } if target == "Two"
         ));
-        assert_eq!(model.transition(StatusEvent::TransientExpired(2)), vec![super::StatusEffect::Repaint]);
+        assert_eq!(model.transition(StatusEvent::TransientExpired(2), bar()), vec![super::StatusEffect::Repaint]);
     }
 
     #[test]
     fn clearing_an_absent_transient_does_nothing() {
         let mut model = StatusModel::new();
-        assert_eq!(model.transition(StatusEvent::TransientCleared), Vec::new());
+        assert_eq!(model.transition(StatusEvent::TransientCleared, bar()), Vec::new());
     }
 
     #[test]

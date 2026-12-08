@@ -69,6 +69,12 @@ impl ShellState {
         self.double_click_ms
     }
 
+    /// The movement in cells before a press becomes a drag.
+    #[must_use]
+    pub(crate) const fn drag_threshold_cells(&self) -> u16 {
+        self.drag_threshold_cells
+    }
+
     /// The delay before the loading placeholder paints.
     #[must_use]
     pub(crate) const fn loading_delay_ms(&self) -> u16 {
@@ -121,6 +127,7 @@ impl ShellState {
             self.browser_layout,
             self.sidebar,
             self.double_click_ms,
+            self.drag_threshold_cells,
             self.loading_delay_ms,
             self.wheel_step,
             self.file_view,
@@ -183,6 +190,7 @@ impl ShellState {
             | ConfigChange::SidebarShowBookmarks(_)
             | ConfigChange::SidebarShowDevices(_) => self.apply_sidebar_change(&change),
             ConfigChange::DoubleClickMs(ms) => self.double_click_ms = *ms,
+            ConfigChange::DragThresholdCells(cells) => self.drag_threshold_cells = *cells,
             ConfigChange::LoadingDelayMs(ms) => self.loading_delay_ms = *ms,
             ConfigChange::WheelStep(step) => self.wheel_step = *step,
             ConfigChange::PreviewWidth(width) => self.preview_width = *width,
@@ -453,6 +461,7 @@ impl ShellState {
         self.browser_layout = layout;
         self.sidebar = sidebar;
         self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
+        self.drag_threshold_cells = crate::config::DRAG_THRESHOLD_CELLS_DEFAULT;
         self.loading_delay_ms = crate::config::LOADING_DELAY_MS_DEFAULT;
         self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
         self.preview_open = false;
@@ -504,6 +513,7 @@ impl ShellState {
             ConfigChange::SidebarShowBookmarks(visibility.bookmarks()),
             ConfigChange::SidebarShowDevices(visibility.devices()),
             ConfigChange::DoubleClickMs(self.double_click_ms),
+            ConfigChange::DragThresholdCells(self.drag_threshold_cells),
             ConfigChange::LoadingDelayMs(self.loading_delay_ms),
             ConfigChange::WheelStep(self.wheel_step),
             ConfigChange::PreviewWidth(self.preview_width),

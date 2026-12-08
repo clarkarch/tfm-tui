@@ -432,6 +432,7 @@ pub(super) fn install_input_handlers(
     type_search: TypeSearchGate,
     search_arrows: SearchArrowGate,
     toast_gate: ToastGate,
+    gesture_gate: super::gesture::GestureGate,
     context_gate: super::super::context_menu_view::ContextMenuGate,
     dialog_gate: super::super::dialog_view::DialogGate,
 ) {
@@ -675,7 +676,9 @@ pub(super) fn install_input_handlers(
         if key.matches("escape") {
             if focus.target() != FocusTarget::Terminal {
                 cx.prevent_default();
-                if toast_gate.visible() {
+                if gesture_gate.is_live() {
+                    let _ = key_proxy.send(RuntimeEvent::GestureCancel);
+                } else if toast_gate.visible() {
                     let _ = key_proxy.send(RuntimeEvent::ToastDismissNewest);
                 } else {
                     let _ = key_proxy.send(RuntimeEvent::OpenMenu(super::MenuOpenSource::Escape));

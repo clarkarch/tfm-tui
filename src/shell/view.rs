@@ -13,7 +13,7 @@ use crate::icons::view::IconView;
 use crate::launch::Target;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Justify, Length, MousePointer,
+    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, Length, MousePointer,
     ScrollBox, Sides, Text, Theme, View, Widget, WrapMode,
 };
 use std::cell::Cell;
@@ -35,6 +35,8 @@ struct FileWidgets {
     root: View,
     directory_bar: View,
     body: View,
+    /// The border-only rubber-band marquee, painted over the rows.
+    band: View,
     title: Text,
     message: MessageWidgets,
     grid: Option<ScrollBox>,
@@ -165,7 +167,7 @@ impl ShellView {
             View::new(app).row().height(1).bg(theme.background).padding_x(1).visible(false).child(&notice_text);
 
         let sidebar = build_sidebar(app, &theme, &resolved);
-        let files = build_files(app, target, &theme, proxy);
+        let files = build_files(app, target, &theme, &resolved, proxy);
 
         let preview_title = Text::new(app, "Preview").fg(theme.muted).selectable(false);
         let preview_empty = Text::new(app, "No preview.").fg(theme.muted).selectable(false);
@@ -251,6 +253,7 @@ impl ShellView {
         self.sidebar.title.apply_theme(&self.resolved);
         self.notice_text.fg(theme.warning);
         self.files.title.fg(theme.muted);
+        self.files.band.border_color(super::theme_adapter::to_open_color(self.resolved.accent));
         self.files.message.caption.fg(theme.muted);
         self.files.message.detail.fg(theme.muted);
         self.preview_title.fg(theme.muted);
@@ -355,8 +358,43 @@ impl ShellView {
         self.files.body.add(&self.files.message.root);
         self.files.body.add(grid);
         self.files.body.add(list);
+        // Last, so it paints over every row.
+        self.files.body.add(&self.files.band);
         self.files.grid = Some(grid.clone());
         self.files.list = Some(list.clone());
+    }
+
+    /// Show the rubber-band marquee, or hide it for `None`.
+    ///
+    /// The rectangle arrives in screen cells; it is clamped to the file body
+    /// and translated into body-relative coordinates. A non-empty rectangle
+    /// always paints at least one cell.
+    pub(crate) fn set_band(&self, rect: Option<(u16, u16, u16, u16)>) {
+        let Some((left, top, right, bottom)) = rect else {
+            self.files.band.visible(false);
+            return;
+        };
+        let body = self.files.body.rect();
+        if body.width < 1.0 || body.height < 1.0 {
+            self.files.band.visible(false);
+            return;
+        }
+        let body_left = super::layout::screen_cell(body.screen_x);
+        let body_top = super::layout::screen_cell(body.screen_y);
+        let body_right = body_left.saturating_add(super::layout::screen_cell(f64::from(body.width))).saturating_sub(1);
+        let body_bottom = body_top.saturating_add(super::layout::screen_cell(f64::from(body.height))).saturating_sub(1);
+        let left = left.clamp(body_left, body_right.max(body_left));
+        let top = top.clamp(body_top, body_bottom.max(body_top));
+        let right = right.clamp(left, body_right.max(left));
+        let bottom = bottom.clamp(top, body_bottom.max(top));
+        let width = right.saturating_sub(left).saturating_add(1);
+        let height = bottom.saturating_sub(top).saturating_add(1);
+        self.files
+            .band
+            .position(Edge::Left, u32::from(left.saturating_sub(body_left)))
+            .position(Edge::Top, u32::from(top.saturating_sub(body_top)))
+            .size(u32::from(width), u32::from(height))
+            .visible(true);
     }
 
     /// Show the active file view and hide the other.
@@ -552,7 +590,22 @@ impl ShellView {
         self.focus_adapter.clone()
     }
 
-    /// Whether one cell sits on the visible status bar.
+    /// Whether one cell sits inside the open terminal drawer.
+    pub(crate) fn terminal_contains_point(&self, column: u16, row: u16) -> bool {
+        self.terminal.is_visible() && super::layout::point_inside(self.terminal.rect(), column, row)
+    }
+
+    /// Mark or unmark the terminal as the live drop target.
+    pub(crate) fn set_terminal_drop(&self, dropping: bool) {
+        if dropping {
+            self.terminal.border_color(super::theme_adapter::to_open_color(self.resolved.accent));
+            self.terminal_title.fg(super::theme_adapter::to_open_color(self.resolved.accent));
+        } else {
+            self.terminal.border_color(self.theme.border);
+            self.terminal_title.fg(self.theme.muted);
+        }
+    }
+
     pub(crate) fn status_contains_point(&self, column: u16, row: u16) -> bool {
         self.status.enabled()
             && self.files.status.is_visible()
@@ -569,12 +622,32 @@ fn build_sidebar(app: &App, theme: &Theme, resolved: &ResolvedTheme) -> SidebarW
     SidebarWidgets { root, header, body, title }
 }
 
-fn build_files(app: &App, _target: &Target, theme: &Theme, proxy: &AppProxy) -> FileWidgets {
+fn build_files(app: &App, _target: &Target, theme: &Theme, resolved: &ResolvedTheme, proxy: &AppProxy) -> FileWidgets {
     let directory_bar = View::new(app).row().height(1).bg(theme.background).padding_x(1);
     let title = Text::new(app, "Files").fg(theme.muted).selectable(false);
     let empty = Text::new(app, "File browsing is not available yet.").fg(theme.muted).selectable(false);
     let message = build_message(app, theme);
-    let body = View::new(app).column().grow(1.0).bg(theme.background).padding_x(1).gap(1).child(&title).child(&empty);
+    // A border and no fill: a translucent fill over a thumbnail unreserves the
+    // covered rect, so only the accent border paints.
+    let band = View::new(app)
+        .absolute()
+        .position(Edge::Left, 0u32)
+        .position(Edge::Top, 0u32)
+        .size(1u32, 1u32)
+        .border(BorderStyle::Rounded)
+        .border_color(super::theme_adapter::to_open_color(resolved.accent))
+        .fill_dims_images(false)
+        .z_index(10)
+        .visible(false);
+    let body = View::new(app)
+        .column()
+        .grow(1.0)
+        .bg(theme.background)
+        .padding_x(1)
+        .gap(1)
+        .child(&title)
+        .child(&empty)
+        .child(&band);
     let status_text =
         Text::new(app, "0 selected").fg(theme.muted).wrap(WrapMode::None).truncate(true).selectable(false);
     status_text.grow(1.0);
@@ -592,7 +665,7 @@ fn build_files(app: &App, _target: &Target, theme: &Theme, proxy: &AppProxy) -> 
         .child(&body)
         .child(&status);
 
-    FileWidgets { root, directory_bar, body, title, message, grid: None, list: None, status, status_text }
+    FileWidgets { root, directory_bar, body, band, title, message, grid: None, list: None, status, status_text }
 }
 
 fn build_message(app: &App, theme: &Theme) -> MessageWidgets {

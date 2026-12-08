@@ -66,6 +66,7 @@ use crate::browser::ViewMode;
 use crate::browser::geometry::{BrowserLayout, TileMetrics, WrapMode};
 use crate::browser::{Browser, Focus};
 use crate::config::ThumbnailFit;
+use crate::dnd::Target;
 use crate::icons::IconSettings;
 use crate::icons::catalog::Catalog;
 use crate::icons::runtime::{IconRuntime, IconSlotSize};
@@ -197,6 +198,7 @@ struct RowContext<'a> {
     hidden_muted: bool,
     folder_icons: bool,
     inline: Option<&'a InlineEdit>,
+    drop_hover: Option<&'a Target>,
     thumbs: &'a mut ThumbnailState,
 }
 
@@ -280,6 +282,8 @@ struct Rows {
     ticker: Option<AnimationTick>,
     smooth_scrolling: bool,
     smooth_scroll_ms: u16,
+    /// Whether a live gesture holds the current window.
+    frozen: bool,
 }
 
 /// The mounted adapter and its reusable rows.
@@ -321,6 +325,29 @@ impl RowView {
         })
     }
 
+    /// The mounted entry indices whose rows overlap one inclusive rectangle.
+    ///
+    /// The pool holds every visible row while a gesture freezes the window, so
+    /// the rectangle is checked against mounted row rects instead of re-deriving
+    /// the grid math.
+    pub(crate) fn indexes_in_rect(&self, rect: (u16, u16, u16, u16)) -> Vec<usize> {
+        let (left, top, right, bottom) =
+            (f64::from(rect.0), f64::from(rect.1), f64::from(rect.2) + 1.0, f64::from(rect.3) + 1.0);
+        let rows = self.rows.borrow();
+        rows.pool
+            .iter()
+            .filter_map(|slot| {
+                let index = slot.mounted_index?;
+                let row = slot.root.rect();
+                let overlaps = row.screen_x < right
+                    && row.screen_x + f64::from(row.width) > left
+                    && row.screen_y < bottom
+                    && row.screen_y + f64::from(row.height) > top;
+                overlaps.then(|| usize::try_from(index).ok()).flatten()
+            })
+            .collect()
+    }
+
     pub(crate) fn contains_point(&self, column: u16, row: u16) -> bool {
         super::layout::point_inside(self.scroll.rect(), column, row)
             || self.rows.borrow().pool.iter().any(|slot| super::layout::point_inside(slot.root.rect(), column, row))
@@ -334,12 +361,25 @@ impl RowView {
         scroll.on_click(move |_, _| {
             let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
         });
-        let empty_right = proxy.clone();
-        scroll.on_mouse(move |cx, event| {
-            if matches!(event.kind, opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Right)) {
-                cx.stop_propagation();
-                let _ = empty_right.send(RuntimeEvent::ContextEmptyClick { column: event.x, row: event.y });
+        // The three left arms arm, extend, and commit a rubber band. They do
+        // not stop propagation, so the click that ends a press without motion
+        // still reaches the background click handler below.
+        let empty_pointer = proxy.clone();
+        scroll.on_mouse(move |cx, event| match event.kind {
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left) => {
+                let _ = empty_pointer.send(RuntimeEvent::BackgroundPress { column: event.x, row: event.y });
             }
+            opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left) => {
+                let _ = empty_pointer.send(RuntimeEvent::BackgroundDrag { column: event.x, row: event.y });
+            }
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left) => {
+                let _ = empty_pointer.send(RuntimeEvent::BackgroundRelease { column: event.x, row: event.y });
+            }
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Right) => {
+                cx.stop_propagation();
+                let _ = empty_pointer.send(RuntimeEvent::ContextEmptyClick { column: event.x, row: event.y });
+            }
+            _ => {}
         });
         let canvas = View::new(app).absolute().position(Edge::Left, 0u32).position(Edge::Top, 0u32);
         scroll.add(&canvas);
@@ -382,6 +422,7 @@ impl RowView {
                 ticker: None,
                 smooth_scrolling: crate::config::SMOOTH_SCROLLING_DEFAULT,
                 smooth_scroll_ms: crate::config::SMOOTH_SCROLL_MS_DEFAULT,
+                frozen: false,
             })
         });
         let wheel_rows = Rc::downgrade(&rows);
@@ -522,6 +563,26 @@ impl RowView {
         rows.pool.iter().filter_map(|slot| slot.mounted_index).collect()
     }
 
+    /// The centre cell of one mounted row, for tests.
+    #[cfg(test)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::as_conversions,
+        reason = "test-only cell math over a small, non-negative rect"
+    )]
+    pub(crate) fn cell_for_index(&self, index: u32) -> Option<(u16, u16)> {
+        let rows = self.rows.try_borrow().ok()?;
+        let slot = rows.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        let rect = slot.root.rect();
+        if rect.width <= 0.0 || rect.height <= 0.0 {
+            return None;
+        }
+        let x = u16::try_from((rect.screen_x + (f64::from(rect.width) / 2.0)).round() as i64).ok()?;
+        let y = u16::try_from((rect.screen_y + (f64::from(rect.height) / 2.0)).round() as i64).ok()?;
+        Some((x, y))
+    }
+
     /// The mounted role for one index, for tests.
     #[cfg(test)]
     pub(crate) fn role_for_index(&self, index: u32) -> Option<String> {
@@ -568,6 +629,14 @@ impl RowView {
         self.scroll.height(height);
     }
 
+    /// Hold the current window while a gesture is live.
+    ///
+    /// A frozen sync keeps every mounted row and only re-presents it, so the
+    /// pointer cannot be left over a row that a scroll rebuilt underneath it.
+    pub(crate) fn freeze_window(&mut self, frozen: bool) {
+        self.rows.borrow_mut().frozen = frozen;
+    }
+
     /// Return the scroll position to the top after a navigation.
     pub(crate) fn reset_scroll(&mut self) {
         {
@@ -602,6 +671,7 @@ impl RowView {
         hovered: Option<usize>,
         area: (u16, u16),
         inline: Option<&InlineEdit>,
+        drop_hover: Option<&Target>,
         paint: &mut RowPaint<'_>,
         now: SystemTime,
     ) {
@@ -661,7 +731,9 @@ impl RowView {
         rows.visible_rows = visible;
         let replaced = rows.pending_replaced || total_rows != rows.total_rows;
         rows.pending_replaced = false;
-        let mut effect = if windowed != rows.windowed {
+        let mut effect = if rows.frozen {
+            WindowEffect::Unchanged
+        } else if windowed != rows.windowed {
             rows.window.set_windowed(windowed, top, viewport_rows, total_rows)
         } else if replaced {
             rows.window.replaced(top, viewport_rows, total_rows)
@@ -670,7 +742,7 @@ impl RowView {
         } else {
             WindowEffect::Unchanged
         };
-        if replaced && matches!(&effect, WindowEffect::Unchanged) {
+        if replaced && !rows.frozen && matches!(&effect, WindowEffect::Unchanged) {
             effect = rows.window.replaced(top, viewport_rows, total_rows);
         }
         if replaced || shape_changed {
@@ -695,8 +767,10 @@ impl RowView {
         }
 
         let follow_top = current_top(&rows.scroll, rows.stride);
-        let follow = rows.window.follow(follow_top, viewport_rows, total_rows);
-        effect = merge_effect(effect, follow);
+        if !rows.frozen {
+            let follow = rows.window.follow(follow_top, viewport_rows, total_rows);
+            effect = merge_effect(effect, follow);
+        }
         rows.total_rows = total_rows;
         rows.windowed = windowed;
 
@@ -730,6 +804,7 @@ impl RowView {
             hidden_muted: paint.hidden_muted,
             folder_icons: paint.folder_icons,
             inline,
+            drop_hover,
             thumbs: paint.thumbs,
         };
         rows.apply(&effect);
@@ -813,10 +888,20 @@ macro_rules! row_view_sync {
             hovered: Option<usize>,
             area: (u16, u16),
             inline: Option<&$crate::shell::inline_edit::InlineEdit>,
+            drop_hover: Option<&$crate::dnd::Target>,
             paint: &mut $crate::shell::row_view::RowPaint<'_>,
             $($now: std::time::SystemTime)?
         ) {
-            self.0.sync(browser, layout, hovered, area, inline, paint, $crate::shell::row_view::row_view_now!($($now)?));
+            self.0.sync(
+                browser,
+                layout,
+                hovered,
+                area,
+                inline,
+                drop_hover,
+                paint,
+                $crate::shell::row_view::row_view_now!($($now)?),
+            );
         }
     };
 }
@@ -972,7 +1057,7 @@ mod tests {
             let seen = std::rc::Rc::new(std::cell::Cell::new(u32::MAX));
             let sink = std::rc::Rc::clone(&seen);
             app.on_message(move |_, event: &crate::shell::runtime::RuntimeEvent| {
-                if let crate::shell::runtime::RuntimeEvent::FileClick { index, .. } = event {
+                if let crate::shell::runtime::RuntimeEvent::FilePress { index, .. } = event {
                     sink.set(u32::try_from(*index).unwrap_or(u32::MAX));
                 }
             });

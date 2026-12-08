@@ -20,7 +20,8 @@ pub(crate) fn bar_transient_expired(runtime: &mut ShellRuntime, app: &App, gener
 }
 
 pub(crate) fn apply_event(runtime: &mut ShellRuntime, app: &App, event: StatusEvent) {
-    for effect in runtime.status.transition(event) {
+    let settings = runtime.state.status_bar();
+    for effect in runtime.status.transition(event, settings) {
         match effect {
             StatusEffect::Repaint => runtime.sync_file_area(app),
             StatusEffect::Deadline(generation) => {
@@ -42,6 +43,23 @@ pub(crate) fn show_navigation_transient(runtime: &mut ShellRuntime, app: &App, t
         return;
     }
     apply_event(runtime, app, StatusEvent::TransientShown(StatusMessage::Navigation { target }));
+}
+
+/// Show the live drag count, keeping one message while the gesture lasts.
+pub(crate) fn show_drag(runtime: &mut ShellRuntime, app: &App, count: u32) {
+    let settings = runtime.state.status_bar();
+    if !settings.transient() {
+        return;
+    }
+    apply_event(runtime, app, StatusEvent::TransientShown(StatusMessage::Drag { count }));
+}
+
+/// Return the bar to its summary after a gesture, if a drag owned it.
+pub(crate) fn clear(runtime: &mut ShellRuntime, app: &App) {
+    if !runtime.status.is_drag() {
+        return;
+    }
+    apply_event(runtime, app, StatusEvent::TransientCleared);
 }
 
 /// Cancel the running status transient timer.
