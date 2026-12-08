@@ -17,6 +17,7 @@ pub(crate) fn hover(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, index: Option<u
 pub(crate) fn view_scrolled(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, view: crate::browser::ViewMode) {
     if runtime.browser.preferences().view == view {
         runtime.sync_file_view(cx.app());
+        runtime.edge_scrolled(cx.app());
     }
 }
 

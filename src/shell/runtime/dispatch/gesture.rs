@@ -22,6 +22,11 @@ pub(crate) fn release(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, column: u16, 
     runtime.release(cx, column, row);
 }
 
+/// One pane-edge auto-scroll tick.
+pub(crate) fn edge_scroll(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
+    runtime.edge_scroll_tick(cx.app());
+}
+
 pub(crate) fn background_press(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, column: u16, row: u16) {
     runtime.background_press(cx, column, row);
 }

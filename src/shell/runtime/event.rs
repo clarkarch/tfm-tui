@@ -116,6 +116,8 @@ pub(crate) enum RuntimeEvent {
         /// The session token the timer belongs to.
         token: u64,
     },
+    /// The pane-edge drag auto-scroll timer came due.
+    DragEdgeScroll,
     /// An incoming remote request timer came due.
     RemoteTimer {
         /// The request token the timer belongs to.

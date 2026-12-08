@@ -230,6 +230,12 @@ struct ShellRuntime {
     dnd_timer: Option<TimerId>,
     /// The painted drop target, always projected from `dnd.hover()`.
     dnd_hover: Option<crate::dnd::Target>,
+    /// The crumb a live drop hover paints.
+    dnd_hover_crumb: Option<usize>,
+    /// The armed pane-edge auto-scroll timer while a drag holds an edge.
+    edge_scroll_timer: Option<TimerId>,
+    /// The last cell an auto-scroll re-resolves the hover at.
+    edge_scroll_cell: Option<(u16, u16)>,
     capture_gate: CaptureGate,
     repeat_gate: input::RepeatGate,
     type_search_gate: input::TypeSearchGate,
@@ -318,6 +324,7 @@ impl ShellRuntime {
             RuntimeEvent::GestureCancel => dispatch::gesture::cancel(self, cx),
             RuntimeEvent::DndReply(reply) => dnd::reply(self, cx, reply),
             RuntimeEvent::DndTimer { token } => dnd::timer(self, cx, *token),
+            RuntimeEvent::DragEdgeScroll => dispatch::gesture::edge_scroll(self, cx),
             RuntimeEvent::RemoteTimer { token } => dnd_remote::timeout(self, cx.app(), *token),
             RuntimeEvent::ContextClick { index, column, row } => {
                 dispatch::context::click(self, cx, *index, *column, *row);
@@ -525,6 +532,7 @@ impl ShellRuntime {
             return;
         }
         self.shut_down = true;
+        self.stop_edge_scroll(app);
         dnd::shutdown(self, app);
         dnd_remote::shutdown(self, app);
         effects::quit::cancel_config_retry(self, app);
@@ -667,7 +675,7 @@ mod tests {
     use crate::theme::ThemeSettings;
     use opentui::prelude::Modifiers;
     use opentui::testing::TestApp;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -3480,6 +3488,67 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_held_on_the_last_row_scrolls_the_window() {
+        use crate::browser::ViewMode;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        for index in 0..40 {
+            std::fs::create_dir_all(tree.root.join(format!("dir-{index:02}"))).expect("the folder");
+        }
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
+        let _ = app.render();
+        let first = runtime.borrow().list.mounted_indices().into_iter().min().expect("a mounted row");
+        let before = runtime.borrow().list.mounted_indices().into_iter().max().expect("a mounted row");
+        let ((left, top), (right, bottom)) = pane_corners(&runtime);
+        // The pane's last row cell, stepping up past any padding below it.
+        let target = (top..=bottom)
+            .rev()
+            .find_map(|row| {
+                (left..=right)
+                    .find(|column| runtime.borrow().list.index_for_point(*column, row).is_some())
+                    .map(|column| (column, row))
+            })
+            .expect("a mounted row touches the pane bottom");
+        let start = runtime.borrow().list.cell_for_index(first).expect("the first row mounts");
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            start,
+            Modifiers::NONE,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left),
+            target,
+            Modifiers::NONE,
+        );
+        let initial = match runtime.borrow().dnd_hover.clone() {
+            Some(crate::dnd::Target::Folder { path, .. }) => path,
+            other => panic!("the last visible row is a folder target: {other:?}"),
+        };
+
+        let mut reached = None;
+        for _ in 0..20 {
+            app.advance(Duration::from_millis(70));
+            let _ = app.render();
+            if let Some(crate::dnd::Target::Folder { path, .. }) = runtime.borrow().dnd_hover.clone()
+                && path > initial
+            {
+                reached = Some(path);
+                break;
+            }
+        }
+        let reached = reached.expect("the hover reaches a row that was off-screen");
+        assert!(reached > initial, "the hover moves down the list");
+        assert!(
+            runtime.borrow().list.mounted_indices().into_iter().max().unwrap_or(0) > before,
+            "the window scrolled past its old last row"
+        );
+        assert!(runtime.borrow().edge_scroll_cell.is_some(), "the edge timer keeps following");
+    }
+
+    #[test]
     fn escape_cancels_a_band_and_keeps_the_selection() {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
@@ -3735,6 +3804,26 @@ mod tests {
     }
 
     #[test]
+    fn a_real_kitty_self_drop_sequence_moves() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=E;OK"));
+        let folder = row_cell(&app, &runtime, 0);
+        dnd_reply(
+            &app,
+            &dnd_frame(&format!("t=m:x={}:y={}:X=378:Y=240:o=3;text/uri-list text/plain", folder.0, folder.1)),
+        );
+        dnd_reply(
+            &app,
+            &dnd_frame(&format!("t=M:x={}:y={}:X=378:Y=240:o=3;text/uri-list text/plain", folder.0, folder.1)),
+        );
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=2")), "the drop finishes");
+        assert!(app.wait_until(Duration::from_secs(5), || tree.root.join("a-folder/b.txt").is_file()));
+    }
+
+    #[test]
     fn a_self_drop_on_a_folder_moves_the_payload() {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
@@ -3747,6 +3836,25 @@ mod tests {
             app.wait_until(Duration::from_secs(5), || tree.root.join("a-folder/b.txt").is_file()),
             "the payload moves into the folder"
         );
+    }
+
+    #[test]
+    fn an_alt_self_drop_on_a_folder_copies_and_leaves_the_source() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_press(&app, &runtime, 1, Modifiers::ALT);
+        dnd_reply(&app, &dnd_frame("t=o:x=1"));
+        let _ = dnd_frames(&app);
+        let folder = row_cell(&app, &runtime, 0);
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", folder.0, folder.1)));
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=2")));
+        assert!(
+            app.wait_until(Duration::from_secs(5), || tree.root.join("a-folder/b.txt").is_file()),
+            "an alt self-drop copies into the folder"
+        );
+        assert!(tree.root.join("b.txt").is_file(), "the source stays put");
     }
 
     #[test]
@@ -4079,7 +4187,7 @@ mod tests {
         remote_drop(&app, b"file:///far/a\r\nfile:///far2/a");
         let frames = dnd_frames(&app);
         assert!(frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=r:x=1:y=1\x1b\\".as_slice()));
-        let staging = runtime.borrow().remote.staging().map(std::path::Path::to_path_buf);
+        let staging = runtime.borrow().remote.staging().map(Path::to_path_buf);
         let staging = staging.expect("the first request creates staging");
 
         remote_serve(&app, 1, 1, false, b"one", true);
@@ -4158,7 +4266,7 @@ mod tests {
         let _ = dnd_frames(&app);
 
         remote_drop(&app, b"file:///far/a");
-        let staging = runtime.borrow().remote.staging().map(std::path::Path::to_path_buf);
+        let staging = runtime.borrow().remote.staging().map(Path::to_path_buf);
         let staging = staging.expect("staging exists while the request waits");
         assert!(staging.is_dir());
         let _ = dnd_frames(&app);
@@ -4178,7 +4286,7 @@ mod tests {
         let _ = dnd_frames(&app);
 
         remote_drop(&app, b"file:///far/a");
-        let staging = runtime.borrow().remote.staging().map(std::path::Path::to_path_buf);
+        let staging = runtime.borrow().remote.staging().map(Path::to_path_buf);
         let staging = staging.expect("staging exists while the request waits");
         assert!(staging.is_dir());
         runtime.borrow_mut().shutdown_work(&app);
@@ -4206,6 +4314,32 @@ mod tests {
         let base = crate::shell::surfaces::selection_base(&resolved, runtime.state.ui_style());
         let (surface, _) = crate::shell::surfaces::selected_colors(&resolved, base);
         crate::shell::theme_adapter::to_open_color(surface)
+    }
+
+    /// The background a drop-hovered crumb paints.
+    fn crumb_hover_bg(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> opentui::prelude::Color {
+        crate::shell::theme_adapter::to_open_color(runtime.borrow().published_theme.surface_high)
+    }
+
+    /// One cell inside the top-bar crumb for this directory.
+    ///
+    /// The last matching cell is used, so the cell sits on the label rather
+    /// than on the crumb's icon slot, whose raster carries its own background.
+    fn crumb_cell(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>, path: &Path) -> (u16, u16) {
+        let _ = app.render();
+        let runtime = runtime.borrow();
+        for row in 0..4 {
+            let mut found = None;
+            for column in 0..120 {
+                if runtime.top_bar.crumb_at(column, row).is_some_and(|(_, location)| location.as_path() == Some(path)) {
+                    found = Some((column, row));
+                }
+            }
+            if let Some(cell) = found {
+                return cell;
+            }
+        }
+        panic!("the crumb for {} is not mounted", path.display());
     }
 
     /// One cell inside the mounted place row with this flattened index.
@@ -4411,6 +4545,41 @@ mod tests {
             app.wait_until(Duration::from_secs(5), || stick.join("b.txt").is_file()),
             "the payload moves into the place the hover named"
         );
+    }
+
+    #[test]
+    fn a_crumb_hover_paints_and_clears_and_the_drop_moves_into_the_ancestor() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        std::fs::write(tree.root.join("a-folder/nested.txt"), b"x").expect("the nested file");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        runtime.borrow_mut().apply_browser_event(
+            &app,
+            BrowserEvent::Navigate { location: Location::Directory(tree.root.join("a-folder")), selected: None },
+        );
+        wait_listing_ready(&app, &runtime);
+        let _ = dnd_session(&app, &runtime, 0);
+        let crumb = crumb_cell(&app, &runtime, &tree.root);
+        let bg = crumb_hover_bg(&runtime);
+        let (x, y) = cell_at(crumb.0, crumb.1);
+        assert_ne!(app.render().cell(x, y).map(|cell| cell.bg), Some(bg), "the crumb starts at rest");
+
+        dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", crumb.0, crumb.1)));
+        assert!(matches!(runtime.borrow().dnd_hover, Some(crate::dnd::Target::Folder { .. })));
+        assert_eq!(app.render().cell(x, y).map(|cell| cell.bg), Some(bg), "the hovered crumb paints the surface");
+
+        let (_, bottom) = pane_corners(&runtime);
+        dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", bottom.0, bottom.1)));
+        assert_ne!(app.render().cell(x, y).map(|cell| cell.bg), Some(bg), "leaving the crumb restores it");
+
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", crumb.0, crumb.1)));
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=2")));
+        assert!(
+            app.wait_until(Duration::from_secs(5), || tree.root.join("nested.txt").is_file()),
+            "the payload moves into the ancestor"
+        );
+        assert!(!tree.root.join("a-folder/nested.txt").exists(), "the source leaves the folder");
     }
 
     #[test]

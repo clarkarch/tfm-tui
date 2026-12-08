@@ -37,7 +37,10 @@ use opentui::prelude::{App, Cx, Modifiers};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How often a drag held on a pane edge scrolls one row.
+const EDGE_SCROLL_MS: u64 = 60;
 
 /// Framework-boundary gate that a live local gesture feeds the Escape key.
 ///
@@ -86,6 +89,11 @@ impl ShellRuntime {
                 return None;
             };
             return Some(Target::Place { key: place.key(), trash: self.in_trash_files(path) });
+        }
+        // An ancestor crumb is a real directory destination and outranks the
+        // rows and the pane under it.
+        if let Some((_, path)) = self.top_bar.droppable_crumb(column, row) {
+            return Some(Target::Folder { path: path.clone(), trash: self.in_trash_files(&path) });
         }
         // A directory row is its own target; anything else falls through to
         // the pane, which is a target only for a real directory. Only the
@@ -165,6 +173,8 @@ impl ShellRuntime {
                 DndEffect::Hover(target) => {
                     self.dnd_hover = target;
                     self.view.set_terminal_drop(matches!(self.dnd_hover, Some(Target::Terminal)));
+                    let crumb = self.dnd_hover.as_ref().and(self.dnd_hover_crumb);
+                    self.top_bar.set_drop_crumb(crumb);
                     sync = true;
                 }
                 DndEffect::Freeze(frozen) => {
@@ -204,6 +214,7 @@ impl ShellRuntime {
     /// Returns whether a gesture was live, so the caller knows the cancel
     /// already synced the file area and need not do it twice.
     pub(super) fn cancel_dnd(&mut self, app: &App) -> bool {
+        self.stop_edge_scroll(app);
         if !self.dnd.owns_pointer() {
             return false;
         }
@@ -218,6 +229,7 @@ impl ShellRuntime {
         let Some(path) = self.browser.visible_entries().get(index).map(|entry| entry.path.clone()) else {
             return;
         };
+        self.dnd.log(&format!("press index={index} cell={column},{row} path={}", path.display()));
         let app = cx.app();
         self.cancel_dnd(app);
         if self.state.inline_path().is_some_and(|editing| editing != path) {
@@ -298,8 +310,10 @@ impl ShellRuntime {
         if !self.dnd.is_live() {
             return;
         }
+        self.dnd_hover_crumb = self.top_bar.droppable_crumb(column, row).map(|(index, _)| index);
         let target = self.drop_target(column, row);
         self.feed_dnd(app, DndEvent::Hover(target));
+        self.follow_edge(app, column, row);
         self.sync_file_area(app);
     }
 
@@ -309,6 +323,7 @@ impl ShellRuntime {
             return;
         }
         let app = cx.app();
+        self.stop_edge_scroll(app);
         self.view.set_band(None);
         self.feed_dnd(app, DndEvent::Release((column, row)));
         if let Some(pending) = self.dnd.pending().cloned() {
@@ -352,6 +367,7 @@ impl ShellRuntime {
             return;
         }
         let app = cx.app();
+        self.stop_edge_scroll(app);
         self.feed_dnd(app, DndEvent::Move((column, row)));
         let hits = self.dnd.band_rect().map(|rect| self.band_paths(rect)).unwrap_or_default();
         self.dnd.set_band_hits(hits);
@@ -367,5 +383,78 @@ impl ShellRuntime {
             crate::browser::ViewMode::List => self.list.indexes_in_rect(rect),
         };
         indexes.into_iter().filter_map(|index| entries.get(index).map(|entry| entry.path.clone())).collect()
+    }
+
+    /// Keep a drag on a pane edge scrolling one row per tick, or cancel it.
+    pub(super) fn follow_edge(&mut self, app: &App, column: u16, row: u16) {
+        if !self.dnd.is_tripped() && self.dnd.session_payload().is_none() {
+            self.stop_edge_scroll(app);
+            return;
+        }
+        if self.edge_direction(column, row).is_none() {
+            self.stop_edge_scroll(app);
+            return;
+        }
+        self.edge_scroll_cell = Some((column, row));
+        if self.edge_scroll_timer.is_some() {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        self.edge_scroll_timer = Some(app.set_timeout(Duration::from_millis(EDGE_SCROLL_MS), move |_| {
+            let _ = proxy.send(super::RuntimeEvent::DragEdgeScroll);
+        }));
+    }
+
+    /// The scroll direction a pane edge cell asks for: -1 up, 1 down.
+    fn edge_direction(&self, column: u16, row: u16) -> Option<i32> {
+        match self.browser.preferences().view {
+            crate::browser::ViewMode::Grid => self.grid.edge_scroll(column, row),
+            crate::browser::ViewMode::List => self.list.edge_scroll(column, row),
+        }
+    }
+
+    /// Cancel the edge auto-scroll and forget its cell.
+    pub(super) fn stop_edge_scroll(&mut self, app: &App) {
+        self.edge_scroll_cell = None;
+        if let Some(timer) = self.edge_scroll_timer.take() {
+            app.cancel_timer(timer);
+        }
+    }
+
+    /// One auto-scroll tick: request one row, and let the scroll report re-hover.
+    pub(super) fn edge_scroll_tick(&mut self, app: &App) {
+        self.edge_scroll_timer = None;
+        let Some((column, row)) = self.edge_scroll_cell else {
+            return;
+        };
+        let Some(direction) = self.edge_direction(column, row) else {
+            self.edge_scroll_cell = None;
+            return;
+        };
+        match self.browser.preferences().view {
+            crate::browser::ViewMode::Grid => self.grid.scroll_rows(direction),
+            crate::browser::ViewMode::List => self.list.scroll_rows(direction),
+        }
+        self.sync_file_view(app);
+    }
+
+    /// Re-resolve the hover after an auto-scroll moved the window under the pointer.
+    pub(super) fn edge_scrolled(&mut self, app: &App) {
+        let Some((column, row)) = self.edge_scroll_cell else {
+            return;
+        };
+        if !self.dnd.owns_pointer() {
+            self.stop_edge_scroll(app);
+            return;
+        }
+        self.dnd_hover_crumb = self.top_bar.droppable_crumb(column, row).map(|(index, _)| index);
+        let target = self.drop_target(column, row);
+        if self.dnd.is_live() {
+            self.feed_dnd(app, DndEvent::Hover(target));
+            self.sync_file_area(app);
+        } else if self.dnd.session_payload().is_some() {
+            super::dnd::self_hover(self, app, target);
+        }
+        self.follow_edge(app, column, row);
     }
 }

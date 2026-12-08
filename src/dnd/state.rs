@@ -52,6 +52,9 @@
 //! - `Shutdown` cancels the epilogue, clears the session, and is idempotent.
 //! - The incoming drop owns the pointer whenever it is live, and `Cancel` or
 //!   `Shutdown` also clears it through its own leave and shutdown endings.
+//! - The `alt` modifier is snapshotted at the press and survives the offer, so
+//!   the self-drop of the session that press started copies instead of moving;
+//!   a background press clears it.
 //!
 //! The band's covered paths are a projection the runtime refreshes with
 //! [`Dnd::set_band_hits`] after each move, because only the runtime knows the
@@ -385,6 +388,8 @@ pub struct Dnd {
     log_path: Option<PathBuf>,
     /// The toggle the last release owed, readable after the transition.
     pub(super) committed: Option<PendingToggle>,
+    /// Whether `alt` was held at the last entry press, so its self-drop copies.
+    press_alt: bool,
 }
 
 impl Dnd {
@@ -549,6 +554,12 @@ impl Dnd {
         self.committed.as_ref()
     }
 
+    /// Whether `alt` was held at the last entry press.
+    #[must_use]
+    pub const fn press_alt(&self) -> bool {
+        self.press_alt
+    }
+
     /// Replace the band's covered paths.
     pub fn set_band_hits(&mut self, paths: Vec<PathBuf>) {
         if let Local::Band { hits, .. } = &mut self.local {
@@ -563,6 +574,7 @@ impl Dnd {
             DndEvent::PressEntry { payload, pending, mods, at } => {
                 let mut effects = self.end_effects();
                 self.committed = None;
+                self.press_alt = mods.alt;
                 self.local = Local::Pressed { payload, ctrl: mods.ctrl, origin: at, pending };
                 effects.push(DndEffect::Freeze(true));
                 effects
@@ -570,6 +582,7 @@ impl Dnd {
             DndEvent::PressBackground(at) => {
                 let mut effects = self.end_effects();
                 self.committed = None;
+                self.press_alt = false;
                 self.local = Local::Band { origin: at, current: at, tripped: false, hits: Vec::new() };
                 effects.push(DndEffect::Freeze(true));
                 effects
@@ -815,6 +828,23 @@ mod tests {
         assert_eq!(machine.hover(), None);
         let effects = machine.transition(DndEvent::Hover(Some(folder("c"))), 1);
         assert_eq!(effects, vec![DndEffect::Hover(Some(folder("c")))]);
+    }
+
+    #[test]
+    fn an_alt_press_is_snapshotted_and_a_background_press_clears_it() {
+        let mut machine = Dnd::new();
+        let _ = machine.transition(
+            DndEvent::PressEntry {
+                payload: payload(&["a"]),
+                pending: None,
+                mods: PressMods { ctrl: false, shift: false, alt: true },
+                at: (1, 1),
+            },
+            1,
+        );
+        assert!(machine.press_alt(), "an alt press remembers the copy");
+        let _ = machine.transition(DndEvent::PressBackground((2, 2)), 1);
+        assert!(!machine.press_alt(), "a background press clears it");
     }
 
     #[test]

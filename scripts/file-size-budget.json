@@ -13,7 +13,7 @@
     "src/shell/context_menu_view.rs": 650,
     "src/shell/context_settings_view.rs": 749,
     "src/shell/runtime/input.rs": 776,
-    "src/shell/top_bar.rs": 799,
+    "src/shell/top_bar.rs": 797,
     "src/theme/assets.rs": 3648
   }
 }

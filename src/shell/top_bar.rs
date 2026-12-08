@@ -74,6 +74,8 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
+mod crumbs;
+
 /// The compact raster slot used by top-bar icons.
 const BAR_ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// The gap between a base crumb's icon and its label.
@@ -269,14 +271,6 @@ impl CrumbEmphasis {
     }
 }
 
-/// The label color for one crumb emphasis under the live theme.
-fn crumb_label_color(emphasis: CrumbEmphasis, theme: &OpenTheme) -> OpenColor {
-    match emphasis {
-        CrumbEmphasis::Current => theme.foreground,
-        CrumbEmphasis::Parent => theme.muted,
-    }
-}
-
 /// The icon role for one base crumb marker.
 fn crumb_icon_role(icon: CrumbIcon) -> &'static str {
     match icon {
@@ -393,6 +387,8 @@ pub(crate) struct TopBarView {
     last_widths: Vec<u16>,
     last_layout: Option<TopBarLayout>,
     last_bar_width: u16,
+    /// The crumb a live drop hovers, painted like a pointer hover.
+    drop_crumb: Option<usize>,
     theme: OpenTheme,
 }
 
@@ -548,6 +544,7 @@ impl TopBarView {
             last_widths: Vec::new(),
             last_layout: None,
             last_bar_width: 0,
+            drop_crumb: None,
             theme: *theme,
         }
     }
@@ -690,7 +687,7 @@ impl TopBarView {
         for (index, crumb) in crumbs.iter().enumerate() {
             let emphasis = CrumbEmphasis::of(crumb.kind);
             let label = Text::new(app, crumb.label.clone())
-                .fg(crumb_label_color(emphasis, theme))
+                .fg(crumbs::crumb_label_color(emphasis, theme))
                 .selectable(false)
                 .truncate(false);
             if emphasis == CrumbEmphasis::Current {
@@ -826,6 +823,7 @@ impl TopBarView {
             return;
         }
         let theme = self.theme;
+        let drop_crumb = self.drop_crumb;
         let current_index = crumbs.len().saturating_sub(1);
         // Configure each visible crumb's width and text.
         for (index, crumb) in crumbs.iter().enumerate() {
@@ -854,7 +852,7 @@ impl TopBarView {
             widgets.label.set_text(text);
             widgets.label.width(label_width);
             widgets.root.width(width);
-            let background = if widgets.hovered {
+            let background = if widgets.hovered || drop_crumb == Some(index) {
                 crate::shell::theme_adapter::to_open_color(paint.resolved.surface_high)
             } else {
                 OpenColor::TRANSPARENT
@@ -862,7 +860,7 @@ impl TopBarView {
             widgets.root.bg(background);
             // Only the current location's crumb is lit; every ancestor stays
             // muted until the location changes.
-            widgets.label.fg(crumb_label_color(widgets.emphasis, &theme));
+            widgets.label.fg(crumbs::crumb_label_color(widgets.emphasis, &theme));
             sync_crumb_icon(widgets, paint);
         }
 
@@ -1046,7 +1044,7 @@ impl TopBarView {
         for crumb in &self.crumbs {
             // The emphasis survives a theme change: the current crumb stays
             // lit and every ancestor stays muted.
-            crumb.label.fg(crumb_label_color(crumb.emphasis, &theme));
+            crumb.label.fg(crumbs::crumb_label_color(crumb.emphasis, &theme));
         }
     }
 

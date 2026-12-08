@@ -353,6 +353,32 @@ impl RowView {
             || self.rows.borrow().pool.iter().any(|slot| super::layout::point_inside(slot.root.rect(), column, row))
     }
 
+    /// The auto-scroll a pointer cell on the window edge asks for: -1 up, 1 down.
+    ///
+    /// Only a mounted row within one row of the first or last visible row
+    /// counts, and only while the list still has rows beyond that edge.
+    pub(crate) fn edge_scroll(&self, column: u16, row: u16) -> Option<i32> {
+        let index = u32::try_from(self.index_for_point(column, row)?).ok()?;
+        let rows = self.rows.borrow();
+        let row = rows.geometry.row_of(index);
+        let total = rows.geometry.total_rows(usize::try_from(rows.entry_count).unwrap_or(usize::MAX));
+        let first = rows.visible_rows.start;
+        let last = rows.visible_rows.end.saturating_sub(1);
+        if row <= first.saturating_add(1) && first > 0 {
+            Some(-1)
+        } else if row.saturating_add(1) >= last && last.saturating_add(1) < total {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    /// Request a scroll of whole rows: negative up, positive down.
+    pub(crate) fn scroll_rows(&self, rows: i32) {
+        let stride = f64::from(self.rows.borrow().stride);
+        self.scroll.scroll_by(0.0, stride * f64::from(rows));
+    }
+
     /// Build the scrollable container for one style.
     pub(crate) fn new(app: &App, proxy: &AppProxy, resolved: ResolvedTheme, style: RowStyle) -> Self {
         let scroll = ScrollBox::new(app).direction(FlexDirection::Column).gap(0).focusable(false);

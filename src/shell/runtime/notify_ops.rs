@@ -471,6 +471,21 @@ impl ShellRuntime {
 
     /// Move a dropped payload into one destination folder.
     pub(super) fn move_into(&mut self, app: &App, destination: PathBuf, payload: &crate::dnd::Payload) {
+        self.drop_into(app, destination, payload, true);
+    }
+
+    /// Copy a dropped payload into one destination folder.
+    pub(super) fn copy_into(&mut self, app: &App, destination: PathBuf, payload: &crate::dnd::Payload) {
+        self.drop_into(app, destination, payload, false);
+    }
+
+    /// Submit one self-drop as a move or a copy batch, after the shared guards.
+    ///
+    /// A move skips a source already directly in the destination and one that
+    /// contains it: neither can land as a move, and both read as "already here"
+    /// rather than as the ops ancestor failure. A copy keeps both, so a
+    /// duplicate and a nested copy are still possible.
+    fn drop_into(&mut self, app: &App, destination: PathBuf, payload: &crate::dnd::Payload, moving: bool) {
         let is_dir = sys::stat::lstat(&destination).is_ok_and(|stat| sys::stat::is_dir(&stat));
         if !is_dir {
             self.push_info(app, "Drops need a real folder", "Drop onto a directory.");
@@ -491,11 +506,10 @@ impl ShellRuntime {
         }
         let mut entries = Vec::new();
         for from in payload.paths() {
-            // Skip a source already in the destination and one that contains
-            // it: neither can land as a move, and both read as "already here"
-            // rather than as the ops ancestor failure.
-            if crate::ops::is_within_or_equal(&destination, &from)
-                || crate::ops::is_within_or_equal(&from, &destination)
+            if moving
+                && (from == destination
+                    || from.parent() == Some(destination.as_path())
+                    || crate::ops::is_within_or_equal(&from, &destination))
             {
                 continue;
             }
@@ -508,7 +522,11 @@ impl ShellRuntime {
             self.push_info(app, "Already here", "The selection is already in this folder.");
             return;
         }
-        self.start_batch(app, "Moving", "Move", ProgressUnit::Members, true, destination, entries);
+        if moving {
+            self.start_batch(app, "Moving", "Move", ProgressUnit::Members, true, destination, entries);
+        } else {
+            self.start_batch(app, "Copying", "Copy", ProgressUnit::Bytes, false, destination, entries);
+        }
     }
 
     /// Submit one already-resolved drop as a copy batch.
