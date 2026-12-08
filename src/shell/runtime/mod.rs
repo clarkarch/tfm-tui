@@ -3848,6 +3848,18 @@ mod tests {
     }
 
     #[test]
+    fn a_vanished_serve_answers_its_errno() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        std::fs::remove_file(tree.root.join("b.txt")).expect("the served file vanishes");
+        dnd_reply(&app, &dnd_frame("t=k:x=1"));
+        assert_eq!(dnd_frames(&app), [b"\x1b]72;t=E;ENOENT\x1b\\".to_vec()]);
+        assert!(runtime.borrow().dnd.is_session_live(), "the session survives");
+    }
+
+    #[test]
     fn a_send_request_answers_the_uri_list() {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
@@ -4359,6 +4371,45 @@ mod tests {
         assert!(
             app.wait_until(Duration::from_secs(5), || tree.places_home.join("b.txt").is_file()),
             "the payload moves into the place"
+        );
+    }
+
+    #[test]
+    fn a_rebuilt_sidebar_drops_on_the_hovered_key_not_its_index() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let stick = tree.places_home.join("stick");
+        std::fs::create_dir(&stick).expect("the device folder");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let drive = places::Place {
+            label: "Stick".to_owned(),
+            target: places::PlaceTarget::Openable(Location::Directory(stick.clone())),
+            icon: places::PlaceIcon::Usb,
+        };
+        runtime.borrow_mut().device_generation = 7;
+        runtime.borrow_mut().apply_device_probe(&app, 7, places::DeviceProbe::Found(vec![drive]));
+        let _ = app.render();
+        let last = runtime.borrow().places.place_count().saturating_sub(1);
+        let cell = place_cell(&app, &runtime, last);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", cell.0, cell.1)));
+        assert!(matches!(runtime.borrow().dnd_hover, Some(crate::dnd::Target::Place { .. })));
+        // A new folder section lands above the devices, so every device index
+        // moves. The drop resolves the stored key instead of the old index.
+        let documents = tree.root.join("Documents");
+        std::fs::create_dir(&documents).expect("the folder tile should exist");
+        std::fs::write(
+            tree.places_home.join(".config").join("user-dirs.dirs"),
+            format!("XDG_DOCUMENTS_DIR=\"{}\"\n", documents.display()),
+        )
+        .expect("the user dirs file should be written");
+        runtime.borrow_mut().reload_places(&app);
+
+        dnd_reply(&app, &dnd_frame("t=M:x=0:y=0"));
+        assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=2")));
+        assert!(
+            app.wait_until(Duration::from_secs(5), || stick.join("b.txt").is_file()),
+            "the payload moves into the place the hover named"
         );
     }
 
