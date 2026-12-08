@@ -24,7 +24,7 @@
 //! - A serve failure answers its POSIX name and keeps the session alive.
 
 use super::ShellRuntime;
-use crate::dnd::{DndEvent, Op, Target, protocol};
+use crate::dnd::{DndEvent, FetchEvent, IncomingEvent, Op, Target, protocol, remote};
 use crate::fs::location::Location;
 use crate::places::PlaceTarget;
 use crate::sys;
@@ -89,17 +89,17 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
             runtime.dnd.log(&format!("terminal end canceled={canceled}"));
             feed(runtime, app, DndEvent::End { canceled });
         }
-        protocol::MetaKind::Enter | protocol::MetaKind::Ready => {
-            if runtime.dnd.session_payload().is_none() {
-                runtime.dnd.log(&format!("{:?} without a session", meta.kind));
-                return;
-            }
-            let target = cell(&meta).and_then(|(column, row)| runtime.drop_target(column, row));
-            let frame = if target.is_some() { protocol::agree_self_drop() } else { protocol::reject_hover() };
-            write_frame(runtime, app, &frame, if target.is_some() { "agree self drop" } else { "reject hover" });
-            runtime.dnd.log(&format!("self hover kind={:?}", target.as_ref().map(target_label)));
-            feed(runtime, app, DndEvent::SelfHover(target));
+        protocol::MetaKind::Enter | protocol::MetaKind::Ready => incoming_hover(runtime, app, &meta, payload),
+        protocol::MetaKind::Request => incoming_data(runtime, app, &meta, payload),
+        protocol::MetaKind::Continue => {
+            let bytes = decode_chunk(runtime, payload);
+            feed(
+                runtime,
+                app,
+                DndEvent::Incoming(IncomingEvent::Continue { remote: meta.pixel_x == Some(1), more: meta.more, bytes }),
+            );
         }
+        protocol::MetaKind::Report => incoming_report(runtime, app, &meta, payload),
         protocol::MetaKind::Error => {
             if meta.acknowledged(payload) {
                 runtime.dnd.log("terminal ack OK");
@@ -118,6 +118,129 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
             feed(runtime, app, DndEvent::Cancel);
         }
         other => runtime.dnd.log(&format!("ignored {other:?}")),
+    }
+}
+
+/// One hover or landing frame: a self hover while a session is live, otherwise
+/// the incoming drop.
+fn incoming_hover(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, payload: &[u8]) {
+    if runtime.dnd.session_payload().is_some() {
+        let target = cell(meta).and_then(|(column, row)| runtime.drop_target(column, row));
+        let frame = if target.is_some() { protocol::agree_self_drop() } else { protocol::reject_hover() };
+        write_frame(runtime, app, &frame, if target.is_some() { "agree self drop" } else { "reject hover" });
+        runtime.dnd.log(&format!("self hover kind={:?}", target.as_ref().map(target_label)));
+        feed(runtime, app, DndEvent::SelfHover(target));
+        return;
+    }
+    if departing(meta) {
+        runtime.dnd.log("incoming leave");
+        feed(runtime, app, DndEvent::Incoming(IncomingEvent::Leave));
+        return;
+    }
+    let index = offered_index(payload);
+    runtime.dnd.log(&format!("incoming {:?} mime={index:?}", meta.kind));
+    if meta.kind == protocol::MetaKind::Enter {
+        feed(runtime, app, DndEvent::Incoming(IncomingEvent::Enter { mime_index: index }));
+        return;
+    }
+    if !matches!(runtime.browser.location(), Location::Directory(_)) {
+        runtime.dnd.log("incoming ready in a virtual location");
+        write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
+        feed(runtime, app, DndEvent::Incoming(IncomingEvent::Leave));
+        runtime.push_info(app, "Drop", "Drops need a real folder");
+        return;
+    }
+    feed(runtime, app, DndEvent::Incoming(IncomingEvent::Ready { mime_index: index }));
+}
+
+/// One incoming data frame, or one fetch response while a fetch is live.
+fn incoming_data(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, payload: &[u8]) {
+    let bytes = decode_chunk(runtime, payload);
+    if runtime.dnd.incoming().is_fetching() {
+        let keys = fetch_keys(meta);
+        if bytes.is_empty() && !meta.more {
+            runtime.dnd.log("fetch eof");
+            feed(runtime, app, DndEvent::Fetch(FetchEvent::Eof { keys }));
+            return;
+        }
+        feed(
+            runtime,
+            app,
+            DndEvent::Fetch(FetchEvent::Chunk { keys, served: served(meta), more: meta.more, payload: bytes }),
+        );
+        return;
+    }
+    feed(
+        runtime,
+        app,
+        DndEvent::Incoming(IncomingEvent::Data {
+            mime_index: meta.x.and_then(|value| u32::try_from(value).ok()),
+            remote: meta.pixel_x == Some(1),
+            more: meta.more,
+            bytes,
+        }),
+    );
+}
+
+/// One terminal error report, routed to the fetch while it is live.
+fn incoming_report(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, payload: &[u8]) {
+    let errno = String::from_utf8_lossy(payload).trim().to_owned();
+    runtime.dnd.log(&format!("incoming report {errno}"));
+    let event = if runtime.dnd.incoming().is_fetching() {
+        let keys = fetch_keys(meta);
+        DndEvent::Fetch(FetchEvent::Report { keys, errno, description: String::new() })
+    } else {
+        DndEvent::Incoming(IncomingEvent::Report { errno, description: String::new() })
+    };
+    feed(runtime, app, event);
+}
+
+/// The fetch keys one response frame echoes.
+fn fetch_keys(meta: &protocol::Meta) -> remote::Keys {
+    remote::Keys {
+        index: meta.x.and_then(|value| u32::try_from(value).ok()),
+        sub: meta.y.and_then(|value| u32::try_from(value).ok()),
+        handle: meta.pixel_y.and_then(|value| u32::try_from(value).ok()),
+    }
+}
+
+/// What one fetch response frame says the entry is.
+fn served(meta: &protocol::Meta) -> remote::Served {
+    match meta.pixel_x {
+        Some(1) => remote::Served::Symlink,
+        Some(handle) if handle > 1 => remote::Served::Directory(u32::try_from(handle).ok().unwrap_or(u32::MAX)),
+        Some(_) | None => remote::Served::File,
+    }
+}
+
+/// The one-based `text/uri-list` index of a MIME list payload.
+fn offered_index(payload: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(payload).ok()?;
+    text.split(' ')
+        .filter(|mime| !mime.is_empty())
+        .position(|mime| mime == protocol::MIME_URI_LIST)
+        .and_then(|index| u32::try_from(index).ok())
+        .map(|index| index.saturating_add(1))
+}
+
+/// Whether one metadata frame is the drag leaving the window.
+fn departing(meta: &protocol::Meta) -> bool {
+    meta.x == Some(-1) && meta.y == Some(-1)
+}
+
+/// One base64 chunk, logged and dropped when it does not decode.
+fn decode_chunk(runtime: &mut ShellRuntime, payload: &[u8]) -> Vec<u8> {
+    use base64::Engine;
+    let Some(text) = std::str::from_utf8(payload).ok() else {
+        runtime.dnd.log("chunk is not utf8");
+        return Vec::new();
+    };
+    match base64::engine::general_purpose::STANDARD_NO_PAD.decode(text.trim_end_matches('=')) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            runtime.dnd.log(&format!("chunk did not decode: {error}"));
+            Vec::new()
+        }
     }
 }
 
@@ -191,7 +314,7 @@ pub(super) fn self_drop(runtime: &mut ShellRuntime, app: &App, target: Option<Ta
             write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
             if target.is_trash() {
                 runtime.dnd.log("self drop trashes");
-                runtime.trash_paths(app, payload.paths());
+                runtime.trash_paths(app, payload.paths(), None);
             } else {
                 runtime.dnd.log(&format!("self drop into {}", destination.display()));
                 runtime.move_into(app, destination, &payload);
@@ -222,6 +345,80 @@ fn feed(runtime: &mut ShellRuntime, app: &App, event: DndEvent) {
     let threshold = runtime.state.drag_threshold_cells();
     let effects = runtime.dnd.transition(event, threshold);
     runtime.apply_dnd_effects(app, effects);
+}
+
+/// Feed one fetch event and apply its effects.
+pub(super) fn fetch(runtime: &mut ShellRuntime, app: &App, event: remote::Event) {
+    feed(runtime, app, DndEvent::Fetch(event));
+}
+
+/// Apply one incoming-drop effect.
+pub(super) fn apply_incoming(runtime: &mut ShellRuntime, app: &App, effect: crate::dnd::IncomingEffect) {
+    use crate::dnd::IncomingEffect;
+    match effect {
+        IncomingEffect::Write(frame) => write_frame(runtime, app, &frame, incoming_label(&frame)),
+        IncomingEffect::ReportToast(message) => runtime.push_error(app, "Drop failed", &message),
+        IncomingEffect::Cancel | IncomingEffect::Finish => {
+            runtime.remote.clear_timeouts(app);
+            runtime.remote.clear();
+        }
+        IncomingEffect::Drop(paths) => land(runtime, app, paths),
+        IncomingEffect::Staged => {
+            let paths = runtime.remote.take_staged();
+            land(runtime, app, paths);
+        }
+        IncomingEffect::Fetch(effect) => super::dnd_remote::apply(runtime, app, effect),
+    }
+}
+
+/// Land one decoded or staged drop in the current folder or the Trash.
+fn land(runtime: &mut ShellRuntime, app: &App, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    if runtime.operation_place() == super::notify_ops::OperationPlace::Trash {
+        let staging = runtime.remote.take_staging();
+        runtime.dnd.log(&format!("incoming trashes {}", paths.len()));
+        runtime.trash_paths(app, paths, staging);
+        return;
+    }
+    let Location::Directory(cwd) = runtime.browser.location() else {
+        runtime.push_info(app, "Drops need a real folder", "Drop onto a directory.");
+        return;
+    };
+    let cwd = cwd.clone();
+    let mut claimed: Vec<PathBuf> = Vec::new();
+    let mut pairs = Vec::with_capacity(paths.len());
+    for from in paths {
+        let Some(name) = from.file_name() else { continue };
+        let mut attempt = 0_u32;
+        let mut target = cwd.join(name);
+        while sys::stat::lstat(&target).is_ok() || claimed.contains(&target) {
+            attempt = attempt.saturating_add(1);
+            target = cwd.join(crate::fs::name::copy_name(name, attempt));
+        }
+        claimed.push(target.clone());
+        pairs.push((from, target));
+    }
+    if pairs.is_empty() {
+        return;
+    }
+    runtime.dnd.log(&format!("incoming lands {} into {}", pairs.len(), cwd.display()));
+    let staging = runtime.remote.take_staging();
+    runtime.drop_paths(app, cwd, pairs, staging);
+}
+
+/// A short label for one written incoming frame.
+fn incoming_label(frame: &[u8]) -> &'static str {
+    if frame.starts_with(b"\x1b]72;t=m:o=1") {
+        "agree incoming"
+    } else if frame.starts_with(b"\x1b]72;t=r:o=1") {
+        "finish incoming"
+    } else if frame.starts_with(b"\x1b]72;t=r:o=0") {
+        "cancel drop"
+    } else {
+        "incoming frame"
+    }
 }
 
 /// Accept or decline a terminal offer.
@@ -388,9 +585,14 @@ fn serve_failure(runtime: &mut ShellRuntime, app: &App, error: rustix::io::Errno
 
 /// Write one frame and log its label.
 fn write_frame(runtime: &mut ShellRuntime, app: &App, frame: &[u8], label: &str) {
-    runtime.dnd.log(&format!("write {label} {} bytes", frame.len()));
+    emit(&mut runtime.dnd, app, frame, label);
+}
+
+/// Write one frame with its label, for an adapter holding the log alone.
+pub(super) fn emit(dnd: &mut crate::dnd::Dnd, app: &App, frame: &[u8], label: &str) {
+    dnd.log(&format!("write {label} {} bytes", frame.len()));
     if !app.write(frame) {
-        runtime.dnd.log(&format!("write {label} failed"));
+        dnd.log(&format!("write {label} failed"));
     }
 }
 

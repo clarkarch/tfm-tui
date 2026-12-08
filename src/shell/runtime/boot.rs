@@ -168,6 +168,7 @@ impl ShellRuntime {
             keybindings,
             click_state: ClickState::None,
             dnd: crate::dnd::Dnd::new(),
+            remote: super::dnd_remote::Remote::default(),
             dnd_timer: None,
             dnd_hover: None,
             capture_gate: CaptureGate::new(),

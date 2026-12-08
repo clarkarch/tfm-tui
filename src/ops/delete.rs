@@ -76,7 +76,7 @@ pub(super) fn run_forever(sink: &super::EventSink, controls: &OpControls, job: &
 }
 
 /// Removes one tree below `dirfd` for a caller without a job.
-pub(super) fn remove_tree_at(dirfd: &OwnedFd, name: &Path) -> Result<(), Fault> {
+pub(crate) fn remove_tree_at(dirfd: &OwnedFd, name: &Path) -> Result<(), Fault> {
     let metadata = stat::stat_at(dirfd, name)?;
     if FileType::from_raw_mode(metadata.st_mode).is_symlink() || !stat::is_dir(&metadata) {
         return dir::remove_file_at(dirfd, name).map_err(Fault::from);

@@ -83,6 +83,7 @@ pub use command::{CommandMode, CommandOutcome, CommandSpec, run_once, run_once_w
 pub fn is_within_or_equal(outer: &std::path::Path, inner: &std::path::Path) -> bool {
     inner == outer || inner.starts_with(outer)
 }
+pub(crate) use delete::remove_tree_at;
 pub use undo::{HISTORY_CAP, History, UndoBatch, UndoStep};
 
 use crate::fs::identity::FileId;

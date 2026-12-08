@@ -9,7 +9,7 @@
     "src/config/writer.rs": 828,
     "src/icons/state.rs": 895,
     "src/notify/model.rs": 849,
-    "src/ops/mod.rs": 817,
+    "src/ops/mod.rs": 818,
     "src/shell/context_menu_view.rs": 650,
     "src/shell/context_settings_view.rs": 749,
     "src/shell/runtime/input.rs": 776,

@@ -227,6 +227,8 @@ pub(super) struct Batch {
     warnings: Vec<String>,
     stashes: Vec<(PathBuf, PathBuf)>,
     clipboard_generation: Option<u64>,
+    /// The drop staging directory this batch removes when it finishes.
+    pub(super) staging: Option<PathBuf>,
 }
 
 impl Batch {
@@ -366,16 +368,23 @@ impl ShellRuntime {
             return;
         }
         let sources = self.operation_paths(app);
-        self.trash_paths(app, sources);
+        self.trash_paths(app, sources, None);
     }
 
     /// Move explicit sources to the user Trash.
-    pub(super) fn trash_paths(&mut self, app: &App, sources: Vec<PathBuf>) {
+    pub(super) fn trash_paths(&mut self, app: &App, sources: Vec<PathBuf>, staging: Option<PathBuf>) {
+        let mut staging = staging;
         if sources.is_empty() {
+            if let Some(staging) = staging.take() {
+                remove_staging(&staging);
+            }
             self.push_info(app, "Nothing selected", "Select a file or folder first.");
             return;
         }
         let Some(environment) = self.places_environment.as_ref() else {
+            if let Some(staging) = staging.take() {
+                remove_staging(&staging);
+            }
             self.push_error(app, "Trash failed", "The home directory is not set.");
             return;
         };
@@ -393,6 +402,9 @@ impl ShellRuntime {
             batches.push((root, from));
         }
         if batches.is_empty() {
+            if let Some(staging) = staging.take() {
+                remove_staging(&staging);
+            }
             return;
         }
         let destination =
@@ -442,6 +454,7 @@ impl ShellRuntime {
             landed_order: Vec::new(),
             replay: Vec::new(),
             clipboard_generation: None,
+            staging,
             failures: Vec::new(),
             warnings: Vec::new(),
             stashes: Vec::new(),
@@ -496,6 +509,22 @@ impl ShellRuntime {
             return;
         }
         self.start_batch(app, "Moving", "Move", ProgressUnit::Members, true, destination, entries);
+    }
+
+    /// Submit one already-resolved drop as a copy batch.
+    ///
+    /// The staging directory, when there is one, moves into the batch so only
+    /// its last settle removes it.
+    pub(super) fn drop_paths(
+        &mut self,
+        app: &App,
+        destination: PathBuf,
+        entries: Vec<(PathBuf, PathBuf)>,
+        staging: Option<PathBuf>,
+    ) {
+        let prepared =
+            entries.into_iter().map(|(from, to)| PreparedEntry { from, to, mode: EntryMode::Exact }).collect();
+        self.submit_batch_inner(app, "Copying", "Drop", ProgressUnit::Bytes, false, destination, prepared, staging);
     }
 
     #[allow(
@@ -737,7 +766,7 @@ impl ShellRuntime {
             self.push_info(app, "Nothing to do", "Every entry was skipped.");
             return;
         }
-        self.submit_batch_inner(app, verb, label, unit, moving, destination, entries);
+        self.submit_batch_inner(app, verb, label, unit, moving, destination, entries, None);
     }
 
     #[allow(clippy::too_many_arguments, reason = "one batch carries its label, unit, mode, destination, and entries")]
@@ -750,6 +779,7 @@ impl ShellRuntime {
         moving: bool,
         destination: PathBuf,
         entries: Vec<PreparedEntry>,
+        staging: Option<PathBuf>,
     ) {
         let history_generation = self.undo_history.fork();
         let replay_epoch = self.undo_history.replay_epoch();
@@ -801,6 +831,7 @@ impl ShellRuntime {
             landed_order: Vec::new(),
             replay: Vec::new(),
             clipboard_generation,
+            staging,
             failures: Vec::new(),
             warnings: Vec::new(),
             stashes: Vec::new(),
@@ -906,6 +937,7 @@ impl ShellRuntime {
             landed_order: Vec::new(),
             replay: Vec::new(),
             clipboard_generation: None,
+            staging: None,
             failures: Vec::new(),
             warnings: Vec::new(),
             stashes: Vec::new(),
@@ -1134,6 +1166,9 @@ impl ShellRuntime {
         let Some(mut batch) = self.batches.remove(&batch_id) else {
             return;
         };
+        if let Some(staging) = batch.staging.take() {
+            remove_staging(&staging);
+        }
         if !batch.no_undo {
             match batch.kind {
                 BatchKind::User => {
@@ -1360,6 +1395,16 @@ impl ShellRuntime {
         let effects = self.notify.push(draft, width, height, &measure);
         self.apply_toast_effects(app, effects);
     }
+}
+
+pub(super) fn remove_staging(staging: &Path) {
+    let (Some(parent), Some(name)) = (staging.parent(), staging.file_name()) else {
+        return;
+    };
+    let Ok(directory) = sys::dir::open_dir(parent) else {
+        return;
+    };
+    let _ = crate::ops::remove_tree_at(&directory, Path::new(name));
 }
 
 fn refresh_undo_plan(planned: UndoStep, path: PathBuf, identity: crate::fs::identity::FileId) -> UndoStep {

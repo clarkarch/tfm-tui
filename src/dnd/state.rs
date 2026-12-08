@@ -25,9 +25,10 @@
 //! ## Events
 //!
 //! [`DndEvent`] is the whole input: a press, a move, a resolved hover, a
-//! release, an accepted terminal offer, a lost button-up, a cancel, and the
+//! release, an accepted terminal offer, a lost button-up, a cancel, the
 //! terminal's session frames (`Op`, `Landed`, `End`, `SendRequest`,
-//! `TimerFired`, `Shutdown`, `SelfHover`, `SelfDrop`).
+//! `TimerFired`, `Shutdown`, `SelfHover`, `SelfDrop`), and the incoming drop's
+//! own events and fetch replies.
 //!
 //! ## Invariants
 //!
@@ -49,12 +50,16 @@
 //! - Only the epilogue reads the snapshot, and only it trashes a move or reports
 //!   the sent count.
 //! - `Shutdown` cancels the epilogue, clears the session, and is idempotent.
+//! - The incoming drop owns the pointer whenever it is live, and `Cancel` or
+//!   `Shutdown` also clears it through its own leave and shutdown endings.
 //!
 //! The band's covered paths are a projection the runtime refreshes with
 //! [`Dnd::set_band_hits`] after each move, because only the runtime knows the
 //! cell-to-entry mapping. That setter never changes the phase and emits no
 //! effect.
 
+use super::incoming::{self, Incoming};
+use super::remote;
 use crate::notify::Level;
 use crate::places::model::PlaceKey;
 use std::path::{Path, PathBuf};
@@ -236,6 +241,10 @@ pub enum DndEvent {
     LostUp,
     /// Escape or another mode cancelled the gesture.
     Cancel,
+    /// One incoming-drop event.
+    Incoming(incoming::Event),
+    /// One remote-fetch event.
+    Fetch(remote::Event),
 }
 
 /// One effect the runtime applies after a transition.
@@ -279,6 +288,8 @@ pub enum DndEffect {
     },
     /// Cancel the armed epilogue timer.
     CancelTimer,
+    /// One incoming-drop effect.
+    Incoming(incoming::Effect),
 }
 
 /// The session phase.
@@ -366,6 +377,8 @@ pub(super) enum Local {
 pub struct Dnd {
     pub(super) local: Local,
     pub(super) live: Live,
+    /// The incoming drop and its remote fetch.
+    pub(super) incoming: Incoming,
     /// The rising session token.
     next_token: u64,
     /// The injected log path; `None` resolves the environment default.
@@ -405,7 +418,18 @@ impl Dnd {
     /// Whether the local gesture or the session owns the pointer.
     #[must_use]
     pub const fn owns_pointer(&self) -> bool {
-        self.is_live() || self.is_session_live()
+        self.is_live() || self.is_session_live() || self.incoming.is_live()
+    }
+
+    /// The incoming drop machine.
+    #[must_use]
+    pub const fn incoming(&self) -> &Incoming {
+        &self.incoming
+    }
+
+    /// The incoming drop machine for an adapter that settles it.
+    pub const fn incoming_mut(&mut self) -> &mut Incoming {
+        &mut self.incoming
     }
 
     /// Whether a session is negotiating or dragging.
@@ -560,9 +584,22 @@ impl Dnd {
             DndEvent::SendRequest(index) => self.serve(index),
             DndEvent::End { canceled } => self.ended(canceled),
             DndEvent::TimerFired(token) => self.timer_fired(token),
-            DndEvent::Shutdown => self.shutdown(),
-            DndEvent::Cancel => self.cancelled(),
+            DndEvent::Shutdown => {
+                let mut effects = self.shutdown();
+                effects
+                    .extend(self.incoming.transition(incoming::Event::Shutdown).into_iter().map(DndEffect::Incoming));
+                effects
+            }
+            DndEvent::Cancel => {
+                let mut effects = self.cancelled();
+                effects.extend(self.incoming.transition(incoming::Event::Leave).into_iter().map(DndEffect::Incoming));
+                effects
+            }
             DndEvent::LostUp => self.lost_up(),
+            DndEvent::Incoming(event) => self.incoming.transition(event).into_iter().map(DndEffect::Incoming).collect(),
+            DndEvent::Fetch(event) => {
+                self.incoming.transition(incoming::Event::Fetch(event)).into_iter().map(DndEffect::Incoming).collect()
+            }
         }
     }
 

@@ -182,7 +182,7 @@ impl ShellRuntime {
                 DndEffect::Write(frame) => super::dnd::write(self, app, &frame),
                 DndEffect::Serve(index) => super::dnd::serve(self, app, index),
                 DndEffect::SelfDrop(target) => super::dnd::self_drop(self, app, target),
-                DndEffect::Trash(paths) => self.trash_paths(app, paths),
+                DndEffect::Trash(paths) => self.trash_paths(app, paths, None),
                 DndEffect::Notify { level, title, message } => match level {
                     Level::Info => self.push_info(app, &title, &message),
                     Level::Success => self.push_success(app, &title, &message),
@@ -190,6 +190,7 @@ impl ShellRuntime {
                 },
                 DndEffect::ArmTimer { token, ms } => super::dnd::arm_timer(self, app, token, ms),
                 DndEffect::CancelTimer => super::dnd::cancel_timer(self, app),
+                DndEffect::Incoming(effect) => super::dnd::apply_incoming(self, app, effect),
             }
         }
         self.gesture_gate.sync(self.dnd.owns_pointer());

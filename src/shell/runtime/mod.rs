@@ -31,6 +31,7 @@ mod context_menu;
 mod dialogs;
 mod dispatch;
 mod dnd;
+mod dnd_remote;
 mod edit;
 mod effects;
 mod event;
@@ -223,6 +224,8 @@ struct ShellRuntime {
     click_state: ClickState,
     /// The local pointer gesture.
     dnd: crate::dnd::Dnd,
+    /// The incoming-drop staging and request timers.
+    remote: dnd_remote::Remote,
     /// The armed outgoing-session epilogue timer.
     dnd_timer: Option<TimerId>,
     /// The painted drop target, always projected from `dnd.hover()`.
@@ -315,6 +318,7 @@ impl ShellRuntime {
             RuntimeEvent::GestureCancel => dispatch::gesture::cancel(self, cx),
             RuntimeEvent::DndReply(reply) => dnd::reply(self, cx, reply),
             RuntimeEvent::DndTimer { token } => dnd::timer(self, cx, *token),
+            RuntimeEvent::RemoteTimer { token } => dnd_remote::timeout(self, cx.app(), *token),
             RuntimeEvent::ContextClick { index, column, row } => {
                 dispatch::context::click(self, cx, *index, *column, *row);
             }
@@ -522,6 +526,7 @@ impl ShellRuntime {
         }
         self.shut_down = true;
         dnd::shutdown(self, app);
+        dnd_remote::shutdown(self, app);
         effects::quit::cancel_config_retry(self, app);
         self.cancel_search_work(app);
         self.cancel_loading_work(app);
@@ -536,6 +541,9 @@ impl ShellRuntime {
         }
         for batch in self.batches.values_mut() {
             batch.cancel_timer(app);
+            if let Some(staging) = batch.staging.take() {
+                notify_ops::remove_staging(&staging);
+            }
         }
         self.thumbs.shutdown();
         self.icon_runtime.shutdown();
@@ -3551,6 +3559,72 @@ mod tests {
         app.advance(Duration::ZERO);
     }
 
+    /// The base64 of one frame payload.
+    fn b64(payload: &[u8]) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(payload)
+    }
+
+    /// One incoming drag enters the window offering `text/uri-list`.
+    fn incoming_enter(app: &TestApp) {
+        dnd_reply(app, &dnd_frame("t=m;text/uri-list text/plain"));
+    }
+
+    /// The incoming drag lands with the same MIME list.
+    fn incoming_ready(app: &TestApp) {
+        dnd_reply(app, &dnd_frame("t=m:o=1;text/uri-list text/plain"));
+    }
+
+    /// One incoming payload chunk at the one-based MIME index.
+    #[allow(clippy::fn_params_excessive_bools, reason = "the two flags are independent wire facts: remote and chunked")]
+    fn incoming_data(app: &TestApp, index: u32, remote: bool, more: bool, bytes: &[u8]) {
+        let mark = if remote { ":X=1" } else { "" };
+        let more = u8::from(more);
+        dnd_reply(app, &dnd_frame(&format!("t=r:x={index}{mark}:m={more};{}", b64(bytes))));
+    }
+
+    /// One fetch response chunk with its served kind.
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "the two flags are independent wire facts: symlink and chunked"
+    )]
+    fn remote_serve(app: &TestApp, index: u32, sub: u32, symlink: bool, bytes: &[u8], more: bool) {
+        let kind = u8::from(symlink);
+        let more = u8::from(more);
+        dnd_reply(app, &dnd_frame(&format!("t=r:x={index}:y={sub}:X={kind}:m={more};{}", b64(bytes))));
+    }
+
+    /// The empty frame that settles one fetch response.
+    fn remote_eof(app: &TestApp, index: u32, sub: u32) {
+        dnd_reply(app, &dnd_frame(&format!("t=r:x={index}:y={sub}:m=0;")));
+    }
+
+    /// The remote staging directories that exist right now.
+    fn remote_dirs() -> Vec<PathBuf> {
+        let prefix = format!("tfm-remote-{}-", std::process::id());
+        let mut names: Vec<PathBuf> = std::fs::read_dir(std::env::temp_dir())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| {
+                        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&prefix))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// Start one remote drop whose only entry is a file.
+    fn remote_drop(app: &TestApp, uri: &[u8]) {
+        incoming_enter(app);
+        incoming_ready(app);
+        incoming_data(app, 1, true, true, uri);
+        incoming_data(app, 1, true, false, b"");
+    }
+
     /// Press one mounted row with the given modifiers.
     fn dnd_press(
         app: &TestApp,
@@ -3883,6 +3957,202 @@ mod tests {
         let frames = dnd_frames(&app);
         assert!(frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=o:x=2\x1b\\".as_slice()));
         assert!(frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=A\x1b\\".as_slice()));
+    }
+
+    #[test]
+    fn an_incoming_drop_copies_into_the_current_folder() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let source = tree.places_home.join("incoming.txt");
+        std::fs::write(&source, b"hello").expect("the source is written");
+        let _runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_frames(&app);
+
+        incoming_enter(&app);
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=1;text/uri-list")]);
+        incoming_ready(&app);
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=r:x=1")]);
+        incoming_data(&app, 1, false, true, format!("file://{}", source.display()).as_bytes());
+        incoming_data(&app, 1, false, false, b"");
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=r:o=1")]);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || tree.root.join("incoming.txt").is_file()),
+            "the drop copies into the current folder"
+        );
+        assert_eq!(std::fs::read(tree.root.join("incoming.txt")).expect("the copy reads"), b"hello");
+        assert!(source.is_file(), "a drop is a copy and leaves the source");
+    }
+
+    #[test]
+    fn an_enter_without_a_uri_list_is_refused_and_a_ready_cancels() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_frames(&app);
+
+        dnd_reply(&app, &dnd_frame("t=m;text/plain"));
+        dnd_reply(&app, &dnd_frame("t=m:o=1;text/plain"));
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=0"), dnd_frame("t=r:o=0")]);
+        assert!(!runtime_backed_incoming(&runtime));
+    }
+
+    #[test]
+    fn a_second_enter_while_a_drop_is_live_is_refused() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_frames(&app);
+
+        incoming_enter(&app);
+        incoming_enter(&app);
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=1;text/uri-list")]);
+        assert!(runtime_backed_incoming(&runtime));
+    }
+
+    #[test]
+    fn a_keyless_continuation_extends_the_chunks() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let source = tree.places_home.join("continued.txt");
+        std::fs::write(&source, b"chunked").expect("the source is written");
+        let _runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_frames(&app);
+
+        let uri = format!("file://{}", source.display());
+        let (head, tail) = uri.split_at(uri.len() / 2);
+        incoming_enter(&app);
+        incoming_ready(&app);
+        let _ = dnd_frames(&app);
+        incoming_data(&app, 1, false, true, head.as_bytes());
+        dnd_reply(&app, &dnd_frame(&format!("m=1;{}", b64(tail.as_bytes()))));
+        dnd_reply(&app, &dnd_frame("m=0;"));
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=r:o=1")]);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || tree.root.join("continued.txt").is_file()),
+            "the joined continuation copies"
+        );
+    }
+
+    #[test]
+    fn a_virtual_location_cancels_before_any_request() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let starred = tree.places_home.join(".local").join("state").join("tfm");
+        std::fs::create_dir_all(&starred).expect("the starred directory");
+        std::fs::write(starred.join("starred.list"), format!("{}\n", tree.root.join("b.txt").display()))
+            .expect("the starred list");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::NavigateUnfocused { location: Location::Starred });
+        wait_listing_ready(&app, &runtime);
+        let _ = dnd_frames(&app);
+
+        incoming_enter(&app);
+        incoming_ready(&app);
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=1;text/uri-list"), dnd_frame("t=r:o=0")]);
+        assert!(frame_index(&dnd_frames(&app), b"\x1b]72;t=r:x=").is_none());
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Drops need a real"));
+    }
+
+    #[test]
+    fn a_remote_drop_stages_dedupes_and_copies_out() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        std::fs::write(tree.root.join("a"), b"local").expect("the local name is taken");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let before = remote_dirs();
+        let _ = app.render();
+        let _ = dnd_frames(&app);
+
+        remote_drop(&app, b"file:///far/a\r\nfile:///far2/a");
+        let frames = dnd_frames(&app);
+        assert!(frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=r:x=1:y=1\x1b\\".as_slice()));
+        assert!(runtime.borrow().remote.staging().is_some(), "the first request creates staging");
+
+        remote_serve(&app, 1, 1, false, b"one", true);
+        remote_eof(&app, 1, 1);
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=r:x=1:y=2")]);
+        remote_serve(&app, 1, 2, false, b"two", true);
+        remote_eof(&app, 1, 2);
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=r:o=1")]);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                tree.root.join("a (copy)").is_file() && tree.root.join("a (copy) (copy)").is_file()
+            }),
+            "both repeated names land beside the existing file"
+        );
+        assert_eq!(std::fs::read(tree.root.join("a")).expect("the local file"), b"local");
+        assert_eq!(std::fs::read(tree.root.join("a (copy)")).expect("the first"), b"one");
+        assert_eq!(std::fs::read(tree.root.join("a (copy) (copy)")).expect("the second"), b"two");
+        assert!(runtime.borrow().remote.staging().is_none());
+        assert_eq!(remote_dirs(), before, "the batch removes staging after its last job");
+    }
+
+    #[test]
+    fn an_incoming_report_clears_the_drop() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_frames(&app);
+
+        incoming_enter(&app);
+        incoming_ready(&app);
+        let _ = dnd_frames(&app);
+        dnd_reply(&app, &dnd_frame("t=R;ENOENT"));
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=r:o=0")]);
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Drop failed"));
+        assert!(!runtime.borrow().dnd.incoming().is_live());
+        incoming_enter(&app);
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=1;text/uri-list")]);
+    }
+
+    #[test]
+    fn an_incoming_leave_aborts_and_removes_the_staging() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let before = remote_dirs();
+        let _ = app.render();
+        let _ = dnd_frames(&app);
+
+        remote_drop(&app, b"file:///far/a");
+        let staging = runtime.borrow().remote.staging().map(std::path::Path::to_path_buf);
+        let staging = staging.expect("staging exists while the request waits");
+        assert!(staging.is_dir());
+        let _ = dnd_frames(&app);
+        dnd_reply(&app, &dnd_frame("t=m:x=-1:y=-1"));
+        assert!(!staging.exists(), "leaving removes the staging directory");
+        assert!(!runtime.borrow().dnd.incoming().is_live());
+        assert_eq!(dnd_frames(&app), Vec::<Vec<u8>>::new());
+        assert_eq!(remote_dirs(), before);
+    }
+
+    #[test]
+    fn quit_removes_the_remote_staging() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_frames(&app);
+
+        remote_drop(&app, b"file:///far/a");
+        let staging = runtime.borrow().remote.staging().map(std::path::Path::to_path_buf);
+        let staging = staging.expect("staging exists while the request waits");
+        assert!(staging.is_dir());
+        runtime.borrow_mut().shutdown_work(&app);
+        assert!(!staging.exists(), "quit removes the staging directory");
+        assert!(runtime.borrow().remote.staging().is_none());
+    }
+
+    /// Whether the incoming machine is live.
+    fn runtime_backed_incoming(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> bool {
+        runtime.borrow().dnd.incoming().is_live()
     }
 
     /// The background a drop-hovered file row paints: the same surface as a

@@ -116,6 +116,11 @@ pub(crate) enum RuntimeEvent {
         /// The session token the timer belongs to.
         token: u64,
     },
+    /// An incoming remote request timer came due.
+    RemoteTimer {
+        /// The request token the timer belongs to.
+        token: u64,
+    },
     /// A file tile or row was right-clicked.
     ContextClick {
         /// The visible index.
