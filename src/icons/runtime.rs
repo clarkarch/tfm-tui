@@ -1172,17 +1172,42 @@ impl IconRuntime {
                 LookupOutcome::Hit(pixels) => (generation, PresentStep::Mount { pixels, procedural_fallback: false }),
                 LookupOutcome::Stale => return Err(IconRuntimeError::StaleGeneration),
                 LookupOutcome::Join { .. } if async_workers => (generation, PresentStep::Join),
-                LookupOutcome::New { request_id, record_key, .. } if async_workers => {
-                    (generation, PresentStep::Submit { request_id, key: record_key })
+                LookupOutcome::New { request_id, generation: stamped, record_key } if async_workers => {
+                    let raster_transparency = transparency.resolve(request.in_floating_layer());
+                    if let Some(pixels) = cached_coverage_pixels(
+                        engine,
+                        &record_key,
+                        tint,
+                        background,
+                        raster_transparency,
+                        request_id,
+                        stamped,
+                    ) {
+                        (generation, PresentStep::Mount { pixels, procedural_fallback: false })
+                    } else {
+                        (generation, PresentStep::Submit { request_id, key: record_key })
+                    }
                 }
                 LookupOutcome::Join { request_id, generation: stamped, record_key }
                 | LookupOutcome::New { request_id, generation: stamped, record_key } => {
                     let raster_transparency = transparency.resolve(request.in_floating_layer());
+                    // Coverage is theme-independent and already in memory, so
+                    // try it before the disk tier and the rasterizer.
+                    let mut inline_pixels = cached_coverage_pixels(
+                        engine,
+                        &record_key,
+                        tint,
+                        background,
+                        raster_transparency,
+                        request_id,
+                        stamped,
+                    );
                     // The synchronous path reads the tier inline, so tests and
                     // the no-worker path exercise the cache without a pool.
                     let disk_tier = (self.policy.mode == CacheMode::Disk).then(|| self.policy.tier.clone()).flatten();
-                    let mut inline_hit = None;
-                    if let Some(tier) = &disk_tier {
+                    if inline_pixels.is_none()
+                        && let Some(tier) = &disk_tier
+                    {
                         match tier.read_coverage(record_key.coverage()) {
                             Ok(Some(coverage)) => {
                                 let rasterizer = engine.rasterizer();
@@ -1201,7 +1226,7 @@ impl IconRuntime {
                                             return Err(IconRuntimeError::StaleGeneration);
                                         }
                                         engine.record_disk_hit();
-                                        inline_hit = Some((coverage, pixels));
+                                        inline_pixels = Some(pixels);
                                     }
                                     Err(_) => engine.record_disk_failure(),
                                 }
@@ -1210,7 +1235,7 @@ impl IconRuntime {
                             Err(_) => engine.record_disk_failure(),
                         }
                     }
-                    if let Some((_, pixels)) = inline_hit {
+                    if let Some(pixels) = inline_pixels {
                         (generation, PresentStep::Mount { pixels, procedural_fallback: false })
                     } else {
                         if !engine.start(&record_key, stamped, request_id) {
@@ -1408,6 +1433,24 @@ impl IconRuntime {
     }
 }
 
+/// Finalize cached coverage for one request and settle the mount.
+fn cached_coverage_pixels(
+    engine: &mut IconEngine,
+    key: &super::state::FinalRasterKey,
+    tint: Color,
+    background: Color,
+    transparency: super::RasterTransparency,
+    request_id: u64,
+    generation: u64,
+) -> Option<RgbaPixels> {
+    let coverage = engine.cached_coverage(key.coverage())?;
+    let pixels = engine.rasterizer().finalize(coverage.clone(), tint, background, transparency).ok()?;
+    if !engine.start(key, generation, request_id) {
+        return None;
+    }
+    engine.finish(key, generation, request_id, coverage, pixels.clone()).then_some(pixels)
+}
+
 fn simple_text_glyph(recipe: &IconRecipe) -> char {
     match recipe {
         IconRecipe::Glyph { role, .. } if role.as_str() == "folder" => '/',
@@ -1563,6 +1606,7 @@ mod tests {
     use crate::icons::catalog::{Catalog, INFORMATION_ROLE};
     use crate::icons::glyph::FontError;
     use crate::icons::raster::PixelBox;
+    use crate::icons::state::ColorChange;
     use crate::icons::view::{IconSlotPresentation, IconView};
     use crate::icons::{IconMode, IconRecipe, IconSettings, IconStyle, IconTransparency};
     use crate::theme::Color;
@@ -1591,6 +1635,17 @@ mod tests {
             IconSlotSize::new(2, 2),
             IconSettings::default(),
             Color::from_rgb(200, 200, 200),
+            Color::from_rgb(0, 0, 0),
+            false,
+        )
+    }
+
+    fn worker_request_tinted<'a>(recipe: &'a IconRecipe, tint: Color) -> IconRenderRequest<'a> {
+        IconRenderRequest::new(
+            recipe,
+            IconSlotSize::new(2, 2),
+            IconSettings::default(),
+            tint,
             Color::from_rgb(0, 0, 0),
             false,
         )
@@ -2374,18 +2429,9 @@ mod tests {
         runtime.present(&mut view, worker_request(&file_recipe)).expect("the hit mounts");
         assert!(view.has_image());
 
-        runtime.theme_changed(&[crate::icons::state::ColorChange::new(
-            Color::from_rgb(200, 200, 200),
-            Color::from_rgb(201, 201, 201),
-        )]);
-        runtime.present(&mut view, worker_request(&file_recipe)).expect("the theme miss queues");
-        assert!(view.has_image(), "the old pixels stay mounted");
-        assert_eq!(view.presentation(), IconSlotPresentation::Pending);
-
-        let second = results.recv_timeout(Duration::from_secs(5)).expect("the replacement settles");
-        assert!(runtime.settle_raster(second));
-        runtime.present(&mut view, worker_request(&file_recipe)).expect("the replacement mount");
-        assert!(view.has_image());
+        runtime.theme_changed(&[ColorChange::new(Color::from_rgb(200, 200, 200), Color::from_rgb(201, 201, 201))]);
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the retained coverage finalizes");
+        assert!(view.has_image(), "the old pixels are replaced in place");
         assert_eq!(view.presentation(), IconSlotPresentation::Raster);
     }
 
@@ -2419,10 +2465,7 @@ mod tests {
         let file_recipe = recipe();
 
         runtime.present(&mut view, worker_request(&file_recipe)).expect("the first miss queues");
-        runtime.theme_changed(&[crate::icons::state::ColorChange::new(
-            Color::from_rgb(200, 200, 200),
-            Color::from_rgb(201, 201, 201),
-        )]);
+        runtime.theme_changed(&[ColorChange::new(Color::from_rgb(200, 200, 200), Color::from_rgb(201, 201, 201))]);
         assert_eq!(runtime.pending_count(), 0, "the theme cancels the queued request");
 
         // The cache still records the cancelled request as queued, so a plain
@@ -2687,6 +2730,44 @@ mod tests {
         });
         assert!(!settled, "the cancelled mount is dropped");
         assert_eq!(entries(&root).len(), 1, "the computed coverage still persisted");
+    }
+
+    #[test]
+    fn cached_coverage_survives_a_theme_change_and_skips_the_disk() {
+        let root = TempRoot::new("coverage-first");
+        let app = TestApp::new(40, 12);
+        let recipe = recipe();
+        let mut runtime = disk_runtime(&root);
+        let mut view = IconView::new(&app, 2, 2);
+        runtime.present(&mut view, worker_request(&recipe)).expect("the entry writes");
+        let hits = disk_counts(&runtime).0;
+        let count = entries(&root).len();
+        let new_tint = Color::from_rgb(180, 180, 180);
+        runtime.theme_changed(&[ColorChange::new(Color::from_rgb(200, 200, 200), new_tint)]);
+
+        let presented =
+            runtime.present(&mut view, worker_request_tinted(&recipe, new_tint)).expect("the rebuild mounts");
+        assert!(matches!(presented, IconPresentation::Raster { .. }));
+        assert_eq!(disk_counts(&runtime).0, hits, "the in-memory coverage answers, not the tier");
+        assert_eq!(entries(&root).len(), count, "the hit writes no new entry");
+    }
+
+    #[test]
+    fn invalidate_clears_coverage_so_a_disk_present_still_probes() {
+        let root = TempRoot::new("coverage-cleared");
+        let app = TestApp::new(40, 12);
+        let recipe = recipe();
+        let mut runtime = disk_runtime(&root);
+        let mut view = IconView::new(&app, 2, 2);
+        runtime.present(&mut view, worker_request(&recipe)).expect("the entry writes");
+        let hits = disk_counts(&runtime).0;
+        runtime.set_cache_mode(CacheMode::Off);
+        runtime.set_cache_mode(CacheMode::Disk);
+        assert_eq!(runtime.coverage_count(), 0);
+
+        let presented = runtime.present(&mut view, worker_request(&recipe)).expect("the tier answers");
+        assert!(matches!(presented, IconPresentation::Raster { .. }));
+        assert_eq!(disk_counts(&runtime).0, hits + 1, "the cleared coverage falls through to the probe");
     }
 
     #[test]

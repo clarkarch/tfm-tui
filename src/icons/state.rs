@@ -930,6 +930,14 @@ impl IconEngine {
         }
     }
 
+    /// Read coverage for one key from the in-memory layer.
+    ///
+    /// Coverage is theme-independent, so a changed tint can finalize it
+    /// without touching the disk or the rasterizer.
+    pub fn cached_coverage(&mut self, key: &RasterKey) -> Option<Coverage> {
+        self.cache.coverage(key).cloned()
+    }
+
     /// Resolve a request to cached pixels, a joined request, or new work.
     ///
     /// A final-pixel hit inserts a ready record and returns it. A queued or
