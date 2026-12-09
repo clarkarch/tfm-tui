@@ -651,6 +651,9 @@ impl Dnd {
             return Vec::new();
         };
         let mut effects = self.end_effects();
+        // The ghost keeps the press cell after the gesture is cleared, so an
+        // external drag paints at once instead of waiting for its first hover.
+        let origin = self.origin();
         self.committed = None;
         self.local = Local::Idle;
         self.next_token = self.next_token.wrapping_add(1);
@@ -661,7 +664,7 @@ impl Dnd {
         effects.extend(crate::dnd::protocol::present(&uri_list).into_iter().map(DndEffect::Write));
         effects.push(DndEffect::Write(crate::dnd::protocol::badge(payload.len())));
         effects.push(DndEffect::Write(crate::dnd::protocol::start_drag()));
-        if let Some(at) = self.origin() {
+        if let Some(at) = origin {
             effects.push(DndEffect::Ghost(Some((at, count))));
         }
         effects.push(DndEffect::StatusDrag(count));
@@ -920,6 +923,14 @@ mod tests {
         assert_eq!(machine.offer_refusal(), Some("ctrl held"));
         assert_eq!(machine.transition(DndEvent::Offer, 1), Vec::new());
         assert!(!machine.is_session_live());
+    }
+
+    #[test]
+    fn an_accepted_offer_paints_the_ghost_at_the_press_cell() {
+        let mut machine = Dnd::new();
+        let _ = press_plain(&mut machine, &["a"], None);
+        let effects = machine.transition(DndEvent::Offer, 1);
+        assert!(effects.contains(&DndEffect::Ghost(Some(((10, 10), 1)))));
     }
 
     #[test]
