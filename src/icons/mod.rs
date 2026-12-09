@@ -36,6 +36,7 @@
 //! - A procedural fallback always exists for a file recipe.
 
 pub mod catalog;
+pub mod disk;
 pub mod folder;
 pub mod glyph;
 pub mod raster;

@@ -81,6 +81,21 @@ impl Coverage {
         &self.alpha
     }
 
+    /// Create coverage from a tightly packed alpha buffer.
+    ///
+    /// # Errors
+    ///
+    /// Return [`RasterError::Paint`] when the buffer length does not match the
+    /// requested dimensions.
+    pub fn from_alpha(width: u32, height: u32, alpha: Vec<u8>) -> Result<Self, RasterError> {
+        let expected =
+            usize::try_from(width).unwrap_or_default().saturating_mul(usize::try_from(height).unwrap_or_default());
+        if alpha.len() != expected {
+            return Err(RasterError::Paint("invalid coverage buffer length"));
+        }
+        Ok(Self { width, height, alpha })
+    }
+
     /// Return whether any pixel has visible coverage.
     #[must_use]
     pub fn is_empty(&self) -> bool {

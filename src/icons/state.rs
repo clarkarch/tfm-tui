@@ -1,8 +1,29 @@
 //! The bounded icon caches and their single transition owner.
+//!
+//! ## States
+//!
+//! - The cache mode is `Off`, `Memory`, or `Disk`.
+//! - Each request record is `Queued`, `Rendering`, `Ready`, or `Failed`.
+//!
+//! ## Events
+//!
+//! - `CacheModeChanged { mode, generation }`.
+//! - A request, coverage completion, render start/finish/failure, and the
+//!   generation-advancing invalidation events.
+//!
+//! ## Invariants
+//!
+//! - Entering `Off` advances the generation and clears every pixel layer.
+//! - Leaving `Off` keeps every layer, including mounted ready pixels.
+//! - `request` never serves from `final_pixels` in `Off`.
+//! - In `Off`, a coverage or finished render skips its pixel store but still
+//!   records the handoff, so the request can still settle.
+//! - A stale mode change is discarded.
 
 use super::glyph::{BUNDLED_FONT_CACHE_SALT, FontError};
 use super::raster::{Coverage, PixelBox, RasterError, Rasterizer, RgbaPixels};
 use super::{IconRecipe, IconTransparency, RasterTransparency, RecipeIdentity};
+use crate::cache::CacheMode;
 use crate::theme::Color;
 use std::error::Error;
 use std::fmt;
@@ -83,6 +104,26 @@ impl RasterKey {
     #[must_use]
     pub fn renderer_version(&self) -> u32 {
         self.renderer_version
+    }
+
+    /// The stable disk hash for this coverage key.
+    ///
+    /// Every key field feeds the shared hash core in a fixed order after the
+    /// first byte of an [`super::disk::ICON_DISK_LAYOUT`] marker, so a stored
+    /// alpha run can never answer for a different recipe, box, font, or
+    /// renderer.
+    #[must_use]
+    pub fn disk_hash(&self) -> u64 {
+        use crate::cache::disk::HashFold;
+        let mut hash = HashFold::new();
+        hash.feed(super::disk::ICON_DISK_LAYOUT);
+        hash.feed(self.recipe.to_string().as_bytes());
+        hash.feed(self.pixel_box.width().to_le_bytes().as_slice());
+        hash.feed(self.pixel_box.height().to_le_bytes().as_slice());
+        hash.feed(self.font_version.as_bytes());
+        hash.feed(self.renderer_version.to_le_bytes().as_slice());
+        hash.feed(BUNDLED_FONT_CACHE_SALT.as_bytes());
+        hash.finish()
     }
 }
 
@@ -363,6 +404,13 @@ pub enum IconEvent {
         /// The new generation.
         generation: u64,
     },
+    /// Change the cache mode.
+    CacheModeChanged {
+        /// The accepted cache mode.
+        mode: CacheMode,
+        /// The new generation.
+        generation: u64,
+    },
     /// Advance the generation for a presentation change that keeps pixels.
     ScrimChanged {
         /// The new generation.
@@ -414,6 +462,7 @@ impl TransitionResult {
 /// The single owner of icon cache state and transitions.
 #[derive(Debug)]
 pub struct IconCache {
+    mode: CacheMode,
     generation: u64,
     next_request_id: u64,
     records: BoundedCache<FinalRasterKey, CacheRecord>,
@@ -427,6 +476,7 @@ impl IconCache {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
+            mode: CacheMode::Memory,
             generation: 0,
             next_request_id: 0,
             records: BoundedCache::new(capacity),
@@ -440,6 +490,12 @@ impl IconCache {
     #[must_use]
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The current cache mode.
+    #[must_use]
+    pub const fn mode(&self) -> CacheMode {
+        self.mode
     }
 
     /// Apply one event through the cache's only transition owner.
@@ -464,6 +520,7 @@ impl IconCache {
             }
             IconEvent::Invalidate { generation } => self.invalidate(generation),
             IconEvent::ScrimChanged { generation } => self.scrim_changed(generation),
+            IconEvent::CacheModeChanged { mode, generation } => self.cache_mode_changed(mode, generation),
         }
     }
 
@@ -480,6 +537,9 @@ impl IconCache {
 
     /// Read final pixels from the final-pixel cache.
     pub fn final_pixels(&mut self, key: &FinalRasterKey) -> Option<&RgbaPixels> {
+        if self.mode == CacheMode::Off {
+            return None;
+        }
         self.final_pixels.get(key)
     }
 
@@ -530,7 +590,9 @@ impl IconCache {
         if coverage.width() != key.pixel_box().width() || coverage.height() != key.pixel_box().height() {
             return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
         }
-        self.coverage.insert(key, coverage);
+        if self.mode != CacheMode::Off {
+            self.coverage.insert(key, coverage);
+        }
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }
 
@@ -564,7 +626,9 @@ impl IconCache {
             request_id,
         };
         let final_key = request.final_key();
-        if let Some(pixels) = self.final_pixels.get(&final_key) {
+        if self.mode != CacheMode::Off
+            && let Some(pixels) = self.final_pixels.get(&final_key)
+        {
             self.diagnostics.cache_hits = self.diagnostics.cache_hits.saturating_add(1);
             self.records.insert(final_key, CacheRecord::Ready { pixels: pixels.clone() });
             return TransitionResult { changed: true, reason: TransitionReason::Accepted };
@@ -611,7 +675,9 @@ impl IconCache {
         {
             return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
         }
-        self.final_pixels.insert(key.clone(), pixels.clone());
+        if self.mode != CacheMode::Off {
+            self.final_pixels.insert(key.clone(), pixels.clone());
+        }
         self.records.insert(key.clone(), CacheRecord::Ready { pixels });
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }
@@ -637,6 +703,28 @@ impl IconCache {
         }
         self.diagnostics.failures = self.diagnostics.failures.saturating_add(1);
         self.records.insert(key.clone(), CacheRecord::Failed { error });
+        TransitionResult { changed: true, reason: TransitionReason::Accepted }
+    }
+
+    fn cache_mode_changed(&mut self, mode: CacheMode, generation: u64) -> TransitionResult {
+        if generation < self.generation {
+            return TransitionResult { changed: false, reason: TransitionReason::StaleGeneration };
+        }
+        self.generation = generation;
+        self.mode = mode;
+        match mode {
+            CacheMode::Off => {
+                self.records.clear();
+                self.coverage.clear();
+                self.final_pixels.clear();
+            }
+            CacheMode::Memory | CacheMode::Disk => {
+                // A mounted slot keeps its settled pixels. Active records from
+                // the older generation are dropped; the settling request is
+                // stale and the repaint starts fresh.
+                self.remove_active_records();
+            }
+        }
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }
 
@@ -934,6 +1022,13 @@ impl IconEngine {
         self.cache.transition(IconEvent::RenderFailed { key: key.clone(), generation, request_id, error }).changed()
     }
 
+    /// Change the cache mode through the transition owner.
+    pub fn set_cache_mode(&mut self, mode: CacheMode) -> u64 {
+        let generation = self.cache.generation().saturating_add(1);
+        self.cache.transition(IconEvent::CacheModeChanged { mode, generation });
+        generation
+    }
+
     /// Advance the generation after a theme change.
     ///
     /// Coverage stays reusable. Final pixels for changed recipes are removed.
@@ -1144,6 +1239,146 @@ mod tests {
         assert!(!result.changed());
         assert_eq!(result.reason(), TransitionReason::StaleGeneration);
         assert_eq!(cache.record_count(), 0);
+    }
+
+    #[test]
+    fn entering_off_clears_every_layer_and_blocks_final_hits() {
+        let mut cache = IconCache::new(4);
+        let recipe = recipe();
+        let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
+        let key = key(&recipe, pixel_box);
+        let record_key = record_key(&key);
+        cache.transition(IconEvent::Request {
+            key: key.clone(),
+            recipe: recipe.clone(),
+            pixel_box,
+            tint: Color::from_rgb(1, 2, 3),
+            background: Color::from_rgb(4, 5, 6),
+            transparency: RasterTransparency::Flatten,
+            generation: 0,
+        });
+        let request_id = request_id(&cache, &key);
+        cache.transition(IconEvent::CoverageReady {
+            key: key.clone(),
+            coverage: crate::icons::raster::Coverage::test_fixture(32, 32),
+        });
+        cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id });
+        cache.transition(IconEvent::RenderFinished {
+            key: record_key.clone(),
+            generation: 0,
+            request_id,
+            pixels: pixels(32, 32),
+        });
+        assert_eq!(cache.coverage_count(), 1);
+        assert_eq!(cache.final_pixel_count(), 1);
+
+        let changed =
+            cache.transition(IconEvent::CacheModeChanged { mode: crate::cache::CacheMode::Off, generation: 1 });
+
+        assert!(changed.changed());
+        assert_eq!(cache.mode(), crate::cache::CacheMode::Off);
+        assert_eq!(cache.record_count(), 0);
+        assert_eq!(cache.coverage_count(), 0);
+        assert_eq!(cache.final_pixel_count(), 0);
+        assert!(cache.final_pixels(&record_key).is_none());
+
+        let outcome = cache.transition(IconEvent::Request {
+            key,
+            recipe,
+            pixel_box,
+            tint: Color::from_rgb(1, 2, 3),
+            background: Color::from_rgb(4, 5, 6),
+            transparency: RasterTransparency::Flatten,
+            generation: 1,
+        });
+        assert!(outcome.changed());
+        assert!(matches!(cache.record(&record_key), Some(super::CacheRecord::Queued { .. })), "off never hits");
+    }
+
+    #[test]
+    fn off_skips_pixel_stores_but_still_records_the_handoff() {
+        let mut cache = IconCache::new(4);
+        let recipe = recipe();
+        let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
+        let key = key(&recipe, pixel_box);
+        let record_key = record_key(&key);
+        cache.transition(IconEvent::CacheModeChanged { mode: crate::cache::CacheMode::Off, generation: 1 });
+        cache.transition(IconEvent::Request {
+            key: key.clone(),
+            recipe,
+            pixel_box,
+            tint: Color::from_rgb(1, 2, 3),
+            background: Color::from_rgb(4, 5, 6),
+            transparency: RasterTransparency::Flatten,
+            generation: 1,
+        });
+        let request_id = request_id(&cache, &key);
+
+        let stored = cache.transition(IconEvent::CoverageReady {
+            key: key.clone(),
+            coverage: crate::icons::raster::Coverage::test_fixture(32, 32),
+        });
+        assert!(stored.changed());
+        assert_eq!(cache.coverage_count(), 0);
+
+        cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 1, request_id });
+        let finished = cache.transition(IconEvent::RenderFinished {
+            key: record_key.clone(),
+            generation: 1,
+            request_id,
+            pixels: pixels(32, 32),
+        });
+        assert!(finished.changed(), "the handoff still settles");
+        assert_eq!(cache.final_pixel_count(), 0);
+        assert!(cache.record(&record_key).and_then(super::CacheRecord::ready_pixels).is_some());
+    }
+
+    #[test]
+    fn leaving_off_keeps_every_layer_and_mounted_pixels() {
+        let mut cache = IconCache::new(4);
+        let recipe = recipe();
+        let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
+        let key = key(&recipe, pixel_box);
+        let record_key = record_key(&key);
+        cache.transition(IconEvent::CacheModeChanged { mode: crate::cache::CacheMode::Off, generation: 1 });
+        cache.transition(IconEvent::Request {
+            key: key.clone(),
+            recipe,
+            pixel_box,
+            tint: Color::from_rgb(1, 2, 3),
+            background: Color::from_rgb(4, 5, 6),
+            transparency: RasterTransparency::Flatten,
+            generation: 1,
+        });
+        let request_id = request_id(&cache, &key);
+        cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 1, request_id });
+        cache.transition(IconEvent::RenderFinished {
+            key: record_key.clone(),
+            generation: 1,
+            request_id,
+            pixels: pixels(32, 32),
+        });
+
+        let changed =
+            cache.transition(IconEvent::CacheModeChanged { mode: crate::cache::CacheMode::Disk, generation: 2 });
+
+        assert!(changed.changed());
+        assert!(cache.record(&record_key).and_then(super::CacheRecord::ready_pixels).is_some());
+        assert_eq!(cache.mode(), crate::cache::CacheMode::Disk);
+
+        cache.transition(IconEvent::CacheModeChanged { mode: crate::cache::CacheMode::Memory, generation: 3 });
+        assert!(cache.record(&record_key).is_some(), "memory keeps the mounted record");
+    }
+
+    #[test]
+    fn a_stale_mode_change_is_discarded() {
+        let mut cache = IconCache::new(4);
+        cache.transition(IconEvent::CacheModeChanged { mode: crate::cache::CacheMode::Off, generation: 3 });
+        let stale =
+            cache.transition(IconEvent::CacheModeChanged { mode: crate::cache::CacheMode::Disk, generation: 2 });
+        assert!(!stale.changed());
+        assert_eq!(stale.reason(), TransitionReason::StaleGeneration);
+        assert_eq!(cache.mode(), crate::cache::CacheMode::Off);
     }
 
     #[test]

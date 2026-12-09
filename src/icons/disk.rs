@@ -1,0 +1,255 @@
+//! The bounded, versioned disk tier for normalized icon coverage.
+//!
+//! ## Invariants
+//!
+//! - An entry name is the [`RasterKey::disk_hash`] in hex with a `.tfi`
+//!   suffix.
+//! - An entry body is the `TFMI` magic, its layout version, the stored box,
+//!   then exactly the alpha run the key's pixel box implies.
+//! - A short read, a wrong magic or version, an over-box dimension, or a
+//!   length that does not match the key is corrupt and reads as a miss.
+//! - Every write lands through a temporary file and a rename.
+//! - The budget prune deletes oldest files first and always removes stale
+//!   temporary files.
+//! - The budget is fixed; the tier does not grow with a settings row.
+
+use super::raster::Coverage;
+use super::state::RasterKey;
+use crate::cache::disk::{DiskError, DiskStore};
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// The fixed icon disk budget.
+pub const ICON_DISK_BUDGET: u64 = 8 * 1024 * 1024;
+
+/// The largest accepted entry file.
+pub const ICON_ENTRY_MAX: usize = 1 << 20;
+
+/// The disk layout version, folded into the name and stored in the body.
+const DISK_VERSION: u32 = 1;
+
+/// The layout marker the key hash starts with.
+pub(super) const ICON_DISK_LAYOUT: &[u8] = &[1, 0, 0, 0];
+
+/// The on-disk magic.
+const MAGIC: &[u8; 4] = b"TFMI";
+
+/// The fixed header: magic, version, width, height.
+const HEADER: usize = 16;
+
+/// The versioned icon coverage directory.
+#[derive(Debug, Clone)]
+pub struct IconDiskTier {
+    store: DiskStore,
+}
+
+impl IconDiskTier {
+    /// Open or create the directory and prune it to the icon budget.
+    ///
+    /// # Errors
+    ///
+    /// Return the directory failure when it cannot be created.
+    pub fn open(root: PathBuf) -> io::Result<Self> {
+        Ok(Self { store: DiskStore::open(root, ICON_DISK_BUDGET, "tfi")? })
+    }
+
+    /// The directory root.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        self.store.root()
+    }
+
+    /// The file name one key hashes to.
+    #[must_use]
+    pub fn file_name(key: &RasterKey) -> String {
+        DiskStore::file_name(key.disk_hash(), "tfi")
+    }
+
+    /// The full path one key hashes to.
+    #[must_use]
+    pub fn path_for(&self, key: &RasterKey) -> PathBuf {
+        self.store.path_for(key.disk_hash())
+    }
+
+    /// Read one key.
+    ///
+    /// `Ok(None)` means the entry is absent. A failed read, a corrupt body, or
+    /// an over-box length is an error, and the caller treats it as a miss.
+    ///
+    /// # Errors
+    ///
+    /// Return [`DiskError`] when the file exists but cannot be read, is over
+    /// the entry cap, or cannot be parsed.
+    pub fn read_coverage(&self, key: &RasterKey) -> Result<Option<Coverage>, DiskError> {
+        let Some(bytes) = self.store.read(key.disk_hash(), ICON_ENTRY_MAX)? else {
+            return Ok(None);
+        };
+        parse(&bytes, key).map(Some).ok_or_else(|| DiskError::new("corrupt icon entry"))
+    }
+
+    /// Write one coverage entry atomically.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure when the directory, the temporary file, or the
+    /// rename fails.
+    pub fn write_coverage(&self, key: &RasterKey, coverage: &Coverage) -> io::Result<()> {
+        let mut bytes = Vec::with_capacity(HEADER.saturating_add(coverage.alpha().len()));
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&DISK_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&coverage.width().to_le_bytes());
+        bytes.extend_from_slice(&coverage.height().to_le_bytes());
+        bytes.extend_from_slice(coverage.alpha());
+        self.store.write(key.disk_hash(), &bytes)
+    }
+
+    /// Delete the oldest entries until the directory is under the budget.
+    pub fn prune(&self) {
+        self.store.prune(ICON_DISK_BUDGET);
+    }
+}
+
+fn parse(bytes: &[u8], key: &RasterKey) -> Option<Coverage> {
+    if bytes.get(..4)? != MAGIC {
+        return None;
+    }
+    if u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) != DISK_VERSION {
+        return None;
+    }
+    let width = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
+    let height = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?);
+    let box_pixels = key.pixel_box();
+    if width != box_pixels.width() || height != box_pixels.height() {
+        return None;
+    }
+    let expected = usize::try_from(width).ok()?.saturating_mul(usize::try_from(height).ok()?);
+    let end = HEADER.saturating_add(expected);
+    if bytes.len() != end {
+        return None;
+    }
+    Coverage::from_alpha(width, height, bytes.get(HEADER..)?.to_vec()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IconDiskTier;
+    use crate::cache::disk::DiskStore;
+    use crate::icons::raster::{Coverage, PixelBox};
+    use crate::icons::state::RasterKey;
+    use crate::icons::{FileCategory, IconRecipe};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct TempRoot {
+        path: PathBuf,
+    }
+
+    impl TempRoot {
+        fn new(label: &str) -> Self {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("tfm-icon-disk-{label}-{}-{id}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            Self { path }
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn key(extension: &str, width: u32, height: u32) -> RasterKey {
+        let recipe = IconRecipe::ProceduralFile { extension: extension.to_owned(), category: FileCategory::Code };
+        RasterKey::new(&recipe, PixelBox::new(width, height).expect("the box is valid"), "font-1", 2)
+    }
+
+    fn coverage(width: u32, height: u32) -> Coverage {
+        let len = usize::try_from(width).unwrap_or_default() * usize::try_from(height).unwrap_or_default();
+        Coverage::from_alpha(width, height, vec![9_u8; len]).expect("the coverage is valid")
+    }
+
+    fn tier(root: &TempRoot) -> IconDiskTier {
+        IconDiskTier::open(root.path.clone()).expect("the tier opens")
+    }
+
+    #[test]
+    fn a_fixed_key_hashes_to_a_fixed_name() {
+        let key = key("rs", 8, 16);
+        assert_eq!(IconDiskTier::file_name(&key), "fecb0e42181e4840.tfi");
+    }
+
+    #[test]
+    fn a_round_trip_preserves_the_alpha_run() {
+        let root = TempRoot::new("round-trip");
+        let tier = tier(&root);
+        let key = key("rs", 8, 16);
+        assert!(tier.read_coverage(&key).expect("the miss reads").is_none());
+        tier.write_coverage(&key, &coverage(8, 16)).expect("the entry writes");
+        let loaded = tier.read_coverage(&key).expect("the entry reads").expect("the entry exists");
+        assert_eq!(loaded, coverage(8, 16));
+    }
+
+    #[test]
+    fn a_wrong_magic_is_corrupt() {
+        let root = TempRoot::new("magic");
+        let tier = tier(&root);
+        let key = key("rs", 2, 2);
+        tier.write_coverage(&key, &coverage(2, 2)).expect("the entry writes");
+        let path = tier.path_for(&key);
+        let mut bytes = std::fs::read(&path).expect("the entry reads");
+        bytes[0..4].copy_from_slice(b"XXXX");
+        std::fs::write(&path, &bytes).expect("the corrupt entry writes");
+        assert!(tier.read_coverage(&key).is_err());
+    }
+
+    #[test]
+    fn wrong_dimensions_and_a_short_body_are_corrupt() {
+        let root = TempRoot::new("dimensions");
+        let tier = tier(&root);
+        let key = key("rs", 4, 4);
+        tier.write_coverage(&key, &coverage(4, 4)).expect("the entry writes");
+        let path = tier.path_for(&key);
+
+        let mut bytes = std::fs::read(&path).expect("the entry reads");
+        bytes[8..12].copy_from_slice(&9_u32.to_le_bytes());
+        std::fs::write(&path, &bytes).expect("the corrupt entry writes");
+        assert!(tier.read_coverage(&key).is_err());
+
+        tier.write_coverage(&key, &coverage(4, 4)).expect("the entry rewrites");
+        let mut bytes = std::fs::read(&path).expect("the entry reads");
+        bytes.truncate(bytes.len() - 1);
+        std::fs::write(&path, &bytes).expect("the short entry writes");
+        assert!(tier.read_coverage(&key).is_err());
+    }
+
+    #[test]
+    fn an_abandoned_temp_file_is_pruned() {
+        let root = TempRoot::new("temp");
+        let tier = tier(&root);
+        let stale = tier.root().join("stale.1.2.tmp");
+        std::fs::write(&stale, b"half").expect("the temp writes");
+        tier.prune();
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn an_over_budget_prune_keeps_the_newest_entry() {
+        let root = TempRoot::new("prune");
+        let tier = tier(&root);
+        let entries: Vec<_> = (0..3).map(|index| (key(&format!("e{index}"), 8, 8), coverage(8, 8))).collect();
+        for (key, coverage) in &entries {
+            tier.write_coverage(key, coverage).expect("the entry writes");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Each body is 16 + 64 bytes; keep only the newest under a tiny budget.
+        let _store = DiskStore::open(root.path.clone(), 80, "tfi").expect("the store opens");
+        let remaining = std::fs::read_dir(tier.root()).expect("the directory reads").flatten().count();
+        assert_eq!(remaining, 1, "only the newest entry stays");
+        let (newest, _) = entries.get(2).expect("the newest entry exists");
+        assert!(tier.read_coverage(newest).expect("the newest reads").is_some());
+    }
+}
