@@ -4,6 +4,7 @@
 //! consistent. The disk tiers stay separate; only the mode and the base
 //! directory are shared.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub mod disk;
@@ -78,21 +79,27 @@ impl std::fmt::Display for UnknownCacheMode {
 
 impl std::error::Error for UnknownCacheMode {}
 
-/// The base cache directory, when the environment names one.
+/// Resolve the base cache directory from the three environment sources.
 ///
 /// `TFM_CACHE_HOME` wins for tests and overrides, then `XDG_CACHE_HOME`, then
 /// `$HOME/.cache`. The returned path already ends in `tfm`, so a caller joins
 /// its own tier name.
 #[must_use]
-#[cfg(not(test))]
-pub fn base_directory() -> Option<PathBuf> {
-    if let Some(override_root) = std::env::var_os("TFM_CACHE_HOME") {
+pub fn resolve_cache_base(tfm: Option<OsString>, xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    if let Some(override_root) = tfm {
         return Some(PathBuf::from(override_root));
     }
-    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
+    if let Some(xdg) = xdg {
         return Some(PathBuf::from(xdg).join("tfm"));
     }
-    std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".cache").join("tfm"))
+    home.map(|home| PathBuf::from(home).join(".cache").join("tfm"))
+}
+
+/// The base cache directory, when the environment names one.
+#[must_use]
+#[cfg(not(test))]
+pub fn base_directory() -> Option<PathBuf> {
+    resolve_cache_base(std::env::var_os("TFM_CACHE_HOME"), std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))
 }
 
 /// The unit-test root, isolated per process so parallel shells never share
@@ -101,4 +108,38 @@ pub fn base_directory() -> Option<PathBuf> {
 #[must_use]
 pub fn base_directory() -> Option<PathBuf> {
     Some(std::env::temp_dir().join(format!("tfm-unit-cache-{}", std::process::id())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_cache_base;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    fn os(value: &str) -> OsString {
+        OsString::from(value)
+    }
+
+    #[test]
+    fn the_override_wins_over_xdg_and_home() {
+        assert_eq!(
+            resolve_cache_base(Some(os("/tmp/tfm")), Some(os("/xdg")), Some(os("/home"))),
+            Some(PathBuf::from("/tmp/tfm"))
+        );
+    }
+
+    #[test]
+    fn xdg_beats_home_and_gains_the_tfm_segment() {
+        assert_eq!(resolve_cache_base(None, Some(os("/xdg")), Some(os("/home"))), Some(PathBuf::from("/xdg/tfm")));
+    }
+
+    #[test]
+    fn home_is_the_last_fallback() {
+        assert_eq!(resolve_cache_base(None, None, Some(os("/home"))), Some(PathBuf::from("/home/.cache/tfm")));
+    }
+
+    #[test]
+    fn no_source_is_none() {
+        assert_eq!(resolve_cache_base(None, None, None), None);
+    }
 }

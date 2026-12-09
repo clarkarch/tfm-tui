@@ -1642,7 +1642,7 @@ mod tests {
         )
     }
 
-    fn worker_request_tinted<'a>(recipe: &'a IconRecipe, tint: Color) -> IconRenderRequest<'a> {
+    fn worker_request_tinted(recipe: &IconRecipe, tint: Color) -> IconRenderRequest<'_> {
         IconRenderRequest::new(
             recipe,
             IconSlotSize::new(2, 2),
