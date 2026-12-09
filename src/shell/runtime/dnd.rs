@@ -59,14 +59,18 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
             feed(runtime, app, DndEvent::Op(op));
         }
         protocol::MetaKind::Landed => {
-            let target = cell(&meta).and_then(|(column, row)| runtime.drop_target(column, row));
-            let payload = runtime.dnd.session_payload().map(crate::dnd::Payload::paths).unwrap_or_default();
-            runtime.dnd.log(&format!(
-                "self drop kind={:?} payload={payload:?} hovered={:?}",
-                target.as_ref().map(target_label),
-                runtime.dnd.hover().map(|t| t.path().map(Path::to_path_buf))
-            ));
-            feed(runtime, app, DndEvent::SelfDrop(target));
+            if runtime.dnd.session_payload().is_some() {
+                let target = cell(&meta).and_then(|(column, row)| runtime.drop_target(column, row));
+                let payload = runtime.dnd.session_payload().map(crate::dnd::Payload::paths).unwrap_or_default();
+                runtime.dnd.log(&format!(
+                    "self drop kind={:?} payload={payload:?} hovered={:?}",
+                    target.as_ref().map(target_label),
+                    runtime.dnd.hover().map(|t| t.path().map(Path::to_path_buf))
+                ));
+                feed(runtime, app, DndEvent::SelfDrop { target, at: cell(&meta) });
+            } else {
+                incoming_drop(runtime, app, &meta, payload);
+            }
         }
         protocol::MetaKind::SendRequest => {
             let mime = meta.y.and_then(|y| u32::try_from(y).ok());
@@ -94,7 +98,10 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
             runtime.dnd.log(&format!("terminal end canceled={canceled}"));
             feed(runtime, app, DndEvent::End { canceled });
         }
-        protocol::MetaKind::Enter | protocol::MetaKind::Ready => incoming_hover(runtime, app, &meta, payload),
+        protocol::MetaKind::DragEvent => {
+            runtime.dnd.log(&format!("terminal drag event x={:?}", meta.x));
+        }
+        kind if meta.is_hover() => incoming_hover(runtime, app, &meta, payload, kind),
         protocol::MetaKind::Request => incoming_data(runtime, app, &meta, payload),
         protocol::MetaKind::Continue => {
             let bytes = decode_chunk(runtime, payload);
@@ -126,15 +133,22 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
     }
 }
 
-/// One hover or landing frame: a self hover while a session is live, otherwise
-/// the incoming drop.
-fn incoming_hover(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, payload: &[u8]) {
+/// One hover frame (`t=m`): a self hover while a session is live, otherwise an
+/// incoming hover. A hover never requests data; the terminal answers `EPERM`
+/// to a request before the drop.
+fn incoming_hover(
+    runtime: &mut ShellRuntime,
+    app: &App,
+    meta: &protocol::Meta,
+    payload: &[u8],
+    kind: protocol::MetaKind,
+) {
     if runtime.dnd.session_payload().is_some() {
         let point = cell(meta);
         runtime.dnd_hover_crumb =
             point.and_then(|(column, row)| runtime.top_bar.droppable_crumb(column, row)).map(|(index, _)| index);
         let target = point.and_then(|(column, row)| runtime.drop_target(column, row));
-        self_hover(runtime, app, target);
+        self_hover(runtime, app, target, point);
         match point {
             Some((column, row)) => runtime.follow_edge(app, column, row),
             None => runtime.stop_edge_scroll(app),
@@ -147,27 +161,40 @@ fn incoming_hover(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, 
         return;
     }
     let index = offered_index(payload);
-    runtime.dnd.log(&format!("incoming {:?} mime={index:?}", meta.kind));
-    if meta.kind == protocol::MetaKind::Enter {
-        feed(runtime, app, DndEvent::Incoming(IncomingEvent::Enter { mime_index: index }));
+    runtime.dnd.log(&format!("incoming {kind:?} mime={index:?}"));
+    let event = if kind == protocol::MetaKind::Enter {
+        IncomingEvent::Enter { mime_index: index }
+    } else {
+        IncomingEvent::Hover { mime_index: index }
+    };
+    feed(runtime, app, DndEvent::Incoming(event));
+}
+
+/// One landed drop (`t=M`) of an incoming drag: it requests the data now.
+fn incoming_drop(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, payload: &[u8]) {
+    if departing(meta) {
+        runtime.dnd.log("incoming leave");
+        feed(runtime, app, DndEvent::Incoming(IncomingEvent::Leave));
         return;
     }
+    let index = offered_index(payload);
+    runtime.dnd.log(&format!("incoming drop mime={index:?}"));
     if !matches!(runtime.browser.location(), Location::Directory(_)) {
-        runtime.dnd.log("incoming ready in a virtual location");
+        runtime.dnd.log("incoming drop in a virtual location");
         write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
         feed(runtime, app, DndEvent::Incoming(IncomingEvent::Leave));
         runtime.push_info(app, "Drop", "Drops need a real folder");
         return;
     }
-    feed(runtime, app, DndEvent::Incoming(IncomingEvent::Ready { mime_index: index }));
+    feed(runtime, app, DndEvent::Incoming(IncomingEvent::Landed { mime_index: index }));
 }
 
 /// Answer one terminal self hover and feed it to the session.
-pub(super) fn self_hover(runtime: &mut ShellRuntime, app: &App, target: Option<Target>) {
+pub(super) fn self_hover(runtime: &mut ShellRuntime, app: &App, target: Option<Target>, at: Option<(u16, u16)>) {
     let frame = if target.is_some() { protocol::agree_self_drop() } else { protocol::reject_hover() };
     write_frame(runtime, app, &frame, if target.is_some() { "agree self drop" } else { "reject hover" });
     runtime.dnd.log(&format!("self hover kind={:?}", target.as_ref().map(target_label)));
-    feed(runtime, app, DndEvent::SelfHover(target));
+    feed(runtime, app, DndEvent::SelfHover { target, at });
 }
 
 /// One incoming data frame, or one fetch response while a fetch is live.

@@ -14,6 +14,7 @@
     "src/shell/context_settings_view.rs": 749,
     "src/shell/runtime/input.rs": 776,
     "src/shell/top_bar.rs": 797,
+    "src/shell/view.rs": 602,
     "src/theme/assets.rs": 3648
   }
 }

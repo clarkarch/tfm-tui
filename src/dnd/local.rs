@@ -30,10 +30,12 @@ impl Dnd {
                 let payload = payload.clone();
                 let ctrl = *ctrl;
                 let origin = *origin;
+                let count = count(&payload);
                 self.local = Local::Tripped { payload: payload.clone(), ctrl, origin, hover: None };
-                vec![DndEffect::StatusDrag(count(&payload)), DndEffect::Freeze(true)]
+                vec![DndEffect::StatusDrag(count), DndEffect::Freeze(true), DndEffect::Ghost(Some((at, count)))]
             }
-            Local::Tripped { .. } | Local::Idle => Vec::new(),
+            Local::Tripped { payload, .. } => vec![DndEffect::Ghost(Some((at, count(payload))))],
+            Local::Idle => Vec::new(),
             Local::Band { origin, current, tripped, .. } => {
                 let origin = *origin;
                 *current = at;

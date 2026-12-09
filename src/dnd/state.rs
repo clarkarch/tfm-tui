@@ -225,10 +225,20 @@ pub enum DndEvent {
     /// The terminal announced the operation it will perform.
     Op(Op),
     /// The terminal dropped the drag back on this window, with the target under
-    /// the drop cell (or none).
-    SelfDrop(Option<Target>),
+    /// the drop cell (or none) and that cell.
+    SelfDrop {
+        /// The resolved drop target.
+        target: Option<Target>,
+        /// The drop cell, for the ghost's last position.
+        at: Option<Point>,
+    },
     /// The drag moved over this window, resolving a target (or a gap).
-    SelfHover(Option<Target>),
+    SelfHover {
+        /// The resolved hover target.
+        target: Option<Target>,
+        /// The hover cell.
+        at: Option<Point>,
+    },
     /// The terminal wants the data at one zero-based MIME index.
     SendRequest(u32),
     /// The terminal finished the drag.
@@ -261,6 +271,8 @@ pub enum DndEffect {
     Hover(Option<Target>),
     /// Freeze or unfreeze the file window.
     Freeze(bool),
+    /// Paint the drag ghost at one cell and count, or hide it.
+    Ghost(Option<(Point, u32)>),
     /// Replace the selection with the band's covered paths.
     Select(Vec<PathBuf>),
     /// A background release without movement: clear the selection.
@@ -592,8 +604,8 @@ impl Dnd {
             DndEvent::Release(at) => self.released(at, threshold),
             DndEvent::Offer => self.offered(),
             DndEvent::Op(op) => self.operated(op),
-            DndEvent::SelfDrop(target) => self.landed(target),
-            DndEvent::SelfHover(target) => self.self_hovered(target),
+            DndEvent::SelfDrop { target, at } => self.landed(target, at),
+            DndEvent::SelfHover { target, at } => self.self_hovered(target, at),
             DndEvent::SendRequest(index) => self.serve(index),
             DndEvent::End { canceled } => self.ended(canceled),
             DndEvent::TimerFired(token) => self.timer_fired(token),
@@ -628,6 +640,9 @@ impl Dnd {
         if self.is_live() {
             effects.push(DndEffect::Freeze(false));
         }
+        if self.is_live() || self.session_payload().is_some() {
+            effects.push(DndEffect::Ghost(None));
+        }
         effects
     }
 
@@ -646,6 +661,9 @@ impl Dnd {
         effects.extend(crate::dnd::protocol::present(&uri_list).into_iter().map(DndEffect::Write));
         effects.push(DndEffect::Write(crate::dnd::protocol::badge(payload.len())));
         effects.push(DndEffect::Write(crate::dnd::protocol::start_drag()));
+        if let Some(at) = self.origin() {
+            effects.push(DndEffect::Ghost(Some((at, count))));
+        }
         effects.push(DndEffect::StatusDrag(count));
         self.live = Live::Negotiating { token, payload };
         effects
@@ -765,7 +783,12 @@ mod tests {
         let effects = machine.transition(DndEvent::Release((4, 6)), 1);
         assert_eq!(
             effects,
-            vec![DndEffect::StatusClear, DndEffect::Freeze(false), DndEffect::Select(vec!["/t/a".into()])]
+            vec![
+                DndEffect::StatusClear,
+                DndEffect::Freeze(false),
+                DndEffect::Ghost(None),
+                DndEffect::Select(vec!["/t/a".into()])
+            ]
         );
     }
 
@@ -886,7 +909,7 @@ mod tests {
         let mut machine = Dnd::new();
         let _ = press_plain(&mut machine, &["a"], None);
         let _ = machine.transition(DndEvent::Offer, 1);
-        let effects = machine.transition(DndEvent::SelfDrop(Some(folder("dir"))), 1);
+        let effects = machine.transition(DndEvent::SelfDrop { target: Some(folder("dir")), at: Some((3, 4)) }, 1);
         assert!(effects.contains(&DndEffect::SelfDrop(Some(folder("dir")))));
     }
 
@@ -955,7 +978,7 @@ mod tests {
         let _ = press(&mut machine, &["a", "b", "c"], None);
         assert_eq!(
             machine.transition(DndEvent::Move((0, 40)), 1),
-            vec![DndEffect::StatusDrag(3), DndEffect::Freeze(true)]
+            vec![DndEffect::StatusDrag(3), DndEffect::Freeze(true), DndEffect::Ghost(Some(((0, 40), 3)))]
         );
     }
 
@@ -968,6 +991,11 @@ mod tests {
         assert_eq!(machine.transition(DndEvent::Offer, 1), Vec::new());
         assert_eq!(machine.transition(DndEvent::Move((1, 1)), 1), Vec::new());
         assert_eq!(machine.transition(DndEvent::Hover(Some(Target::Terminal)), 1), Vec::new());
+        assert_eq!(
+            machine.transition(DndEvent::SelfHover { target: None, at: Some((1, 1)) }, 1),
+            Vec::new(),
+            "an idle machine ignores a self hover"
+        );
         assert!(machine.origin().is_none());
     }
 }

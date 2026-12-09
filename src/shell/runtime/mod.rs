@@ -3639,9 +3639,14 @@ mod tests {
         dnd_reply(app, &dnd_frame("t=m;text/uri-list text/plain"));
     }
 
-    /// The incoming drag lands with the same MIME list.
+    /// A later incoming hover: it agrees again and requests nothing.
+    fn incoming_hover(app: &TestApp) {
+        dnd_reply(app, &dnd_frame("t=m:o=3;text/uri-list text/plain"));
+    }
+
+    /// The incoming drag lands with the same MIME list; only now is data asked for.
     fn incoming_ready(app: &TestApp) {
-        dnd_reply(app, &dnd_frame("t=m:o=1;text/uri-list text/plain"));
+        dnd_reply(app, &dnd_frame("t=M;text/uri-list text/plain"));
     }
 
     /// One incoming payload chunk at the one-based MIME index.
@@ -3866,6 +3871,54 @@ mod tests {
         dnd_reply(&app, &dnd_frame("t=M:x=0:y=0"));
         assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=0")));
         assert!(tree.root.join("b.txt").is_file());
+    }
+
+    #[test]
+    fn a_self_drop_on_the_dragged_folder_lands_on_its_parent() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let folder = dnd_session(&app, &runtime, 0);
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", folder.0, folder.1)));
+        let frames = dnd_frames(&app);
+        assert!(frames.iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=2")), "the drop finishes");
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Already here"), "a drop on its own row is on the parent");
+        assert!(tree.root.join("a-folder").is_dir(), "the folder stays put");
+    }
+
+    #[test]
+    fn the_ghost_follows_a_local_drag_and_hides_on_release() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let file = dnd_press(&app, &runtime, 1, Modifiers::CTRL);
+        assert!(!app.render().text().contains("moving 1 item"), "no ghost before the threshold");
+        let trip = (file.0.saturating_add(4), file.1);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left),
+            trip,
+            Modifiers::CTRL,
+        );
+        assert!(app.render().text().contains("moving 1 item"), "the ghost follows the trip");
+        pointer(&app, opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), trip, Modifiers::CTRL);
+        assert!(!app.render().text().contains("moving 1 item"), "the release hides it");
+    }
+
+    #[test]
+    fn the_ghost_shows_for_a_terminal_self_hover_and_hides_on_the_drop() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        let folder = row_cell(&app, &runtime, 0);
+        dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", folder.0, folder.1)));
+        assert!(app.render().text().contains("moving 1 item"), "the terminal self hover paints it");
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", folder.0, folder.1)));
+        assert!(!app.render().text().contains("moving 1 item"), "the drop hides it");
     }
 
     #[test]
@@ -4102,7 +4155,7 @@ mod tests {
     }
 
     #[test]
-    fn an_enter_without_a_uri_list_is_refused_and_a_ready_cancels() {
+    fn an_enter_without_a_uri_list_is_refused_and_a_landed_cancels() {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
         let runtime = thumbnail_runtime(&app, &tree);
@@ -4110,13 +4163,44 @@ mod tests {
         let _ = dnd_frames(&app);
 
         dnd_reply(&app, &dnd_frame("t=m;text/plain"));
-        dnd_reply(&app, &dnd_frame("t=m:o=1;text/plain"));
+        dnd_reply(&app, &dnd_frame("t=M;text/plain"));
         assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=0"), dnd_frame("t=r:o=0")]);
         assert!(!runtime_backed_incoming(&runtime));
     }
 
     #[test]
-    fn a_second_enter_while_a_drop_is_live_is_refused() {
+    fn an_incoming_hover_agrees_but_only_a_landed_requests_data() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let _runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_frames(&app);
+
+        incoming_enter(&app);
+        incoming_hover(&app);
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=1;text/uri-list"), dnd_frame("t=m:o=1;text/uri-list")]);
+        assert!(frame_index(&dnd_frames(&app), b"\x1b]72;t=r:x=").is_none(), "a hover never asks for the payload");
+
+        incoming_ready(&app);
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=r:x=1")], "the drop asks for it once");
+    }
+
+    #[test]
+    fn a_terminal_acceptance_and_drop_notice_keep_the_session_and_status() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=e:x=1:y=0"));
+        assert!(runtime.borrow().dnd.is_session_live(), "an acceptance is not an end");
+        assert!(app.render().text().contains("Dragging 1 item"), "the drag count stays up");
+        dnd_reply(&app, &dnd_frame("t=e:x=3"));
+        assert!(runtime.borrow().dnd.is_session_live(), "a drop notice is not an end either");
+        assert!(app.render().text().contains("Dragging 1 item"));
+    }
+
+    #[test]
+    fn a_second_enter_while_a_drop_is_live_agrees_again() {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
         let runtime = thumbnail_runtime(&app, &tree);
@@ -4125,7 +4209,7 @@ mod tests {
 
         incoming_enter(&app);
         incoming_enter(&app);
-        assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=1;text/uri-list")]);
+        assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=1;text/uri-list"), dnd_frame("t=m:o=1;text/uri-list")]);
         assert!(runtime_backed_incoming(&runtime));
     }
 
@@ -4206,7 +4290,10 @@ mod tests {
         assert_eq!(std::fs::read(tree.root.join("a (copy)")).expect("the first"), b"one");
         assert_eq!(std::fs::read(tree.root.join("a (copy) (copy)")).expect("the second"), b"two");
         assert!(runtime.borrow().remote.staging().is_none());
-        assert!(!staging.exists(), "the batch removes staging after its last job");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || !staging.exists()),
+            "the batch removes staging after its last job"
+        );
     }
 
     #[test]

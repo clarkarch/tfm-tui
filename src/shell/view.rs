@@ -144,6 +144,7 @@ pub(crate) struct ShellView {
     status_text_color: OpenColor,
     status_muted_color: OpenColor,
     focus_adapter: ShellFocusAdapter,
+    ghost: super::drag_ghost::DragGhost,
 }
 
 impl ShellView {
@@ -201,9 +202,12 @@ impl ShellView {
             .child(&terminal_title)
             .child(&terminal_empty);
 
+        let ghost = super::drag_ghost::DragGhost::new(app, &theme);
+
         root.add(&notice);
         root.add(&workspace);
         root.add(&terminal);
+        root.add(ghost.widget());
 
         attach_click_handlers(&sidebar.root, &files.root, &preview, &terminal, proxy);
 
@@ -229,6 +233,7 @@ impl ShellView {
             status_text_color: theme.foreground,
             status_muted_color: theme.muted,
             focus_adapter: ShellFocusAdapter::new(),
+            ghost,
         };
         view.apply_ui_style(ui_style);
         let file_surface = if transparent_bg == TransparentBg::Force {
@@ -254,6 +259,7 @@ impl ShellView {
         self.notice_text.fg(theme.warning);
         self.files.title.fg(theme.muted);
         self.files.band.border_color(super::theme_adapter::to_open_color(self.resolved.accent));
+        self.ghost.apply_theme(&theme);
         self.files.message.caption.fg(theme.muted);
         self.files.message.detail.fg(theme.muted);
         self.preview_title.fg(theme.muted);
@@ -362,6 +368,11 @@ impl ShellView {
         self.files.body.add(&self.files.band);
         self.files.grid = Some(grid.clone());
         self.files.list = Some(list.clone());
+    }
+
+    /// Paint the floating drag label, or hide it for `None`.
+    pub(crate) fn set_drag_ghost(&self, ghost: Option<((u16, u16), u32)>) {
+        self.ghost.set(ghost, &self.root);
     }
 
     /// Show the rubber-band marquee, or hide it for `None`.

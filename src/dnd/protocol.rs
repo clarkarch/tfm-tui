@@ -42,8 +42,11 @@ pub enum MetaKind {
     Op,
     /// `t=M`: a drop landed.
     Landed,
-    /// `t=e`: a drag offer event; `x=5` is [`Self::SendRequest`].
+    /// `t=e:x=4`: the drag is over.
     End,
+    /// `t=e` with any other `x`: an acceptance (`x=1`) or a drop onto a
+    /// client (`x=3`). Neither ends the session.
+    DragEvent,
     /// `t=e:x=5`: the terminal wants the offered data.
     SendRequest,
     /// `t=p`: presented payload.
@@ -102,6 +105,13 @@ impl Meta {
     #[must_use]
     pub fn acknowledged(&self, payload: &[u8]) -> bool {
         self.kind == MetaKind::Error && (payload.is_empty() || payload == b"OK")
+    }
+
+    /// Whether the frame is a movement/hover announcement (`t=m`), which is
+    /// never the drop itself.
+    #[must_use]
+    pub const fn is_hover(&self) -> bool {
+        matches!(self.kind, MetaKind::Enter | MetaKind::Ready)
     }
 }
 
@@ -316,7 +326,9 @@ pub fn parse_meta(meta: &str) -> Meta {
         Some('o') => MetaKind::Offer,
         Some('M') => MetaKind::Landed,
         Some('e') if parsed.x == Some(5) => MetaKind::SendRequest,
-        Some('e') => MetaKind::End,
+        Some('e') if parsed.x == Some(2) => MetaKind::Op,
+        Some('e') if parsed.x == Some(4) => MetaKind::End,
+        Some('e') => MetaKind::DragEvent,
         Some('p') => MetaKind::Present,
         Some('P') => MetaKind::DragStart,
         Some('m') if has_op => MetaKind::Ready,
@@ -520,6 +532,9 @@ mod tests {
             ("t=o:x=1", MetaKind::Offer),
             ("t=o:o=3", MetaKind::Op),
             ("t=M", MetaKind::Landed),
+            ("t=e:x=1:y=0", MetaKind::DragEvent),
+            ("t=e:x=2:o=2", MetaKind::Op),
+            ("t=e:x=3", MetaKind::DragEvent),
             ("t=e:x=4", MetaKind::End),
             ("t=e:x=5:y=0", MetaKind::SendRequest),
             ("t=p:x=0", MetaKind::Present),

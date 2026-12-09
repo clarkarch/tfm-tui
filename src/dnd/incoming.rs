@@ -5,7 +5,8 @@
 //!
 //! - `Idle`: no drop.
 //! - `Negotiating`: the terminal moved a drag into the window and the client
-//!   agreed. Only the `text/uri-list` index is held.
+//!   agreed. Only the `text/uri-list` index is held. A hover never requests
+//!   data; the terminal rejects a request before the drop with `EPERM`.
 //! - `Receiving`: the drop landed and the data request is out. Chunks accumulate
 //!   and the remote marker is sticky once seen.
 //! - `Fetching`: the payload was a URI list of the far machine's files, and the
@@ -13,14 +14,16 @@
 //!
 //! ## Events
 //!
-//! [`Event`] is `Enter`, `Ready`, `Data`, `Continue`, `Report`, `Leave`,
-//! `Fetch`, or `Shutdown`.
+//! [`Event`] is `Enter`, `Hover`, `Landed`, `Data`, `Continue`, `Report`,
+//! `Leave`, `Fetch`, or `Shutdown`.
 //!
 //! ## Invariants
 //!
 //! - [`Incoming::transition`] is the only mutator; every field stays private.
-//! - One drop at a time: `Enter` is refused unless the machine is `Idle`, and a
-//!   refusal for a missing `text/uri-list` also writes the reject frame.
+//! - One drop at a time: `Enter` is the hover entry and is answered with agree
+//!   or reject every time, including while live, so the terminal keeps showing
+//!   the drop as accepted. Only `Landed` (`t=M`) requests the data.
+//! - A refusal for a missing `text/uri-list` writes the reject frame.
 //! - A chunk is matched to the receiving index; another index is ignored, and a
 //!   keyless `Continue` is accepted there too.
 //! - Only an empty chunk with `more == false` ends the reception.
@@ -57,14 +60,20 @@ pub enum Effect {
 /// One event the runtime feeds the incoming machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// A drag moved into the window; the payload is the resolved index of
-    /// `text/uri-list` in the offered MIME list, when it offered one.
+    /// A drag moved into the window (`t=m`); the payload is the resolved index
+    /// of `text/uri-list` in the offered MIME list, when it offered one.
     Enter {
         /// The one-based index of `text/uri-list`, if the list had it.
         mime_index: Option<u32>,
     },
-    /// The drop landed on the window with the same resolved index.
-    Ready {
+    /// A later hover (`t=m`) while the drag stays in the window.
+    Hover {
+        /// The one-based index, when this frame repeated the MIME list.
+        mime_index: Option<u32>,
+    },
+    /// The drop landed (`t=M`) with the same resolved index. Only now may the
+    /// data be requested.
+    Landed {
         /// The one-based index of `text/uri-list` in the drop's MIME list.
         mime_index: Option<u32>,
     },
@@ -149,6 +158,12 @@ impl Incoming {
         !matches!(self.state, State::Idle)
     }
 
+    /// Whether the drop is only hovering.
+    #[must_use]
+    pub const fn state_negotiating(&self) -> bool {
+        matches!(self.state, State::Negotiating { .. })
+    }
+
     /// Whether a remote fetch is staging the payload.
     #[must_use]
     pub const fn is_fetching(&self) -> bool {
@@ -158,8 +173,9 @@ impl Incoming {
     /// Apply one event and return its effects.
     pub fn transition(&mut self, event: Event) -> Vec<Effect> {
         match event {
-            Event::Enter { mime_index } => self.entered(mime_index),
-            Event::Ready { mime_index } => self.ready(mime_index),
+            Event::Enter { mime_index } => self.hover(mime_index),
+            Event::Hover { mime_index } => self.hovered(mime_index),
+            Event::Landed { mime_index } => self.landed(mime_index),
             Event::Data { mime_index, remote, more, bytes } => self.received(mime_index, remote, more, bytes),
             Event::Continue { remote, more, bytes } => self.chunk(remote, more, bytes),
             Event::Report { errno, description } => self.reported(&errno, &description),
@@ -169,25 +185,40 @@ impl Incoming {
         }
     }
 
-    /// Agree to a drag entry, or refuse one without `text/uri-list`.
-    fn entered(&mut self, mime_index: Option<u32>) -> Vec<Effect> {
-        if self.is_live() {
-            return Vec::new();
-        }
-        match mime_index {
-            Some(index) => {
-                self.state = State::Negotiating { mime_index: index };
+    /// Agree to a hover, or refuse one without `text/uri-list`.
+    ///
+    /// A hover while the drag is already negotiating agrees again, so the
+    /// terminal keeps showing the drop as accepted, and adopts a repeated MIME
+    /// list.
+    fn hover(&mut self, mime_index: Option<u32>) -> Vec<Effect> {
+        match &mut self.state {
+            State::Idle => match mime_index {
+                Some(index) => {
+                    self.state = State::Negotiating { mime_index: index };
+                    vec![Effect::Write(protocol::agree_incoming())]
+                }
+                None => vec![Effect::Write(protocol::reject_hover())],
+            },
+            State::Negotiating { mime_index: slot } => {
+                if let Some(index) = mime_index {
+                    *slot = index;
+                }
                 vec![Effect::Write(protocol::agree_incoming())]
             }
-            None => vec![Effect::Write(protocol::reject_hover())],
+            State::Receiving { .. } | State::Fetching { .. } => Vec::new(),
         }
     }
 
+    /// Keep answering a hover, without requesting anything.
+    fn hovered(&mut self, mime_index: Option<u32>) -> Vec<Effect> {
+        self.hover(mime_index)
+    }
+
     /// Request the payload for a landing drop.
-    fn ready(&mut self, mime_index: Option<u32>) -> Vec<Effect> {
-        let negotiated = match &self.state {
-            State::Negotiating { mime_index } => Some(*mime_index),
-            State::Idle => None,
+    fn landed(&mut self, mime_index: Option<u32>) -> Vec<Effect> {
+        let (negotiated, idle) = match &self.state {
+            State::Negotiating { mime_index } => (Some(*mime_index), false),
+            State::Idle => (None, true),
             State::Receiving { .. } | State::Fetching { .. } => return Vec::new(),
         };
         let Some(index) = mime_index.or(negotiated) else {
@@ -195,7 +226,12 @@ impl Incoming {
             return vec![Effect::Write(protocol::cancel_drop())];
         };
         self.state = State::Receiving { mime_index: index, remote: false, chunks: Vec::new() };
-        vec![Effect::Write(protocol::start_incoming(index))]
+        let mut effects = Vec::new();
+        if idle {
+            effects.push(Effect::Write(protocol::agree_incoming()));
+        }
+        effects.push(Effect::Write(protocol::start_incoming(index)));
+        effects
     }
 
     /// Accept one data chunk only for the receiving index.
@@ -363,8 +399,12 @@ mod tests {
         machine.transition(Event::Enter { mime_index: index })
     }
 
-    fn ready(machine: &mut Incoming, index: Option<u32>) -> Vec<Effect> {
-        machine.transition(Event::Ready { mime_index: index })
+    fn landed(machine: &mut Incoming, index: Option<u32>) -> Vec<Effect> {
+        machine.transition(Event::Landed { mime_index: index })
+    }
+
+    fn hovered(machine: &mut Incoming, index: Option<u32>) -> Vec<Effect> {
+        machine.transition(Event::Hover { mime_index: index })
     }
 
     #[allow(clippy::fn_params_excessive_bools, reason = "the two flags are independent wire facts")]
@@ -379,7 +419,7 @@ mod tests {
     /// A remote drop whose first entry is a directory, so a handle stays open.
     fn fetching(machine: &mut Incoming) {
         let _ = entered(machine, Some(1));
-        let _ = ready(machine, Some(1));
+        let _ = landed(machine, Some(1));
         let _ = data(machine, Some(1), true, true, b"file:///far/dir");
         let _ = data(machine, Some(1), true, false, b"");
         let _ = machine.transition(Event::Fetch(remote::Event::Chunk {
@@ -395,7 +435,7 @@ mod tests {
     fn a_local_drop_agrees_requests_assembles_and_finishes() {
         let mut machine = Incoming::new();
         assert_eq!(entered(&mut machine, Some(1)), vec![write(AGREE)]);
-        assert_eq!(ready(&mut machine, Some(1)), vec![Effect::Write(request(1))]);
+        assert_eq!(landed(&mut machine, Some(1)), vec![Effect::Write(request(1))]);
         assert_eq!(data(&mut machine, Some(1), false, true, b"file:///tmp/a\r\n"), Vec::new());
         assert_eq!(data(&mut machine, Some(1), false, true, b"file:///tmp/b"), Vec::new());
         assert_eq!(
@@ -413,27 +453,45 @@ mod tests {
     }
 
     #[test]
-    fn a_ready_without_a_uri_list_is_cancelled() {
+    fn a_landed_without_a_uri_list_is_cancelled() {
         let mut machine = Incoming::new();
-        assert_eq!(ready(&mut machine, None), vec![write(CANCEL)]);
+        assert_eq!(landed(&mut machine, None), vec![write(CANCEL)]);
         assert!(!machine.is_live());
     }
 
     #[test]
-    fn a_second_enter_and_a_second_ready_while_live_do_nothing() {
+    fn a_hover_agrees_without_requesting_and_a_landed_requests() {
+        let mut machine = Incoming::new();
+        assert_eq!(entered(&mut machine, Some(1)), vec![write(AGREE)]);
+        assert_eq!(hovered(&mut machine, None), vec![write(AGREE)], "a later hover agrees again");
+        assert_eq!(hovered(&mut machine, Some(1)), vec![write(AGREE)]);
+        assert!(machine.state_negotiating(), "agreeing a hover opens no reception");
+        assert_eq!(landed(&mut machine, Some(1)), vec![Effect::Write(request(1))]);
+        assert_eq!(hovered(&mut machine, None), Vec::new(), "no hover after the drop");
+    }
+
+    #[test]
+    fn a_landed_after_an_idle_hover_agrees_and_requests() {
+        let mut machine = Incoming::new();
+        assert_eq!(hovered(&mut machine, Some(1)), vec![write(AGREE)], "a hover from idle enters");
+        assert_eq!(landed(&mut machine, None), vec![Effect::Write(request(1))]);
+    }
+
+    #[test]
+    fn a_second_enter_while_live_agrees_again_and_a_second_landed_does_nothing() {
         let mut machine = Incoming::new();
         let _ = entered(&mut machine, Some(1));
+        assert_eq!(entered(&mut machine, Some(1)), vec![write(AGREE)]);
+        let _ = landed(&mut machine, Some(1));
         assert_eq!(entered(&mut machine, Some(1)), Vec::new());
-        let _ = ready(&mut machine, Some(1));
-        assert_eq!(entered(&mut machine, Some(1)), Vec::new());
-        assert_eq!(ready(&mut machine, Some(1)), Vec::new());
+        assert_eq!(landed(&mut machine, Some(1)), Vec::new());
     }
 
     #[test]
     fn keyless_continuations_extend_the_received_chunks() {
         let mut machine = Incoming::new();
         let _ = entered(&mut machine, Some(1));
-        let _ = ready(&mut machine, Some(1));
+        let _ = landed(&mut machine, Some(1));
         assert_eq!(continued(&mut machine, true, b"file:///t"), Vec::new());
         assert_eq!(continued(&mut machine, true, b"mp/a"), Vec::new());
         assert_eq!(
@@ -446,7 +504,7 @@ mod tests {
     fn a_chunk_for_another_index_is_ignored() {
         let mut machine = Incoming::new();
         let _ = entered(&mut machine, Some(2));
-        let _ = ready(&mut machine, Some(2));
+        let _ = landed(&mut machine, Some(2));
         assert_eq!(data(&mut machine, Some(1), false, true, b"file:///tmp/a"), Vec::new());
         assert_eq!(
             data(&mut machine, Some(2), false, false, b""),
@@ -458,7 +516,7 @@ mod tests {
     fn a_later_chunk_marks_the_drop_remote_and_fetches() {
         let mut machine = Incoming::new();
         let _ = entered(&mut machine, Some(1));
-        let _ = ready(&mut machine, Some(1));
+        let _ = landed(&mut machine, Some(1));
         let _ = data(&mut machine, Some(1), false, true, b"file:///far/");
         let _ = data(&mut machine, Some(1), true, true, b"x");
         let effects = data(&mut machine, Some(1), true, false, b"");
@@ -477,7 +535,7 @@ mod tests {
     fn a_finished_fetch_finishes_the_handshake() {
         let mut machine = Incoming::new();
         let _ = entered(&mut machine, Some(1));
-        let _ = ready(&mut machine, Some(1));
+        let _ = landed(&mut machine, Some(1));
         let _ = data(&mut machine, Some(1), true, true, b"file:///far/a");
         let _ = data(&mut machine, Some(1), true, false, b"");
         let _ = machine.transition(Event::Fetch(remote::Event::Chunk {
@@ -508,7 +566,7 @@ mod tests {
     fn a_failed_fetch_cancels_and_toasts() {
         let mut machine = Incoming::new();
         let _ = entered(&mut machine, Some(1));
-        let _ = ready(&mut machine, Some(1));
+        let _ = landed(&mut machine, Some(1));
         let _ = data(&mut machine, Some(1), true, true, b"file:///far/a");
         let _ = data(&mut machine, Some(1), true, false, b"");
         let effects = machine.transition(Event::Fetch(remote::Event::Report {
@@ -527,7 +585,7 @@ mod tests {
     fn a_report_clears_the_drop_so_the_next_enter_is_accepted() {
         let mut machine = Incoming::new();
         let _ = entered(&mut machine, Some(1));
-        let _ = ready(&mut machine, Some(1));
+        let _ = landed(&mut machine, Some(1));
         let _ = data(&mut machine, Some(1), false, true, b"file:///tmp/a");
         assert_eq!(
             machine.transition(Event::Report { errno: "ENOENT".to_owned(), description: "gone".to_owned() }),

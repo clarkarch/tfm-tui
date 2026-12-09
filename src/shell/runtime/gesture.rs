@@ -105,7 +105,11 @@ impl ShellRuntime {
         if let Some(entry) =
             row_index.and_then(|index| self.browser.visible_entries().get(index).map(|entry| (*entry).clone()))
         {
-            let armed = self.dnd.payload().is_some_and(|payload| payload.contains(entry.path.as_path()));
+            // The session payload matters too: an accepted offer clears the
+            // local gesture, so without it a dragged folder becomes its own
+            // target again and the drop is filtered out.
+            let armed = self.dnd.payload().is_some_and(|payload| payload.contains(entry.path.as_path()))
+                || self.dnd.session_payload().is_some_and(|payload| payload.contains(entry.path.as_path()));
             if entry.is_directory() && !armed {
                 return Some(Target::Folder { path: entry.path.clone(), trash: self.in_trash_files(&entry.path) });
             }
@@ -181,6 +185,7 @@ impl ShellRuntime {
                     self.grid.freeze_window(frozen);
                     self.list.freeze_window(frozen);
                 }
+                DndEffect::Ghost(at) => self.view.set_drag_ghost(at),
                 DndEffect::Select(paths) => {
                     self.apply_browser_event(app, BrowserEvent::SetSelection(paths));
                     sync = true;
@@ -323,6 +328,7 @@ impl ShellRuntime {
             return;
         }
         let app = cx.app();
+        self.dnd.log(&format!("release cell={column},{row}"));
         self.stop_edge_scroll(app);
         self.view.set_band(None);
         self.feed_dnd(app, DndEvent::Release((column, row)));
@@ -453,7 +459,7 @@ impl ShellRuntime {
             self.feed_dnd(app, DndEvent::Hover(target));
             self.sync_file_area(app);
         } else if self.dnd.session_payload().is_some() {
-            super::dnd::self_hover(self, app, target);
+            super::dnd::self_hover(self, app, target, Some((column, row)));
         }
         self.follow_edge(app, column, row);
     }

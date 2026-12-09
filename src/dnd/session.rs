@@ -4,7 +4,7 @@
 //! the offer, the announced operation, the self hover and drop, serving, the
 //! tokenized end epilogue, and the shutdown.
 
-use super::state::{Dnd, DndEffect, END_EPILOGUE_MS, Live, Local, Op, Payload, Target, item_count};
+use super::state::{Dnd, DndEffect, END_EPILOGUE_MS, Live, Local, Op, Payload, Point, Target, count, item_count};
 use crate::notify::Level;
 
 impl Dnd {
@@ -48,20 +48,26 @@ impl Dnd {
         Vec::new()
     }
     /// Track the self-drop hover under the drag.
-    pub(super) fn self_hovered(&mut self, target: Option<Target>) -> Vec<DndEffect> {
+    pub(super) fn self_hovered(&mut self, target: Option<Target>, at: Option<Point>) -> Vec<DndEffect> {
         self.dragging();
         let Live::Dragging { payload, hover, .. } = &mut self.live else {
             return Vec::new();
         };
         let target = target.filter(|target| target.path().is_none_or(|path| !payload.contains(path)));
+        let count = count(payload);
+        let mut effects = Vec::new();
+        if let Some(at) = at {
+            effects.push(DndEffect::Ghost(Some((at, count))));
+        }
         if *hover == target {
-            return Vec::new();
+            return effects;
         }
         hover.clone_from(&target);
-        vec![DndEffect::Hover(target)]
+        effects.push(DndEffect::Hover(target));
+        effects
     }
     /// Finish a self-drop on the current hover, or reject it.
-    pub(super) fn landed(&mut self, target: Option<Target>) -> Vec<DndEffect> {
+    pub(super) fn landed(&mut self, target: Option<Target>, _at: Option<Point>) -> Vec<DndEffect> {
         self.dragging();
         let Live::Dragging { payload, hover, self_done, .. } = &mut self.live else {
             return Vec::new();
@@ -70,7 +76,7 @@ impl Dnd {
         *hover = None;
         let target = target.or(stored).filter(|target| target.path().is_none_or(|path| !payload.contains(path)));
         *self_done = target.is_some();
-        vec![DndEffect::Hover(None), DndEffect::SelfDrop(target)]
+        vec![DndEffect::Hover(None), DndEffect::Ghost(None), DndEffect::SelfDrop(target)]
     }
     /// Ask the runtime to serve one payload entry.
     pub(super) fn serve(&mut self, index: u32) -> Vec<DndEffect> {
@@ -89,7 +95,7 @@ impl Dnd {
             Live::Idle => return Vec::new(),
         };
         let was_ending = matches!(self.live, Live::Ending { .. });
-        let mut effects = vec![DndEffect::Hover(None), DndEffect::StatusClear];
+        let mut effects = vec![DndEffect::Hover(None), DndEffect::Ghost(None), DndEffect::StatusClear];
         if canceled {
             self.live = Live::Idle;
             if was_ending {
@@ -119,7 +125,7 @@ impl Dnd {
         }
         let op = *op;
         let paths = payload.paths();
-        let mut effects = vec![DndEffect::CancelTimer];
+        let mut effects = vec![DndEffect::CancelTimer, DndEffect::Ghost(None)];
         match op {
             Op::Move => effects.push(DndEffect::Trash(paths)),
             Op::Copy | Op::Unannounced => effects.push(DndEffect::Notify {
