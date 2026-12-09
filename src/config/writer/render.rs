@@ -67,7 +67,7 @@ pub(super) fn add_setting_comments(rendered: &str) -> String {
                 "[preview]" => output.push_str("# Preview pane settings.\n"),
                 "[status-bar]" => output.push_str("# Status bar settings.\n"),
                 "[advanced]" => output.push_str("# Diagnostics and maintenance settings.\n"),
-                "[performance]" => output.push_str("# Rendering and memory settings.\n"),
+                "[performance]" => output.push_str("# Cache and rendering settings.\n"),
                 "[notifications]" => output.push_str("# Notification settings.\n"),
                 "[keys]" => output.push_str("# Keybinding settings.\n"),
                 "[context-menu]" => output.push_str("# Right-click menu behavior, layout, and custom commands.\n"),

@@ -567,6 +567,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 performance.thumbnails.unwrap_or(crate::config::THUMBNAILS_DEFAULT),
                 performance.thumbnail_file_cap.unwrap_or(crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB),
                 performance.thumbnail_cache.unwrap_or(crate::config::THUMBNAIL_CACHE_DEFAULT),
+                performance.icon_cache.unwrap_or(crate::config::ICON_CACHE_DEFAULT),
             ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
             notifications: super::notification::NotificationSettings::new(
@@ -671,6 +672,7 @@ struct PerformanceLoading {
     thumbnails: Option<bool>,
     thumbnail_file_cap: Option<u16>,
     thumbnail_cache: Option<crate::thumbs::CacheMode>,
+    icon_cache: Option<crate::thumbs::CacheMode>,
 }
 
 /// The notification settings still being loaded from `[notifications]`.
@@ -1082,9 +1084,12 @@ fn apply_performance(
                 }
                 _ => {}
             },
-            Ok(SettingValue::ThumbnailCache(mode)) => {
-                performance.thumbnail_cache = Some(mode);
-            }
+            Ok(SettingValue::CacheMode(mode)) => match config_key {
+                ConfigKey::Performance(super::schema::PerformanceKey::IconCache) => {
+                    performance.icon_cache = Some(mode);
+                }
+                _ => performance.thumbnail_cache = Some(mode),
+            },
             Ok(SettingValue::Integer(number)) => {
                 if let Ok(value) = u16::try_from(number) {
                     performance.thumbnail_file_cap = Some(super::performance::PerformanceSettings::clamp_cap(value));
@@ -1110,6 +1115,9 @@ fn apply_performance(
                     }
                     ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailCache) => {
                         performance.thumbnail_cache = Some(crate::config::THUMBNAIL_CACHE_DEFAULT);
+                    }
+                    ConfigKey::Performance(super::schema::PerformanceKey::IconCache) => {
+                        performance.icon_cache = Some(crate::config::ICON_CACHE_DEFAULT);
                     }
                     _ => {}
                 }
@@ -1842,6 +1850,24 @@ mod tests {
         assert_eq!(
             loaded.warnings[0].to_string(),
             "config warning: invalid value for 'performance.thumbnail-cache': 'sometimes'; expected one of off, memory, disk; using 'disk'"
+        );
+    }
+
+    #[test]
+    fn icon_cache_modes_load_and_fall_back() {
+        let path = TestPath::new("icon-cache");
+        let loaded = load_text(&path, "[performance]\nicon-cache = \"memory\"\n").expect("the mode should load");
+        assert_eq!(loaded.config.performance.icon_cache(), crate::thumbs::CacheMode::Memory);
+        assert_eq!(loaded.warnings, Vec::new());
+
+        let path = TestPath::new("invalid-icon-cache");
+        let loaded =
+            load_text(&path, "[performance]\nicon-cache = \"sometimes\"\n").expect("the mode should fall back");
+        assert_eq!(loaded.config.performance.icon_cache(), crate::thumbs::CacheMode::Disk);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "config warning: invalid value for 'performance.icon-cache': 'sometimes'; expected one of off, memory, disk; using 'disk'"
         );
     }
 

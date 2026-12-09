@@ -24,7 +24,8 @@ mod performance;
 
 pub use performance::PerformanceKey;
 use performance::{
-    THUMBNAIL_CACHE_SPEC, THUMBNAIL_FILE_CAP_SPEC, THUMBNAILS_SPEC, WINDOWED_RENDERING_SPEC, validate_performance,
+    ICON_CACHE_SPEC, THUMBNAIL_CACHE_SPEC, THUMBNAIL_FILE_CAP_SPEC, THUMBNAILS_SPEC, WINDOWED_RENDERING_SPEC,
+    validate_performance,
 };
 
 /// One supported config setting.
@@ -325,7 +326,7 @@ pub enum SettingKind {
     /// A thumbnail fit.
     ThumbnailFit,
     /// A thumbnail cache mode.
-    ThumbnailCache,
+    CacheMode,
     /// A boolean setting.
     Boolean,
     /// An opaque color.
@@ -1574,6 +1575,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         THUMBNAILS_SPEC,
         THUMBNAIL_FILE_CAP_SPEC,
         THUMBNAIL_CACHE_SPEC,
+        ICON_CACHE_SPEC,
         DEBUG_OVERLAY_SPEC,
         DEBUG_OVERLAY_CORNER_SPEC,
     ]
@@ -2101,7 +2103,7 @@ pub enum SettingValue {
     /// A validated thumbnail fit.
     ThumbnailFit(super::ui::ThumbnailFit),
     /// A validated thumbnail cache mode.
-    ThumbnailCache(crate::thumbs::CacheMode),
+    CacheMode(crate::thumbs::CacheMode),
     /// Whether forced terminal-glyph mode is enabled.
     ForcedGlyphs(bool),
     /// A validated opaque color.
@@ -2487,7 +2489,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 184);
+        assert_eq!(rows.len(), 185);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2523,7 +2525,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 74);
+        assert_eq!(rows.len(), 75);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2597,8 +2599,9 @@ mod tests {
         assert_eq!(rows[69].label, "Thumbnails");
         assert_eq!(rows[70].label, "Thumbnail file cap");
         assert_eq!(rows[71].label, "Thumbnail cache");
-        assert_eq!(rows[72].label, "Debug overlay");
-        assert_eq!(rows[73].label, "Corner");
+        assert_eq!(rows[72].label, "Icon cache");
+        assert_eq!(rows[73].label, "Debug overlay");
+        assert_eq!(rows[74].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..20].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[20..31].iter().all(|row| row.category == SettingsCategory::Sidebar));
@@ -2607,12 +2610,12 @@ mod tests {
         assert!(rows[49..58].iter().all(|row| row.category == SettingsCategory::Behavior));
         assert_eq!(rows[58].category, SettingsCategory::Keys);
         assert!(rows[59..68].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[68..72].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[72..74].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[68..73].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[73..75].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
-            4,
-            "the performance category carries windowing and the three thumbnail keys"
+            5,
+            "the performance category carries windowing, three thumbnail keys, and the icon cache"
         );
         assert_eq!(rows[0].help, "Choose a built-in theme.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
@@ -2642,8 +2645,9 @@ mod tests {
         assert_eq!(rows[69].help, "Show image and video thumbnails instead of icons.");
         assert_eq!(rows[70].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
         assert_eq!(rows[71].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[72].help, "Show native frame statistics. Costs one repaint per second while idle.");
-        assert_eq!(rows[73].help, "Choose where the panel sits.");
+        assert_eq!(rows[72].help, "Keep rasterized icon coverage off, in memory, or on disk across restarts.");
+        assert_eq!(rows[73].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[74].help, "Choose where the panel sits.");
         assert!(rows[53].tradeoff.is_some());
         assert!(rows[54].tradeoff.is_some());
         assert!(rows[55].tradeoff.is_some());
@@ -2655,7 +2659,8 @@ mod tests {
         assert!(rows[70].tradeoff.is_some());
         assert!(rows[71].tradeoff.is_some());
         assert!(rows[72].tradeoff.is_some());
-        assert!(rows[73].tradeoff.is_none());
+        assert!(rows[73].tradeoff.is_some());
+        assert!(rows[74].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());
@@ -2714,9 +2719,10 @@ mod tests {
             rows[71].gate,
             Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
         );
-        assert_eq!(rows[72].gate, None);
+        assert_eq!(rows[72].gate, Some(SettingGate { key: ConfigKey::ForcedGlyphs, equals: "false" }));
+        assert_eq!(rows[73].gate, None);
         assert_eq!(
-            rows[73].gate,
+            rows[74].gate,
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
         );
     }
@@ -2866,6 +2872,15 @@ mod tests {
         assert!(example.contains("\nthumbnails = true"), "the example carries the thumbnail default");
         assert!(example.contains("\nthumbnail-file-cap = 25"), "the example carries the cap default");
         assert!(example.contains("\nthumbnail-fit = \"fit\""), "the example carries the fit default");
+        assert!(example.contains("\nicon-cache = \"disk\""), "the example carries the icon cache default");
+        assert_eq!(
+            validate(ConfigKey::Performance(PerformanceKey::IconCache), &Value::String("off".to_owned())),
+            Ok(SettingValue::CacheMode(crate::thumbs::CacheMode::Off))
+        );
+        assert_eq!(
+            validate(ConfigKey::Performance(PerformanceKey::IconCache), &Value::String("sometimes".to_owned())),
+            Err(super::ValidationError::performance_icon_cache())
+        );
 
         let path = std::env::temp_dir().join(format!("tfm-performance-{}.toml", std::process::id()));
         std::fs::write(&path, "[performance]\nwindowed-rendering = \"yes\"\n").expect("the invalid config writes");

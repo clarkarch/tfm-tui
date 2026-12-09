@@ -143,11 +143,12 @@ reorder-ms = 120                         # Reorder animation in milliseconds, fr
 # Shell mode single-quotes every path; argv mode splits on quotes.
 
 [performance]
-# Rendering and memory settings.
+# Cache and rendering settings.
 windowed-rendering = true                # Mount only the visible rows plus a small overscan.
 thumbnails = true                        # Show image and video thumbnails instead of icons.
 thumbnail-cache = "disk"                 # Keep decoded thumbnails off, in memory, or on disk across restarts.
 thumbnail-file-cap = 25                  # Largest file in MiB that still gets a thumbnail, from 1 to 256.
+icon-cache = "disk"                      # Keep rasterized icon coverage off, in memory, or on disk across restarts.
 
 [notifications]
 # Notification settings.

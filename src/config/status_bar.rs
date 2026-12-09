@@ -483,6 +483,7 @@ impl StatusBarSettings {
             | ConfigChange::DebugOverlay(_)
             | ConfigChange::DebugOverlayCorner(_)
             | ConfigChange::WindowedRendering(_)
+            | ConfigChange::IconCache(_)
             | ConfigChange::SmoothScrolling(_)
             | ConfigChange::SmoothScrollMs(_)
             | ConfigChange::NotificationDurationMs(_)

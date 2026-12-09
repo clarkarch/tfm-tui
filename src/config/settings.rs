@@ -183,6 +183,8 @@ pub(crate) enum SettingsRowId {
     ThumbnailFileCap,
     /// The thumbnail cache mode.
     ThumbnailCache,
+    /// The icon cache mode.
+    IconCache,
     /// Whether right-click menus open.
     ContextEnabled,
     /// Whether menu rows show icons.
@@ -321,6 +323,8 @@ settings_context! {
     keys: KeyConfig,
     /// The live context menu document.
     context_menu: super::context_menu::ContextMenuSettings,
+    /// The icon cache mode.
+    icon_cache: crate::thumbs::CacheMode,
 }
 
 settings_getters! {
@@ -336,6 +340,7 @@ settings_getters! {
         thumbnails: bool,
         thumbnail_file_cap: u16,
         thumbnail_cache: crate::thumbs::CacheMode,
+        icon_cache: crate::thumbs::CacheMode,
     }
 }
 
@@ -690,7 +695,8 @@ impl SettingsModel {
             SettingsRowId::WindowedRendering
             | SettingsRowId::Thumbnails
             | SettingsRowId::ThumbnailFileCap
-            | SettingsRowId::ThumbnailCache => self.adjust_performance(id, direction, context),
+            | SettingsRowId::ThumbnailCache
+            | SettingsRowId::IconCache => self.adjust_performance(id, direction, context),
             SettingsRowId::SmoothScrolling => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::SmoothScrolling(!context.smooth_scrolling()),
@@ -1155,7 +1161,7 @@ impl SettingsModel {
                 AdvancedKey::DebugOverlay => SettingsRowId::DebugOverlay,
                 AdvancedKey::DebugOverlayCorner => SettingsRowId::DebugOverlayCorner,
             },
-            ConfigKey::Performance(performance_key) => performance::row_id(performance_key)?,
+            ConfigKey::Performance(performance_key) => performance::row_id(performance_key),
             ConfigKey::ContextMenu(context_key) => match context_key {
                 super::schema::ContextMenuKey::Enabled => SettingsRowId::ContextEnabled,
                 super::schema::ContextMenuKey::ShowIcons => SettingsRowId::ContextShowIcons,
@@ -1243,7 +1249,8 @@ impl SettingsModel {
             SettingsRowId::WindowedRendering
             | SettingsRowId::Thumbnails
             | SettingsRowId::ThumbnailFileCap
-            | SettingsRowId::ThumbnailCache => performance::row_value(id, context),
+            | SettingsRowId::ThumbnailCache
+            | SettingsRowId::IconCache => performance::row_value(id, context),
             SettingsRowId::SmoothScrolling => on_off(context.smooth_scrolling()),
             SettingsRowId::SmoothScrollMs => {
                 if context.smooth_scroll_ms() == 0 {
@@ -1289,6 +1296,7 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
         ConfigKey::StatusBar(StatusBarKey::ShowSize) => context.status_bar().show_size() == (gate.equals == "true"),
         ConfigKey::StatusBar(StatusBarKey::Transient) => context.status_bar().transient() == (gate.equals == "true"),
         ConfigKey::Advanced(AdvancedKey::DebugOverlay) => context.overlay_visible() == (gate.equals == "true"),
+        ConfigKey::ForcedGlyphs => context.icons.forced_glyphs() == (gate.equals == "true"),
         ConfigKey::Performance(key) => performance::gate_open(key, context),
         ConfigKey::Behavior(BehaviorKey::SmoothScrolling) => context.smooth_scrolling() == (gate.equals == "true"),
         ConfigKey::ContextMenu(super::schema::ContextMenuKey::AnimateReorder) => {
@@ -1430,6 +1438,7 @@ mod tests {
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
             crate::config::ContextMenuSettings::default(),
+            crate::thumbs::CacheMode::Disk,
         )
     }
 
@@ -1437,7 +1446,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 141);
+        assert_eq!(rows.len(), 142);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1508,13 +1517,28 @@ mod tests {
         assert_eq!(rows[67].id, SettingsRowId::Thumbnails);
         assert_eq!(rows[68].id, SettingsRowId::ThumbnailFileCap);
         assert_eq!(rows[69].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[70].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[71].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[140].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[70].id, SettingsRowId::IconCache);
+        assert_eq!(rows[71].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[72].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[141].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 70);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
+    }
+
+    #[test]
+    fn the_icon_cache_row_hides_in_forced_glyph_mode() {
+        let model = model();
+        let normal = context(UiStyle::Solid);
+        let rows = model.rows("", &normal, Some(super::SettingsCategory::Performance));
+        assert!(rows.iter().any(|row| row.id == SettingsRowId::IconCache), "the row shows in raster mode");
+
+        let mut forced = normal;
+        forced.icons =
+            IconSettings::new(IconStyle::Filled, crate::icons::IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let rows = model.rows("", &forced, Some(super::SettingsCategory::Performance));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::IconCache), "forced glyphs hide the row");
     }
 
     #[test]
@@ -1567,7 +1591,7 @@ mod tests {
         let model = model();
         let on = context(UiStyle::Solid);
         let rows = model.rows("", &on, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows.len(), 4, "the category holds windowing, thumbnails, the cap, and the cache");
+        assert_eq!(rows.len(), 5, "the category holds windowing, thumbnails, the cap, both caches");
         assert_eq!(rows[0].id, SettingsRowId::WindowedRendering);
         assert_eq!(rows[0].value, "On");
         assert_eq!(rows[1].id, SettingsRowId::Thumbnails);
@@ -1576,6 +1600,8 @@ mod tests {
         assert_eq!(rows[2].value, "25 MiB");
         assert_eq!(rows[3].id, SettingsRowId::ThumbnailCache);
         assert_eq!(rows[3].value, "Disk");
+        assert_eq!(rows[4].id, SettingsRowId::IconCache);
+        assert_eq!(rows[4].value, "Disk");
 
         let off =
             context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, false, true, true, 160);
@@ -1585,7 +1611,7 @@ mod tests {
         let without =
             context_full(UiStyle::Solid, TransparentBg::Off, false, OverlayCorner::TopRight, true, false, true, 160);
         let rows = model.rows("", &without, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows.len(), 2, "the thumbnails gate hides its cap and cache rows");
+        assert_eq!(rows.len(), 3, "the thumbnails gate hides its cap and cache rows");
         assert_eq!(rows[1].value, "Off");
 
         let adjustment =
@@ -1600,6 +1626,9 @@ mod tests {
         let adjustment =
             model.adjust(SettingsRowId::ThumbnailCache, SettingDirection::Next, &on).expect("the cache cycles");
         assert_eq!(adjustment.change, ConfigChange::ThumbnailCache(crate::thumbs::CacheMode::Off));
+        let adjustment =
+            model.adjust(SettingsRowId::IconCache, SettingDirection::Next, &on).expect("the icon cache cycles");
+        assert_eq!(adjustment.change, ConfigChange::IconCache(crate::thumbs::CacheMode::Off));
     }
 
     #[test]
@@ -1679,6 +1708,7 @@ mod tests {
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
             crate::config::ContextMenuSettings::default(),
+            crate::thumbs::CacheMode::Disk,
         );
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::TileWidth));
@@ -1719,6 +1749,7 @@ mod tests {
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
             crate::config::ContextMenuSettings::default(),
+            crate::thumbs::CacheMode::Disk,
         );
         let rows = model().rows("", &wrapped, None);
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::TruncatePosition));
@@ -1767,6 +1798,7 @@ mod tests {
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
             crate::config::ContextMenuSettings::default(),
+            crate::thumbs::CacheMode::Disk,
         );
         let adjustment =
             model.adjust(SettingsRowId::TileWidth, SettingDirection::Next, &max).expect("the tile width should wrap");
@@ -1865,6 +1897,7 @@ mod tests {
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
             crate::config::ContextMenuSettings::default(),
+            crate::thumbs::CacheMode::Disk,
         );
         let rows = model.rows("", &off, Some(super::SettingsCategory::StatusBar));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusShowBreakdown));
@@ -1935,6 +1968,7 @@ mod tests {
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
             crate::config::ContextMenuSettings::default(),
+            crate::thumbs::CacheMode::Disk,
         );
         let rows = model.rows("", &on, Some(super::SettingsCategory::Sidebar));
         let row = rows.iter().find(|row| row.id == SettingsRowId::TitlePosition).expect("the row shows with titles on");
@@ -2257,6 +2291,7 @@ mod tests {
             crate::thumbs::CacheMode::Disk,
             KeyConfig::default(),
             crate::config::ContextMenuSettings::default(),
+            crate::thumbs::CacheMode::Disk,
         );
         let adjustment = model
             .adjust(SettingsRowId::ForcedGlyphs, SettingDirection::Next, &forced)

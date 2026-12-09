@@ -2,12 +2,12 @@
 """Regenerate config.example.toml from the schema, action table, and palette.
 
 Run from the repo root after any config change: python3 scripts/gen-config-example.py
-The schema drift tests in src/config/schema.rs fail if the result is stale.
+The schema drift tests in src/config/schema/ fail if the result is stale.
 Description comments sit on the setting line, aligned to one column.
 """
 import re
 
-schema = open('src/config/schema.rs').read()
+schema = open('src/config/schema/mod.rs').read() + open('src/config/schema/performance.rs').read()
 specs = []
 for m in re.finditer(r'const (\w+_SPEC): SettingSpec = SettingSpec \{(.*?)\n\};', schema, re.S):
     body = m.group(2)
@@ -56,7 +56,7 @@ headers = {"appearance": "Palette and interface appearance settings.", "file-vie
            "sidebar": "Places sidebar settings.", "preview": "Preview pane settings.",
            "status-bar": "Status bar settings.",
            "behavior": "Interaction threshold settings.",
-           "performance": "Rendering and memory settings.",
+           "performance": "Cache and rendering settings.",
            "notifications": "Notification settings.",
            "context-menu": "Right-click menu behavior, layout, and custom commands.",
            "advanced": "Diagnostics and maintenance settings.", "keys": "Keybinding settings."}

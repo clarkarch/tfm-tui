@@ -20,6 +20,8 @@ pub enum PerformanceKey {
     ThumbnailFileCap,
     /// How much of a generated thumbnail is cached.
     ThumbnailCache,
+    /// How much rasterized icon coverage is cached.
+    IconCache,
 }
 
 pub(super) const WINDOWED_RENDERING_SPEC: SettingSpec = SettingSpec {
@@ -54,7 +56,7 @@ pub(super) const THUMBNAIL_CACHE_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Performance(PerformanceKey::ThumbnailCache),
     section: "performance",
     toml_key: "thumbnail-cache",
-    kind: SettingKind::ThumbnailCache,
+    kind: SettingKind::CacheMode,
     label: "Thumbnail cache",
     category: SettingsCategory::Performance,
     default_text: "disk",
@@ -78,6 +80,20 @@ pub(super) const THUMBNAIL_FILE_CAP_SPEC: SettingSpec = SettingSpec {
     gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), equals: "true" }),
 };
 
+pub(super) const ICON_CACHE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::IconCache),
+    section: "performance",
+    toml_key: "icon-cache",
+    kind: SettingKind::CacheMode,
+    label: "Icon cache",
+    category: SettingsCategory::Performance,
+    default_text: "disk",
+    help: "Keep rasterized icon coverage off, in memory, or on disk across restarts.",
+    tradeoff: Some("Disk keeps restarts fast but uses up to 8 MiB; off rasterizes every icon again."),
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::ForcedGlyphs, equals: "false" }),
+};
+
 pub(super) fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingValue, ValidationError> {
     match key {
         PerformanceKey::WindowedRendering => match value.as_bool() {
@@ -98,8 +114,16 @@ pub(super) fn validate_performance(key: PerformanceKey, value: &Value) -> Result
                 return Err(ValidationError::performance_thumbnail_cache());
             };
             crate::thumbs::CacheMode::parse(text)
-                .map(SettingValue::ThumbnailCache)
+                .map(SettingValue::CacheMode)
                 .map_err(|_| ValidationError::performance_thumbnail_cache())
+        }
+        PerformanceKey::IconCache => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::performance_icon_cache());
+            };
+            crate::thumbs::CacheMode::parse(text)
+                .map(SettingValue::CacheMode)
+                .map_err(|_| ValidationError::performance_icon_cache())
         }
     }
 }
@@ -118,6 +142,10 @@ impl ValidationError {
     }
 
     pub(super) fn performance_thumbnail_cache() -> Self {
+        Self { expected: "one of off, memory, disk", fallback: "'disk'" }
+    }
+
+    pub(super) fn performance_icon_cache() -> Self {
         Self { expected: "one of off, memory, disk", fallback: "'disk'" }
     }
 }

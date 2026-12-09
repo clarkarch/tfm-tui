@@ -146,6 +146,8 @@ pub enum ConfigChange {
     ThumbnailFileCap(u16),
     /// Change the thumbnail cache mode.
     ThumbnailCache(crate::thumbs::CacheMode),
+    /// Change the icon cache mode.
+    IconCache(crate::thumbs::CacheMode),
     /// Change the toast duration.
     NotificationDurationMs(u16),
     /// Change the desktop-notice policy.
@@ -218,6 +220,7 @@ impl ConfigChange {
             Self::Thumbnails(_) => ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails),
             Self::ThumbnailFileCap(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap),
             Self::ThumbnailCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailCache),
+            Self::IconCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::IconCache),
             Self::NotificationDurationMs(_) => ConfigKey::Notification(super::schema::NotificationKey::DurationMs),
             Self::NotificationDesktop(_) => ConfigKey::Notification(super::schema::NotificationKey::Desktop),
             Self::NotificationAnimation(_) => ConfigKey::Notification(super::schema::NotificationKey::Animation),
@@ -286,6 +289,7 @@ impl ConfigChange {
             | Self::Thumbnails(_)
             | Self::ThumbnailFileCap(_)
             | Self::ThumbnailCache(_)
+            | Self::IconCache(_)
             | Self::NotificationDurationMs(_)
             | Self::NotificationAnimation(_) => None,
         }
@@ -302,7 +306,7 @@ impl ConfigChange {
             Self::TransparentBg(mode) => Value::String(mode.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
             Self::ThumbnailFit(fit) => Value::String(fit.as_str().to_owned()),
-            Self::ThumbnailCache(mode) => Value::String(mode.as_str().to_owned()),
+            Self::ThumbnailCache(mode) | Self::IconCache(mode) => Value::String(mode.as_str().to_owned()),
             Self::ContextMenuDocument(document) => Value::Table(document.to_toml()),
             Self::ForcedGlyphs(enabled)
             | Self::PreviewEnabled(enabled)
@@ -1139,15 +1143,17 @@ mod tests {
         writer.save(&ConfigChange::WindowedRendering(false)).expect("the toggle saves");
         writer.save(&ConfigChange::SmoothScrolling(false)).expect("the smooth toggle saves");
         writer.save(&ConfigChange::SmoothScrollMs(240)).expect("the budget saves");
+        writer.save(&ConfigChange::IconCache(crate::thumbs::CacheMode::Memory)).expect("the icon cache saves");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["performance"]["windowed-rendering"].as_bool(), Some(false));
         assert_eq!(table["behavior"]["smooth-scrolling"].as_bool(), Some(false));
         assert_eq!(table["behavior"]["smooth-scroll-ms"].as_integer(), Some(240));
+        assert_eq!(table["performance"]["icon-cache"].as_str(), Some("memory"));
         assert_eq!(table["performance"]["notAKey"].as_bool(), Some(true));
         assert_eq!(table["status-bar"]["enabled"].as_bool(), Some(false), "other sections survive");
-        assert!(contents.contains("# Rendering and memory settings."));
+        assert!(contents.contains("# Cache and rendering settings."));
         assert!(contents.contains("# Mount only the visible rows plus a small overscan."));
         assert!(contents.contains("# Off mounts every file, which costs memory in very large folders."));
         assert!(contents.contains("# Glide wheel notches and focus reveals instead of jumping."));

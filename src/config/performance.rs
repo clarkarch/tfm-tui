@@ -20,6 +20,9 @@ pub const THUMBNAILS_DEFAULT: bool = true;
 /// The default thumbnail cache mode.
 pub const THUMBNAIL_CACHE_DEFAULT: CacheMode = CacheMode::Disk;
 
+/// The default icon cache mode.
+pub const ICON_CACHE_DEFAULT: CacheMode = CacheMode::Disk;
+
 /// The default for `thumbnail-file-cap` in MiB.
 pub const THUMBNAIL_FILE_CAP_DEFAULT_MIB: u16 = THUMBNAIL_FILE_CAP_DEFAULT;
 
@@ -34,6 +37,7 @@ pub struct PerformanceSettings {
     thumbnails: bool,
     thumbnail_file_cap: u16,
     thumbnail_cache: CacheMode,
+    icon_cache: CacheMode,
 }
 
 impl Default for PerformanceSettings {
@@ -43,6 +47,7 @@ impl Default for PerformanceSettings {
             THUMBNAILS_DEFAULT,
             THUMBNAIL_FILE_CAP_DEFAULT_MIB,
             THUMBNAIL_CACHE_DEFAULT,
+            ICON_CACHE_DEFAULT,
         )
     }
 }
@@ -56,8 +61,9 @@ impl PerformanceSettings {
         thumbnails: bool,
         thumbnail_file_cap: u16,
         thumbnail_cache: CacheMode,
+        icon_cache: CacheMode,
     ) -> Self {
-        Self { windowed_rendering, thumbnails, thumbnail_file_cap, thumbnail_cache }
+        Self { windowed_rendering, thumbnails, thumbnail_file_cap, thumbnail_cache, icon_cache }
     }
 
     /// Whether only the visible rows plus overscan are mounted.
@@ -82,6 +88,12 @@ impl PerformanceSettings {
     #[must_use]
     pub const fn thumbnail_cache(self) -> CacheMode {
         self.thumbnail_cache
+    }
+
+    /// How much rasterized icon coverage is cached.
+    #[must_use]
+    pub const fn icon_cache(self) -> CacheMode {
+        self.icon_cache
     }
 
     /// The largest eligible thumbnail source in bytes.
@@ -114,6 +126,7 @@ mod tests {
         assert!(settings.thumbnails());
         assert_eq!(settings.thumbnail_file_cap(), THUMBNAIL_FILE_CAP_DEFAULT_MIB);
         assert_eq!(settings.thumbnail_cache(), CacheMode::Disk);
+        assert_eq!(settings.icon_cache(), CacheMode::Disk);
     }
 
     #[test]
