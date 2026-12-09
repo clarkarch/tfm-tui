@@ -3205,7 +3205,7 @@ mod tests {
     fn multi_press(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>, index: u32) -> (u16, u16) {
         let cell = row_cell(app, runtime, index);
         let selection: Vec<PathBuf> =
-            runtime.borrow().browser.visible_entries().iter().take(2).map(|e| e.path.clone()).collect();
+            runtime.borrow().browser.visible_entries().iter().skip(1).take(2).map(|e| e.path.clone()).collect();
         runtime.borrow_mut().apply_browser_event(app, BrowserEvent::SetSelection(selection));
         pointer(
             app,
@@ -3228,6 +3228,32 @@ mod tests {
         dnd_reply(&app, &dnd_frame("t=o:x=1"));
         let uris = runtime.borrow().dnd.session_payload().map(crate::dnd::Payload::len);
         assert_eq!(uris, Some(2), "the offer carries both entries");
+        let _ = cell;
+    }
+
+    #[test]
+    fn a_multi_selection_self_drop_moves_every_entry() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let cell = multi_press(&app, &runtime, 1);
+        dnd_reply(&app, &dnd_frame("t=o:x=1"));
+        let _ = dnd_frames(&app);
+        let folder = row_cell(&app, &runtime, 0);
+        dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", folder.0, folder.1)));
+        // The row widget's click fires on the same release, after the drop.
+        let _ = app.proxy().send(super::RuntimeEvent::FileEmptyClick);
+        app.advance(Duration::ZERO);
+        assert_eq!(selection(&runtime).len(), 2, "the click does not wipe the dragged selection");
+        dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", folder.0, folder.1)));
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                tree.root.join("a-folder/b.txt").is_file() && tree.root.join("a-folder/c.txt").is_file()
+            }),
+            "both selected entries move into the folder"
+        );
+        assert!(!tree.root.join("b.txt").exists(), "the source leaves");
         let _ = cell;
     }
 

@@ -34,7 +34,11 @@ pub(crate) fn empty_click(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
     // A background press is already a live band when this click lands, and the
     // band's own release decides between a clear and a marquee commit. Clearing
     // here as well would wipe the selection the band just made.
-    if runtime.gesture_live() {
+    //
+    // A terminal drag has left the local gesture (the offer cleared it) while
+    // its session payload and the drop still read the selection, so the same
+    // click must not wipe that either.
+    if runtime.gesture_live() || runtime.dnd.session_payload().is_some() {
         return;
     }
     runtime.apply_browser_event(cx.app(), BrowserEvent::EmptyAreaClick);
