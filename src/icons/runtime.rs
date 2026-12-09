@@ -892,8 +892,10 @@ impl IconRuntime {
     /// Change the cache mode and open the tier lazily for `Disk`.
     ///
     /// An open failure degrades to `Memory`, so a present never fails because
-    /// the cache root is unavailable. The open runs on the caller's thread and
-    /// prunes the tier; a Settings change pays a short one-off hitch.
+    /// the cache root is unavailable. The degrade is silent: the saved setting
+    /// and its row keep saying `Disk`, and the next boot retries the open. The
+    /// open runs on the caller's thread and prunes the tier; a Settings change
+    /// pays a short one-off hitch.
     pub fn set_cache_mode(&mut self, mut mode: CacheMode) {
         if mode == CacheMode::Disk && self.policy.tier.is_none() {
             let opened = self.policy.root.clone().and_then(|root| IconDiskTier::open(root).ok());
