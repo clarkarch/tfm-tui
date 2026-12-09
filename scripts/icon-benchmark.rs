@@ -5,9 +5,10 @@ use std::error::Error;
 use std::io;
 use std::time::{Duration, Instant};
 use tfm::icons::catalog::Catalog;
+use tfm::icons::disk::IconDiskTier;
 use tfm::icons::glyph::BundledFont;
 use tfm::icons::raster::{PixelBox, Rasterizer};
-use tfm::icons::state::IconEngine;
+use tfm::icons::state::{IconEngine, RENDERER_VERSION, RasterKey};
 use tfm::icons::{IconRecipe, IconStyle, IconTransparency, RasterTransparency};
 use tfm::theme::Color;
 
@@ -17,6 +18,8 @@ const VISIBLE_ICONS: usize = 50;
 const GLYPH_LIMIT: Duration = Duration::from_millis(2);
 const CACHED_LOOKUP_LIMIT: Duration = Duration::from_micros(100);
 const VISIBLE_SET_LIMIT: Duration = Duration::from_millis(100);
+const COLD_READ_LIMIT: Duration = Duration::from_micros(150);
+const COLD_RASTER_50_REFERENCE: Duration = Duration::from_micros(4_892);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let catalog = Catalog::embedded()?;
@@ -30,6 +33,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let procedural_samples = measure_uncached(&rasterizer, &procedural, pixel_box)?;
     let cached = measure_cached(&glyph, pixel_box)?;
     let visible = measure_visible(&catalog, pixel_box)?;
+    let disk = measure_disk(&catalog, &rasterizer, pixel_box)?;
 
     let glyph_median = median(&glyph_samples);
     let procedural_median = median(&procedural_samples);
@@ -38,10 +42,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("uncached procedural raster median: {}", display_duration(procedural_median));
     println!("cached final-pixel lookup median: {}", display_duration(cached_median));
     println!("visible set of {VISIBLE_ICONS} icons: {}", display_duration(visible));
+    println!("icon disk cold read median: {}", display_duration(disk.cold_read));
+    println!("icon disk warm read median: {}", display_duration(disk.warm_read));
+    println!("icon disk cold raster of {VISIBLE_ICONS} icons: {}", display_duration(disk.cold_write_burst));
+    println!("icon disk restore of {VISIBLE_ICONS} icons: {}", display_duration(disk.restore));
+    println!(
+        "restore vs the 4.892 ms cold raster: {:.2}%",
+        disk.restore.as_secs_f64() / COLD_RASTER_50_REFERENCE.as_secs_f64() * 100.0
+    );
 
     enforce_limit("uncached glyph raster", glyph_median, GLYPH_LIMIT)?;
     enforce_limit("cached final-pixel lookup", cached_median, CACHED_LOOKUP_LIMIT)?;
     enforce_limit("visible icon set", visible, VISIBLE_SET_LIMIT)?;
+    enforce_limit("icon disk cold read", disk.cold_read, COLD_READ_LIMIT)?;
+    enforce_limit("icon disk restore", disk.restore, VISIBLE_SET_LIMIT)?;
     Ok(())
 }
 
@@ -119,6 +133,79 @@ fn measure_visible(catalog: &Catalog, pixel_box: PixelBox) -> Result<Duration, B
         )?;
     }
     Ok(started.elapsed())
+}
+
+struct DiskSamples {
+    cold_read: Duration,
+    warm_read: Duration,
+    cold_write_burst: Duration,
+    restore: Duration,
+}
+
+fn measure_disk(
+    catalog: &Catalog,
+    rasterizer: &Rasterizer,
+    pixel_box: PixelBox,
+) -> Result<DiskSamples, Box<dyn Error>> {
+    let root = std::env::temp_dir().join(format!("tfm-icon-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let tier = IconDiskTier::open(root.clone())?;
+    let mut entries = Vec::with_capacity(VISIBLE_ICONS);
+    for role in catalog.roles().take(VISIBLE_ICONS) {
+        let definition = catalog.glyph(role)?;
+        let recipe = IconRecipe::Glyph { role: role.clone(), codepoint: definition.filled(), style: IconStyle::Filled };
+        let key = RasterKey::new(&recipe, pixel_box, tfm::icons::glyph::BUNDLED_FONT_CACHE_SALT, RENDERER_VERSION);
+        let coverage = rasterizer.coverage(&recipe, pixel_box)?;
+        entries.push((key, coverage));
+    }
+
+    // One burst of writes includes the per-entry fsync cost.
+    let started = Instant::now();
+    for (key, coverage) in &entries {
+        tier.write_coverage(key, coverage)?;
+    }
+    let cold_write_burst = started.elapsed();
+
+    let mut cold = Vec::with_capacity(SAMPLES);
+    for (key, _) in &entries {
+        let started = Instant::now();
+        let coverage = tier.read_coverage(key)?.ok_or_else(|| io::Error::other("the entry reads"))?;
+        let _ = rasterizer.finalize(
+            coverage,
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(20, 20, 20),
+            RasterTransparency::Flatten,
+        )?;
+        cold.push(started.elapsed());
+    }
+
+    let mut warm = Vec::with_capacity(SAMPLES);
+    for (key, _) in &entries {
+        let started = Instant::now();
+        let coverage = tier.read_coverage(key)?.ok_or_else(|| io::Error::other("the entry reads"))?;
+        let _ = rasterizer.finalize(
+            coverage,
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(20, 20, 20),
+            RasterTransparency::Flatten,
+        )?;
+        warm.push(started.elapsed());
+    }
+
+    let started = Instant::now();
+    for (key, _) in &entries {
+        let coverage = tier.read_coverage(key)?.ok_or_else(|| io::Error::other("the entry reads"))?;
+        let _ = rasterizer.finalize(
+            coverage,
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(20, 20, 20),
+            RasterTransparency::Flatten,
+        )?;
+    }
+    let restore = started.elapsed();
+    let _ = std::fs::remove_dir_all(&root);
+
+    Ok(DiskSamples { cold_read: median(&cold), warm_read: median(&warm), cold_write_burst, restore })
 }
 
 fn glyph_recipe(catalog: &Catalog, id: &str) -> Result<IconRecipe, Box<dyn Error>> {

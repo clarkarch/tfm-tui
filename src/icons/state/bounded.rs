@@ -18,6 +18,7 @@ where
     V: Clone,
 {
     /// Create an empty cache with one entry bound.
+    #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self { capacity: capacity.max(1), entries: BTreeMap::new(), order: VecDeque::new(), sequence: 0, evictions: 0 }
     }
@@ -82,11 +83,19 @@ where
     }
 
     /// The current entry count.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Whether the cache holds no entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// The total number of evicted entries.
+    #[must_use]
     pub fn evictions(&self) -> u64 {
         self.evictions
     }

@@ -38,6 +38,14 @@ impl DiskError {
     }
 }
 
+impl std::fmt::Display for DiskError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for DiskError {}
+
 /// Fold bytes into a stable 64-bit hash.
 #[derive(Debug)]
 pub struct HashFold(u64);

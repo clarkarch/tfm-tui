@@ -589,6 +589,8 @@ impl fmt::Debug for IconRuntime {
             .field("scrim_dim", &self.scrim_dim)
             .field("pending", &self.pending.len())
             .field("workers", &self.workers.is_some())
+            .field("disk", &self.disk.is_some())
+            .field("policy", &self.policy.mode)
             .field("pending_counter", &self.pending_counter)
             .finish()
     }
@@ -764,12 +766,9 @@ impl IconRuntime {
             RuntimeBackend::Ready { engine, .. } => engine.rasterizer(),
             RuntimeBackend::Unavailable(_) => return,
         };
-        let pixels = match rasterizer.finalize(coverage.clone(), spec.tint, spec.background, spec.transparency) {
-            Ok(pixels) => pixels,
-            Err(_) => {
-                self.fall_through_to_raster(spec, false);
-                return;
-            }
+        let Ok(pixels) = rasterizer.finalize(coverage.clone(), spec.tint, spec.background, spec.transparency) else {
+            self.fall_through_to_raster(spec, false);
+            return;
         };
         let Some(pending) = self.pending.remove(&spec.request_id) else {
             return;
@@ -1198,7 +1197,7 @@ impl IconRuntime {
                             Err(_) => engine.record_disk_failure(),
                         }
                     }
-                    let step = if let Some((_, pixels)) = inline_hit {
+                    if let Some((_, pixels)) = inline_hit {
                         (generation, PresentStep::Mount { pixels, procedural_fallback: false })
                     } else {
                         if !engine.start(&record_key, stamped, request_id) {
@@ -1260,8 +1259,7 @@ impl IconRuntime {
                                 }
                             }
                         }
-                    };
-                    step
+                    }
                 }
             }
         };

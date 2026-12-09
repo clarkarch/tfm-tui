@@ -109,7 +109,7 @@ impl RasterKey {
     /// The stable disk hash for this coverage key.
     ///
     /// Every key field feeds the shared hash core in a fixed order after the
-    /// first byte of an [`super::disk::ICON_DISK_LAYOUT`] marker, so a stored
+    /// first byte of an `ICON_DISK_LAYOUT` marker, so a stored
     /// alpha run can never answer for a different recipe, box, font, or
     /// renderer.
     #[must_use]
