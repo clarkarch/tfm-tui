@@ -207,6 +207,9 @@ pub enum DndEvent {
         payload: Payload,
         /// The toggle a release without movement commits.
         pending: Option<PendingToggle>,
+        /// The entry a plain release without movement focuses on its own,
+        /// collapsing a multi-selection the press kept for the drag.
+        collapse: Option<PathBuf>,
         /// The press modifiers.
         mods: PressMods,
         /// The press cell.
@@ -275,6 +278,8 @@ pub enum DndEffect {
     Ghost(Option<(Point, u32)>),
     /// Replace the selection with the band's covered paths.
     Select(Vec<PathBuf>),
+    /// Focus this entry alone, collapsing a multi-selection the press kept.
+    Collapse(PathBuf),
     /// A background release without movement: clear the selection.
     EmptyClick,
     /// Write one byte-exact OSC frame.
@@ -362,6 +367,9 @@ pub(super) enum Local {
         origin: Point,
         /// The toggle a plain release commits.
         pending: Option<PendingToggle>,
+        /// The entry a plain release collapses to, if the press kept a
+        /// multi-selection for the drag.
+        collapse: Option<PathBuf>,
     },
     /// The press passed the threshold.
     Tripped {
@@ -583,11 +591,11 @@ impl Dnd {
     #[allow(clippy::too_many_lines, reason = "one exhaustive transition table over every state and event")]
     pub fn transition(&mut self, event: DndEvent, threshold: u16) -> Vec<DndEffect> {
         match event {
-            DndEvent::PressEntry { payload, pending, mods, at } => {
+            DndEvent::PressEntry { payload, pending, collapse, mods, at } => {
                 let mut effects = self.end_effects();
                 self.committed = None;
                 self.press_alt = mods.alt;
-                self.local = Local::Pressed { payload, ctrl: mods.ctrl, origin: at, pending };
+                self.local = Local::Pressed { payload, ctrl: mods.ctrl, origin: at, pending, collapse };
                 effects.push(DndEffect::Freeze(true));
                 effects
             }
@@ -722,6 +730,7 @@ mod tests {
         machine.transition(
             DndEvent::PressEntry {
                 payload: payload(names),
+                collapse: None,
                 pending,
                 mods: PressMods { ctrl: true, shift: false, alt: false },
                 at: (10, 10),
@@ -732,7 +741,13 @@ mod tests {
 
     fn press_plain(machine: &mut Dnd, names: &[&str], pending: Option<PendingToggle>) -> Vec<DndEffect> {
         machine.transition(
-            DndEvent::PressEntry { payload: payload(names), pending, mods: PressMods::default(), at: (10, 10) },
+            DndEvent::PressEntry {
+                payload: payload(names),
+                collapse: None,
+                pending,
+                mods: PressMods::default(),
+                at: (10, 10),
+            },
             1,
         )
     }
@@ -762,6 +777,38 @@ mod tests {
         assert!(machine.is_tripped());
         let _ = machine.transition(DndEvent::Release((10, 12)), 1);
         assert_eq!(machine.pending(), None, "a tripped release never toggles");
+    }
+
+    #[test]
+    fn a_collapse_is_committed_on_a_release_but_not_on_a_trip() {
+        let mut machine = Dnd::new();
+        let _ = machine.transition(
+            DndEvent::PressEntry {
+                payload: payload(&["a", "b"]),
+                pending: None,
+                collapse: Some("/t/a".into()),
+                mods: PressMods::default(),
+                at: (1, 1),
+            },
+            1,
+        );
+        let released = machine.transition(DndEvent::Release((1, 1)), 1);
+        assert!(released.contains(&DndEffect::Collapse("/t/a".into())));
+
+        let mut machine = Dnd::new();
+        let _ = machine.transition(
+            DndEvent::PressEntry {
+                payload: payload(&["a", "b"]),
+                pending: None,
+                collapse: Some("/t/a".into()),
+                mods: PressMods::default(),
+                at: (1, 1),
+            },
+            1,
+        );
+        let _ = machine.transition(DndEvent::Move((1, 5)), 1);
+        let released = machine.transition(DndEvent::Release((1, 5)), 1);
+        assert!(!released.contains(&DndEffect::Collapse("/t/a".into())));
     }
 
     #[test]
@@ -862,6 +909,7 @@ mod tests {
         let _ = machine.transition(
             DndEvent::PressEntry {
                 payload: payload(&["a"]),
+                collapse: None,
                 pending: None,
                 mods: PressMods { ctrl: false, shift: false, alt: true },
                 at: (1, 1),

@@ -3201,6 +3201,65 @@ mod tests {
         assert!(selection(&runtime).is_empty(), "the second release toggles back off once");
     }
 
+    /// Select two entries through the browser and press the first one plainly.
+    fn multi_press(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>, index: u32) -> (u16, u16) {
+        let cell = row_cell(app, runtime, index);
+        let selection: Vec<PathBuf> =
+            runtime.borrow().browser.visible_entries().iter().take(2).map(|e| e.path.clone()).collect();
+        runtime.borrow_mut().apply_browser_event(app, BrowserEvent::SetSelection(selection));
+        pointer(
+            app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            cell,
+            Modifiers::NONE,
+        );
+        cell
+    }
+
+    #[test]
+    fn a_press_on_a_selected_entry_drags_the_whole_selection() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let cell = multi_press(&app, &runtime, 1);
+        assert_eq!(runtime.borrow().dnd.payload().map(crate::dnd::Payload::len), Some(2));
+        assert_eq!(selection(&runtime).len(), 2, "the press keeps the selection");
+        dnd_reply(&app, &dnd_frame("t=o:x=1"));
+        let uris = runtime.borrow().dnd.session_payload().map(crate::dnd::Payload::len);
+        assert_eq!(uris, Some(2), "the offer carries both entries");
+        let _ = cell;
+    }
+
+    #[test]
+    fn a_plain_release_on_a_selected_entry_collapses_to_it() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let cell = multi_press(&app, &runtime, 1);
+        pointer(&app, opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), cell, Modifiers::NONE);
+        assert_eq!(selection(&runtime), vec![tree.root.join("b.txt")], "a click collapses the selection");
+    }
+
+    #[test]
+    fn a_moved_press_keeps_the_selection() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let cell = multi_press(&app, &runtime, 1);
+        let drag = (cell.0.saturating_add(5), cell.1);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left),
+            drag,
+            Modifiers::NONE,
+        );
+        pointer(&app, opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), drag, Modifiers::NONE);
+        assert_eq!(selection(&runtime).len(), 2, "a drag does not collapse");
+    }
+
     #[test]
     fn shifted_presses_extend_the_range_from_the_anchor() {
         for modifiers in [Modifiers::SHIFT, Modifiers::ALT] {
@@ -3755,6 +3814,7 @@ mod tests {
         let _ = runtime.borrow_mut().dnd.transition(
             crate::dnd::DndEvent::PressEntry {
                 payload: crate::dnd::Payload::default(),
+                collapse: None,
                 pending: None,
                 mods: crate::dnd::PressMods::default(),
                 at: (1, 1),

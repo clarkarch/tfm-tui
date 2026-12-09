@@ -51,9 +51,14 @@ impl Dnd {
         if matches!(self.local, Local::Idle) {
             return Vec::new();
         }
-        let effects = self.end_effects();
-        if let Local::Pressed { pending, .. } = &self.local {
+        let mut effects = self.end_effects();
+        if let Local::Pressed { pending, collapse, .. } = &self.local {
             self.committed = pending.clone();
+            // A press that kept a multi-selection collapses to the entry it
+            // landed on once it is a click rather than a drag.
+            if let Some(path) = collapse {
+                effects.push(DndEffect::Collapse(path.clone()));
+            }
         }
         self.local = Local::Idle;
         effects

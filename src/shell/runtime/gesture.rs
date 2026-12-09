@@ -186,6 +186,10 @@ impl ShellRuntime {
                     self.list.freeze_window(frozen);
                 }
                 DndEffect::Ghost(at) => self.view.set_drag_ghost(at),
+                DndEffect::Collapse(path) => {
+                    self.apply_browser_event(app, BrowserEvent::Click { path });
+                    sync = true;
+                }
                 DndEffect::Select(paths) => {
                     self.apply_browser_event(app, BrowserEvent::SetSelection(paths));
                     sync = true;
@@ -264,6 +268,7 @@ impl ShellRuntime {
                 DndEvent::PressEntry {
                     payload: Payload::new(items),
                     pending: Some(PendingToggle { path, selected: !selected }),
+                    collapse: None,
                     mods,
                     at,
                 },
@@ -274,7 +279,10 @@ impl ShellRuntime {
             self.click_state = ClickState::None;
             self.apply_browser_event(app, BrowserEvent::RangeTo { path: path.clone() });
             let items = self.selection_payload();
-            self.feed_dnd(app, DndEvent::PressEntry { payload: Payload::new(items), pending: None, mods, at });
+            self.feed_dnd(
+                app,
+                DndEvent::PressEntry { payload: Payload::new(items), pending: None, collapse: None, mods, at },
+            );
             return;
         }
         let now = Instant::now();
@@ -283,23 +291,34 @@ impl ShellRuntime {
             ClickState::Armed { path: previous, at }
                 if *previous == path && now.duration_since(*at) <= self.double_click_window()
         );
-        self.apply_browser_event(app, BrowserEvent::Click { path: path.clone() });
-        let items = if double_click {
-            self.click_state = ClickState::None;
-            vec![self.payload_item(&path)]
-        } else {
+        // A press on one of several selected entries keeps the selection, so
+        // the drag carries all of them; a plain release then collapses to the
+        // pressed entry like any other click.
+        let keeps_selection = !double_click && selected && self.browser.selection().len() > 1;
+        let items = if keeps_selection {
             self.click_state = ClickState::Armed { path: path.clone(), at: now };
-            // The press moved native focus to the tile; hand it back so the
-            // search box keeps owning the typing.
-            let toolbar_mode = self.state.toolbar_mode().cloned();
-            if toolbar_mode == Some(crate::shell::state::ToolbarMode::Search) {
-                self.top_bar.focus_toolbar(toolbar_mode.as_ref());
+            self.apply_browser_event(app, BrowserEvent::FocusAt { path: path.clone() });
+            self.selection_payload()
+        } else {
+            self.apply_browser_event(app, BrowserEvent::Click { path: path.clone() });
+            if double_click {
+                self.click_state = ClickState::None;
+                vec![self.payload_item(&path)]
+            } else {
+                self.click_state = ClickState::Armed { path: path.clone(), at: now };
+                // The press moved native focus to the tile; hand it back so the
+                // search box keeps owning the typing.
+                let toolbar_mode = self.state.toolbar_mode().cloned();
+                if toolbar_mode == Some(crate::shell::state::ToolbarMode::Search) {
+                    self.top_bar.focus_toolbar(toolbar_mode.as_ref());
+                }
+                let selection = self.browser.selection();
+                if selected && selection.len() > 1 { self.selection_payload() } else { vec![self.payload_item(&path)] }
             }
-            let selection = self.browser.selection();
-            if selected && selection.len() > 1 { self.selection_payload() } else { vec![self.payload_item(&path)] }
         };
         let payload = Payload::new(items);
-        self.feed_dnd(app, DndEvent::PressEntry { payload, pending: None, mods, at });
+        let collapse = keeps_selection.then(|| path.clone());
+        self.feed_dnd(app, DndEvent::PressEntry { payload, pending: None, collapse, mods, at });
         if double_click {
             self.apply_browser_event(app, BrowserEvent::OpenFocused);
         }

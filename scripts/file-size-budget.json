@@ -1,7 +1,7 @@
 {
   "default": 600,
   "files": {
-    "src/browser/mod.rs": 1179,
+    "src/browser/mod.rs": 1187,
     "src/config/context_menu.rs": 1287,
     "src/config/loader.rs": 1195,
     "src/config/schema.rs": 2152,

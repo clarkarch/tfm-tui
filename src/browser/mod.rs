@@ -382,6 +382,12 @@ pub enum Event {
         /// The clicked entry.
         path: PathBuf,
     },
+    /// Focus one entry and anchor it without changing the selection, so a
+    /// drag keeps a multi-selection the click would have collapsed.
+    FocusAt {
+        /// The focused entry.
+        path: PathBuf,
+    },
     /// Right click one entry: keep a selection that already contains it,
     /// otherwise replace the selection. Focus and anchor it; never navigate.
     ContextClick {
@@ -633,6 +639,7 @@ impl Browser {
             Event::SetSelection(paths) => self.set_selection(paths),
             Event::ExtendFocus(move_) => self.move_focus(move_, true),
             Event::Click { path } => self.click(path),
+            Event::FocusAt { path } => self.focus_at(path),
             Event::ContextClick { path } => self.context_click(path),
             Event::ToggleAt { path } => self.toggle_at(path),
             Event::RangeTo { path } => self.range_to(path),
@@ -1019,6 +1026,11 @@ impl Browser {
         self.focus = Focus::Entry { path: path.clone(), anchor: Some(path.clone()) };
         self.selection.clear();
         self.selection.insert(path);
+        Effect::None
+    }
+
+    fn focus_at(&mut self, path: PathBuf) -> Effect {
+        self.focus = Focus::Entry { path: path.clone(), anchor: Some(path) };
         Effect::None
     }
 
