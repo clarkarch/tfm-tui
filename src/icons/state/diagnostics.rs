@@ -105,3 +105,23 @@ impl IconDiagnostics {
         self.disk_failures
     }
 }
+
+impl super::IconEngine {
+    /// Record one disk probe hit.
+    pub fn record_disk_hit(&mut self) {
+        let counters = &mut self.cache.diagnostics;
+        counters.disk_hits = counters.disk_hits.saturating_add(1);
+    }
+
+    /// Record one successful disk write.
+    pub fn record_disk_write(&mut self) {
+        let counters = &mut self.cache.diagnostics;
+        counters.disk_writes = counters.disk_writes.saturating_add(1);
+    }
+
+    /// Record one failed disk read or write.
+    pub fn record_disk_failure(&mut self) {
+        let counters = &mut self.cache.diagnostics;
+        counters.disk_failures = counters.disk_failures.saturating_add(1);
+    }
+}

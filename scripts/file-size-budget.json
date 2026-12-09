@@ -7,7 +7,7 @@
     "src/config/schema/mod.rs": 2063,
     "src/config/settings.rs": 1147,
     "src/config/writer.rs": 738,
-    "src/icons/state.rs": 842,
+    "src/icons/state.rs": 833,
     "src/notify/model.rs": 849,
     "src/ops/mod.rs": 818,
     "src/shell/context_menu_view.rs": 650,

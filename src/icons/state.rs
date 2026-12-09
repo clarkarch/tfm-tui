@@ -823,21 +823,6 @@ impl IconEngine {
         self.cache.record_fallback();
     }
 
-    /// Record one disk probe hit.
-    pub fn record_disk_hit(&mut self) {
-        self.cache.diagnostics.disk_hits = self.cache.diagnostics.disk_hits.saturating_add(1);
-    }
-
-    /// Record one successful disk write.
-    pub fn record_disk_write(&mut self) {
-        self.cache.diagnostics.disk_writes = self.cache.diagnostics.disk_writes.saturating_add(1);
-    }
-
-    /// Record one failed disk read or write.
-    pub fn record_disk_failure(&mut self) {
-        self.cache.diagnostics.disk_failures = self.cache.diagnostics.disk_failures.saturating_add(1);
-    }
-
     /// The owned cache.
     #[must_use]
     pub const fn cache(&self) -> &IconCache {
