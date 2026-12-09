@@ -311,6 +311,8 @@ pub(crate) enum RuntimeEvent {
     ThumbnailSettled(crate::thumbs::pool::ThumbnailResult),
     /// One icon raster worker settled.
     RasterSettled(crate::icons::runtime::RasterResult),
+    /// One icon disk probe or persist settled.
+    DiskSettled(crate::icons::runtime::DiskResult),
     /// A filter rank worker settled.
     FilterRanked {
         /// The stamped search generation.

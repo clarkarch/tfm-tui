@@ -15,6 +15,9 @@ pub struct IconDiagnostics {
     pub(super) procedural_fallbacks: u64,
     pub(super) fallback_selections: u64,
     pub(super) raster_microseconds: u64,
+    pub(super) disk_hits: u64,
+    pub(super) disk_writes: u64,
+    pub(super) disk_failures: u64,
 }
 
 impl IconDiagnostics {
@@ -82,5 +85,23 @@ impl IconDiagnostics {
     #[must_use]
     pub fn raster_microseconds(self) -> u64 {
         self.raster_microseconds
+    }
+
+    /// The number of disk probe hits.
+    #[must_use]
+    pub fn disk_hits(self) -> u64 {
+        self.disk_hits
+    }
+
+    /// The number of successful disk writes.
+    #[must_use]
+    pub fn disk_writes(self) -> u64 {
+        self.disk_writes
+    }
+
+    /// The number of failed disk reads or writes.
+    #[must_use]
+    pub fn disk_failures(self) -> u64 {
+        self.disk_failures
     }
 }

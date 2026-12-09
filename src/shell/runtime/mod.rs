@@ -403,6 +403,7 @@ impl ShellRuntime {
             RuntimeEvent::SpinnerTick => dispatch::view::spinner_tick(self, cx.app()),
             RuntimeEvent::ThumbnailSettled(result) => dispatch::view::thumbnail_settled(self, cx.app(), result),
             RuntimeEvent::RasterSettled(result) => dispatch::view::raster_settled(self, cx.app(), result),
+            RuntimeEvent::DiskSettled(result) => dispatch::view::disk_settled(self, cx.app(), result),
             RuntimeEvent::PathResolved { generation, result } => {
                 dispatch::config::path_resolved(self, cx, *generation, result);
             }

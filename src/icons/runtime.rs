@@ -18,23 +18,51 @@
 //! The graphics flags settle from terminal setup replies after startup, so the
 //! caller feeds a refreshed capability once the terminal reports itself; a
 //! capability change advances the generation the same way.
+//!
+//! ## Disk policy
+//!
+//! The runtime owns the disk tier, its root, and a live mode snapshot for jobs.
+//! This is adapter state because it holds a pool and a sink.
+//!
+//! - State: `DiskPolicy { mode, tier, root }`.
+//! - Events: `set_cache_mode`, `DiskSettled`.
+//! - A `DiskSettled` probe hit finalizes and settles; a miss submits the same
+//!   request as a raster under the same request id and token.
+//!
+//! Invariants:
+//!
+//! - A probe hit mounts only while the pending token, key, and generation
+//!   still match.
+//! - A probe hit never rasterizes.
+//! - A miss falls through to the raster path, never to a placeholder.
+//! - `Off` and `Memory` enqueue no disk work.
+//! - A cancelled request still persists its computed coverage, because the
+//!   entry is content-keyed.
+//! - A persist job re-reads the live mode and skips the write when it is no
+//!   longer `Disk`.
+//! - A tier that fails to open degrades to `Memory`; it never fails a present.
+//! - Shutdown cancels pending probes and joins the disk pool.
 
 use super::catalog::{Catalog, CatalogError};
+use super::disk::IconDiskTier;
 use super::glyph::{BundledFont, FontError};
 use super::raster::{Coverage, PixelBox, RasterError, Rasterizer, RgbaPixels};
 use super::state::{ColorChange, IconDiagnostics, IconEngine, LookupOutcome};
 use super::view::{IconView, MountOutcome};
 use super::{IconRecipe, IconSettings, IconStyle, IconTransparency};
+use crate::cache::CacheMode;
 use crate::config::TransparentBg;
 use crate::theme::Color;
 use crate::work::cpu::CpuPool;
 use crate::work::gate::{Gate, Permit};
+use crate::work::{Priority, WorkPool};
 use opentui::native::{Capabilities, CapabilityFlags};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// The nominal physical cell size used before the terminal reports its size.
 pub const NOMINAL_CELL_WIDTH: u32 = 8;
@@ -413,18 +441,24 @@ impl RasterToken {
     }
 }
 
-/// One raster job for the shared CPU pool.
-pub(crate) struct RasterJob {
+/// One request snapshot shared by the probe, raster, and settle paths.
+#[derive(Clone, Debug)]
+pub(crate) struct RasterSpec {
     request_id: u64,
     key: super::state::FinalRasterKey,
     recipe: IconRecipe,
-    fallback: IconRecipe,
     pixel_box: PixelBox,
     tint: Color,
     background: Color,
     transparency: super::RasterTransparency,
     generation: u64,
     live: RasterToken,
+}
+
+/// One raster job for the shared CPU pool.
+pub(crate) struct RasterJob {
+    spec: RasterSpec,
+    fallback: IconRecipe,
     rasterizer: Arc<Rasterizer>,
     gate: Arc<Gate>,
     sink: RasterSink,
@@ -454,10 +488,66 @@ struct RasterWorkers {
     sink: RasterSink,
 }
 
+/// One probe or persist job for the single disk worker.
+enum DiskJob {
+    Probe { spec: RasterSpec, tier: Arc<IconDiskTier> },
+    Persist { key: super::state::RasterKey, coverage: Coverage, tier: Arc<IconDiskTier>, live_mode: Arc<AtomicU8> },
+}
+
+/// One disk job result handed to the event thread.
+#[derive(Clone, Debug)]
+pub(crate) enum DiskResult {
+    /// A probe finished with coverage, a miss, or a read failure.
+    Probe { spec: RasterSpec, outcome: Result<Option<Coverage>, ()> },
+    /// A persist finished and reports whether it wrote.
+    Persist { wrote: bool },
+}
+
+/// A disk result sink. It runs on the disk worker.
+pub(crate) type DiskSink = Arc<dyn Fn(DiskResult) + Send + Sync>;
+
+/// The icon tier, root, and live mode snapshot.
+struct DiskPolicy {
+    mode: CacheMode,
+    tier: Option<Arc<IconDiskTier>>,
+    root: Option<PathBuf>,
+    live_mode: Arc<AtomicU8>,
+}
+
+impl DiskPolicy {
+    fn new() -> Self {
+        Self {
+            mode: CacheMode::Memory,
+            tier: None,
+            root: None,
+            live_mode: Arc::new(AtomicU8::new(mode_byte(CacheMode::Memory))),
+        }
+    }
+
+    fn set_live_mode(&self, mode: CacheMode) {
+        self.live_mode.store(mode_byte(mode), Ordering::Relaxed);
+    }
+}
+
+const fn mode_byte(mode: CacheMode) -> u8 {
+    match mode {
+        CacheMode::Off => 0,
+        CacheMode::Memory => 1,
+        CacheMode::Disk => 2,
+    }
+}
+
 struct PendingRaster {
-    key: super::state::FinalRasterKey,
-    generation: u64,
-    live: RasterToken,
+    spec: RasterSpec,
+    stage: PendingStage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingStage {
+    /// Waiting on the disk probe.
+    Probe,
+    /// Waiting on the CPU rasterizer.
+    Raster,
 }
 
 /// What one present pass should do after its cache lookup.
@@ -482,6 +572,8 @@ pub struct IconRuntime {
     transparent_bg: TransparentBg,
     scrim_dim: Option<u8>,
     workers: Option<RasterWorkers>,
+    disk: Option<WorkPool<DiskJob>>,
+    policy: DiskPolicy,
     pending: BTreeMap<u64, PendingRaster>,
     pending_counter: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -523,6 +615,8 @@ impl IconRuntime {
             transparent_bg: TransparentBg::Off,
             scrim_dim: None,
             workers: None,
+            disk: None,
+            policy: DiskPolicy::new(),
             pending: BTreeMap::new(),
             pending_counter: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
@@ -546,11 +640,17 @@ impl IconRuntime {
     /// CPU thread, and an icon raster holds a CPU thread while waiting for a
     /// permit, so the two classes can wait on each other forever.
     pub(crate) fn set_raster_workers(&mut self, cpu: Arc<CpuPool>, proxy: opentui::prelude::AppProxy) {
+        let disk_proxy = proxy.clone();
         let sink: RasterSink = Arc::new(move |result| {
             let _ = proxy.send(crate::shell::runtime::RuntimeEvent::RasterSettled(result));
         });
         let gate = Arc::new(Gate::new(cpu.threads()));
         self.workers = Some(RasterWorkers { cpu, gate, sink });
+        let disk_sink: DiskSink = Arc::new(move |result| {
+            let _ = disk_proxy.send(crate::shell::runtime::RuntimeEvent::DiskSettled(result));
+        });
+        let processor: Arc<dyn Fn(DiskJob) + Send + Sync> = Arc::new(move |job| run_disk_job(job, &disk_sink));
+        self.disk = Some(WorkPool::new(1, processor));
     }
 
     /// The number of queued or rendering rasters, for tests.
@@ -560,10 +660,28 @@ impl IconRuntime {
         self.pending.len()
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn coverage_count(&self) -> usize {
+        match &self.backend {
+            RuntimeBackend::Ready { engine, .. } => engine.cache().coverage_count(),
+            RuntimeBackend::Unavailable(_) => 0,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn final_pixel_count(&self) -> usize {
+        match &self.backend {
+            RuntimeBackend::Ready { engine, .. } => engine.cache().final_pixel_count(),
+            RuntimeBackend::Unavailable(_) => 0,
+        }
+    }
+
     /// Cancel every pending request and forget it.
     fn cancel_pending(&mut self) {
         for pending in self.pending.values() {
-            pending.live.cancel();
+            pending.spec.live.cancel();
         }
         let released = self.pending.len();
         self.pending.clear();
@@ -573,67 +691,208 @@ impl IconRuntime {
     /// Cancel every pending request before quit.
     pub(crate) fn shutdown(&mut self) {
         self.cancel_pending();
+        self.disk.take();
     }
 
     /// Store one settled raster and report whether it still matches a slot.
     pub(crate) fn settle_raster(&mut self, result: RasterResult) -> bool {
+        // A cancelled or stale request still computed coverage, and the entry
+        // is content-keyed, so persist it before the match checks.
+        if let Ok((coverage, _)) = &result.outcome {
+            self.persist_coverage(result.key.coverage(), coverage);
+        }
         let Some(pending) = self.pending.remove(&result.request_id) else {
             return false;
         };
         self.pending_counter.fetch_sub(1, Ordering::Relaxed);
-        if pending.live.is_cancelled() || pending.generation != result.generation || pending.key != result.key {
+        if pending.spec.live.is_cancelled()
+            || pending.spec.generation != result.generation
+            || pending.spec.key != result.key
+        {
             return false;
         }
         let RuntimeBackend::Ready { engine, .. } = &mut self.backend else {
             return false;
         };
-        if !engine.start(&pending.key, result.generation, result.request_id) {
+        if !engine.start(&pending.spec.key, result.generation, result.request_id) {
             return false;
         }
         match result.outcome {
             Ok((coverage, pixels)) => {
-                engine.finish(&pending.key, result.generation, result.request_id, coverage, pixels)
+                engine.finish(&pending.spec.key, result.generation, result.request_id, coverage, pixels)
             }
-            Err(error) => engine.fail(&pending.key, result.generation, result.request_id, error),
+            Err(error) => {
+                engine.fail(&pending.spec.key, result.generation, result.request_id, error);
+                false
+            }
         }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "one explicit request snapshot is easier to audit than a struct")]
-    fn submit_raster(
-        &mut self,
-        request_id: u64,
-        key: super::state::FinalRasterKey,
-        recipe: IconRecipe,
-        pixel_box: PixelBox,
-        tint: Color,
-        background: Color,
-        transparency: super::RasterTransparency,
-        generation: u64,
-        rasterizer: Arc<Rasterizer>,
-    ) {
+    /// Settle one disk probe or persist result.
+    pub(crate) fn settle_disk(&mut self, result: DiskResult) {
+        match result {
+            DiskResult::Persist { wrote } => {
+                if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
+                    if wrote {
+                        engine.record_disk_write();
+                    } else {
+                        engine.record_disk_failure();
+                    }
+                }
+            }
+            DiskResult::Probe { spec, outcome } => {
+                let matches = self.pending.get(&spec.request_id).is_some_and(|pending| {
+                    pending.stage == PendingStage::Probe
+                        && pending.spec.key == spec.key
+                        && !pending.spec.live.is_cancelled()
+                });
+                if !matches {
+                    return;
+                }
+                match outcome {
+                    Ok(Some(coverage)) => self.settle_probe_hit(spec, coverage),
+                    Ok(None) => self.fall_through_to_raster(spec, false),
+                    Err(()) => self.fall_through_to_raster(spec, true),
+                }
+            }
+        }
+    }
+
+    /// Finalize one stored coverage and settle it without rasterizing.
+    fn settle_probe_hit(&mut self, spec: RasterSpec, coverage: Coverage) {
+        let rasterizer = match &self.backend {
+            RuntimeBackend::Ready { engine, .. } => engine.rasterizer(),
+            RuntimeBackend::Unavailable(_) => return,
+        };
+        let pixels = match rasterizer.finalize(coverage.clone(), spec.tint, spec.background, spec.transparency) {
+            Ok(pixels) => pixels,
+            Err(_) => {
+                self.fall_through_to_raster(spec, false);
+                return;
+            }
+        };
+        let Some(pending) = self.pending.remove(&spec.request_id) else {
+            return;
+        };
+        self.pending_counter.fetch_sub(1, Ordering::Relaxed);
+        if pending.spec.live.is_cancelled()
+            || pending.spec.generation != spec.generation
+            || pending.spec.key != spec.key
+        {
+            return;
+        }
+        let RuntimeBackend::Ready { engine, .. } = &mut self.backend else {
+            return;
+        };
+        if !engine.start(&spec.key, spec.generation, spec.request_id) {
+            return;
+        }
+        if engine.finish(&spec.key, spec.generation, spec.request_id, coverage, pixels) {
+            engine.record_disk_hit();
+        }
+    }
+
+    /// Turn a probe miss into the same request on the raster path.
+    fn fall_through_to_raster(&mut self, spec: RasterSpec, failed: bool) {
+        if failed && let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
+            engine.record_disk_failure();
+        }
+        if let Some(pending) = self.pending.get_mut(&spec.request_id) {
+            pending.stage = PendingStage::Raster;
+        }
+        self.dispatch_raster(spec);
+    }
+
+    /// Submit one request to its stage.
+    fn submit(&mut self, spec: RasterSpec, stage: PendingStage) {
+        self.pending.insert(spec.request_id, PendingRaster { spec: spec.clone(), stage });
+        self.pending_counter.fetch_add(1, Ordering::Relaxed);
+        match stage {
+            PendingStage::Probe => self.dispatch_probe(spec),
+            PendingStage::Raster => self.dispatch_raster(spec),
+        }
+    }
+
+    /// Enqueue one request on the disk worker.
+    fn dispatch_probe(&self, spec: RasterSpec) {
+        let (Some(tier), Some(disk)) = (self.policy.tier.as_ref(), self.disk.as_ref()) else {
+            return;
+        };
+        disk.enqueue(DiskJob::Probe { spec, tier: Arc::clone(tier) }, Priority::Visible(0), std::time::Duration::ZERO);
+    }
+
+    /// Enqueue one request on the CPU raster pool.
+    fn dispatch_raster(&self, spec: RasterSpec) {
         let Some(workers) = &self.workers else {
             return;
         };
-        let live = RasterToken::new();
-        self.pending.insert(request_id, PendingRaster { key: key.clone(), generation, live: live.clone() });
-        self.pending_counter.fetch_add(1, Ordering::Relaxed);
-        let fallback = procedural_fallback_recipe(&recipe);
+        let fallback = procedural_fallback_recipe(&spec.recipe);
         let job = RasterJob {
-            request_id,
-            key,
-            recipe,
+            spec,
             fallback,
-            pixel_box,
-            tint,
-            background,
-            transparency,
-            generation,
-            live,
-            rasterizer,
+            rasterizer: match &self.backend {
+                RuntimeBackend::Ready { engine, .. } => engine.rasterizer(),
+                RuntimeBackend::Unavailable(_) => return,
+            },
             gate: Arc::clone(&workers.gate),
             sink: Arc::clone(&workers.sink),
         };
         workers.cpu.spawn(move || run_raster(job));
+    }
+
+    /// Enqueue one coverage write when the live mode is still `Disk`.
+    fn persist_coverage(&self, key: &super::state::RasterKey, coverage: &Coverage) {
+        if self.policy.mode != CacheMode::Disk {
+            return;
+        }
+        let Some(tier) = self.policy.tier.as_ref() else {
+            return;
+        };
+        let Some(disk) = self.disk.as_ref() else {
+            // The no-worker path persists inline so tests keep exercising the
+            // tier without a pool.
+            let _ = tier.write_coverage(key, coverage);
+            return;
+        };
+        let job = DiskJob::Persist {
+            key: key.clone(),
+            coverage: coverage.clone(),
+            tier: Arc::clone(tier),
+            live_mode: Arc::clone(&self.policy.live_mode),
+        };
+        disk.enqueue(job, Priority::Backlog, std::time::Duration::ZERO);
+    }
+
+    /// The current cache mode.
+    #[must_use]
+    pub const fn cache_mode(&self) -> CacheMode {
+        self.policy.mode
+    }
+
+    /// Set the disk tier root, before the first `Disk` mode.
+    pub fn set_cache_root(&mut self, root: Option<PathBuf>) {
+        self.policy.root = root;
+    }
+
+    /// Change the cache mode and open the tier lazily for `Disk`.
+    ///
+    /// An open failure degrades to `Memory`, so a present never fails because
+    /// the cache root is unavailable. The open runs on the caller's thread and
+    /// prunes the tier; a Settings change pays a short one-off hitch.
+    pub fn set_cache_mode(&mut self, mut mode: CacheMode) {
+        if mode == CacheMode::Disk && self.policy.tier.is_none() {
+            let opened = self.policy.root.clone().and_then(|root| IconDiskTier::open(root).ok());
+            match opened {
+                Some(tier) => self.policy.tier = Some(Arc::new(tier)),
+                None => mode = CacheMode::Memory,
+            }
+        }
+        self.cancel_pending();
+        self.policy.mode = mode;
+        self.policy.set_live_mode(mode);
+        if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
+            engine.set_cache_mode(mode);
+        }
     }
 
     /// The current graphics capability.
@@ -906,63 +1165,103 @@ impl IconRuntime {
                 }
                 LookupOutcome::Join { request_id, generation: stamped, record_key }
                 | LookupOutcome::New { request_id, generation: stamped, record_key } => {
-                    if !engine.start(&record_key, stamped, request_id) {
-                        return Err(IconRuntimeError::StaleGeneration);
-                    }
                     let raster_transparency = transparency.resolve(request.in_floating_layer());
-                    match IconEngine::raster(
-                        &engine.rasterizer(),
-                        request.recipe(),
-                        pixel_box,
-                        tint,
-                        background,
-                        raster_transparency,
-                    ) {
-                        Ok((coverage, pixels)) => {
-                            if !engine.finish(&record_key, stamped, request_id, coverage, pixels.clone()) {
-                                return Err(IconRuntimeError::StaleGeneration);
-                            }
-                            (generation, PresentStep::Mount { pixels, procedural_fallback: false })
-                        }
-                        Err(error) => {
-                            engine.fail(&record_key, stamped, request_id, error);
-                            let fallback = procedural_fallback_recipe(request.recipe());
-                            match engine.lookup_final(
-                                &fallback,
-                                pixel_box,
-                                tint,
-                                background,
-                                request.settings().transparency(),
-                                request.in_floating_layer(),
-                                false,
-                            ) {
-                                LookupOutcome::Hit(pixels) => {
-                                    (generation, PresentStep::Mount { pixels, procedural_fallback: true })
-                                }
-                                LookupOutcome::New { request_id, record_key, .. }
-                                | LookupOutcome::Join { request_id, record_key, .. } => {
-                                    if !engine.start(&record_key, stamped, request_id) {
-                                        return Err(IconRuntimeError::StaleGeneration);
+                    // The synchronous path reads the tier inline, so tests and
+                    // the no-worker path exercise the cache without a pool.
+                    let disk_tier = (self.policy.mode == CacheMode::Disk).then(|| self.policy.tier.clone()).flatten();
+                    let mut inline_hit = None;
+                    if let Some(tier) = &disk_tier {
+                        match tier.read_coverage(record_key.coverage()) {
+                            Ok(Some(coverage)) => {
+                                let rasterizer = engine.rasterizer();
+                                match rasterizer.finalize(coverage.clone(), tint, background, raster_transparency) {
+                                    Ok(pixels) => {
+                                        if !engine.start(&record_key, stamped, request_id) {
+                                            return Err(IconRuntimeError::StaleGeneration);
+                                        }
+                                        if !engine.finish(
+                                            &record_key,
+                                            stamped,
+                                            request_id,
+                                            coverage.clone(),
+                                            pixels.clone(),
+                                        ) {
+                                            return Err(IconRuntimeError::StaleGeneration);
+                                        }
+                                        engine.record_disk_hit();
+                                        inline_hit = Some((coverage, pixels));
                                     }
-                                    let Ok((coverage, pixels)) = IconEngine::raster(
-                                        &engine.rasterizer(),
-                                        &fallback,
-                                        pixel_box,
-                                        tint,
-                                        background,
-                                        raster_transparency,
-                                    ) else {
-                                        return Err(IconRuntimeError::RasterUnavailable);
-                                    };
-                                    if !engine.finish(&record_key, stamped, request_id, coverage, pixels.clone()) {
-                                        return Err(IconRuntimeError::StaleGeneration);
-                                    }
-                                    (generation, PresentStep::Mount { pixels, procedural_fallback: true })
+                                    Err(_) => engine.record_disk_failure(),
                                 }
-                                LookupOutcome::Stale => return Err(IconRuntimeError::StaleGeneration),
                             }
+                            Ok(None) => {}
+                            Err(_) => engine.record_disk_failure(),
                         }
                     }
+                    let step = if let Some((_, pixels)) = inline_hit {
+                        (generation, PresentStep::Mount { pixels, procedural_fallback: false })
+                    } else {
+                        if !engine.start(&record_key, stamped, request_id) {
+                            return Err(IconRuntimeError::StaleGeneration);
+                        }
+                        match IconEngine::raster(
+                            &engine.rasterizer(),
+                            request.recipe(),
+                            pixel_box,
+                            tint,
+                            background,
+                            raster_transparency,
+                        ) {
+                            Ok((coverage, pixels)) => {
+                                if !engine.finish(&record_key, stamped, request_id, coverage.clone(), pixels.clone()) {
+                                    return Err(IconRuntimeError::StaleGeneration);
+                                }
+                                if let Some(tier) = &disk_tier {
+                                    let _ = tier.write_coverage(record_key.coverage(), &coverage);
+                                }
+                                (generation, PresentStep::Mount { pixels, procedural_fallback: false })
+                            }
+                            Err(error) => {
+                                engine.fail(&record_key, stamped, request_id, error);
+                                let fallback = procedural_fallback_recipe(request.recipe());
+                                match engine.lookup_final(
+                                    &fallback,
+                                    pixel_box,
+                                    tint,
+                                    background,
+                                    request.settings().transparency(),
+                                    request.in_floating_layer(),
+                                    false,
+                                ) {
+                                    LookupOutcome::Hit(pixels) => {
+                                        (generation, PresentStep::Mount { pixels, procedural_fallback: true })
+                                    }
+                                    LookupOutcome::New { request_id, record_key, .. }
+                                    | LookupOutcome::Join { request_id, record_key, .. } => {
+                                        if !engine.start(&record_key, stamped, request_id) {
+                                            return Err(IconRuntimeError::StaleGeneration);
+                                        }
+                                        let Ok((coverage, pixels)) = IconEngine::raster(
+                                            &engine.rasterizer(),
+                                            &fallback,
+                                            pixel_box,
+                                            tint,
+                                            background,
+                                            raster_transparency,
+                                        ) else {
+                                            return Err(IconRuntimeError::RasterUnavailable);
+                                        };
+                                        if !engine.finish(&record_key, stamped, request_id, coverage, pixels.clone()) {
+                                            return Err(IconRuntimeError::StaleGeneration);
+                                        }
+                                        (generation, PresentStep::Mount { pixels, procedural_fallback: true })
+                                    }
+                                    LookupOutcome::Stale => return Err(IconRuntimeError::StaleGeneration),
+                                }
+                            }
+                        }
+                    };
+                    step
                 }
             }
         };
@@ -970,21 +1269,24 @@ impl IconRuntime {
         match step {
             PresentStep::Join => Ok(IconPresentation::Pending { generation }),
             PresentStep::Submit { request_id, key } => {
-                let rasterizer = match &self.backend {
-                    RuntimeBackend::Ready { engine, .. } => engine.rasterizer(),
-                    RuntimeBackend::Unavailable(_) => return Err(IconRuntimeError::RasterUnavailable),
-                };
-                self.submit_raster(
+                let spec = RasterSpec {
                     request_id,
                     key,
-                    request.recipe().clone(),
+                    recipe: request.recipe().clone(),
                     pixel_box,
                     tint,
                     background,
-                    transparency.resolve(request.in_floating_layer()),
+                    transparency: transparency.resolve(request.in_floating_layer()),
                     generation,
-                    rasterizer,
-                );
+                    live: RasterToken::new(),
+                };
+                let stage = if self.policy.mode == CacheMode::Disk && self.policy.tier.is_some() && self.disk.is_some()
+                {
+                    PendingStage::Probe
+                } else {
+                    PendingStage::Raster
+                };
+                self.submit(spec, stage);
                 Ok(IconPresentation::Pending { generation })
             }
             PresentStep::Mount { pixels, procedural_fallback } => match view.mount_raster(&pixels, generation) {
@@ -1109,35 +1411,62 @@ fn procedural_fallback_recipe(_recipe: &IconRecipe) -> IconRecipe {
 /// Run one raster job on a CPU worker, behind the shared permit gate.
 fn run_raster(job: RasterJob) {
     let _permit: Permit = job.gate.acquire();
-    if job.live.is_cancelled() {
+    if job.spec.live.is_cancelled() {
         return;
     }
-    let primary =
-        IconEngine::raster(&job.rasterizer, &job.recipe, job.pixel_box, job.tint, job.background, job.transparency);
+    let primary = IconEngine::raster(
+        &job.rasterizer,
+        &job.spec.recipe,
+        job.spec.pixel_box,
+        job.spec.tint,
+        job.spec.background,
+        job.spec.transparency,
+    );
     let (outcome, fallback_used) = match primary {
         Ok(value) => (Ok(value), false),
         Err(_) => (
             IconEngine::raster(
                 &job.rasterizer,
                 &job.fallback,
-                job.pixel_box,
-                job.tint,
-                job.background,
-                job.transparency,
+                job.spec.pixel_box,
+                job.spec.tint,
+                job.spec.background,
+                job.spec.transparency,
             ),
             true,
         ),
     };
-    if job.live.is_cancelled() {
-        return;
-    }
+    // A cancelled request still hands its coverage back so the event thread
+    // can persist it; the settle drops the mount.
     (job.sink)(RasterResult {
-        request_id: job.request_id,
-        key: job.key,
-        generation: job.generation,
+        request_id: job.spec.request_id,
+        key: job.spec.key,
+        generation: job.spec.generation,
         outcome,
         _fallback_used: fallback_used,
     });
+}
+
+/// Run one disk probe or persist job.
+fn run_disk_job(job: DiskJob, sink: &DiskSink) {
+    match job {
+        DiskJob::Probe { spec, tier } => {
+            if spec.live.is_cancelled() {
+                return;
+            }
+            let outcome = tier.read_coverage(spec.key.coverage()).map_err(|_| ());
+            // A hit after cancellation still settles; the event thread rejects
+            // the mount but the cached coverage is not lost.
+            let _ = spec.live.is_cancelled();
+            (sink)(DiskResult::Probe { spec, outcome });
+        }
+        DiskJob::Persist { key, coverage, tier, live_mode } => {
+            if live_mode.load(Ordering::Relaxed) != mode_byte(CacheMode::Disk) {
+                return;
+            }
+            (sink)(DiskResult::Persist { wrote: tier.write_coverage(&key, &coverage).is_ok() });
+        }
+    }
 }
 
 impl Default for IconRuntime {
@@ -1218,6 +1547,7 @@ mod tests {
         IconSemanticRequest, IconSlotSize, RuntimeBackend, RuntimeUnavailable, TerminalMetrics,
         graphics_support_for_session,
     };
+    use crate::cache::CacheMode;
     use crate::config::TransparentBg;
     use crate::icons::catalog::{Catalog, INFORMATION_ROLE};
     use crate::icons::glyph::FontError;
@@ -1229,7 +1559,9 @@ mod tests {
     use crate::work::gate::Gate;
     use opentui::native::CapabilityFlags;
     use opentui::testing::TestApp;
+    use std::path::PathBuf;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
@@ -1988,8 +2320,8 @@ mod tests {
         let file_recipe = recipe();
         runtime.present(&mut view, worker_request(&file_recipe)).expect("the miss is accepted");
         let pending = runtime.pending.get(&1).expect("the request is pending");
-        let key = pending.key.clone();
-        let generation = pending.generation;
+        let key = pending.spec.key.clone();
+        let generation = pending.spec.generation;
         let result = super::RasterResult {
             request_id: 1,
             key: key.clone(),
@@ -2115,5 +2447,234 @@ mod tests {
         assert!(results.try_recv().is_err(), "no second job was queued");
         runtime.present(&mut view, worker_request(&file_recipe)).expect("the settled hit mounts");
         assert!(view.has_image());
+    }
+
+    static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+    struct TempRoot {
+        path: PathBuf,
+    }
+
+    impl TempRoot {
+        fn new(label: &str) -> Self {
+            let id = NEXT_ROOT.fetch_add(1, AtomicOrdering::Relaxed);
+            let path = std::env::temp_dir().join(format!("tfm-icon-runtime-{label}-{}-{id}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            Self { path }
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn disk_runtime(root: &TempRoot) -> IconRuntime {
+        let mut runtime = IconRuntime::new();
+        runtime.set_cache_root(Some(root.path.clone()));
+        runtime.set_cache_mode(CacheMode::Disk);
+        runtime
+    }
+
+    fn entries(root: &TempRoot) -> Vec<PathBuf> {
+        std::fs::read_dir(&root.path).map(|dir| dir.flatten().map(|entry| entry.path()).collect()).unwrap_or_default()
+    }
+
+    fn disk_counts(runtime: &IconRuntime) -> (u64, u64, u64) {
+        match runtime.diagnostics() {
+            super::IconRuntimeDiagnostics::Ready(diagnostics) => {
+                (diagnostics.disk_hits(), diagnostics.disk_writes(), diagnostics.disk_failures())
+            }
+            super::IconRuntimeDiagnostics::Unavailable(_) => (0, 0, 0),
+        }
+    }
+
+    #[test]
+    fn a_disk_hit_mounts_from_a_fresh_runtime_without_rasterizing() {
+        let root = TempRoot::new("hit");
+        let app = TestApp::new(40, 12);
+        let recipe = recipe();
+        let mut first = disk_runtime(&root);
+        let mut first_view = IconView::new(&app, 2, 2);
+        first.present(&mut first_view, worker_request(&recipe)).expect("the first present rasters and writes");
+        assert_eq!(entries(&root).len(), 1, "the cold present writes one entry");
+        let path_for = entries(&root).into_iter().next().expect("one entry exists");
+        let before_modified =
+            std::fs::metadata(&path_for).and_then(|metadata| metadata.modified()).expect("the entry stat");
+        std::thread::sleep(Duration::from_millis(5));
+
+        // A fresh runtime has an empty coverage layer, so a mount can only come
+        // from the tier.
+        let mut second = disk_runtime(&root);
+        let mut view = IconView::new(&app, 2, 2);
+        let presented = second.present(&mut view, worker_request(&recipe)).expect("the stored entry mounts");
+        assert!(matches!(presented, IconPresentation::Raster { .. }));
+        assert_eq!(disk_counts(&second).0, 1, "the hit is counted");
+        let modified = std::fs::metadata(&path_for).and_then(|metadata| metadata.modified()).expect("the entry stat");
+        assert_eq!(modified, before_modified, "a hit does not rewrite the entry");
+    }
+
+    #[test]
+    fn a_corrupt_entry_falls_back_and_is_rewritten() {
+        let root = TempRoot::new("corrupt");
+        let app = TestApp::new(40, 12);
+        let recipe = recipe();
+        let mut first = disk_runtime(&root);
+        let mut first_view = IconView::new(&app, 2, 2);
+        first.present(&mut first_view, worker_request(&recipe)).expect("the entry writes");
+        let path = entries(&root).into_iter().next().expect("one entry exists");
+        std::fs::write(&path, b"TFMIbroken").expect("the entry corrupts");
+
+        let mut second = disk_runtime(&root);
+        let mut view = IconView::new(&app, 2, 2);
+        let presented = second.present(&mut view, worker_request(&recipe)).expect("the corrupt entry falls back");
+        assert!(matches!(presented, IconPresentation::Raster { .. }));
+        assert!(disk_counts(&second).2 >= 1, "the corrupt read is counted");
+        let rewritten = std::fs::read(&path).expect("the entry was rewritten");
+        assert_eq!(rewritten.get(..4), Some(b"TFMI".as_slice()), "the miss overwrites the corrupt entry");
+    }
+
+    #[test]
+    fn off_writes_nothing_and_clears_the_memory_layers() {
+        let root = TempRoot::new("off");
+        let app = TestApp::new(40, 12);
+        let recipe = recipe();
+        let mut runtime = disk_runtime(&root);
+        let mut view = IconView::new(&app, 2, 2);
+        runtime.present(&mut view, worker_request(&recipe)).expect("the entry writes");
+        let before = entries(&root).len();
+        assert!(runtime.coverage_count() > 0);
+
+        runtime.set_cache_mode(CacheMode::Off);
+        assert_eq!(runtime.coverage_count(), 0);
+        assert_eq!(runtime.final_pixel_count(), 0);
+        runtime.present(&mut view, worker_request(&recipe)).expect("off still presents");
+        assert_eq!(entries(&root).len(), before, "off writes no entry");
+        assert_eq!(disk_counts(&runtime).0, 0, "off never reads the tier");
+    }
+
+    #[test]
+    fn a_stale_generation_probe_hit_does_not_mount() {
+        let root = TempRoot::new("stale");
+        let app = TestApp::new(40, 12);
+        let recipe = recipe();
+        let mut runtime = disk_runtime(&root);
+        let mut view = IconView::new(&app, 2, 2);
+        runtime.present(&mut view, worker_request(&recipe)).expect("the entry writes");
+        runtime.invalidate();
+
+        // Requeue the request and take its probe spec while the tier still holds
+        // the coverage.
+        let request = worker_request(&recipe);
+        let pixel_box = request.slot();
+        let _ = pixel_box;
+        let mut again = IconView::new(&app, 2, 2);
+        runtime.present(&mut again, worker_request(&recipe)).expect("the second present runs the sync path");
+        // The sync path settles synchronously, so force a stale async settle by
+        // rewriting the pending generation.
+        let key = super::super::state::RasterKey::new(
+            &recipe,
+            runtime.physical_pixel_box(IconSlotSize::new(2, 2)).expect("the box is valid"),
+            crate::icons::glyph::BUNDLED_FONT_CACHE_SALT,
+            super::super::state::RENDERER_VERSION,
+        );
+        let final_key = super::super::state::FinalRasterKey::new(
+            key.clone(),
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(20, 20, 20),
+            crate::icons::RasterTransparency::Flatten,
+            super::super::state::RENDERER_VERSION,
+        );
+        let coverage = crate::icons::raster::Coverage::test_fixture(32, 32);
+        let tier = runtime.policy.tier.clone().expect("the tier is open");
+        let generation = runtime.generation();
+        let spec = super::RasterSpec {
+            request_id: 900,
+            key: final_key,
+            recipe,
+            pixel_box: runtime.physical_pixel_box(IconSlotSize::new(2, 2)).expect("the box is valid"),
+            tint: Color::from_rgb(200, 200, 200),
+            background: Color::from_rgb(20, 20, 20),
+            transparency: crate::icons::RasterTransparency::Flatten,
+            generation,
+            live: super::RasterToken::new(),
+        };
+        // Queue the record at the live generation, then advance the engine past
+        // it without clearing the pending entry.
+        if let RuntimeBackend::Ready { engine, .. } = &mut runtime.backend {
+            let _ = engine.lookup_final(
+                &spec.recipe,
+                spec.pixel_box,
+                spec.tint,
+                spec.background,
+                IconTransparency::Flatten,
+                false,
+                true,
+            );
+            engine.invalidate();
+        }
+        runtime.pending.insert(900, super::PendingRaster { spec: spec.clone(), stage: super::PendingStage::Probe });
+        runtime.settle_disk(super::DiskResult::Probe { spec, outcome: Ok(Some(coverage)) });
+        assert_eq!(runtime.final_pixel_count(), 0, "the older generation did not mount");
+        drop(tier);
+    }
+
+    #[test]
+    fn a_cancelled_raster_still_persists_its_coverage() {
+        let root = TempRoot::new("cancelled");
+        let recipe = recipe();
+        let mut runtime = disk_runtime(&root);
+        let request = worker_request(&recipe);
+        let pixel_box = runtime.physical_pixel_box(request.slot()).expect("the box is valid");
+        let key = super::super::state::RasterKey::new(
+            &recipe,
+            pixel_box,
+            crate::icons::glyph::BUNDLED_FONT_CACHE_SALT,
+            super::super::state::RENDERER_VERSION,
+        );
+        let final_key = super::super::state::FinalRasterKey::new(
+            key,
+            request.tint(),
+            request.background(),
+            crate::icons::RasterTransparency::Flatten,
+            super::super::state::RENDERER_VERSION,
+        );
+        let token = super::RasterToken::new();
+        let spec = super::RasterSpec {
+            request_id: 7,
+            key: final_key.clone(),
+            recipe: recipe.clone(),
+            pixel_box,
+            tint: request.tint(),
+            background: request.background(),
+            transparency: crate::icons::RasterTransparency::Flatten,
+            generation: runtime.generation(),
+            live: token.clone(),
+        };
+        if let RuntimeBackend::Ready { engine, .. } = &mut runtime.backend {
+            let _ = engine.lookup_final(
+                &recipe,
+                pixel_box,
+                request.tint(),
+                request.background(),
+                IconTransparency::Flatten,
+                false,
+                true,
+            );
+        }
+        runtime.pending.insert(7, super::PendingRaster { spec, stage: super::PendingStage::Raster });
+        token.cancel();
+        let coverage = crate::icons::raster::Coverage::test_fixture(pixel_box.width(), pixel_box.height());
+        let pixels = crate::icons::raster::RgbaPixels::test_fixture(pixel_box.width(), pixel_box.height());
+        let settled = runtime.settle_raster(super::RasterResult {
+            request_id: 7,
+            key: final_key,
+            generation: runtime.generation(),
+            outcome: Ok((coverage, pixels)),
+            _fallback_used: false,
+        });
+        assert!(!settled, "the cancelled mount is dropped");
+        assert_eq!(entries(&root).len(), 1, "the computed coverage still persisted");
     }
 }

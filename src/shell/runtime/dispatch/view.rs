@@ -20,3 +20,8 @@ pub(crate) fn raster_settled(runtime: &mut ShellRuntime, app: &App, result: &cra
     let _ = runtime.icon_runtime.settle_raster(result.clone());
     runtime.repaint_icon_surfaces(app);
 }
+
+pub(crate) fn disk_settled(runtime: &mut ShellRuntime, app: &App, result: &crate::icons::runtime::DiskResult) {
+    runtime.icon_runtime.settle_disk(result.clone());
+    runtime.repaint_icon_surfaces(app);
+}
