@@ -271,7 +271,7 @@ pub enum SettingsCategory {
     Keys,
     /// The right-click menu layout and commands.
     ContextMenu,
-    /// Rendering and memory tradeoffs.
+    /// Caches and work skipping.
     Performance,
     /// App-level maintenance and diagnostics actions.
     Advanced,
@@ -290,7 +290,7 @@ impl SettingsCategory {
             Self::Behavior => "Behavior",
             Self::Keys => "Keys",
             Self::ContextMenu => "Right-click",
-            Self::Performance => "Performance",
+            Self::Performance => "Optimization",
             Self::Advanced => "Advanced",
         }
     }
@@ -2611,6 +2611,15 @@ mod tests {
         assert_eq!(rows[7].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[8].presentation, SettingsPresentation::Hidden);
         assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 35);
+    }
+
+    #[test]
+    fn the_performance_category_labels_as_optimization_but_keeps_its_section() {
+        assert_eq!(SettingsCategory::Performance.label(), "Optimization");
+        let config_key = key("performance", "windowed-rendering").expect("the performance section still loads");
+        assert_eq!(config_key, ConfigKey::Performance(super::PerformanceKey::WindowedRendering));
+        let spec = specs().find(|spec| spec.key == config_key).expect("the setting is in the schema");
+        assert_eq!(spec.section, "performance");
     }
 
     #[test]

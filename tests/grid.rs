@@ -1788,7 +1788,7 @@ fn many_files(tree: &TempTree, count: usize) -> io::Result<()> {
 }
 
 /// Open Settings and land on the Performance category rows.
-fn open_performance(app: &TestApp) {
+fn open_optimization(app: &TestApp) {
     app.press("escape");
     app.press("down");
     app.press("enter");
@@ -2174,7 +2174,7 @@ fn the_optimization_row_flips_live_and_persists() -> TestResult {
     let _ = app.render();
     assert!(mount_counts().grid_mounted < 60, "windowing starts on");
 
-    open_performance(&app);
+    open_optimization(&app);
     let frame = app.render();
     assert!(frame.text().contains("Windowed rendering"), "the row is present:\n{}", frame.text());
     let row = find(&frame, "Windowed rendering")?.1;
@@ -2205,7 +2205,7 @@ fn windowed_off_mounts_every_entry_and_on_returns_to_the_window() -> TestResult 
     assert_eq!(counts.grid_mounted, 60, "off mounts one tile per entry");
     assert_eq!(counts.grid_pool, 60, "the pool holds every entry");
 
-    open_performance(&app);
+    open_optimization(&app);
     app.press("right");
     app.press("escape");
     let _ = app.render();

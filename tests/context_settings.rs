@@ -217,7 +217,7 @@ fn assert_no_category_overlap(app: &TestApp) {
     assert!(category.contains("Right-click "), "the whole category label renders: {category}");
     for line in screen.lines() {
         assert!(
-            !(line.contains("Reset this menu") && (line.contains("Advanced") || line.contains("Performance"))),
+            !(line.contains("Reset this menu") && (line.contains("Advanced") || line.contains("Optimization"))),
             "the page must not paint over the category column: {line}"
         );
     }
