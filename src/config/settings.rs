@@ -3,8 +3,8 @@
 use super::advanced::OverlayCorner;
 use super::notification::NotificationSettings;
 use super::schema::{
-    AdvancedKey, BehaviorKey, ConfigKey, FileViewKey, NotificationKey, PerformanceKey, PreviewKey, SettingSpec,
-    SettingsCategory, SidebarKey, StatusBarKey, visible_specs,
+    AdvancedKey, BehaviorKey, ConfigKey, FileViewKey, NotificationKey, PreviewKey, SettingSpec, SettingsCategory,
+    SidebarKey, StatusBarKey, visible_specs,
 };
 use super::settings::labels::{mode_label, next_index, row_matches, theme_label};
 use super::status_bar::{
@@ -24,6 +24,7 @@ use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 
 mod labels;
+mod performance;
 
 pub(crate) use labels::match_ranges;
 /// Emit plain getters for a live settings snapshot. The field and the getter
@@ -686,10 +687,10 @@ impl SettingsModel {
                 direction,
                 ConfigChange::DebugOverlayCorner,
             ),
-            SettingsRowId::WindowedRendering => Some(SettingsAdjustment {
-                settings: self.settings.clone(),
-                change: ConfigChange::WindowedRendering(!context.windowed_rendering()),
-            }),
+            SettingsRowId::WindowedRendering
+            | SettingsRowId::Thumbnails
+            | SettingsRowId::ThumbnailFileCap
+            | SettingsRowId::ThumbnailCache => self.adjust_performance(id, direction, context),
             SettingsRowId::SmoothScrolling => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::SmoothScrolling(!context.smooth_scrolling()),
@@ -728,26 +729,6 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::NotificationAnimation(!context.notifications().animation()),
             }),
-            SettingsRowId::Thumbnails => Some(SettingsAdjustment {
-                settings: self.settings.clone(),
-                change: ConfigChange::Thumbnails(!context.thumbnails()),
-            }),
-            SettingsRowId::ThumbnailFileCap => Some(size_adjustment(
-                self,
-                context.thumbnail_file_cap(),
-                super::performance::THUMBNAIL_FILE_CAP_RANGE,
-                1,
-                direction,
-                ConfigChange::ThumbnailFileCap,
-            )),
-            SettingsRowId::ThumbnailCache => {
-                let choices =
-                    [crate::thumbs::CacheMode::Off, crate::thumbs::CacheMode::Memory, crate::thumbs::CacheMode::Disk];
-                let current_index = choices.iter().position(|choice| *choice == context.thumbnail_cache())?;
-                let next_index = next_index(current_index, choices.len(), direction);
-                let mode = *choices.get(next_index)?;
-                Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::ThumbnailCache(mode) })
-            }
             SettingsRowId::ContextEnabled
             | SettingsRowId::ContextShowIcons
             | SettingsRowId::ContextShowShortcuts
@@ -1174,12 +1155,7 @@ impl SettingsModel {
                 AdvancedKey::DebugOverlay => SettingsRowId::DebugOverlay,
                 AdvancedKey::DebugOverlayCorner => SettingsRowId::DebugOverlayCorner,
             },
-            ConfigKey::Performance(performance_key) => match performance_key {
-                PerformanceKey::WindowedRendering => SettingsRowId::WindowedRendering,
-                PerformanceKey::Thumbnails => SettingsRowId::Thumbnails,
-                PerformanceKey::ThumbnailFileCap => SettingsRowId::ThumbnailFileCap,
-                PerformanceKey::ThumbnailCache => SettingsRowId::ThumbnailCache,
-            },
+            ConfigKey::Performance(performance_key) => performance::row_id(performance_key)?,
             ConfigKey::ContextMenu(context_key) => match context_key {
                 super::schema::ContextMenuKey::Enabled => SettingsRowId::ContextEnabled,
                 super::schema::ContextMenuKey::ShowIcons => SettingsRowId::ContextShowIcons,
@@ -1264,7 +1240,10 @@ impl SettingsModel {
             SettingsRowId::StatusTransientNavigation => on_off(context.status_bar().transient_navigation()),
             SettingsRowId::DebugOverlay => on_off(context.overlay_visible()),
             SettingsRowId::DebugOverlayCorner => context.overlay_corner().label().to_owned(),
-            SettingsRowId::WindowedRendering => on_off(context.windowed_rendering()),
+            SettingsRowId::WindowedRendering
+            | SettingsRowId::Thumbnails
+            | SettingsRowId::ThumbnailFileCap
+            | SettingsRowId::ThumbnailCache => performance::row_value(id, context),
             SettingsRowId::SmoothScrolling => on_off(context.smooth_scrolling()),
             SettingsRowId::SmoothScrollMs => {
                 if context.smooth_scroll_ms() == 0 {
@@ -1276,9 +1255,6 @@ impl SettingsModel {
             SettingsRowId::NotificationDurationMs => format!("{} ms", context.notifications().duration().get()),
             SettingsRowId::NotificationDesktop => context.notifications().desktop().label().to_owned(),
             SettingsRowId::NotificationAnimation => on_off(context.notifications().animation()),
-            SettingsRowId::Thumbnails => on_off(context.thumbnails()),
-            SettingsRowId::ThumbnailFileCap => format!("{} MiB", context.thumbnail_file_cap()),
-            SettingsRowId::ThumbnailCache => context.thumbnail_cache().label().to_owned(),
             SettingsRowId::ContextEnabled => on_off(context.context_menu().enabled()),
             SettingsRowId::ContextShowIcons => on_off(context.context_menu().show_icons()),
             SettingsRowId::ContextShowShortcuts => on_off(context.context_menu().show_shortcuts()),
@@ -1313,7 +1289,7 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
         ConfigKey::StatusBar(StatusBarKey::ShowSize) => context.status_bar().show_size() == (gate.equals == "true"),
         ConfigKey::StatusBar(StatusBarKey::Transient) => context.status_bar().transient() == (gate.equals == "true"),
         ConfigKey::Advanced(AdvancedKey::DebugOverlay) => context.overlay_visible() == (gate.equals == "true"),
-        ConfigKey::Performance(PerformanceKey::Thumbnails) => context.thumbnails() == (gate.equals == "true"),
+        ConfigKey::Performance(key) => performance::gate_open(key, context),
         ConfigKey::Behavior(BehaviorKey::SmoothScrolling) => context.smooth_scrolling() == (gate.equals == "true"),
         ConfigKey::ContextMenu(super::schema::ContextMenuKey::AnimateReorder) => {
             context.context_menu().animate_reorder() == (gate.equals == "true")

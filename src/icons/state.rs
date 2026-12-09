@@ -1,14 +1,18 @@
 //! The bounded icon caches and their single transition owner.
 
-use super::glyph::{BUNDLED_FONT_CACHE_SALT, BUNDLED_FONT_VERSION, FontError};
+use super::glyph::{BUNDLED_FONT_CACHE_SALT, FontError};
 use super::raster::{Coverage, PixelBox, RasterError, Rasterizer, RgbaPixels};
 use super::{IconRecipe, IconTransparency, RasterTransparency, RecipeIdentity};
 use crate::theme::Color;
-use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
+
+mod bounded;
+mod diagnostics;
+pub use bounded::BoundedCache;
+pub use diagnostics::IconDiagnostics;
 
 /// The current pure rasterizer version.
 pub const RENDERER_VERSION: u32 = 2;
@@ -404,88 +408,6 @@ impl TransitionResult {
     #[must_use]
     pub fn reason(self) -> TransitionReason {
         self.reason
-    }
-}
-
-/// Counters for icon cache and raster activity.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct IconDiagnostics {
-    requests: u64,
-    cache_hits: u64,
-    cache_misses: u64,
-    evictions: u64,
-    failures: u64,
-    missing_glyphs: u64,
-    procedural_fallbacks: u64,
-    fallback_selections: u64,
-    raster_microseconds: u64,
-}
-
-impl IconDiagnostics {
-    /// The number of render requests.
-    #[must_use]
-    pub fn requests(self) -> u64 {
-        self.requests
-    }
-
-    /// The number of final-pixel cache hits.
-    #[must_use]
-    pub fn cache_hits(self) -> u64 {
-        self.cache_hits
-    }
-
-    /// The number of final-pixel cache misses.
-    #[must_use]
-    pub fn cache_misses(self) -> u64 {
-        self.cache_misses
-    }
-
-    /// The number of cache evictions.
-    #[must_use]
-    pub fn evictions(self) -> u64 {
-        self.evictions
-    }
-
-    /// The number of failed rasters.
-    #[must_use]
-    pub fn failures(self) -> u64 {
-        self.failures
-    }
-
-    /// The number of missing font glyphs.
-    #[must_use]
-    pub fn missing_glyphs(self) -> u64 {
-        self.missing_glyphs
-    }
-
-    /// The number of procedural fallback selections.
-    #[must_use]
-    pub fn procedural_fallbacks(self) -> u64 {
-        self.procedural_fallbacks
-    }
-
-    /// The number of terminal-glyph fallback selections.
-    #[must_use]
-    pub fn fallback_selections(self) -> u64 {
-        self.fallback_selections
-    }
-
-    /// The pinned bundled-font version used by the rasterizer.
-    #[must_use]
-    pub const fn font_version(self) -> &'static str {
-        BUNDLED_FONT_VERSION
-    }
-
-    /// The current rasterizer version used by cache keys.
-    #[must_use]
-    pub const fn renderer_version(self) -> u32 {
-        RENDERER_VERSION
-    }
-
-    /// The total measured raster time in microseconds.
-    #[must_use]
-    pub fn raster_microseconds(self) -> u64 {
-        self.raster_microseconds
     }
 }
 
@@ -1103,86 +1025,6 @@ impl Error for IconRenderError {}
 impl From<RasterError> for IconRenderError {
     fn from(error: RasterError) -> Self {
         Self::Raster(error)
-    }
-}
-
-#[derive(Debug)]
-struct BoundedCache<K, V> {
-    capacity: usize,
-    entries: BTreeMap<K, (V, u64)>,
-    order: VecDeque<(K, u64)>,
-    sequence: u64,
-    evictions: u64,
-}
-
-impl<K, V> BoundedCache<K, V>
-where
-    K: Clone + Ord,
-    V: Clone,
-{
-    fn new(capacity: usize) -> Self {
-        Self { capacity: capacity.max(1), entries: BTreeMap::new(), order: VecDeque::new(), sequence: 0, evictions: 0 }
-    }
-
-    fn insert(&mut self, key: K, value: V) {
-        self.sequence = self.sequence.saturating_add(1);
-        let sequence = self.sequence;
-        if self.entries.insert(key.clone(), (value, sequence)).is_some() {
-            self.order.retain(|(existing, _)| existing != &key);
-        }
-        self.order.push_back((key, sequence));
-        while self.entries.len() > self.capacity {
-            let Some((oldest_key, _)) = self.order.pop_front() else {
-                break;
-            };
-            self.entries.remove(&oldest_key);
-            self.evictions = self.evictions.saturating_add(1);
-        }
-    }
-
-    fn get(&mut self, key: &K) -> Option<&V> {
-        let sequence = self.entries.get(key)?.1;
-        self.order.retain(|(existing, _)| existing != key);
-        self.order.push_back((key.clone(), sequence));
-        self.entries.get(key).map(|(value, _)| value)
-    }
-
-    fn peek(&self, key: &K) -> Option<&V> {
-        self.entries.get(key).map(|(value, _)| value)
-    }
-
-    fn retain(&mut self, predicate: impl Fn(&K, &V) -> bool) {
-        let removed = self
-            .entries
-            .iter()
-            .filter(|(key, (value, _))| !predicate(key, value))
-            .map(|(key, _)| key.clone())
-            .collect::<Vec<_>>();
-        for key in removed {
-            self.entries.remove(&key);
-            self.order.retain(|(existing, _)| existing != &key);
-        }
-    }
-
-    fn remove_if(&mut self, predicate: impl Fn(&K) -> bool) {
-        let removed = self.entries.keys().filter(|key| predicate(key)).cloned().collect::<Vec<_>>();
-        for key in removed {
-            self.entries.remove(&key);
-            self.order.retain(|(existing, _)| existing != &key);
-        }
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-    }
-
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    fn evictions(&self) -> u64 {
-        self.evictions
     }
 }
 

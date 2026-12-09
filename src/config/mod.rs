@@ -36,6 +36,7 @@ pub mod advanced;
 pub mod behavior;
 pub mod browser;
 pub mod context_menu;
+mod fallback;
 pub(crate) mod loader;
 pub mod notification;
 mod path;

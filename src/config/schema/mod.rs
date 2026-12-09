@@ -20,6 +20,13 @@ use crate::keys::presets::KeymapPreset;
 use crate::theme::{Color, ThemeMode, ThemeName, ThemeOverrides};
 use toml::Value;
 
+mod performance;
+
+pub use performance::PerformanceKey;
+use performance::{
+    THUMBNAIL_CACHE_SPEC, THUMBNAIL_FILE_CAP_SPEC, THUMBNAILS_SPEC, WINDOWED_RENDERING_SPEC, validate_performance,
+};
+
 /// One supported config setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigKey {
@@ -203,19 +210,6 @@ pub enum AdvancedKey {
     DebugOverlay,
     /// Where the debug overlay panel sits.
     DebugOverlayCorner,
-}
-
-/// One performance setting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PerformanceKey {
-    /// Whether only the visible rows plus overscan are mounted.
-    WindowedRendering,
-    /// Whether thumbnails are generated.
-    Thumbnails,
-    /// The largest eligible source file in MiB.
-    ThumbnailFileCap,
-    /// How much of a generated thumbnail is cached.
-    ThumbnailCache,
 }
 
 /// One notification setting.
@@ -1329,62 +1323,6 @@ const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const WINDOWED_RENDERING_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Performance(PerformanceKey::WindowedRendering),
-    section: "performance",
-    toml_key: "windowed-rendering",
-    kind: SettingKind::Boolean,
-    label: "Windowed rendering",
-    category: SettingsCategory::Performance,
-    default_text: "true",
-    help: "Mount only the visible rows plus a small overscan.",
-    tradeoff: Some("Off mounts every file, which costs memory in very large folders."),
-    presentation: SettingsPresentation::Choice,
-    gate: None,
-};
-
-const THUMBNAILS_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Performance(PerformanceKey::Thumbnails),
-    section: "performance",
-    toml_key: "thumbnails",
-    kind: SettingKind::Boolean,
-    label: "Thumbnails",
-    category: SettingsCategory::Performance,
-    default_text: "true",
-    help: "Show image and video thumbnails instead of icons.",
-    tradeoff: Some("Off drops queued work and keeps every file's icon."),
-    presentation: SettingsPresentation::Choice,
-    gate: None,
-};
-
-const THUMBNAIL_CACHE_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Performance(PerformanceKey::ThumbnailCache),
-    section: "performance",
-    toml_key: "thumbnail-cache",
-    kind: SettingKind::ThumbnailCache,
-    label: "Thumbnail cache",
-    category: SettingsCategory::Performance,
-    default_text: "disk",
-    help: "Keep decoded thumbnails off, in memory, or on disk across restarts.",
-    tradeoff: Some("Disk caching keeps restarts fast but uses up to 256 MiB; off re-decodes every visit."),
-    presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), equals: "true" }),
-};
-
-const THUMBNAIL_FILE_CAP_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Performance(PerformanceKey::ThumbnailFileCap),
-    section: "performance",
-    toml_key: "thumbnail-file-cap",
-    kind: SettingKind::Integer,
-    label: "Thumbnail file cap",
-    category: SettingsCategory::Performance,
-    default_text: "25",
-    help: "Largest file in MiB that still gets a thumbnail, from 1 to 256.",
-    tradeoff: Some("Files above it keep their icon."),
-    presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), equals: "true" }),
-};
-
 const DEBUG_OVERLAY_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Advanced(AdvancedKey::DebugOverlay),
     section: "advanced",
@@ -1966,32 +1904,6 @@ fn validate_advanced(key: AdvancedKey, value: &Value) -> Result<SettingValue, Va
     }
 }
 
-fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingValue, ValidationError> {
-    match key {
-        PerformanceKey::WindowedRendering => match value.as_bool() {
-            Some(enabled) => Ok(SettingValue::Boolean(enabled)),
-            None => Err(ValidationError::performance_windowed_rendering()),
-        },
-        PerformanceKey::Thumbnails => match value.as_bool() {
-            Some(enabled) => Ok(SettingValue::Boolean(enabled)),
-            None => Err(ValidationError::performance_thumbnails()),
-        },
-        PerformanceKey::ThumbnailFileCap => validate_size(
-            value,
-            crate::config::THUMBNAIL_FILE_CAP_RANGE,
-            ValidationError::performance_thumbnail_file_cap,
-        ),
-        PerformanceKey::ThumbnailCache => {
-            let Some(text) = value.as_str() else {
-                return Err(ValidationError::performance_thumbnail_cache());
-            };
-            crate::thumbs::CacheMode::parse(text)
-                .map(SettingValue::ThumbnailCache)
-                .map_err(|_| ValidationError::performance_thumbnail_cache())
-        }
-    }
-}
-
 fn validate_notification(key: NotificationKey, value: &Value) -> Result<SettingValue, ValidationError> {
     match key {
         NotificationKey::DurationMs => {
@@ -2524,28 +2436,12 @@ impl ValidationError {
         Self { expected: "true or false", fallback: "false" }
     }
 
-    fn performance_windowed_rendering() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
     fn behavior_smooth_scrolling() -> Self {
         Self { expected: "true or false", fallback: "true" }
     }
 
     fn behavior_smooth_scroll_ms() -> Self {
         Self { expected: "an integer from 0 to 800", fallback: "160" }
-    }
-
-    fn performance_thumbnails() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn performance_thumbnail_file_cap() -> Self {
-        Self { expected: "an integer from 1 to 256", fallback: "25" }
-    }
-
-    fn performance_thumbnail_cache() -> Self {
-        Self { expected: "one of off, memory, disk", fallback: "'disk'" }
     }
 
     fn thumbnail_fit() -> Self {
@@ -2963,7 +2859,7 @@ mod tests {
             Ok(SettingValue::ThumbnailFit(crate::config::ThumbnailFit::Crop))
         );
 
-        let example = include_str!("../../config.example.toml");
+        let example = include_str!("../../../config.example.toml");
         assert!(example.contains("\nwindowed-rendering = true"), "the example carries the default");
         assert!(example.contains("\nsmooth-scrolling = false"), "the example carries the smooth default");
         assert!(example.contains("\nsmooth-scroll-ms = 160"), "the example carries the budget default");
@@ -3101,13 +2997,13 @@ mod tests {
             validate(ConfigKey::Behavior(super::BehaviorKey::LoadingDelayMs), &Value::String("fast".to_owned())),
             Err(super::ValidationError::loading_delay_ms())
         );
-        let example = include_str!("../../config.example.toml");
+        let example = include_str!("../../../config.example.toml");
         assert!(example.contains("\nloading-delay-ms = 150"), "the example carries the delay default");
     }
 
     #[test]
     fn the_example_config_documents_every_default() {
-        let example = include_str!("../../config.example.toml");
+        let example = include_str!("../../../config.example.toml");
         let table: toml::Table = toml::from_str(example).expect("the example is valid TOML");
         let keys = crate::keys::config::KeyConfig::default();
         for spec in specs() {
@@ -3177,7 +3073,7 @@ mod tests {
     fn the_example_config_loads_without_warnings() {
         let path = std::env::temp_dir().join(format!("tfm-example-{}.toml", std::process::id()));
         let _guard = ExampleFile(path.clone());
-        std::fs::write(&path, include_str!("../../config.example.toml")).expect("the example writes");
+        std::fs::write(&path, include_str!("../../../config.example.toml")).expect("the example writes");
         let loaded = crate::config::load_startup(Some(&path)).expect("the example loads");
         assert!(loaded.warnings.is_empty(), "the example loads clean: {:?}", loaded.warnings);
     }

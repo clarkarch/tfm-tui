@@ -1,0 +1,123 @@
+//! Performance (Optimization) settings: rendering and cache tradeoffs.
+//!
+//! These rows share the `[performance]` TOML section even though the user
+//! visible category label is `Optimization`.
+
+use super::{
+    ConfigKey, SettingGate, SettingKind, SettingSpec, SettingValue, SettingsCategory, SettingsPresentation,
+    ValidationError, validate_size,
+};
+use toml::Value;
+
+/// One performance setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerformanceKey {
+    /// Whether only the visible rows plus overscan are mounted.
+    WindowedRendering,
+    /// Whether thumbnails are generated.
+    Thumbnails,
+    /// The largest eligible source file in MiB.
+    ThumbnailFileCap,
+    /// How much of a generated thumbnail is cached.
+    ThumbnailCache,
+}
+
+pub(super) const WINDOWED_RENDERING_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::WindowedRendering),
+    section: "performance",
+    toml_key: "windowed-rendering",
+    kind: SettingKind::Boolean,
+    label: "Windowed rendering",
+    category: SettingsCategory::Performance,
+    default_text: "true",
+    help: "Mount only the visible rows plus a small overscan.",
+    tradeoff: Some("Off mounts every file, which costs memory in very large folders."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+pub(super) const THUMBNAILS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::Thumbnails),
+    section: "performance",
+    toml_key: "thumbnails",
+    kind: SettingKind::Boolean,
+    label: "Thumbnails",
+    category: SettingsCategory::Performance,
+    default_text: "true",
+    help: "Show image and video thumbnails instead of icons.",
+    tradeoff: Some("Off drops queued work and keeps every file's icon."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+pub(super) const THUMBNAIL_CACHE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::ThumbnailCache),
+    section: "performance",
+    toml_key: "thumbnail-cache",
+    kind: SettingKind::ThumbnailCache,
+    label: "Thumbnail cache",
+    category: SettingsCategory::Performance,
+    default_text: "disk",
+    help: "Keep decoded thumbnails off, in memory, or on disk across restarts.",
+    tradeoff: Some("Disk caching keeps restarts fast but uses up to 256 MiB; off re-decodes every visit."),
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), equals: "true" }),
+};
+
+pub(super) const THUMBNAIL_FILE_CAP_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::ThumbnailFileCap),
+    section: "performance",
+    toml_key: "thumbnail-file-cap",
+    kind: SettingKind::Integer,
+    label: "Thumbnail file cap",
+    category: SettingsCategory::Performance,
+    default_text: "25",
+    help: "Largest file in MiB that still gets a thumbnail, from 1 to 256.",
+    tradeoff: Some("Files above it keep their icon."),
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), equals: "true" }),
+};
+
+pub(super) fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingValue, ValidationError> {
+    match key {
+        PerformanceKey::WindowedRendering => match value.as_bool() {
+            Some(enabled) => Ok(SettingValue::Boolean(enabled)),
+            None => Err(ValidationError::performance_windowed_rendering()),
+        },
+        PerformanceKey::Thumbnails => match value.as_bool() {
+            Some(enabled) => Ok(SettingValue::Boolean(enabled)),
+            None => Err(ValidationError::performance_thumbnails()),
+        },
+        PerformanceKey::ThumbnailFileCap => validate_size(
+            value,
+            crate::config::THUMBNAIL_FILE_CAP_RANGE,
+            ValidationError::performance_thumbnail_file_cap,
+        ),
+        PerformanceKey::ThumbnailCache => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::performance_thumbnail_cache());
+            };
+            crate::thumbs::CacheMode::parse(text)
+                .map(SettingValue::ThumbnailCache)
+                .map_err(|_| ValidationError::performance_thumbnail_cache())
+        }
+    }
+}
+
+impl ValidationError {
+    pub(super) fn performance_windowed_rendering() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    pub(super) fn performance_thumbnails() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    pub(super) fn performance_thumbnail_file_cap() -> Self {
+        Self { expected: "an integer from 1 to 256", fallback: "25" }
+    }
+
+    pub(super) fn performance_thumbnail_cache() -> Self {
+        Self { expected: "one of off, memory, disk", fallback: "'disk'" }
+    }
+}
