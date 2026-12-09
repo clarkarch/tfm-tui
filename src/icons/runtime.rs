@@ -826,6 +826,9 @@ impl IconRuntime {
     }
 
     /// Enqueue one request on the disk worker.
+    ///
+    /// The caller selects `Probe` only when both the tier and the pool exist,
+    /// so the early return cannot leak a pending entry.
     fn dispatch_probe(&self, spec: RasterSpec) {
         let (Some(tier), Some(disk)) = (self.policy.tier.as_ref(), self.disk.as_ref()) else {
             return;
@@ -1509,9 +1512,6 @@ fn run_disk_job(job: DiskJob, sink: &DiskSink) {
                 return;
             }
             let outcome = tier.read_coverage(spec.key.coverage()).map_err(|_| ());
-            // A hit after cancellation still settles; the event thread rejects
-            // the mount but the cached coverage is not lost.
-            let _ = spec.live.is_cancelled();
             (sink)(DiskResult::Probe { spec, outcome });
         }
         DiskJob::Persist { key, coverage, tier, live_mode } => {
@@ -2620,9 +2620,6 @@ mod tests {
 
         // Requeue the request and take its probe spec while the tier still holds
         // the coverage.
-        let request = worker_request(&recipe);
-        let pixel_box = request.slot();
-        let _ = pixel_box;
         let mut again = IconView::new(&app, 2, 2);
         runtime.present(&mut again, worker_request(&recipe)).expect("the second present runs the sync path");
         // The sync path settles synchronously, so force a stale async settle by

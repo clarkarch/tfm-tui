@@ -532,6 +532,9 @@ impl IconCache {
 
     /// Read normalized coverage from the coverage cache.
     pub fn coverage(&mut self, key: &RasterKey) -> Option<&Coverage> {
+        if self.mode == CacheMode::Off {
+            return None;
+        }
         self.coverage.get(key)
     }
 
