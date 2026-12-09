@@ -4,7 +4,7 @@
 //! consistent. The disk tiers stay separate; only the mode and the base
 //! directory are shared.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub mod disk;
 
@@ -84,6 +84,7 @@ impl std::error::Error for UnknownCacheMode {}
 /// `$HOME/.cache`. The returned path already ends in `tfm`, so a caller joins
 /// its own tier name.
 #[must_use]
+#[cfg(not(test))]
 pub fn base_directory() -> Option<PathBuf> {
     if let Some(override_root) = std::env::var_os("TFM_CACHE_HOME") {
         return Some(PathBuf::from(override_root));
@@ -91,5 +92,13 @@ pub fn base_directory() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
         return Some(PathBuf::from(xdg).join("tfm"));
     }
-    std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache").join("tfm"))
+    std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".cache").join("tfm"))
+}
+
+/// The unit-test root, isolated per process so parallel shells never share
+/// the real user cache.
+#[cfg(test)]
+#[must_use]
+pub fn base_directory() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!("tfm-unit-cache-{}", std::process::id())))
 }

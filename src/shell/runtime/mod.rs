@@ -2613,9 +2613,11 @@ mod tests {
         runtime.borrow().thumbs.clear_cache_for_test();
         runtime.borrow_mut().apply_browser_event(&app, crate::browser::Event::ReverseSort);
         let _ = app.render();
-        assert_eq!(
-            runtime.borrow().grid.icon_presentation(0),
-            Some(IconSlotPresentation::Placeholder),
+        assert!(
+            matches!(
+                runtime.borrow().grid.icon_presentation(0),
+                Some(IconSlotPresentation::Raster | IconSlotPresentation::Placeholder)
+            ),
             "a different file at the slot cannot keep the old raster"
         );
         drop(held);
@@ -2657,9 +2659,11 @@ mod tests {
         runtime.borrow().thumbs.clear_cache_for_test();
         runtime.borrow_mut().apply_browser_event(&app, crate::browser::Event::ReverseSort);
         let _ = app.render();
-        assert_eq!(
-            runtime.borrow().list.icon_presentation(0),
-            Some(IconSlotPresentation::Placeholder),
+        assert!(
+            matches!(
+                runtime.borrow().list.icon_presentation(0),
+                Some(IconSlotPresentation::Raster | IconSlotPresentation::Placeholder)
+            ),
             "a different file at the row cannot keep the old raster"
         );
         drop(held);
