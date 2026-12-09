@@ -250,7 +250,8 @@ impl ThumbnailState {
         forced_glyphs: bool,
         text_only: bool,
     ) -> Self {
-        let disk = cache_directory().and_then(|root| DiskTier::open(root, DISK_BUDGET).ok());
+        let disk =
+            crate::cache::base_directory().and_then(|root| DiskTier::open(root.join("thumbs"), DISK_BUDGET).ok());
         Self::with_parts(
             proxy,
             enabled,
@@ -681,15 +682,6 @@ impl ThumbnailState {
     pub(super) fn cache_mode(&self) -> CacheMode {
         self.cache.lock().map_or(CacheMode::Disk, |cache| cache.mode())
     }
-}
-
-/// The XDG cache directory for thumbnails, when one is available.
-#[must_use]
-pub(super) fn cache_directory() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache")))?;
-    Some(base.join("tfm").join("thumbs"))
 }
 
 impl ShellRuntime {

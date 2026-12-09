@@ -4,6 +4,7 @@
 //! the dependency source tells us which fork we have.
 
 pub mod browser;
+pub mod cache;
 pub mod cli;
 pub mod config;
 pub mod dnd;

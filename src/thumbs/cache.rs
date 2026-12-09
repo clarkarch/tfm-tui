@@ -17,17 +17,11 @@
 //!   it drops that record on eviction or on a turn-off.
 
 use super::{CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
-use crate::sys;
-use rustix::fd::OwnedFd;
-use rustix::io::Errno;
+use crate::cache::disk::{DiskError, DiskStore, HashFold};
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::OsStr;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
 
 /// The disk format version folded into every file name.
 const DISK_VERSION: u32 = 2;
@@ -42,26 +36,10 @@ const CACHE_ENTRY_MAX: usize = 8 * 1024 * 1024;
 /// The startup disk budget in bytes.
 pub const DISK_BUDGET: u64 = 256 * 1024 * 1024;
 
-/// Distinguishes concurrent temporary names for the same key.
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-/// Why a disk entry could not be read.
-#[derive(Debug)]
-pub struct DiskError {
-    /// The underlying I/O or format failure.
-    pub reason: String,
-}
-
-impl DiskError {
-    fn new(reason: impl Into<String>) -> Self {
-        Self { reason: reason.into() }
-    }
-}
-
 /// The versioned thumbnail directory.
 #[derive(Debug, Clone)]
 pub struct DiskTier {
-    root: PathBuf,
+    store: DiskStore,
 }
 
 impl DiskTier {
@@ -71,36 +49,25 @@ impl DiskTier {
     ///
     /// Return the directory failure when it cannot be created.
     pub fn open(root: PathBuf, budget: u64) -> io::Result<Self> {
-        let tier = Self { root };
-        drop(tier.open_root()?);
-        tier.prune(budget);
-        Ok(tier)
+        Ok(Self { store: DiskStore::open(root, budget, "tfn")? })
     }
 
     /// The directory root.
     #[must_use]
     pub fn root(&self) -> &Path {
-        &self.root
+        self.store.root()
     }
 
     /// The file name one key hashes to.
     #[must_use]
     pub fn file_name(key: &ThumbnailKey) -> String {
-        format!("{:016x}.tfn", hash_key(key))
+        DiskStore::file_name(hash_key(key), "tfn")
     }
 
     /// The full path one key hashes to.
     #[must_use]
     pub fn path_for(&self, key: &ThumbnailKey) -> PathBuf {
-        self.root.join(Self::file_name(key))
-    }
-
-    /// Create the root directory through an anchor fd and open it.
-    fn open_root(&self) -> io::Result<OwnedFd> {
-        let anchor = if self.root.is_absolute() { Path::new("/") } else { Path::new(".") };
-        let anchor_fd = sys::dir::open_dir(anchor).map_err(io::Error::from)?;
-        sys::dir::create_dir_all_at(&anchor_fd, &self.root).map_err(io::Error::from)?;
-        sys::dir::open_dir(&self.root).map_err(io::Error::from)
+        self.store.path_for(hash_key(key))
     }
 
     /// Read one key.
@@ -114,18 +81,10 @@ impl DiskTier {
     /// Return [`DiskError`] when the file exists but cannot be read, is over
     /// the 8 MiB entry cap, or cannot be parsed.
     pub fn read(&self, key: &ThumbnailKey) -> Result<Option<ThumbnailPixels>, DiskError> {
-        let path = self.path_for(key);
-        let fd = match sys::file::open_read(&path) {
-            Ok(fd) => fd,
-            Err(Errno::NOENT) => return Ok(None),
-            Err(error) => return Err(DiskError::new(io::Error::from(error).to_string())),
+        let Some(bytes) = self.store.read(hash_key(key), CACHE_ENTRY_MAX)? else {
+            return Ok(None);
         };
-        let read = sys::file::read_capped(&fd, CACHE_ENTRY_MAX)
-            .map_err(|error| DiskError::new(io::Error::from(error).to_string()))?;
-        if read.truncated {
-            return Err(DiskError::new("corrupt thumbnail entry"));
-        }
-        parse(&read.bytes, key).map(Some).ok_or_else(|| DiskError::new("corrupt thumbnail entry"))
+        parse(&bytes, key).map(Some).ok_or_else(|| DiskError::new("corrupt thumbnail entry"))
     }
 
     /// Write one key atomically.
@@ -135,10 +94,6 @@ impl DiskTier {
     /// Return the I/O failure when the directory, the temporary file, or the
     /// rename fails.
     pub fn write(&self, key: &ThumbnailKey, pixels: &ThumbnailPixels) -> io::Result<()> {
-        let directory = self.open_root()?;
-        let file_name = Self::file_name(key);
-        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temp_name = format!("{file_name}.{}.{sequence}.tmp", std::process::id());
         let mut bytes = Vec::with_capacity(HEADER.saturating_add(pixels.bytes().len()));
         let (ratio_width, ratio_height) = reduced_ratio(pixels.width(), pixels.height());
         bytes.extend_from_slice(MAGIC);
@@ -147,83 +102,33 @@ impl DiskTier {
         bytes.extend_from_slice(&ratio_width.to_le_bytes());
         bytes.extend_from_slice(&ratio_height.to_le_bytes());
         bytes.extend_from_slice(pixels.bytes());
-        sys::file::write_atomic(&directory, Path::new(&temp_name), Path::new(&file_name), &bytes)
-            .map_err(io::Error::from)
+        self.store.write(hash_key(key), &bytes)
     }
 
     /// Delete the oldest entries until the directory is under `budget`.
     pub fn prune(&self, budget: u64) {
-        let Ok(directory) = self.open_root() else {
-            return;
-        };
-        let mut buffer = Vec::new();
-        let mut names = Vec::new();
-        if sys::dir::read_names(&directory, &mut buffer, &mut names).is_err() {
-            return;
-        }
-        let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::with_capacity(names.len());
-        for entry in &names {
-            let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
-            let extension = name.extension();
-            // A temp file is a write that died before its rename. It has no
-            // reader, so it can go even when the budget is already satisfied.
-            if extension.is_some_and(|extension| extension == "tmp") {
-                let _ = sys::dir::remove_file_at(&directory, name);
-                continue;
-            }
-            if extension.is_none_or(|extension| extension != "tfn") {
-                continue;
-            }
-            let Ok(metadata) = sys::stat::stat_at(&directory, name) else {
-                continue;
-            };
-            let Ok(len) = u64::try_from(metadata.st_size) else {
-                continue;
-            };
-            files.push((sys::stat::modified_time(&metadata).unwrap_or(SystemTime::UNIX_EPOCH), len, name.to_owned()));
-        }
-        let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
-        if total <= budget {
-            return;
-        }
-        files.sort_by_key(|(modified, _, _)| *modified);
-        for (_, len, name) in files {
-            if total <= budget {
-                break;
-            }
-            if sys::dir::remove_file_at(&directory, &name).is_ok() {
-                total = total.saturating_sub(len);
-            }
-        }
+        self.store.prune(budget);
     }
 }
 
 /// Fold every key field into one stable hash.
 fn hash_key(key: &ThumbnailKey) -> u64 {
-    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-    let mut hash = OFFSET;
-    let mut feed = |bytes: &[u8]| {
-        for byte in bytes {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(PRIME);
-        }
-    };
-    feed(DISK_VERSION.to_le_bytes().as_slice());
-    feed(key.decoder().to_le_bytes().as_slice());
-    feed(match key.kind() {
+    let mut hash = HashFold::new();
+    hash.feed(DISK_VERSION.to_le_bytes().as_slice());
+    hash.feed(key.decoder().to_le_bytes().as_slice());
+    hash.feed(match key.kind() {
         ThumbnailKind::Image => b"image",
         ThumbnailKind::Video => b"video",
     });
-    feed(key.size().to_le_bytes().as_slice());
-    feed(key.pixels().width().to_le_bytes().as_slice());
-    feed(key.pixels().height().to_le_bytes().as_slice());
+    hash.feed(key.size().to_le_bytes().as_slice());
+    hash.feed(key.pixels().width().to_le_bytes().as_slice());
+    hash.feed(key.pixels().height().to_le_bytes().as_slice());
     match key.modified() {
-        Some(modified) => feed(modified.as_nanos().to_le_bytes().as_slice()),
-        None => feed(b"none"),
+        Some(modified) => hash.feed(modified.as_nanos().to_le_bytes().as_slice()),
+        None => hash.feed(b"none"),
     }
-    feed(key.path().as_os_str().as_encoded_bytes());
-    hash
+    hash.feed(key.path().as_os_str().as_encoded_bytes());
+    hash.finish()
 }
 
 /// Reduce a ratio by its greatest common divisor.
