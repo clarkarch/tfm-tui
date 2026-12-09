@@ -22,6 +22,9 @@ pub(crate) fn raster_settled(runtime: &mut ShellRuntime, app: &App, result: &cra
 }
 
 pub(crate) fn disk_settled(runtime: &mut ShellRuntime, app: &App, result: &crate::icons::runtime::DiskResult) {
-    runtime.icon_runtime.settle_disk(result.clone());
-    runtime.repaint_icon_surfaces(app);
+    // A raster settle already repaints; only a probe that mounted new
+    // coverage needs a second walk.
+    if runtime.icon_runtime.settle_disk(result.clone()) {
+        runtime.repaint_icon_surfaces(app);
+    }
 }

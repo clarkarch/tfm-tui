@@ -731,7 +731,11 @@ impl IconRuntime {
     }
 
     /// Settle one disk probe or persist result.
-    pub(crate) fn settle_disk(&mut self, result: DiskResult) {
+    ///
+    /// Returns true only when a probe actually mounted coverage, because only
+    /// then is a surface repaint needed. A persist or a dropped probe leaves
+    /// the already-presented raster alone.
+    pub(crate) fn settle_disk(&mut self, result: DiskResult) -> bool {
         match result {
             DiskResult::Persist { wrote } => {
                 if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
@@ -741,6 +745,7 @@ impl IconRuntime {
                         engine.record_disk_failure();
                     }
                 }
+                false
             }
             DiskResult::Probe { spec, outcome } => {
                 let matches = self.pending.get(&spec.request_id).is_some_and(|pending| {
@@ -749,46 +754,54 @@ impl IconRuntime {
                         && !pending.spec.live.is_cancelled()
                 });
                 if !matches {
-                    return;
+                    return false;
                 }
                 match outcome {
                     Ok(Some(coverage)) => self.settle_probe_hit(spec, coverage),
-                    Ok(None) => self.fall_through_to_raster(spec, false),
-                    Err(()) => self.fall_through_to_raster(spec, true),
+                    Ok(None) => {
+                        self.fall_through_to_raster(spec, false);
+                        false
+                    }
+                    Err(()) => {
+                        self.fall_through_to_raster(spec, true);
+                        false
+                    }
                 }
             }
         }
     }
 
     /// Finalize one stored coverage and settle it without rasterizing.
-    fn settle_probe_hit(&mut self, spec: RasterSpec, coverage: Coverage) {
+    fn settle_probe_hit(&mut self, spec: RasterSpec, coverage: Coverage) -> bool {
         let rasterizer = match &self.backend {
             RuntimeBackend::Ready { engine, .. } => engine.rasterizer(),
-            RuntimeBackend::Unavailable(_) => return,
+            RuntimeBackend::Unavailable(_) => return false,
         };
         let Ok(pixels) = rasterizer.finalize(coverage.clone(), spec.tint, spec.background, spec.transparency) else {
             self.fall_through_to_raster(spec, false);
-            return;
+            return false;
         };
         let Some(pending) = self.pending.remove(&spec.request_id) else {
-            return;
+            return false;
         };
         self.pending_counter.fetch_sub(1, Ordering::Relaxed);
         if pending.spec.live.is_cancelled()
             || pending.spec.generation != spec.generation
             || pending.spec.key != spec.key
         {
-            return;
+            return false;
         }
         let RuntimeBackend::Ready { engine, .. } = &mut self.backend else {
-            return;
+            return false;
         };
         if !engine.start(&spec.key, spec.generation, spec.request_id) {
-            return;
+            return false;
         }
-        if engine.finish(&spec.key, spec.generation, spec.request_id, coverage, pixels) {
+        let mounted = engine.finish(&spec.key, spec.generation, spec.request_id, coverage, pixels);
+        if mounted {
             engine.record_disk_hit();
         }
+        mounted
     }
 
     /// Turn a probe miss into the same request on the raster path.
@@ -2674,5 +2687,20 @@ mod tests {
         });
         assert!(!settled, "the cancelled mount is dropped");
         assert_eq!(entries(&root).len(), 1, "the computed coverage still persisted");
+    }
+
+    #[test]
+    fn a_persist_settle_returns_false_and_mounts_nothing() {
+        let mut runtime = IconRuntime::new();
+        assert!(!runtime.settle_disk(super::DiskResult::Persist { wrote: true }));
+        assert!(!runtime.settle_disk(super::DiskResult::Persist { wrote: false }));
+        assert_eq!(runtime.final_pixel_count(), 0);
+        match runtime.diagnostics() {
+            super::IconRuntimeDiagnostics::Ready(diagnostics) => {
+                assert_eq!(diagnostics.disk_writes(), 1);
+                assert_eq!(diagnostics.disk_failures(), 1);
+            }
+            super::IconRuntimeDiagnostics::Unavailable(_) => panic!("the bundled resources load"),
+        }
     }
 }
