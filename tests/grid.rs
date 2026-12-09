@@ -386,6 +386,50 @@ fn the_icon_flatten_background_matches_the_tile_surface() -> TestResult {
 }
 
 #[test]
+fn a_second_boot_paints_the_same_entry_and_a_corrupt_one_still_paints() -> TestResult {
+    let tree = three_entries("diskcache")?;
+    let cache = support::cache_home().join("icons");
+    let _ = fs::remove_dir_all(&cache);
+
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
+    settle_icons(&app, &shell);
+    let first = app.render();
+    let first_icon = cell_signature(&first, 32, 1)?;
+    drop(shell);
+    let entry = fs::read_dir(&cache)?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "tfi"))
+        .ok_or_else(|| io::Error::other("the boot writes an icon entry"))?;
+
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
+    settle_icons(&app, &shell);
+    let second = app.render();
+    assert_eq!(cell_signature(&second, 32, 1)?, first_icon, "the stored entry paints the same icon");
+    drop(shell);
+
+    fs::write(&entry, b"TFMIbroken")?;
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
+    settle_icons(&app, &shell);
+    let third = app.render();
+    assert_eq!(cell_signature(&third, 32, 1)?, first_icon, "a corrupt entry falls back to the same icon");
+    let rewritten = fs::read(&entry)?;
+    assert_eq!(rewritten.get(..4), Some(b"TFMI".as_slice()), "the fallback rewrites the entry");
+    Ok(())
+}
+
+fn cell_signature(frame: &Capture, x: u32, y: u32) -> io::Result<(String, OpenColor)> {
+    let cell = frame.cell(x, y).ok_or_else(|| io::Error::other("the icon cell exists"))?;
+    Ok((cell.symbol.clone(), cell.fg))
+}
+
+#[test]
 fn the_icon_sits_at_the_tile_top_above_the_label() -> TestResult {
     let tree = three_entries("icontop")?;
     let app = TestApp::new(120, 24);

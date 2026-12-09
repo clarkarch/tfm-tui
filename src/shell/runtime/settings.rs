@@ -145,6 +145,10 @@ impl ShellRuntime {
                 self.refresh_thumbnail_policy(cx.app());
                 self.sync_menu();
             }
+            ConfigChange::IconCache(mode) => {
+                self.refresh_icon_cache(cx.app(), *mode);
+                self.sync_menu();
+            }
             ConfigChange::BrowserLayout(_) => {
                 // The shell state already applied the layout; repaint the
                 // file views with the new sizes and the Settings rows.
@@ -572,6 +576,9 @@ impl ShellRuntime {
         }
         if self.state.thumbnail_cache() != config.performance.thumbnail_cache() {
             changes.push(ConfigChange::ThumbnailCache(config.performance.thumbnail_cache()));
+        }
+        if self.state.icon_cache() != config.performance.icon_cache() {
+            changes.push(ConfigChange::IconCache(config.performance.icon_cache()));
         }
 
         let notifications = self.state.notifications();

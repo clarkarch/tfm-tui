@@ -11,11 +11,14 @@ use crate::icons::runtime::{GraphicsSupport, IconRuntime, graphics_support_for_s
 use crate::theme::Color;
 use opentui::prelude::App;
 
-/// Build the icon runtime with the app's live capabilities and metrics.
-pub(super) fn build_icon_runtime(app: &App, ui: UiSettings) -> IconRuntime {
+/// Build the icon runtime with the app's live capabilities, metrics, and the
+/// configured cache mode.
+pub(super) fn build_icon_runtime(app: &App, ui: UiSettings, cache_mode: crate::cache::CacheMode) -> IconRuntime {
     let mut icon_runtime = IconRuntime::new();
     icon_runtime.set_graphics_support(graphics_support_from_app(app));
     icon_runtime.set_transparent_bg(ui.transparent_bg());
+    icon_runtime.set_cache_root(crate::cache::base_directory().map(|root| root.join("icons")));
+    icon_runtime.set_cache_mode(cache_mode);
     let pixel_resolution = app.pixel_resolution().map(|resolution| (resolution.width, resolution.height));
     icon_runtime.set_terminal_metrics(app.size().0, app.size().1, pixel_resolution);
     icon_runtime
@@ -68,6 +71,12 @@ impl ShellRuntime {
             text_only,
             self.state.thumbnail_file_cap(),
         );
+    }
+
+    /// Apply one icon cache mode and repaint the icon surfaces once.
+    pub(super) fn refresh_icon_cache(&mut self, app: &App, mode: crate::cache::CacheMode) {
+        self.icon_runtime.set_cache_mode(mode);
+        self.repaint_icon_surfaces(app);
     }
 
     /// Re-present every icon surface after a metrics, theme, or setting change.
