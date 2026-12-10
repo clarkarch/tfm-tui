@@ -53,6 +53,17 @@ impl ShellRuntime {
     /// The graphics reply, the pixel-resolution report, and the deadline all
     /// call this. The first one settles and repaints; later ones do nothing, so
     /// the handlers can stay unconditional and idempotent.
+    /// Settle at the first deadline only once the pixel size is known.
+    ///
+    /// A raster keyed to the nominal cell misses the box the report replaces,
+    /// so settling at the first tick before the report would burn a pass and
+    /// pollute the tier. The fallback timer settles a silent terminal anyway.
+    pub(super) fn protocol_deadline(&mut self, app: &App) {
+        if self.icon_runtime.metrics().has_physical_resolution() {
+            self.settle_protocol(app);
+        }
+    }
+
     pub(super) fn settle_protocol(&mut self, app: &App) {
         if self.icon_runtime.protocol_settlement() == ProtocolSettlement::Settled {
             return;

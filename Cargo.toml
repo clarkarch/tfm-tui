@@ -94,3 +94,7 @@ struct_excessive_bools = "deny"
 todo = "deny"
 unimplemented = "deny"
 unwrap_used = "deny"
+
+[[example]]
+name = "hash-probe"
+path = "scripts/hash-probe.rs"

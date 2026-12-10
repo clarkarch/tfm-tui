@@ -90,6 +90,28 @@ pub(crate) fn install(app: &App, target: &Target, options: ShellInstall<'_>) -> 
     install_with_icon_setup(app, target, options, |_| {})
 }
 
+/// The first wait for the terminal's pixel size.
+const PROTOCOL_DEADLINE: Duration = Duration::from_millis(150);
+
+/// The wait at which the gate gives up and settles with the nominal cell.
+///
+/// A raster keyed to the nominal cell misses the box the report replaces, so a
+/// boot slower than the first deadline must not burn a whole pass on it. A
+/// silent terminal settles here instead.
+const PROTOCOL_DEADLINE_FALLBACK: Duration = Duration::from_millis(300);
+
+/// Settle at the first deadline if the pixel size is known, and at the last
+/// one regardless.
+pub(super) fn arm_protocol_deadline(app: &App, proxy: opentui::prelude::AppProxy) {
+    let check_proxy = proxy.clone();
+    app.set_timeout(PROTOCOL_DEADLINE, move |_| {
+        let _ = check_proxy.send(RuntimeEvent::ProtocolDeadline);
+    });
+    app.set_timeout(PROTOCOL_DEADLINE_FALLBACK, move |_| {
+        let _ = proxy.send(RuntimeEvent::ProtocolSettled);
+    });
+}
+
 #[allow(clippy::too_many_lines, reason = "one install sequence keeps every mount and guard in order")]
 pub(super) fn install_with_icon_setup(
     app: &App,
@@ -120,12 +142,9 @@ pub(super) fn install_with_icon_setup(
     } = options;
     let proxy = app.proxy();
     // A terminal that answers no query still gets icons after this deadline.
-    // Glyph and text-only starts mount at once, so only the image modes arm it.
+    // Glyph starts mount at once, so only the image modes arm it.
     if !icons.uses_glyphs() {
-        let timer_proxy = proxy.clone();
-        app.set_timeout(Duration::from_millis(150), move |_| {
-            let _ = timer_proxy.send(RuntimeEvent::ProtocolSettled);
-        });
+        arm_protocol_deadline(app, proxy.clone());
     }
     let startup_notice = startup_warnings.first().map(String::as_str);
     let mut runtime = ShellRuntime::new(
@@ -254,7 +273,11 @@ pub(super) fn install_with_icon_setup(
 
     let reply_proxy = proxy.clone();
     app.on_reply(move |cx, bytes| {
-        if super::icons::reports_graphics(super::icons::graphics_support_from_app(cx.app())) {
+        let graphics = super::icons::graphics_support_from_app(cx.app());
+        // The protocol alone is not enough: a raster keyed to the nominal cell
+        // would miss the box the report is about to describe. The deadline
+        // still covers a terminal that reports no pixel size at all.
+        if super::icons::reports_graphics(graphics) && cx.app().pixel_resolution().is_some() {
             let _ = reply_proxy.send(RuntimeEvent::ProtocolSettled);
         }
         let _ = reply_proxy.send(RuntimeEvent::DndReply(bytes.to_vec()));

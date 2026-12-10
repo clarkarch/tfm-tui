@@ -99,8 +99,9 @@ fn rightmost_before(frame: &Capture, limit: u32) -> Option<u32> {
 /// Wait for the asynchronous first listing, then paint it.
 fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
-    // Let the window stat debounce and its worker settle too.
-    for _ in 0..40 {
+    // Let the window stat debounce, its worker, and both protocol deadline
+    // timers settle before anything asserts on a cell.
+    for _ in 0..70 {
         app.advance(Duration::from_millis(5));
         let _ = app.render();
         std::thread::sleep(Duration::from_millis(1));

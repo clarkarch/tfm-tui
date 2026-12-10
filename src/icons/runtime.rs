@@ -56,8 +56,12 @@
 //! - Event: [`IconRuntime::settle`] moves `Pending -> Settled`; it is idempotent.
 //! - Invariants:
 //!   - A non-glyph presentation never calls `mount_raster` while `Pending`.
-//!   - A `Pending` presentation still resolves or submits the raster, so the
-//!     final cache holds the pixels before settlement.
+//!   - Once the terminal reports a physical resolution, a `Pending`
+//!     presentation still resolves or submits the raster, so the final cache
+//!     holds the pixels before settlement.
+//!   - With no physical resolution yet, a `Pending` presentation submits
+//!     nothing: the nominal cell is only an estimate, and a raster or tier
+//!     probe keyed to it would be thrown away by the real report.
 //!   - Settlement never advances the generation and never clears cached pixels,
 //!     so the settled pass is a cache hit.
 //!   - `Glyph` mode and `GraphicsSupport::TextOnly` ignore settlement and mount
@@ -499,6 +503,10 @@ pub(crate) struct RasterJob {
     rasterizer: Arc<Rasterizer>,
     gate: Arc<Gate>,
     sink: RasterSink,
+    /// The tier to persist into when the result is cancelled before delivery.
+    tier: Option<Arc<IconDiskTier>>,
+    /// The live mode snapshot, so a late write still respects `Off`/`Memory`.
+    live_mode: Arc<AtomicU8>,
 }
 
 /// One settled raster handed to the event thread.
@@ -891,6 +899,8 @@ impl IconRuntime {
             },
             gate: Arc::clone(&workers.gate),
             sink: Arc::clone(&workers.sink),
+            tier: if self.policy.mode == CacheMode::Disk { self.policy.tier.clone() } else { None },
+            live_mode: Arc::clone(&self.policy.live_mode),
         };
         workers.cpu.spawn(move || run_raster(job));
     }
@@ -899,6 +909,15 @@ impl IconRuntime {
     fn persist_coverage(&self, key: &super::state::RasterKey, coverage: &Coverage) {
         if self.policy.mode != CacheMode::Disk {
             return;
+        }
+        if std::env::var_os("TFM_DEBUG_KEY").is_some() {
+            trace(format_args!(
+                "DBGKEY persist {} ({}, {}) {:016x}",
+                key.recipe(),
+                key.pixel_box().width(),
+                key.pixel_box().height(),
+                key.disk_hash()
+            ));
         }
         let Some(tier) = self.policy.tier.as_ref() else {
             return;
@@ -1164,7 +1183,9 @@ impl IconRuntime {
     /// Every raster mode waits for [`ProtocolSettlement::Settled`]: while
     /// `Pending` the raster is cached and [`IconPresentation::Pending`] is
     /// returned without mounting, so the first visible frame never paints the
-    /// half-block fallback.
+    /// half-block fallback. Before the terminal reports a physical resolution
+    /// nothing is submitted, because the nominal cell would key the caches to
+    /// a box the report is about to replace.
     ///
     /// # Errors
     ///
@@ -1229,6 +1250,12 @@ impl IconRuntime {
             let generation = engine.generation();
             if view.prepare_raster(generation) == MountOutcome::Stale {
                 return Err(IconRuntimeError::StaleGeneration);
+            }
+            if !settled && !self.metrics.has_physical_resolution() {
+                // The nominal cell is only an estimate. Keying a raster or a
+                // tier probe to it would be thrown away by the real report, so
+                // wait for the settled pass, which is one geometry per launch.
+                return Ok(IconPresentation::Pending { generation });
             }
             let mut outcome = engine.lookup_final(
                 request.recipe(),
@@ -1546,6 +1573,12 @@ fn cached_coverage_pixels(
     engine.finish(key, generation, request_id, coverage, pixels.clone()).then_some(pixels)
 }
 
+/// Write one opt-in `TFM_DEBUG_KEY` trace line to the terminal.
+#[allow(clippy::print_stderr, reason = "the key trace is an opt-in diagnostic on the alternate screen")]
+fn trace(message: fmt::Arguments<'_>) {
+    eprintln!("{message}");
+}
+
 fn simple_text_glyph(recipe: &IconRecipe) -> char {
     match recipe {
         IconRecipe::Glyph { role, .. } if role.as_str() == "folder" => '/',
@@ -1559,10 +1592,10 @@ fn procedural_fallback_recipe(_recipe: &IconRecipe) -> IconRecipe {
 
 /// Run one raster job on a CPU worker, behind the shared permit gate.
 fn run_raster(job: RasterJob) {
+    // A job cancelled before it reached a permit still computes: the coverage
+    // is content-keyed, so it is exactly what a later request wants and the
+    // disk tier keeps it even though the mount is dropped.
     let _permit: Permit = job.gate.acquire();
-    if job.spec.live.is_cancelled() {
-        return;
-    }
     let primary = IconEngine::raster(
         &job.rasterizer,
         &job.spec.recipe,
@@ -1585,8 +1618,17 @@ fn run_raster(job: RasterJob) {
             true,
         ),
     };
-    // A cancelled request still hands its coverage back so the event thread
-    // can persist it; the settle drops the mount.
+    // A request cancelled while it ran (a theme, a resize, or shutdown) never
+    // reaches the event thread. The coverage is content-keyed and still
+    // correct, so persist it here instead of losing the work.
+    if job.spec.live.is_cancelled()
+        && let Some(tier) = &job.tier
+        && job.live_mode.load(Ordering::Relaxed) == mode_byte(CacheMode::Disk)
+        && let Ok((coverage, _)) = &outcome
+    {
+        let _ = tier.write_coverage(job.spec.key.coverage(), coverage);
+    }
+    // The sink still gets the result so a live event thread can mount it.
     (job.sink)(RasterResult {
         request_id: job.spec.request_id,
         key: job.spec.key,
@@ -1604,6 +1646,18 @@ fn run_disk_job(job: DiskJob, sink: &DiskSink) {
                 return;
             }
             let outcome = tier.read_coverage(spec.key.coverage()).map_err(|_| ());
+            if std::env::var_os("TFM_DEBUG_KEY").is_some() {
+                let hit = matches!(&outcome, Ok(Some(_)));
+                let name = IconDiskTier::file_name(spec.key.coverage());
+                let existed = tier.root().join(&name).exists();
+                trace(format_args!(
+                    "DBGKEY probe {} ({}, {}) {:016x} hit={hit} existed={existed}",
+                    spec.key.coverage().recipe(),
+                    spec.key.coverage().pixel_box().width(),
+                    spec.key.coverage().pixel_box().height(),
+                    spec.key.coverage().disk_hash()
+                ));
+            }
             (sink)(DiskResult::Probe { spec, outcome });
         }
         DiskJob::Persist { key, coverage, tier, live_mode } => {
@@ -2630,8 +2684,14 @@ mod tests {
         assert_eq!(runtime.pending_count(), 1, "the requeue owns a fresh request");
 
         drop(held);
-        let settled = results.recv_timeout(Duration::from_secs(5)).expect("the fresh request settles");
-        assert!(runtime.settle_raster(settled));
+        // The cancelled job still runs and reports, so skip its dropped result
+        // until the fresh request settles.
+        let mut settled = false;
+        for _ in 0..2 {
+            let result = results.recv_timeout(Duration::from_secs(5)).expect("both jobs settle");
+            settled |= runtime.settle_raster(result);
+        }
+        assert!(settled, "the fresh request settles");
         runtime.present(&mut view, worker_request(&file_recipe)).expect("the settled hit mounts");
         assert!(view.has_image());
     }
@@ -2926,6 +2986,30 @@ mod tests {
     }
 
     #[test]
+    fn a_raster_cancelled_while_queued_persists_without_the_event_thread() {
+        let root = TempRoot::new("cancelled-persist");
+        let app = TestApp::new(20, 5);
+        let recipe = recipe();
+        let mut runtime = IconRuntime::new();
+        runtime.set_cache_root(Some(root.path.clone()));
+        runtime.set_cache_mode(CacheMode::Disk);
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        runtime.settle();
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let results = wire(&mut runtime, Arc::clone(&gate));
+        let mut view = IconView::new(&app, 2, 2);
+
+        runtime.present(&mut view, worker_request(&recipe)).expect("the raster queues");
+        runtime.invalidate();
+        drop(held);
+
+        let settled = results.recv_timeout(Duration::from_secs(5)).expect("the cancelled raster still runs");
+        assert_eq!(entries(&root).len(), 1, "the worker persists the coverage it already computed");
+        assert!(!runtime.settle_raster(settled), "the cancelled result mounts nothing");
+    }
+
+    #[test]
     fn a_persist_settle_returns_false_and_mounts_nothing() {
         let mut runtime = IconRuntime::new();
         assert!(!runtime.settle_disk(super::DiskResult::Persist { wrote: true }));
@@ -2961,6 +3045,43 @@ mod tests {
         assert!(!view.has_image(), "a pending cache hit does not mount either");
         assert_eq!(hits(&runtime), 1, "the second pending presentation is already a hit");
         assert_eq!(misses(&runtime), 1, "the second pending presentation does not rasterize");
+    }
+
+    #[test]
+    fn a_pending_present_waits_for_the_reported_geometry() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+
+        let pending = runtime.present(&mut view, worker_request(&file_recipe)).expect("the present is accepted");
+        assert!(matches!(pending, IconPresentation::Pending { .. }));
+        assert_eq!(runtime.pending_count(), 0, "the nominal cell is not worth a raster");
+
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        runtime.settle();
+        let mounted = runtime.present(&mut view, worker_request(&file_recipe)).expect("the settled present");
+        assert!(matches!(mounted, IconPresentation::Raster { .. }));
+        assert_eq!(misses(&runtime), 1, "the raster happens once, at the reported box");
+    }
+
+    #[test]
+    fn a_pending_disk_present_keys_only_the_reported_box() {
+        let root = TempRoot::new("deferred-geometry");
+        let app = TestApp::new(40, 12);
+        let recipe = recipe();
+        let mut runtime = IconRuntime::new();
+        runtime.set_cache_root(Some(root.path.clone()));
+        runtime.set_cache_mode(CacheMode::Disk);
+        let mut view = IconView::new(&app, 2, 2);
+
+        runtime.present(&mut view, worker_request(&recipe)).expect("the nominal present is accepted");
+        assert_eq!(entries(&root).len(), 0, "no entry carries the nominal cell");
+
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        runtime.settle();
+        runtime.present(&mut view, worker_request(&recipe)).expect("the settled present writes");
+        assert_eq!(entries(&root).len(), 1, "the entry carries the reported box");
     }
 
     #[test]

@@ -315,6 +315,8 @@ pub(crate) enum RuntimeEvent {
     DiskSettled(crate::icons::runtime::DiskResult),
     /// The terminal proved its graphics capability, or the settlement deadline expired.
     ProtocolSettled,
+    /// The first settlement deadline elapsed.
+    ProtocolDeadline,
     /// A filter rank worker settled.
     FilterRanked {
         /// The stamped search generation.

@@ -109,9 +109,9 @@ fn open_page_with(
         app.press("down");
     }
     app.press("enter");
-    // Test timers ride the manual clock, so walk past the protocol deadline
+    // Test timers ride the manual clock, so walk past both protocol deadline ticks
     // before a test reads an icon cell, then let the rasters land.
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     assert!(
         app.wait_until(Duration::from_secs(5), || handle.icons_pending() == 0),
         "the page icons settle:\n{}",
@@ -387,7 +387,7 @@ fn click_row_arrow(app: &TestApp, needle: &str, arrow: char) {
         u16::try_from(x).expect("the arrow column fits a cell"),
         u16::try_from(index).expect("the row fits a cell"),
     );
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
 }
 
 #[test]
@@ -641,7 +641,7 @@ fn advanced_reset_removes_right_click_changes() -> TestResult {
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     click_text(&app, "Copy");
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     assert!(
         !app.render().text().lines().any(|line| line.contains("Copy") && line.contains("Remove")),
         "Copy left the layout"
@@ -706,7 +706,7 @@ fn the_available_title_is_not_clickable() -> TestResult {
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     click_text(&app, "Available");
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     let text = app.render().text();
     assert!(!text.contains("Submenu..."), "clicking the title leaves the page as is");
     Ok(())
@@ -742,7 +742,7 @@ fn the_remove_cell_removes_a_submenu_row_instead_of_opening_it() -> TestResult {
     choose_add_choice(&app, "Submenu...");
     assert!(app.render().text().contains("Name: New submenu"), "the label editor opens");
     click_text(&app, "← Back");
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     let screen = app.render().text();
     let (row, line) = screen
         .lines()
@@ -752,7 +752,7 @@ fn the_remove_cell_removes_a_submenu_row_instead_of_opening_it() -> TestResult {
     let byte = line.find("Remove").expect("the Remove cell");
     let x = line[..byte].chars().count();
     app.click(u16::try_from(x)?, u16::try_from(row)?);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     let text = app.render().text();
     assert!(
         !text.lines().any(|line| line.contains("New submenu") && (line.contains('↑') || line.contains('↓'))),
@@ -769,7 +769,7 @@ fn clicking_an_enabled_row_removes_it() -> TestResult {
     let _shell = open_page(&app, &tree);
     let before = app.render().text().matches("Remove").count();
     click_text(&app, "Copy");
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     let after = app.render().text().matches("Remove").count();
     assert_eq!(after, before - 1, "one enabled row left the layout");
     Ok(())
@@ -794,7 +794,7 @@ fn clicking_an_available_row_adds_it() -> TestResult {
     let byte = line.find("Add").unwrap_or(0);
     let x = line[..byte].chars().count();
     app.click(u16::try_from(x)?, u16::try_from(add)?);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     let text = app.render().text();
     assert_eq!(text.matches("Remove").count(), removes + 1, "the available row joined the layout:\n{text}");
     Ok(())
@@ -807,7 +807,7 @@ fn a_new_command_joins_the_layout_and_keeps_the_page() -> TestResult {
     let _shell = open_page(&app, &tree);
     app.advance(Duration::from_millis(200));
     show_new_command(&app);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     assert!(app.render().text().contains("New command"), "the editor opens");
     app.type_text("Test");
     app.press("tab");
@@ -832,7 +832,7 @@ fn the_command_editor_uses_the_native_input_cursor() -> TestResult {
     let _shell = open_page(&app, &tree);
     app.advance(Duration::from_millis(200));
     show_new_command(&app);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     app.type_text("Tst");
     app.press("left");
     app.press("left");
@@ -856,7 +856,7 @@ fn the_command_editor_actions_take_clicks() -> TestResult {
     let _shell = open_page(&app, &tree);
     app.advance(Duration::from_millis(200));
     show_new_command(&app);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     app.type_text("Test");
     app.press("tab");
     app.type_text("true");
@@ -872,7 +872,7 @@ fn a_stale_test_result_does_not_land_in_the_next_editor() -> TestResult {
     let _shell = open_page(&app, &tree);
     app.advance(Duration::from_millis(200));
     show_new_command(&app);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     app.type_text("A");
     app.press("tab");
     app.type_text("sleep 0.5");
@@ -882,7 +882,7 @@ fn a_stale_test_result_does_not_land_in_the_next_editor() -> TestResult {
     click_text(&app, "Cancel");
     app.advance(Duration::from_millis(80));
     show_new_command(&app);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     let text = app.render().text();
     assert!(text.contains("New command"), "the second editor opens:\n{text}");
     std::thread::sleep(Duration::from_millis(1_200));
@@ -899,7 +899,7 @@ fn an_available_command_edits_from_its_edit_cell() -> TestResult {
     let _shell = open_page(&app, &tree);
     app.advance(Duration::from_millis(200));
     show_new_command(&app);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     app.type_text("Test");
     app.press("tab");
     app.type_text("true");
@@ -916,9 +916,9 @@ fn an_available_command_edits_from_its_edit_cell() -> TestResult {
     let byte = line.find("Remove").expect("the Remove cell");
     let x = line[..byte].chars().count();
     app.click(u16::try_from(x)?, u16::try_from(row)?);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     app.type_text("Test");
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     let screen = app.render().text();
     let line = screen.lines().find(|line| line.contains("Test") && line.contains("Edit")).expect("the available row");
     assert!(line.contains("Edit"), "the removed command stays available:\n{screen}");
@@ -926,10 +926,10 @@ fn an_available_command_edits_from_its_edit_cell() -> TestResult {
     let x = line[..byte].chars().count();
     let row = screen.lines().position(|line| line.contains("Test") && line.contains("Edit")).expect("the row");
     app.click(u16::try_from(x)?, u16::try_from(row)?);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     assert!(app.render().text().contains("Edit command"), "the editor opens from Edit");
     app.press("escape");
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     assert!(app.render().text().contains("Layout"), "Escape keeps the page open");
     Ok(())
 }
@@ -964,7 +964,7 @@ fn cycling_tabs_leaves_no_ghost_over_the_header() -> TestResult {
         click_text(&app, "Extras");
         click_text(&app, "Layout");
     }
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     let text = app.render().text();
     assert!(!text.contains("- - -"), "no drag ghost survives a tab click:\n{text}");
     for tab in ["Layout", "Extras"] {
@@ -1073,7 +1073,7 @@ fn the_close_icon_returns_focus_to_the_category_column() -> TestResult {
     // With the category column focused, one step down lands on Performance.
     app.press("down");
     app.press("enter");
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     let text = app.render().text();
     assert!(text.contains("Windowed rendering"), "the category column took the arrows:\n{text}");
     assert!(!text.contains("New command..."), "the Right-click page is gone:\n{text}");
@@ -1130,7 +1130,7 @@ fn the_active_tab_and_surface_are_lit_and_the_surfaces_sit_on_their_own_row() ->
     app.click(u16::try_from(background)?, u16::try_from(surface_row)?);
     // Leave the pointer so the new active surface is measured at rest.
     app.mouse(MouseEventKind::Moved, 2, 2);
-    app.advance(Duration::from_millis(160));
+    app.advance(Duration::from_millis(320));
     let frame = app.render();
     assert_eq!(frame.cell(background, u32::try_from(surface_row)?).expect("the selected surface").fg, files_fg);
     assert_eq!(frame.cell(files, u32::try_from(surface_row)?).expect("the resting surface").fg, background_fg);

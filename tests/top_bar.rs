@@ -113,6 +113,8 @@ fn build(app: &TestApp, tree: &TempTree) -> tfm::shell::ShellHandle {
 }
 
 fn settle_icons(app: &TestApp, shell: &tfm::shell::ShellHandle) {
+    // A silent test terminal settles only at the fallback deadline.
+    app.advance(Duration::from_millis(320));
     // A render can rebuild the bar and queue a fresh icon, so wait for a short
     // quiet window rather than one zero reading.
     let mut quiet = 0_u8;
@@ -184,7 +186,7 @@ fn sort_cell_in_row(frame: &Capture, row: u32, limit: u32) -> io::Result<(u16, u
 fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
     // Let the window stat debounce and its worker settle too.
-    for _ in 0..40 {
+    for _ in 0..70 {
         app.advance(Duration::from_millis(5));
         let _ = app.render();
         std::thread::sleep(Duration::from_millis(1));

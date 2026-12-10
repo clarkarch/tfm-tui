@@ -188,7 +188,7 @@ fn build_config(
 fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
     // Let the window stat debounce and its worker settle too.
-    for _ in 0..40 {
+    for _ in 0..70 {
         app.advance(Duration::from_millis(5));
         let _ = app.render();
         std::thread::sleep(Duration::from_millis(1));
@@ -511,8 +511,12 @@ fn the_settings_bookmarks_toggle_applies_live_and_saves() -> TestResult {
     let text = app.render().text();
     assert!(!text.contains("proj"), "the bookmark group hides live:\n{text}");
     assert!(text.contains("Home"), "the rest of the sidebar stays:\n{text}");
-    let saved = fs::read_to_string(&config)?;
-    assert!(saved.contains("show-bookmarks = false"), "the toggle was saved:\n{saved}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config)
+            .is_ok_and(|saved| saved.contains("show-bookmarks = false"))),
+        "the toggle was saved:\n{}",
+        fs::read_to_string(&config)?
+    );
     Ok(())
 }
 
@@ -707,8 +711,12 @@ fn the_title_position_changes_live_from_settings() -> TestResult {
 
     let (x, _) = find(&app.render(), "Places")?;
     assert_eq!(x, 9, "the position change applies live without a restart");
-    let saved = fs::read_to_string(&config)?;
-    assert!(saved.contains("section-title-position = \"middle\""), "the change was saved:\n{saved}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config)
+            .is_ok_and(|saved| saved.contains("section-title-position = \"middle\""))),
+        "the change was saved:\n{}",
+        fs::read_to_string(&config)?
+    );
     Ok(())
 }
 
@@ -762,9 +770,12 @@ fn reset_restores_the_sidebar_keys() -> TestResult {
     assert!(text.contains('~'), "reset brings the dividers back:\n{text}");
     let (crumb_x, _) = find(&frame, "Root")?;
     assert_eq!(crumb_x, 34, "reset restores the 24-cell width");
-    let saved = fs::read_to_string(&config)?;
-    assert!(saved.contains("show-recent = true"), "the reset was saved:\n{saved}");
-    assert!(saved.contains("sidebar-width = 24"), "the width default was saved:\n{saved}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config)
+            .is_ok_and(|saved| saved.contains("show-recent = true") && saved.contains("sidebar-width = 24"))),
+        "the reset was saved:\n{}",
+        fs::read_to_string(&config)?
+    );
     Ok(())
 }
 

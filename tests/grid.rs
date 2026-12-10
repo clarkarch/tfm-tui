@@ -187,8 +187,10 @@ fn config_file(label: &str, text: &str) -> io::Result<(TempTree, PathBuf)> {
 
 /// Wait for the asynchronous first listing, then paint it.
 fn settle_icons(app: &TestApp, shell: &tfm::shell::ShellHandle) {
-    // A render can rebuild the bar and queue a fresh icon, so wait for a short
+    // A silent test terminal settles only at the fallback deadline, and a
+    // render can rebuild the bar and queue a fresh icon, so wait for a short
     // quiet window rather than one zero reading.
+    app.advance(Duration::from_millis(320));
     let mut quiet = 0_u8;
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
@@ -209,8 +211,9 @@ fn settle_icons(app: &TestApp, shell: &tfm::shell::ShellHandle) {
 
 fn settle_listing(app: &TestApp, shell: &tfm::shell::ShellHandle) {
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the listing settled");
-    // Let the window stat debounce and its worker settle too.
-    for _ in 0..40 {
+    // Let the window stat debounce, its worker, and both protocol deadline
+    // timers settle before anything asserts on a cell.
+    for _ in 0..70 {
         app.advance(Duration::from_millis(5));
         let _ = app.render();
         std::thread::sleep(Duration::from_millis(1));
@@ -2387,7 +2390,7 @@ fn a_throttled_burst_drains_inside_the_budget_without_blank_rows() -> TestResult
     let frame = app.render();
     assert!(frame.text().contains("f024.txt"), "the burst landed at the cap:\n{}", frame.text());
     // Keep frames flowing until the glide's own deadline settles it.
-    for _ in 0..40 {
+    for _ in 0..70 {
         if !tfm::shell::grid_ticker() {
             break;
         }

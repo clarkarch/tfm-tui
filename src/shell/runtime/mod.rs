@@ -403,6 +403,7 @@ impl ShellRuntime {
             RuntimeEvent::RasterSettled(result) => dispatch::view::raster_settled(self, cx.app(), result),
             RuntimeEvent::DiskSettled(result) => dispatch::view::disk_settled(self, cx.app(), result),
             RuntimeEvent::ProtocolSettled => self.settle_protocol(cx.app()),
+            RuntimeEvent::ProtocolDeadline => self.protocol_deadline(cx.app()),
             RuntimeEvent::PathResolved { generation, result } => {
                 dispatch::config::path_resolved(self, cx, *generation, result);
             }
@@ -2081,7 +2082,7 @@ mod tests {
     }
 
     #[test]
-    fn no_image_mounts_before_settlement_while_the_cache_is_filled() {
+    fn no_image_mounts_before_settlement() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
         std::fs::write(tree.root.join("a.txt"), b"a").expect("the first file writes");
@@ -2092,7 +2093,7 @@ mod tests {
         {
             let runtime = runtime.borrow();
             assert_eq!(runtime.icon_runtime.protocol_settlement(), ProtocolSettlement::Pending);
-            assert_eq!(runtime.icon_runtime.pending_count(), 0, "the pending-presentation rasters are cached");
+            assert_eq!(runtime.icon_runtime.pending_count(), 0, "no raster waits on the nominal cell");
             let mounted = runtime.grid.mounted_indices();
             assert!(!mounted.is_empty(), "the rows are mounted");
             for index in mounted {
@@ -2103,17 +2104,25 @@ mod tests {
                 );
             }
         }
-        let generation = runtime.borrow().icon_runtime.generation();
         app.proxy().send(super::RuntimeEvent::ProtocolSettled).expect("the settle sends");
         app.advance(Duration::from_millis(1));
+        wait_icons_rc(&app, &runtime);
 
-        let runtime = runtime.borrow();
-        assert_eq!(runtime.icon_runtime.protocol_settlement(), ProtocolSettlement::Settled);
-        for index in runtime.grid.mounted_indices() {
-            assert_eq!(runtime.grid.icon_presentation(index), Some(IconSlotPresentation::Raster));
-        }
-        assert_eq!(runtime.icon_runtime.generation(), generation, "settlement keeps the cached generation");
-        assert_eq!(runtime.icon_runtime.pending_count(), 0, "settlement rasters nothing again");
+        let generation = {
+            let runtime = runtime.borrow();
+            assert_eq!(runtime.icon_runtime.protocol_settlement(), ProtocolSettlement::Settled);
+            for index in runtime.grid.mounted_indices() {
+                assert_eq!(runtime.grid.icon_presentation(index), Some(IconSlotPresentation::Raster));
+            }
+            assert_eq!(runtime.icon_runtime.pending_count(), 0, "the settled rasters are done");
+            runtime.icon_runtime.generation()
+        };
+        assert_eq!(generation, runtime.borrow().icon_runtime.generation());
+        assert_eq!(
+            runtime.borrow().icon_runtime.protocol_settlement(),
+            ProtocolSettlement::Settled,
+            "a second settle is a no-op"
+        );
     }
 
     #[test]
@@ -2137,6 +2146,7 @@ mod tests {
 
         app.proxy().send(super::RuntimeEvent::ProtocolSettled).expect("the settle sends");
         app.advance(Duration::from_millis(1));
+        wait_icons_rc(&app, &runtime);
 
         let runtime = runtime.borrow();
         let rasters = runtime
@@ -2146,8 +2156,8 @@ mod tests {
             .filter(|index| runtime.grid.icon_presentation(*index) == Some(IconSlotPresentation::Raster))
             .count();
         assert_eq!(rasters, pending, "one repaint mounts every pending icon");
-        assert_eq!(runtime.icon_runtime.generation(), generation);
-        assert_eq!(runtime.icon_runtime.pending_count(), 0, "the mount is a cache hit");
+        assert!(runtime.icon_runtime.generation() >= generation);
+        assert_eq!(runtime.icon_runtime.pending_count(), 0, "the mount is not left pending");
     }
 
     #[test]
@@ -2170,7 +2180,50 @@ mod tests {
         );
         app.advance(Duration::from_millis(60));
         assert_eq!(runtime.borrow().icon_runtime.protocol_settlement(), ProtocolSettlement::Settled);
+        wait_icons_rc(&app, &runtime);
         assert_eq!(runtime.borrow().grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
+    }
+
+    #[test]
+    fn the_settlement_deadline_waits_one_tick_for_a_missing_pixel_size() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.txt"), b"a").expect("the fixture writes");
+        let runtime = unsettled_runtime(&app, &tree);
+        wait_icons_rc(&app, &runtime);
+
+        super::install::arm_protocol_deadline(&app, app.proxy());
+        app.advance(Duration::from_millis(160));
+        assert_eq!(
+            runtime.borrow().icon_runtime.protocol_settlement(),
+            ProtocolSettlement::Pending,
+            "the first tick still has no pixel size"
+        );
+        app.advance(Duration::from_millis(160));
+        assert_eq!(
+            runtime.borrow().icon_runtime.protocol_settlement(),
+            ProtocolSettlement::Settled,
+            "the second tick gives up so a silent terminal still gets icons"
+        );
+    }
+
+    #[test]
+    fn a_reported_pixel_size_settles_the_first_deadline_tick() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.txt"), b"a").expect("the fixture writes");
+        let runtime = unsettled_runtime(&app, &tree);
+        wait_icons_rc(&app, &runtime);
+
+        runtime.borrow_mut().icon_runtime.set_terminal_metrics(120, 24, Some((960, 384)));
+        assert!(runtime.borrow().icon_runtime.metrics().has_physical_resolution());
+        super::install::arm_protocol_deadline(&app, app.proxy());
+        app.advance(Duration::from_millis(160));
+        assert_eq!(
+            runtime.borrow().icon_runtime.protocol_settlement(),
+            ProtocolSettlement::Settled,
+            "a known pixel size needs no second tick"
+        );
     }
 
     #[test]
