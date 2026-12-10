@@ -133,7 +133,7 @@ impl ShellRuntime {
                 let resolved = self.published_theme;
                 self.publish_theme(cx, &resolved);
             }
-            ConfigChange::IconStyle(_) | ConfigChange::ForcedGlyphs(_) => {
+            ConfigChange::IconStyle(_) | ConfigChange::IconMode(_) => {
                 self.icon_runtime.invalidate();
                 self.refresh_thumbnail_policy(cx.app());
                 self.repaint_icon_surfaces(cx.app());
@@ -393,8 +393,8 @@ impl ShellRuntime {
         if self.state.icons().style() != config.icons.style() {
             changes.push(ConfigChange::IconStyle(config.icons.style()));
         }
-        if self.state.icons().forced_glyphs() != config.icons.forced_glyphs() {
-            changes.push(ConfigChange::ForcedGlyphs(config.icons.forced_glyphs()));
+        if self.state.icons().mode() != config.icons.mode() {
+            changes.push(ConfigChange::IconMode(config.icons.mode()));
         }
         if layout.tile_width() != target.tile_width() {
             changes.push(ConfigChange::BrowserLayout(crate::browser::geometry::LayoutChange::TileWidth(

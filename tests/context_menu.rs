@@ -196,6 +196,8 @@ fn a_settled_menu_raster_reaches_its_slot() -> TestResult {
     support::no_open();
     let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
     assert!(wait(&app, "alpha.txt"), "the listing settles");
+    // Test timers ride the manual clock, so walk past the protocol deadline.
+    app.advance(Duration::from_millis(160));
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
     assert!(wait(&app, "Copy"), "the menu opens");
     // The anchored menu is not one of the surfaces the raster settle repaints

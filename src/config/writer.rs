@@ -4,7 +4,7 @@ use super::path::{ConfigLocation, quoted_path};
 use super::schema::{ConfigKey, SettingValue, validate};
 use super::ui::{TransparentBg, UiStyle};
 use super::writer::render::{default_table, render_table, spec_for, spec_section};
-use crate::icons::IconStyle;
+use crate::icons::{IconMode, IconStyle};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
 use crate::sys;
@@ -37,8 +37,8 @@ pub enum ConfigChange {
     TransparentBg(TransparentBg),
     /// Change the selected icon artwork variant.
     IconStyle(IconStyle),
-    /// Change whether forced terminal-glyph mode is enabled.
-    ForcedGlyphs(bool),
+    /// Change the selected icon presentation mode.
+    IconMode(IconMode),
     /// Change the thumbnail fit.
     ThumbnailFit(super::ui::ThumbnailFit),
     /// Change the keymap preset.
@@ -166,7 +166,7 @@ impl ConfigChange {
             Self::UiStyle(_) => ConfigKey::UiStyle,
             Self::TransparentBg(_) => ConfigKey::TransparentBg,
             Self::IconStyle(_) => ConfigKey::IconStyle,
-            Self::ForcedGlyphs(_) => ConfigKey::ForcedGlyphs,
+            Self::IconMode(_) => ConfigKey::IconMode,
             Self::ThumbnailFit(_) => ConfigKey::ThumbnailFit,
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
             Self::Binding { action, .. } => ConfigKey::Binding(*action),
@@ -244,7 +244,7 @@ impl ConfigChange {
             | Self::UiStyle(_)
             | Self::TransparentBg(_)
             | Self::IconStyle(_)
-            | Self::ForcedGlyphs(_)
+            | Self::IconMode(_)
             | Self::ThumbnailFit(_)
             | Self::KeymapPreset(_)
             | Self::Binding { .. }
@@ -305,11 +305,11 @@ impl ConfigChange {
             Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
             Self::TransparentBg(mode) => Value::String(mode.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
+            Self::IconMode(mode) => Value::String(mode.as_str().to_owned()),
             Self::ThumbnailFit(fit) => Value::String(fit.as_str().to_owned()),
             Self::ThumbnailCache(mode) | Self::IconCache(mode) => Value::String(mode.as_str().to_owned()),
             Self::ContextMenuDocument(document) => Value::Table(document.to_toml()),
-            Self::ForcedGlyphs(enabled)
-            | Self::PreviewEnabled(enabled)
+            Self::PreviewEnabled(enabled)
             | Self::SidebarSectionTitles(enabled)
             | Self::SidebarFolderIcons(enabled)
             | Self::SidebarShowRecent(enabled)
@@ -929,7 +929,7 @@ mod tests {
     use super::{ConfigChange, ConfigWriter};
     use crate::config::path::{ConfigLocation, ConfigOrigin};
     use crate::config::ui::{TransparentBg, UiStyle};
-    use crate::icons::IconStyle;
+    use crate::icons::{IconMode, IconStyle};
     use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1240,13 +1240,13 @@ mod tests {
         let writer = writer(path.clone());
 
         writer.save(&ConfigChange::IconStyle(IconStyle::Outline)).expect("the icon style should save");
-        writer.save(&ConfigChange::ForcedGlyphs(true)).expect("forced glyphs should save");
+        writer.save(&ConfigChange::IconMode(IconMode::Glyph)).expect("the icon mode should save");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["appearance"]["icon-style"].as_str(), Some("outline"));
         assert_eq!(table["appearance"]["icon-transparency"].as_str(), Some("alpha-except-floating"));
-        assert_eq!(table["appearance"]["forced-glyphs"].as_bool(), Some(true));
+        assert_eq!(table["appearance"]["icon-mode"].as_str(), Some("glyph"));
         assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
     }
 

@@ -313,6 +313,8 @@ pub(crate) enum RuntimeEvent {
     RasterSettled(crate::icons::runtime::RasterResult),
     /// One icon disk probe or persist settled.
     DiskSettled(crate::icons::runtime::DiskResult),
+    /// The terminal proved its graphics capability, or the settlement deadline expired.
+    ProtocolSettled,
     /// A filter rank worker settled.
     FilterRanked {
         /// The stamped search generation.

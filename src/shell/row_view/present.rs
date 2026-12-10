@@ -243,8 +243,6 @@ impl Rows {
                     );
                     if let Some((_, pixels)) = preview {
                         let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), *generation);
-                    } else {
-                        slot.icon.show_placeholder(tint);
                     }
                 } else if key_changed && let Some((_, pixels)) = preview {
                     let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), *generation);

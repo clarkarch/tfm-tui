@@ -13,6 +13,7 @@ use crate::shell::state::ShellEvent;
 use crate::theme::{ResolvedMode, ThemeEvent};
 use opentui::prelude::{App, MouseButton, MouseEventKind};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The startup inputs for installing the shell.
 pub(crate) struct ShellInstall<'a> {
@@ -118,6 +119,14 @@ pub(super) fn install_with_icon_setup(
         listing_backend,
     } = options;
     let proxy = app.proxy();
+    // A terminal that answers no query still gets icons after this deadline.
+    // Glyph and text-only starts mount at once, so only the image modes arm it.
+    if !icons.uses_glyphs() {
+        let timer_proxy = proxy.clone();
+        app.set_timeout(Duration::from_millis(150), move |_| {
+            let _ = timer_proxy.send(RuntimeEvent::ProtocolSettled);
+        });
+    }
     let startup_notice = startup_warnings.first().map(String::as_str);
     let mut runtime = ShellRuntime::new(
         app,
@@ -213,6 +222,7 @@ pub(super) fn install_with_icon_setup(
     app.on_pixel_resolution(move |_, resolution| {
         let _ =
             resolution_proxy.send(RuntimeEvent::PixelResolution { width: resolution.width, height: resolution.height });
+        let _ = resolution_proxy.send(RuntimeEvent::ProtocolSettled);
     });
 
     let mode_proxy = proxy.clone();
@@ -243,7 +253,10 @@ pub(super) fn install_with_icon_setup(
     });
 
     let reply_proxy = proxy.clone();
-    app.on_reply(move |_, bytes| {
+    app.on_reply(move |cx, bytes| {
+        if super::icons::reports_graphics(super::icons::graphics_support_from_app(cx.app())) {
+            let _ = reply_proxy.send(RuntimeEvent::ProtocolSettled);
+        }
         let _ = reply_proxy.send(RuntimeEvent::DndReply(bytes.to_vec()));
     });
     app.defer(|cx| {

@@ -1,4 +1,4 @@
-//! Optimization-category Settings rows: windowing and the thumbnail cache.
+//! Optimization-category Settings rows: windowing, thumbnails, and the icon cache.
 //!
 //! The category label is `Optimization` while the settings live in the
 //! `[performance]` TOML section.
@@ -79,7 +79,7 @@ pub(super) fn gate_open(key: PerformanceKey, context: &SettingsContext) -> bool 
         PerformanceKey::Thumbnails | PerformanceKey::ThumbnailFileCap | PerformanceKey::ThumbnailCache => {
             context.thumbnails()
         }
-        PerformanceKey::IconCache => !context.icons.forced_glyphs(),
+        PerformanceKey::IconCache => !context.icons.uses_glyphs(),
         PerformanceKey::WindowedRendering => true,
     }
 }

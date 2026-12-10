@@ -12,7 +12,7 @@ use super::{MenuView, SettingsPane, ShellEffect, ShellMode, ShellNotice, ShellNo
 use crate::config::settings::{SettingsContext, settings_getters};
 use crate::config::writer::ConfigChange;
 use crate::config::{StatusBarSettings, TransparentBg, UiStyle};
-use crate::icons::{IconMode, IconSettings};
+use crate::icons::IconSettings;
 use crate::shell::overlay::OverlayState;
 use crate::theme::ThemeSettings;
 
@@ -175,10 +175,7 @@ impl ShellState {
             ConfigChange::TransparentBg(mode) => self.transparent_bg = *mode,
             ConfigChange::ThumbnailFit(fit) => self.thumbnail_fit = *fit,
             ConfigChange::IconStyle(style) => self.icons = self.icons.with_style(*style),
-            ConfigChange::ForcedGlyphs(enabled) => {
-                let mode = if *enabled { IconMode::ForcedGlyph } else { IconMode::Raster };
-                self.icons = self.icons.with_mode(mode);
-            }
+            ConfigChange::IconMode(mode) => self.icons = self.icons.with_mode(*mode),
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
             ConfigChange::SidebarWidth(_)
             | ConfigChange::SidebarTitle(_)
@@ -497,7 +494,7 @@ impl ShellState {
             ConfigChange::TransparentBg(ui.transparent_bg()),
             ConfigChange::ThumbnailFit(ui.thumbnail_fit()),
             ConfigChange::IconStyle(icons.style()),
-            ConfigChange::ForcedGlyphs(icons.forced_glyphs()),
+            ConfigChange::IconMode(icons.mode()),
             ConfigChange::BrowserLayout(LayoutChange::TileWidth(layout.tile_width())),
             ConfigChange::BrowserLayout(LayoutChange::TileHeight(layout.tile_height())),
             ConfigChange::BrowserLayout(LayoutChange::Gap(layout.gap())),

@@ -104,7 +104,7 @@ impl ShellRuntime {
             ui.thumbnail_fit(),
             performance.thumbnail_file_cap(),
             performance.thumbnail_cache(),
-            icons.forced_glyphs(),
+            icons.uses_glyphs(),
             matches!(graphics, GraphicsSupport::TextOnly),
         );
         thumbs.set_cell(cell.width(), cell.height());

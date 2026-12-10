@@ -12,9 +12,27 @@ specs = []
 for m in re.finditer(r'const (\w+_SPEC): SettingSpec = SettingSpec \{(.*?)\n\};', schema, re.S):
     body = m.group(2)
 
-    def field(name):
-        mm = re.search(name + r': (.*?),?\n', body)
-        return mm.group(1).strip() if mm else '?'
+    def field(name, body=body):
+        """Read one spec field, stopping at the first top-level comma or newline."""
+        mm = re.search(re.escape(name) + r':\s*', body)
+        if mm is None:
+            return '?'
+        out = []
+        quoted = False
+        index = mm.end()
+        while index < len(body):
+            char = body[index]
+            if char == '\\' and quoted:
+                out.append(body[index:index + 2])
+                index += 2
+                continue
+            if char == '"':
+                quoted = not quoted
+            elif not quoted and char in ',\n':
+                break
+            out.append(char)
+            index += 1
+        return ''.join(out).strip()
 
     specs.append(dict(section=field('section').strip('"'), toml=field('toml_key').strip('"'),
                       default=field('default_text').strip('"'), help=field('help').strip('"'),

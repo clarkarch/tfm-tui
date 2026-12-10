@@ -91,7 +91,7 @@ pub(super) const ICON_CACHE_SPEC: SettingSpec = SettingSpec {
     help: "Keep rasterized icon coverage off, in memory, or on disk across restarts.",
     tradeoff: Some("Disk keeps restarts fast but uses up to 8 MiB; off rasterizes every icon again."),
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::ForcedGlyphs, equals: "false" }),
+    gate: Some(SettingGate { key: ConfigKey::IconMode, equals: "raster-or-blocks" }),
 };
 
 pub(super) fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingValue, ValidationError> {

@@ -7,7 +7,7 @@
 
 use super::ShellRuntime;
 use crate::config::{TransparentBg, UiSettings};
-use crate::icons::runtime::{GraphicsSupport, IconRuntime, graphics_support_for_session};
+use crate::icons::runtime::{GraphicsSupport, IconRuntime, ProtocolSettlement, graphics_support_for_session};
 use crate::theme::Color;
 use opentui::prelude::App;
 
@@ -36,7 +36,31 @@ pub(super) fn graphics_support_from_app(app: &App) -> GraphicsSupport {
     graphics_support_for_session(term.as_deref(), capabilities.as_ref())
 }
 
+/// Whether the live capability reports an image protocol we can mount.
+pub(super) fn reports_graphics(support: GraphicsSupport) -> bool {
+    match support {
+        GraphicsSupport::RasterCapable { capabilities } => {
+            capabilities.contains(opentui::native::CapabilityFlags::KITTY_GRAPHICS)
+                || capabilities.contains(opentui::native::CapabilityFlags::SIXEL)
+        }
+        GraphicsSupport::TextOnly => false,
+    }
+}
+
 impl ShellRuntime {
+    /// Settle protocol presentation and repaint every icon surface once.
+    ///
+    /// The graphics reply, the pixel-resolution report, and the deadline all
+    /// call this. The first one settles and repaints; later ones do nothing, so
+    /// the handlers can stay unconditional and idempotent.
+    pub(super) fn settle_protocol(&mut self, app: &App) {
+        if self.icon_runtime.protocol_settlement() == ProtocolSettlement::Settled {
+            return;
+        }
+        self.icon_runtime.settle();
+        self.repaint_icon_surfaces(app);
+    }
+
     /// The surface resting icons flatten onto.
     ///
     /// Force uses the detected terminal background, falling back to the raw
@@ -67,7 +91,7 @@ impl ShellRuntime {
         let icons = self.state.icons();
         self.thumbs.apply_policy(
             self.state.thumbnails(),
-            icons.forced_glyphs(),
+            icons.uses_glyphs(),
             text_only,
             self.state.thumbnail_file_cap(),
         );

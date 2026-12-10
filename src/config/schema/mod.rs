@@ -14,7 +14,7 @@ use crate::config::{
     DOUBLE_CLICK_MS_RANGE, PREVIEW_WIDTH_RANGE, SIDEBAR_WIDTH_RANGE, STATUS_PADDING_RANGE, TRANSIENT_MS_RANGE,
     WHEEL_STEP_RANGE,
 };
-use crate::icons::{IconStyle, IconTransparency};
+use crate::icons::{IconMode, IconStyle, IconTransparency};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
 use crate::theme::{Color, ThemeMode, ThemeName, ThemeOverrides};
@@ -45,8 +45,8 @@ pub enum ConfigKey {
     IconTransparency,
     /// The selected thumbnail fit.
     ThumbnailFit,
-    /// Whether forced terminal-glyph mode is enabled.
-    ForcedGlyphs,
+    /// The selected icon presentation mode.
+    IconMode,
     /// One flat theme color override.
     ThemeOverride(&'static str),
     /// One places sidebar setting from `[sidebar]`.
@@ -323,6 +323,8 @@ pub enum SettingKind {
     IconStyle,
     /// An icon transparency behavior.
     IconTransparency,
+    /// An icon presentation mode.
+    IconMode,
     /// A thumbnail fit.
     ThumbnailFit,
     /// A thumbnail cache mode.
@@ -498,18 +500,13 @@ const ICON_TRANSPARENCY_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const FORCED_GLYPHS_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::ForcedGlyphs,
-    section: "appearance",
-    toml_key: "forced-glyphs",
-    kind: SettingKind::Boolean,
-    label: "Forced glyphs",
-    category: SettingsCategory::Appearance,
-    default_text: "false",
-    help: "Use terminal Nerd Font characters instead of raster images.",
-    tradeoff: Some("Your terminal font must contain the Nerd Font glyphs."),
-    presentation: SettingsPresentation::Choice,
-    gate: None,
+#[rustfmt::skip]
+const ICON_MODE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::IconMode, section: "appearance", toml_key: "icon-mode", kind: SettingKind::IconMode,
+    label: "Icon mode", category: SettingsCategory::Appearance, default_text: "raster",
+    help: "Choose raster images, half blocks, or terminal glyphs.",
+    tradeoff: Some("Glyph mode needs your terminal font to carry the glyphs."),
+    presentation: SettingsPresentation::Choice, gate: None,
 };
 
 const THUMBNAIL_FIT_SPEC: SettingSpec = SettingSpec {
@@ -1503,7 +1500,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         TRANSPARENT_BG_SPEC,
         ICON_STYLE_SPEC,
         ICON_TRANSPARENCY_SPEC,
-        FORCED_GLYPHS_SPEC,
+        ICON_MODE_SPEC,
         THUMBNAIL_FIT_SPEC,
         FILE_VIEW_VIEW_SPEC,
         FILE_VIEW_SHOW_HIDDEN_SPEC,
@@ -1630,6 +1627,7 @@ pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
         ("ui", "type-to-search") => return key("file-view", "type-to-search"),
         ("ui", "recursive-search") => return key("file-view", "recursive-search"),
         ("ui", "toast-duration-ms") => return key("notifications", "duration-ms"),
+        ("theme" | "ui" | "appearance", "forced-glyphs") => return key("appearance", "icon-mode"),
         ("browser", "double-click-ms") => "behavior",
         ("theme" | "ui", _) => "appearance",
         ("browser", _) => "file-view",
@@ -1687,12 +1685,12 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
                 .map(SettingValue::ThumbnailFit)
                 .map_err(|_| ValidationError::thumbnail_fit())
         }
-        ConfigKey::ForcedGlyphs => {
-            let Some(enabled) = value.as_bool() else {
-                return Err(ValidationError::forced_glyphs());
-            };
-            Ok(SettingValue::ForcedGlyphs(enabled))
-        }
+        #[rustfmt::skip]
+        ConfigKey::IconMode => match value {
+            Value::Boolean(enabled) => Ok(SettingValue::IconMode(if *enabled { IconMode::Glyph } else { IconMode::Raster })),
+            Value::String(text) => IconMode::parse(text).map(SettingValue::IconMode).ok_or_else(ValidationError::icon_mode),
+            _ => Err(ValidationError::icon_mode()),
+        },
         ConfigKey::ThemeOverride(_) => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::color());
@@ -2104,8 +2102,8 @@ pub enum SettingValue {
     ThumbnailFit(super::ui::ThumbnailFit),
     /// A validated thumbnail cache mode.
     CacheMode(crate::thumbs::CacheMode),
-    /// Whether forced terminal-glyph mode is enabled.
-    ForcedGlyphs(bool),
+    /// A validated icon presentation mode.
+    IconMode(IconMode),
     /// A validated opaque color.
     Color(Color),
     /// A validated startup view.
@@ -2198,8 +2196,8 @@ impl ValidationError {
         Self { expected: "one of flatten, alpha, alpha-except-floating", fallback: "'flatten'" }
     }
 
-    fn forced_glyphs() -> Self {
-        Self { expected: "true or false", fallback: "false" }
+    fn icon_mode() -> Self {
+        Self { expected: "one of raster, blocks, glyph", fallback: "'raster'" }
     }
 
     fn context_flag() -> Self {
@@ -2482,7 +2480,7 @@ mod tests {
         specs, validate, visible_specs,
     };
     use crate::config::ui::UiStyle;
-    use crate::icons::{IconStyle, IconTransparency};
+    use crate::icons::{IconMode, IconStyle, IconTransparency};
     use crate::theme::{ThemeMode, ThemeName};
     use toml::Value;
 
@@ -2496,7 +2494,7 @@ mod tests {
         assert_eq!(rows[3].key, ConfigKey::TransparentBg);
         assert_eq!(rows[4].key, ConfigKey::IconStyle);
         assert_eq!(rows[5].key, ConfigKey::IconTransparency);
-        assert_eq!(rows[6].key, ConfigKey::ForcedGlyphs);
+        assert_eq!(rows[6].key, ConfigKey::IconMode);
         assert_eq!(rows[1].kind, SettingKind::ThemeMode);
         assert_eq!(rows[1].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[2].kind, SettingKind::UiStyle);
@@ -2531,7 +2529,7 @@ mod tests {
         assert_eq!(rows[2].label, "UI style");
         assert_eq!(rows[3].label, "Transparent background");
         assert_eq!(rows[4].label, "Icon style");
-        assert_eq!(rows[5].label, "Forced glyphs");
+        assert_eq!(rows[5].label, "Icon mode");
         assert_eq!(rows[6].label, "Thumbnail fit");
         assert_eq!(rows[7].label, "Name wrap");
         assert_eq!(rows[8].label, "Ellipsis position");
@@ -2622,7 +2620,7 @@ mod tests {
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
         assert_eq!(rows[3].help, "Let the terminal background show through the workspace.");
         assert_eq!(rows[4].help, "Choose filled or outline icon artwork.");
-        assert_eq!(rows[5].help, "Use terminal Nerd Font characters instead of raster images.");
+        assert_eq!(rows[5].help, "Choose raster images, half blocks, or terminal glyphs.");
         assert_eq!(rows[6].help, "Fit letterboxes, crop fills the slot, and stretch distorts.");
         assert_eq!(
             rows[15].help,
@@ -2719,7 +2717,7 @@ mod tests {
             rows[71].gate,
             Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
         );
-        assert_eq!(rows[72].gate, Some(SettingGate { key: ConfigKey::ForcedGlyphs, equals: "false" }));
+        assert_eq!(rows[72].gate, Some(SettingGate { key: ConfigKey::IconMode, equals: "raster-or-blocks" }));
         assert_eq!(rows[73].gate, None);
         assert_eq!(
             rows[74].gate,
@@ -3124,7 +3122,24 @@ mod tests {
         );
 
         let value = Value::Boolean(true);
-        assert_eq!(validate(ConfigKey::ForcedGlyphs, &value), Ok(super::SettingValue::ForcedGlyphs(true)));
+        assert_eq!(validate(ConfigKey::IconMode, &value), Ok(super::SettingValue::IconMode(IconMode::Glyph)));
+    }
+
+    #[test]
+    fn icon_mode_accepts_every_value_and_legacy_booleans() {
+        use super::{SettingValue, validate};
+
+        for (text, mode) in [("raster", IconMode::Raster), ("blocks", IconMode::Blocks), ("glyph", IconMode::Glyph)] {
+            let value = Value::String(text.to_owned());
+            assert_eq!(validate(ConfigKey::IconMode, &value), Ok(SettingValue::IconMode(mode)), "{text}");
+            assert_eq!(mode.as_str(), text);
+            assert_eq!(IconMode::parse(text), Some(mode));
+        }
+        assert_eq!(IconMode::default(), IconMode::Raster);
+        assert_eq!(validate(ConfigKey::IconMode, &Value::Boolean(false)), Ok(SettingValue::IconMode(IconMode::Raster)));
+        assert_eq!(validate(ConfigKey::IconMode, &Value::Boolean(true)), Ok(SettingValue::IconMode(IconMode::Glyph)));
+        assert!(validate(ConfigKey::IconMode, &Value::String("nope".to_owned())).is_err());
+        assert_eq!(super::ValidationError::icon_mode().fallback, "'raster'");
     }
 
     #[test]
