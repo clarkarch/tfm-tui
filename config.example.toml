@@ -15,7 +15,7 @@ ui-style = "solid"                       # Choose solid or outlined surfaces.
 transparent-bg = "off"                   # Let the terminal background show through the workspace.
 icon-style = "filled"                    # Choose filled or outline icon artwork.
 icon-transparency = "flatten"            # Choose how icon alpha reaches the terminal.
-forced-glyphs = false                    # Use terminal Nerd Font characters instead of raster images.
+icon-mode = "raster"                     # Choose raster images, half blocks, or terminal glyphs.
 thumbnail-fit = "fit"                    # Fit letterboxes, crop fills the slot, and stretch distorts.
 # Flat color overrides, applied after the preset and mode resolve.
 # Colors accept #rgb, #rgba, #rrggbb, or #rrggbbaa; the last byte is alpha.

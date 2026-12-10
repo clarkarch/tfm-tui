@@ -395,7 +395,7 @@ impl ShellRuntime {
         match self.browser.phase() {
             Phase::Loading { stage: crate::browser::LoadingStage::Quiet, .. } => None,
             Phase::Loading { stage: crate::browser::LoadingStage::Placeholder, .. } => {
-                let forced = self.state.icons().forced_glyphs();
+                let forced = self.state.icons().uses_glyphs();
                 let frame = loading_frame(forced, self.spinner_frame);
                 let trash = self.places_environment.as_ref().map(|env| trash_files_dir(env.data_home()));
                 let caption = loading_caption(self.browser.location(), trash.as_deref());

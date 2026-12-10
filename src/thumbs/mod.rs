@@ -343,7 +343,7 @@ pub struct ThumbnailPolicy {
     /// Whether thumbnails are enabled at all.
     pub enabled: bool,
     /// Whether forced terminal-glyph mode is active.
-    pub forced_glyphs: bool,
+    pub uses_glyphs: bool,
     /// Whether the terminal has no raster support.
     pub text_only: bool,
     /// Whether a usable `ffmpeg` was found.
@@ -356,7 +356,7 @@ impl ThumbnailPolicy {
     /// A policy that disables every thumbnail.
     #[must_use]
     pub const fn disabled() -> Self {
-        Self { enabled: false, forced_glyphs: false, text_only: false, ffmpeg: false, file_cap_bytes: 0 }
+        Self { enabled: false, uses_glyphs: false, text_only: false, ffmpeg: false, file_cap_bytes: 0 }
     }
 }
 
@@ -464,7 +464,7 @@ pub fn kind_for_path(path: &Path) -> Option<ThumbnailKind> {
 /// the cap, and the cool-off.
 #[must_use]
 pub fn shape_eligible(entry: &Entry, policy: ThumbnailPolicy) -> Option<ThumbnailKind> {
-    if !policy.enabled || policy.forced_glyphs || policy.text_only {
+    if !policy.enabled || policy.uses_glyphs || policy.text_only {
         return None;
     }
     let file = matches!(entry.kind, EntryKind::File | EntryKind::Symlink(crate::fs::listing::SymlinkKind::File));
@@ -516,7 +516,7 @@ mod tests {
     fn policy() -> ThumbnailPolicy {
         ThumbnailPolicy {
             enabled: true,
-            forced_glyphs: false,
+            uses_glyphs: false,
             text_only: false,
             ffmpeg: true,
             file_cap_bytes: 25 * 1024 * 1024,
@@ -560,9 +560,9 @@ mod tests {
         off.enabled = false;
         assert_eq!(shape_eligible(&entry("a.png", EntryKind::File, Some(10)), off), None);
         off.enabled = true;
-        off.forced_glyphs = true;
+        off.uses_glyphs = true;
         assert_eq!(shape_eligible(&entry("a.png", EntryKind::File, Some(10)), off), None);
-        off.forced_glyphs = false;
+        off.uses_glyphs = false;
         off.text_only = true;
         assert_eq!(shape_eligible(&entry("a.png", EntryKind::File, Some(10)), off), None);
     }

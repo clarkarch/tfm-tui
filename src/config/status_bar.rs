@@ -449,7 +449,7 @@ impl StatusBarSettings {
             | ConfigChange::UiStyle(_)
             | ConfigChange::TransparentBg(_)
             | ConfigChange::IconStyle(_)
-            | ConfigChange::ForcedGlyphs(_)
+            | ConfigChange::IconMode(_)
             | ConfigChange::ThumbnailFit(_)
             | ConfigChange::Thumbnails(_)
             | ConfigChange::ThumbnailFileCap(_)

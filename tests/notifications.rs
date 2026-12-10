@@ -207,6 +207,9 @@ fn a_level_card_tints_its_icon_beside_the_title_and_mutes_the_body() -> TestResu
     let tree = TempTree::new("icon")?;
     let handle = build(&app, &tree, quiet())?;
     wait_listing(&app);
+    // Test timers ride the manual clock, so walk past the protocol deadline
+    // before any icon cell is read.
+    app.advance(Duration::from_millis(160));
     handle.notify(Level::Success, "Saved", "body")?;
     let mut quiet = 0_u8;
     let deadline = std::time::Instant::now() + Duration::from_secs(15);

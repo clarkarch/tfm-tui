@@ -286,7 +286,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         | ConfigKey::TransparentBg
         | ConfigKey::IconStyle
         | ConfigKey::IconTransparency
-        | ConfigKey::ForcedGlyphs
+        | ConfigKey::IconMode
         | ConfigKey::ThumbnailFit => &mut buckets.ui,
         ConfigKey::Sidebar(_) => &mut buckets.sidebar,
         ConfigKey::FileView(_) => &mut buckets.file_view,
@@ -308,7 +308,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
 /// the user's file actually contains. Legacy entries lose to an already
 /// collected current-section entry: the surface section wins duplicates.
 fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, warnings: &mut Vec<ConfigWarning>) {
-    let legacy = matches!(section, "theme" | "ui" | "browser");
+    let legacy_section = matches!(section, "theme" | "ui" | "browser");
     let current = matches!(
         section,
         "appearance"
@@ -323,7 +323,7 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
             | "keys"
             | "context-menu"
     );
-    if !legacy && !current {
+    if !legacy_section && !current {
         if value.is_table() {
             warnings.push(ConfigWarning::UnsupportedSection { section: section.to_owned() });
         } else {
@@ -378,7 +378,7 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
                 continue;
             }
         }
-        let config_key = if legacy {
+        let config_key = if legacy_section || toml_key == "forced-glyphs" {
             let Some(config_key) = super::schema::legacy_key(section, toml_key) else {
                 warnings.push(ConfigWarning::UnknownSetting { setting: format!("{section}.{toml_key}") });
                 continue;
@@ -392,7 +392,7 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
             config_key
         };
         let bucket = bucket_for(buckets, config_key);
-        if legacy {
+        if legacy_section || toml_key == "forced-glyphs" {
             if bucket.iter().any(|(owned, _, _)| *owned == config_key) {
                 continue;
             }
@@ -414,7 +414,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut transparent_bg = None;
     let mut icon_style = None;
     let mut icon_transparency = None;
-    let mut forced_glyphs = None;
+    let mut icon_mode = None;
     let mut thumbnail_fit = None;
     let mut sidebar = SidebarLoading::default();
     let mut browser = BrowserLoading::default();
@@ -451,7 +451,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
         &mut transparent_bg,
         &mut icon_style,
         &mut icon_transparency,
-        &mut forced_glyphs,
+        &mut icon_mode,
         &mut thumbnail_fit,
         &mut warnings,
     );
@@ -511,7 +511,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             icons: IconSettings::new(
                 icon_style.unwrap_or_default(),
                 icon_transparency.unwrap_or_default(),
-                if forced_glyphs.unwrap_or_default() { IconMode::ForcedGlyph } else { IconMode::Raster },
+                icon_mode.unwrap_or_default(),
             ),
             browser: super::browser::BrowserSettings::new(
                 browser.show_hidden.unwrap_or_default(),
@@ -757,7 +757,7 @@ fn apply_ui(
     transparent_bg: &mut Option<TransparentBg>,
     icon_style: &mut Option<IconStyle>,
     icon_transparency: &mut Option<IconTransparency>,
-    forced_glyphs: &mut Option<bool>,
+    icon_mode: &mut Option<IconMode>,
     thumbnail_fit: &mut Option<ThumbnailFit>,
     warnings: &mut Vec<ConfigWarning>,
 ) {
@@ -768,7 +768,7 @@ fn apply_ui(
             Ok(SettingValue::TransparentBg(parsed)) => *transparent_bg = Some(parsed),
             Ok(SettingValue::IconStyle(parsed)) => *icon_style = Some(parsed),
             Ok(SettingValue::IconTransparency(parsed)) => *icon_transparency = Some(parsed),
-            Ok(SettingValue::ForcedGlyphs(parsed)) => *forced_glyphs = Some(parsed),
+            Ok(SettingValue::IconMode(parsed)) => *icon_mode = Some(parsed),
             Ok(SettingValue::ThumbnailFit(parsed)) => *thumbnail_fit = Some(parsed),
             Ok(_) => {}
             Err(error) => {
@@ -783,7 +783,7 @@ fn apply_ui(
                     ConfigKey::TransparentBg => *transparent_bg = Some(TransparentBg::default()),
                     ConfigKey::IconStyle => *icon_style = Some(IconStyle::default()),
                     ConfigKey::IconTransparency => *icon_transparency = Some(IconTransparency::default()),
-                    ConfigKey::ForcedGlyphs => *forced_glyphs = Some(false),
+                    ConfigKey::IconMode => *icon_mode = Some(IconMode::default()),
                     ConfigKey::ThumbnailFit => *thumbnail_fit = Some(ThumbnailFit::default()),
                     _ => {}
                 }
@@ -1587,14 +1587,70 @@ mod tests {
         let path = TestPath::new("icon-settings");
         let loaded = load_text(
             &path,
-            "[appearance]\nicon-style = \"outline\"\nicon-transparency = \"alpha-except-floating\"\nforced-glyphs = true\n",
+            "[appearance]\nicon-style = \"outline\"\nicon-transparency = \"alpha-except-floating\"\nicon-mode = \"glyph\"\n",
         )
         .expect("the icon settings should load");
 
         assert_eq!(loaded.config.icons.style(), IconStyle::Outline);
         assert_eq!(loaded.config.icons.transparency(), IconTransparency::AlphaExceptFloating);
-        assert_eq!(loaded.config.icons.mode(), IconMode::ForcedGlyph);
+        assert_eq!(loaded.config.icons.mode(), IconMode::Glyph);
         assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn the_icon_mode_defaults_to_raster() {
+        let path = TestPath::new("icon-mode-default");
+        let loaded = load_text(&path, "").expect("the default config should load");
+
+        assert_eq!(loaded.config.icons.mode(), IconMode::Raster);
+        assert_eq!(loaded.warnings, Vec::new());
+    }
+
+    #[test]
+    fn legacy_forced_glyphs_values_migrate_silently() {
+        for (text, expected) in [("true", IconMode::Glyph), ("false", IconMode::Raster)] {
+            let path = TestPath::new("forced-glyphs-legacy");
+            let contents = format!("[appearance]\nforced-glyphs = {text}\n");
+            let loaded = load_text(&path, &contents).expect("the legacy value should migrate");
+            assert_eq!(loaded.config.icons.mode(), expected, "{text} should migrate");
+            assert_eq!(
+                loaded.warnings,
+                vec![ConfigWarning::MovedSetting {
+                    from: "appearance.forced-glyphs".to_owned(),
+                    to: "appearance.icon-mode".to_owned(),
+                }],
+                "{text} keeps the moved-key warning only"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stale_forced_glyphs_warns_and_loses_to_icon_mode() {
+        let path = TestPath::new("forced-glyphs-stale");
+        let loaded = load_text(&path, "[appearance]\nforced-glyphs = true\nicon-mode = \"blocks\"\n")
+            .expect("the canonical mode should win");
+
+        assert_eq!(loaded.config.icons.mode(), IconMode::Blocks);
+        assert_eq!(
+            loaded.warnings,
+            vec![ConfigWarning::MovedSetting {
+                from: "appearance.forced-glyphs".to_owned(),
+                to: "appearance.icon-mode".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn an_invalid_icon_mode_falls_back_to_raster_with_an_exact_warning() {
+        let path = TestPath::new("invalid-icon-mode");
+        let loaded = load_text(&path, "[appearance]\nicon-mode = \"neon\"\n").expect("the mode should fall back");
+
+        assert_eq!(loaded.config.icons.mode(), IconMode::Raster);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "config warning: invalid value for 'appearance.icon-mode': 'neon'; expected one of raster, blocks, glyph; using 'raster'"
+        );
     }
 
     #[test]
@@ -1602,7 +1658,7 @@ mod tests {
         let path = TestPath::new("invalid-icon-settings");
         let loaded = load_text(
             &path,
-            "[appearance]\nicon-style = \"thin\"\nicon-transparency = \"glass\"\nforced-glyphs = \"yes\"\n",
+            "[appearance]\nicon-style = \"thin\"\nicon-transparency = \"glass\"\nicon-mode = \"neon\"\n",
         )
         .expect("the icon settings should fall back");
 

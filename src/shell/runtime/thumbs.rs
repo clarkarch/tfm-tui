@@ -203,7 +203,7 @@ pub(crate) struct ThumbnailState {
     owners: BTreeMap<(ViewMode, u32), Owner>,
     next_token: u64,
     enabled: bool,
-    forced_glyphs: bool,
+    uses_glyphs: bool,
     text_only: bool,
     fit: ThumbnailFit,
     cache_mode: CacheMode,
@@ -247,7 +247,7 @@ impl ThumbnailState {
         fit: ThumbnailFit,
         cap_mib: u16,
         cache_mode: CacheMode,
-        forced_glyphs: bool,
+        uses_glyphs: bool,
         text_only: bool,
     ) -> Self {
         let disk = cache_directory().and_then(|root| DiskTier::open(root, DISK_BUDGET).ok());
@@ -257,7 +257,7 @@ impl ThumbnailState {
             fit,
             cap_mib,
             cache_mode,
-            forced_glyphs,
+            uses_glyphs,
             text_only,
             crate::thumbs::video::find_ffmpeg(),
             disk,
@@ -276,7 +276,7 @@ impl ThumbnailState {
         fit: ThumbnailFit,
         cap_mib: u16,
         cache_mode: CacheMode,
-        forced_glyphs: bool,
+        uses_glyphs: bool,
         text_only: bool,
         ffmpeg: Option<PathBuf>,
         disk: Option<DiskTier>,
@@ -298,14 +298,14 @@ impl ThumbnailState {
             owners: BTreeMap::new(),
             next_token: 1,
             enabled,
-            forced_glyphs,
+            uses_glyphs,
             text_only,
             fit,
             cache_mode,
             cap_mib,
             cap_bytes: u64::from(cap_mib).saturating_mul(1024 * 1024),
             ffmpeg: has_ffmpeg,
-            active: enabled && !forced_glyphs && !text_only,
+            active: enabled && !uses_glyphs && !text_only,
             cell: (8, 16),
             cache,
             cpu,
@@ -377,12 +377,12 @@ impl ThumbnailState {
 
     /// Replace the live policy. Turning thumbnails off clears the owners.
     #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent policy flags")]
-    pub(super) fn apply_policy(&mut self, enabled: bool, forced_glyphs: bool, text_only: bool, cap_mib: u16) {
-        self.forced_glyphs = forced_glyphs;
+    pub(super) fn apply_policy(&mut self, enabled: bool, uses_glyphs: bool, text_only: bool, cap_mib: u16) {
+        self.uses_glyphs = uses_glyphs;
         self.text_only = text_only;
         self.cap_mib = cap_mib;
         self.cap_bytes = u64::from(cap_mib).saturating_mul(1024 * 1024);
-        let active = enabled && !forced_glyphs && !text_only;
+        let active = enabled && !uses_glyphs && !text_only;
         if self.active && !active {
             self.clear_slots();
             self.pool.clear();
@@ -419,7 +419,7 @@ impl ThumbnailState {
     fn policy(&self) -> ThumbnailPolicy {
         ThumbnailPolicy {
             enabled: self.enabled,
-            forced_glyphs: self.forced_glyphs,
+            uses_glyphs: self.uses_glyphs,
             text_only: self.text_only,
             ffmpeg: self.ffmpeg,
             file_cap_bytes: self.cap_bytes,
@@ -707,7 +707,7 @@ impl ShellRuntime {
         let text_only = self.icon_runtime.graphics_support() == crate::icons::runtime::GraphicsSupport::TextOnly;
         self.thumbs.apply_policy(
             self.state.thumbnails(),
-            icons.forced_glyphs(),
+            icons.uses_glyphs(),
             text_only,
             self.state.thumbnail_file_cap(),
         );

@@ -385,9 +385,7 @@ impl ShellRuntime {
             }
             RuntimeEvent::OpenMenu(source) => dispatch::menu::open(self, cx, *source),
             RuntimeEvent::MenuKey(key) => dispatch::menu::key(self, cx, *key),
-            RuntimeEvent::TerminalResized { width, height } => {
-                dispatch::terminal::resized(self, cx, *width, *height);
-            }
+            RuntimeEvent::TerminalResized { width, height } => dispatch::terminal::resized(self, cx, *width, *height),
             RuntimeEvent::PixelResolution { width, height } => {
                 dispatch::terminal::pixel_resolution(self, cx, *width, *height);
             }
@@ -403,6 +401,7 @@ impl ShellRuntime {
             RuntimeEvent::SpinnerTick => dispatch::view::spinner_tick(self, cx.app()),
             RuntimeEvent::ThumbnailSettled(result) => dispatch::view::thumbnail_settled(self, cx.app(), result),
             RuntimeEvent::RasterSettled(result) => dispatch::view::raster_settled(self, cx.app(), result),
+            RuntimeEvent::ProtocolSettled => self.settle_protocol(cx.app()),
             RuntimeEvent::PathResolved { generation, result } => {
                 dispatch::config::path_resolved(self, cx, *generation, result);
             }
@@ -665,7 +664,7 @@ mod tests {
     use crate::config::{ConfigLocation, ConfigOrigin};
     use crate::fs::location::Location;
     use crate::icons::glyph::FontError;
-    use crate::icons::runtime::{GraphicsSupport, RuntimeUnavailable};
+    use crate::icons::runtime::{GraphicsSupport, ProtocolSettlement, RuntimeUnavailable};
     use crate::icons::view::IconSlotPresentation;
     use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
     use crate::keys::config::KeyConfig;
@@ -754,6 +753,7 @@ mod tests {
         {
             let mut runtime = runtime.borrow_mut();
             runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+            runtime.icon_runtime.settle();
             runtime.refresh_thumbnail_policy(app);
         }
         install_test_keys(app, &runtime);
@@ -780,6 +780,51 @@ mod tests {
             runtime.context_gate.clone(),
             runtime.dialog_gate.clone(),
         );
+    }
+
+    /// A runtime whose protocol is still `Pending`, so a test can own settlement.
+    fn unsettled_runtime(app: &TestApp, tree: &TempTree) -> Rc<std::cell::RefCell<ShellRuntime>> {
+        let settings = ThemeSettings::default();
+        let runtime = Rc::new(std::cell::RefCell::new(ShellRuntime::new(
+            app,
+            &tree.target(),
+            &app.proxy(),
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
+            },
+        )));
+        let handler = Rc::clone(&runtime);
+        app.on_message(move |cx, event| {
+            if let Ok(mut runtime) = handler.try_borrow_mut() {
+                runtime.handle(cx, event);
+            }
+        });
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+            runtime.refresh_thumbnail_policy(app);
+        }
+        install_test_keys(app, &runtime);
+        wait_listing_ready(app, &runtime);
+        runtime
     }
 
     fn thumbnail_runtime_with_gate(
@@ -824,6 +869,7 @@ mod tests {
         {
             let mut runtime = runtime.borrow_mut();
             runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+            runtime.icon_runtime.settle();
             runtime.thumbs.replace_test_gate(Arc::clone(&gate));
             runtime.refresh_thumbnail_policy(app);
         }
@@ -1269,7 +1315,8 @@ mod tests {
             runtime.borrow_mut().apply_effect(&app, effect);
         }
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(crate::config::BrowserView::List));
-        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::ForcedGlyphs(true));
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::IconMode(IconMode::Glyph));
+        assert_eq!(runtime.borrow().state.icons().mode(), IconMode::Glyph, "the mode is stored");
         for effect in effects {
             runtime.borrow_mut().apply_effect(&app, effect);
         }
@@ -1284,7 +1331,7 @@ mod tests {
         );
         assert_eq!(runtime.borrow().browser.preferences().view, ViewMode::List);
 
-        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::ForcedGlyphs(false));
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::IconMode(IconMode::Raster));
         for effect in effects {
             runtime.borrow_mut().apply_effect(&app, effect);
         }
@@ -1801,7 +1848,7 @@ mod tests {
         let tree = TempTree::new();
         let target = tree.target();
         let settings = ThemeSettings::default();
-        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::Glyph);
         let mut runtime = ShellRuntime::new(
             &app,
             &target,
@@ -1844,7 +1891,7 @@ mod tests {
         let tree = TempTree::new();
         let target = tree.target();
         let settings = ThemeSettings::default();
-        let icons = IconSettings::new(IconStyle::Outline, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let icons = IconSettings::new(IconStyle::Outline, IconTransparency::Flatten, IconMode::Glyph);
         let mut runtime = ShellRuntime::new(
             &app,
             &target,
@@ -1929,7 +1976,7 @@ mod tests {
         let tree = TempTree::new();
         let target = tree.target();
         let settings = ThemeSettings::default();
-        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::Glyph);
         let mut runtime = ShellRuntime::new(
             &app,
             &target,
@@ -2032,12 +2079,153 @@ mod tests {
         assert!(runtime.icon_runtime.generation() > stable, "reconciling re-presents again");
     }
 
+    #[test]
+    fn no_image_mounts_before_settlement_while_the_cache_is_filled() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.txt"), b"a").expect("the first file writes");
+        std::fs::write(tree.root.join("b.txt"), b"b").expect("the second file writes");
+        let runtime = unsettled_runtime(&app, &tree);
+        wait_icons_rc(&app, &runtime);
+
+        {
+            let runtime = runtime.borrow();
+            assert_eq!(runtime.icon_runtime.protocol_settlement(), ProtocolSettlement::Pending);
+            assert_eq!(runtime.icon_runtime.pending_count(), 0, "the pending-presentation rasters are cached");
+            let mounted = runtime.grid.mounted_indices();
+            assert!(!mounted.is_empty(), "the rows are mounted");
+            for index in mounted {
+                assert_eq!(
+                    runtime.grid.icon_presentation(index),
+                    Some(IconSlotPresentation::Pending),
+                    "a cached icon still waits for the protocol"
+                );
+            }
+        }
+        let generation = runtime.borrow().icon_runtime.generation();
+        app.proxy().send(super::RuntimeEvent::ProtocolSettled).expect("the settle sends");
+        app.advance(Duration::from_millis(1));
+
+        let runtime = runtime.borrow();
+        assert_eq!(runtime.icon_runtime.protocol_settlement(), ProtocolSettlement::Settled);
+        for index in runtime.grid.mounted_indices() {
+            assert_eq!(runtime.grid.icon_presentation(index), Some(IconSlotPresentation::Raster));
+        }
+        assert_eq!(runtime.icon_runtime.generation(), generation, "settlement keeps the cached generation");
+        assert_eq!(runtime.icon_runtime.pending_count(), 0, "settlement rasters nothing again");
+    }
+
+    #[test]
+    fn one_settlement_mounts_every_pending_icon_in_one_repaint() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(tree.root.join(name), b"x").expect("the fixture writes");
+        }
+        let runtime = unsettled_runtime(&app, &tree);
+        wait_icons_rc(&app, &runtime);
+        let generation = runtime.borrow().icon_runtime.generation();
+        let pending: usize = runtime
+            .borrow()
+            .grid
+            .mounted_indices()
+            .into_iter()
+            .filter(|index| runtime.borrow().grid.icon_presentation(*index) == Some(IconSlotPresentation::Pending))
+            .count();
+        assert!(pending >= 3, "every visible icon waits: {pending}");
+
+        app.proxy().send(super::RuntimeEvent::ProtocolSettled).expect("the settle sends");
+        app.advance(Duration::from_millis(1));
+
+        let runtime = runtime.borrow();
+        let rasters = runtime
+            .grid
+            .mounted_indices()
+            .into_iter()
+            .filter(|index| runtime.grid.icon_presentation(*index) == Some(IconSlotPresentation::Raster))
+            .count();
+        assert_eq!(rasters, pending, "one repaint mounts every pending icon");
+        assert_eq!(runtime.icon_runtime.generation(), generation);
+        assert_eq!(runtime.icon_runtime.pending_count(), 0, "the mount is a cache hit");
+    }
+
+    #[test]
+    fn the_settlement_deadline_settles_a_silent_terminal() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.txt"), b"a").expect("the fixture writes");
+        let runtime = unsettled_runtime(&app, &tree);
+        wait_icons_rc(&app, &runtime);
+
+        let proxy = app.proxy();
+        app.set_timeout(Duration::from_millis(150), move |_| {
+            let _ = proxy.send(super::RuntimeEvent::ProtocolSettled);
+        });
+        app.advance(Duration::from_millis(100));
+        assert_eq!(
+            runtime.borrow().icon_runtime.protocol_settlement(),
+            ProtocolSettlement::Pending,
+            "the deadline has not expired"
+        );
+        app.advance(Duration::from_millis(60));
+        assert_eq!(runtime.borrow().icon_runtime.protocol_settlement(), ProtocolSettlement::Settled);
+        assert_eq!(runtime.borrow().grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
+    }
+
+    #[test]
+    fn a_reply_without_a_graphics_flag_does_not_settle() {
+        use opentui::native::CapabilityFlags;
+
+        let app = TestApp::new(120, 24);
+        assert!(
+            !super::icons::reports_graphics(super::icons::graphics_support_from_app(&app)),
+            "the headless terminal reports no image protocol"
+        );
+        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        assert!(!super::icons::reports_graphics(blocks));
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        assert!(super::icons::reports_graphics(kitty));
+        let sixel = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::SIXEL };
+        assert!(super::icons::reports_graphics(sixel));
+    }
+
+    #[test]
+    fn thumbnails_stay_active_under_blocks_and_stop_under_glyph() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert!(runtime.borrow().thumbs.active());
+
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::IconMode(IconMode::Blocks));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_thumbnail_policy(&app);
+        assert!(runtime.borrow().thumbs.active(), "blocks still paint thumbnails");
+
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::IconMode(IconMode::Glyph));
+        assert_eq!(runtime.borrow().state.icons().mode(), IconMode::Glyph, "the mode is stored");
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_thumbnail_policy(&app);
+        assert!(!runtime.borrow().thumbs.active(), "glyph mode turns thumbnails off");
+
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::IconMode(IconMode::Raster));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_thumbnail_policy(&app);
+        assert!(runtime.borrow().thumbs.active(), "raster mode turns them back on");
+    }
+
     use crate::shell::layout::SORT_ICON_WIDTH;
     use crate::shell::top_bar::{CrumbEmphasis, NavButton};
 
     fn top_bar_runtime(app: &TestApp, tree: &TempTree) -> ShellRuntime {
         let settings = ThemeSettings::default();
-        ShellRuntime::new(
+        let mut runtime = ShellRuntime::new(
             app,
             &tree.target(),
             &app.proxy(),
@@ -2062,7 +2250,9 @@ mod tests {
                 devices_probe: false,
                 listing_backend: Arc::new(SystemListingBackend),
             },
-        )
+        );
+        runtime.icon_runtime.settle();
+        runtime
     }
 
     #[test]
@@ -2236,7 +2426,7 @@ mod tests {
         let proxy = app.proxy();
         let tree = TempTree::new();
         let settings = ThemeSettings::default();
-        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let icons = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::Glyph);
         let mut runtime = ShellRuntime::new(
             &app,
             &tree.target(),
@@ -2355,7 +2545,7 @@ mod tests {
 
     fn overlay_runtime(app: &TestApp, tree: &TempTree, advanced: crate::config::AdvancedSettings) -> ShellRuntime {
         let settings = ThemeSettings::default();
-        ShellRuntime::new(
+        let mut runtime = ShellRuntime::new(
             app,
             &tree.target(),
             &app.proxy(),
@@ -2380,7 +2570,9 @@ mod tests {
                 devices_probe: false,
                 listing_backend: Arc::new(SystemListingBackend),
             },
-        )
+        );
+        runtime.icon_runtime.settle();
+        runtime
     }
 
     #[test]
@@ -2501,7 +2693,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_decode_permit_paints_the_placeholder_and_the_wide_box() {
+    fn a_held_decode_permit_keeps_the_wide_box_empty() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
         std::fs::write(tree.root.join("a.png"), thumbnail_png()).expect("the fixture writes");
@@ -2512,8 +2704,8 @@ mod tests {
             let runtime = runtime.borrow();
             assert_eq!(
                 runtime.grid.icon_presentation(0),
-                Some(IconSlotPresentation::Placeholder),
-                "an eligible row waits without a semantic icon"
+                Some(IconSlotPresentation::Empty),
+                "an eligible row waits with the wide slot empty"
             );
             let width = runtime.grid.icon_raster_cells(0).expect("the row is mounted").0;
             assert!(width > 2, "the wide slot is reserved from the first paint: {width}");
@@ -2526,7 +2718,7 @@ mod tests {
         let _ = app.render();
         {
             let runtime = runtime.borrow();
-            assert_eq!(runtime.list.icon_presentation(0), Some(IconSlotPresentation::Placeholder));
+            assert_eq!(runtime.list.icon_presentation(0), Some(IconSlotPresentation::Empty));
             assert_eq!(
                 runtime.list.thumbnail_descriptor(0).and_then(|(plan, _, _, _)| plan),
                 Some(crate::thumbs::ThumbnailPlan::Shape)
@@ -2544,7 +2736,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(mounted, "the released permit decodes and replaces the placeholder");
+        assert!(mounted, "the released permit decodes and fills the empty slot");
     }
 
     #[test]
@@ -2614,7 +2806,7 @@ mod tests {
         let _ = app.render();
         assert_eq!(
             runtime.borrow().grid.icon_presentation(0),
-            Some(IconSlotPresentation::Placeholder),
+            Some(IconSlotPresentation::Empty),
             "a different file at the slot cannot keep the old raster"
         );
         drop(held);
@@ -2658,7 +2850,7 @@ mod tests {
         let _ = app.render();
         assert_eq!(
             runtime.borrow().list.icon_presentation(0),
-            Some(IconSlotPresentation::Placeholder),
+            Some(IconSlotPresentation::Empty),
             "a different file at the row cannot keep the old raster"
         );
         drop(held);
@@ -2694,7 +2886,7 @@ mod tests {
             assert!(!presentations.is_empty(), "the scroll mounted rows");
             for (index, presentation) in presentations {
                 assert!(
-                    matches!(presentation, IconSlotPresentation::Placeholder | IconSlotPresentation::Raster),
+                    matches!(presentation, IconSlotPresentation::Empty | IconSlotPresentation::Raster),
                     "row {index} entered with {presentation:?}"
                 );
             }

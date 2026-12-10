@@ -18,18 +18,39 @@
 //! The graphics flags settle from terminal setup replies after startup, so the
 //! caller feeds a refreshed capability once the terminal reports itself; a
 //! capability change advances the generation the same way.
+//!
+//! ## Protocol settlement
+//!
+//! `ImageProtocol::Auto` resolves to the half-block fallback until the terminal
+//! answers its capability query, so a raster mounted before that answer paints
+//! blocks and is then replaced by Kitty/Sixel after a second raster. The
+//! runtime instead waits for [`ProtocolSettlement`] before mounting any raster.
+//!
+//! - States: `Pending` (the terminal has not answered; pixels are cached but
+//!   never mounted) and `Settled` (the protocol is known; cached pixels mount in
+//!   the same pass).
+//! - Event: [`IconRuntime::settle`] moves `Pending -> Settled`; it is idempotent.
+//! - Invariants:
+//!   - A non-glyph presentation never calls `mount_raster` while `Pending`.
+//!   - A `Pending` presentation still resolves or submits the raster, so the
+//!     final cache holds the pixels before settlement.
+//!   - Settlement never advances the generation and never clears cached pixels,
+//!     so the settled pass is a cache hit.
+//!   - `Glyph` mode and `GraphicsSupport::TextOnly` ignore settlement and mount
+//!     the codepoint at once.
+//!   - `Blocks` mounts the explicit half-block protocol and always flattens.
 
 use super::catalog::{Catalog, CatalogError};
 use super::glyph::{BundledFont, FontError};
 use super::raster::{Coverage, PixelBox, RasterError, Rasterizer, RgbaPixels};
 use super::state::{ColorChange, IconDiagnostics, IconEngine, LookupOutcome};
 use super::view::{IconView, MountOutcome};
-use super::{IconRecipe, IconSettings, IconStyle, IconTransparency};
+use super::{IconMode, IconRecipe, IconSettings, IconStyle, IconTransparency};
 use crate::config::TransparentBg;
 use crate::theme::Color;
 use crate::work::cpu::CpuPool;
 use crate::work::gate::{Gate, Permit};
-use opentui::native::{Capabilities, CapabilityFlags};
+use opentui::native::{Capabilities, CapabilityFlags, ImageProtocol};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
@@ -334,6 +355,21 @@ pub enum GlyphFallbackReason {
     GraphicsFailure,
 }
 
+/// Whether the terminal has answered the image capability query.
+///
+/// The runtime starts `Pending` so no raster is mounted while `OpenTUI`'s
+/// `Auto` protocol would still resolve to the half-block fallback. A `Pending`
+/// presentation still caches its pixels; settlement turns them into a mount
+/// without invalidating anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProtocolSettlement {
+    /// The protocol is not known yet; cached pixels stay unmounted.
+    #[default]
+    Pending,
+    /// The protocol is known; cached pixels mount in the same pass.
+    Settled,
+}
+
 /// The presentation mounted for one icon request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IconPresentation {
@@ -346,7 +382,8 @@ pub enum IconPresentation {
         /// Whether a failed glyph recipe used the procedural fallback.
         procedural_fallback: bool,
     },
-    /// A raster replacement is queued; the slot keeps its previous pixels.
+    /// A raster replacement is queued or the protocol has not settled; the
+    /// slot keeps its reserved state.
     Pending {
         /// The request generation.
         generation: u64,
@@ -481,6 +518,7 @@ pub struct IconRuntime {
     graphics: GraphicsSupport,
     transparent_bg: TransparentBg,
     scrim_dim: Option<u8>,
+    settlement: ProtocolSettlement,
     workers: Option<RasterWorkers>,
     pending: BTreeMap<u64, PendingRaster>,
     pending_counter: Arc<std::sync::atomic::AtomicUsize>,
@@ -495,6 +533,7 @@ impl fmt::Debug for IconRuntime {
             .field("graphics", &self.graphics)
             .field("transparent_bg", &self.transparent_bg)
             .field("scrim_dim", &self.scrim_dim)
+            .field("settlement", &self.settlement)
             .field("pending", &self.pending.len())
             .field("workers", &self.workers.is_some())
             .field("pending_counter", &self.pending_counter)
@@ -522,6 +561,7 @@ impl IconRuntime {
             graphics: GraphicsSupport::default(),
             transparent_bg: TransparentBg::Off,
             scrim_dim: None,
+            settlement: ProtocolSettlement::Pending,
             workers: None,
             pending: BTreeMap::new(),
             pending_counter: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -642,6 +682,21 @@ impl IconRuntime {
         self.graphics
     }
 
+    /// Whether the terminal has answered the image capability query.
+    #[must_use]
+    pub const fn protocol_settlement(&self) -> ProtocolSettlement {
+        self.settlement
+    }
+
+    /// Mark the image protocol settled so pending rasters may mount.
+    ///
+    /// Settlement is idempotent and deliberately touches nothing else: the
+    /// generation and every cached pixel stay exactly as they were, so the next
+    /// presentation is a cache hit instead of a second raster.
+    pub fn settle(&mut self) {
+        self.settlement = ProtocolSettlement::Settled;
+    }
+
     /// The current cache generation.
     #[must_use]
     pub fn generation(&self) -> u64 {
@@ -658,10 +713,18 @@ impl IconRuntime {
     /// setup replies after startup, so the caller re-reads them once the
     /// terminal reports itself and feeds the result here; an unchanged value
     /// does not churn the cache.
+    ///
+    /// Settled pixels stay cached. Settlement races the first rasters, and
+    /// discarding them re-rasterizes the whole visible set the instant the
+    /// terminal answers. The effective transparency is part of the final key,
+    /// so the unchanged variant stays a hit and only the changed one misses.
     pub fn set_graphics_support(&mut self, support: GraphicsSupport) {
         if self.graphics != support {
             self.graphics = support;
-            self.invalidate();
+            self.cancel_pending();
+            if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
+                engine.scrim_changed();
+            }
         }
     }
 
@@ -712,7 +775,9 @@ impl IconRuntime {
 
     /// The icon transparency one placement actually uses.
     ///
-    /// Force keeps straight alpha for resting icons on terminals that composite
+    /// `Blocks` always flattens, in every layer and before the force upgrade,
+    /// because the half-block protocol samples RGB only. Force keeps straight
+    /// alpha for resting icons on terminals that composite
     /// image alpha, so the artwork floats without a painted square. An active
     /// scrim instead flattens every resting icon, because the scrim dim is baked
     /// into the pixels and needs an opaque slot background to darken with the
@@ -720,7 +785,15 @@ impl IconRuntime {
     /// detected backdrop. Floating layers keep their configured treatment so
     /// opaque islands stay readable. Explicit alpha choices are left untouched
     /// outside a scrim.
-    const fn effective_transparency(&self, configured: IconTransparency, in_floating_layer: bool) -> IconTransparency {
+    const fn effective_transparency(
+        &self,
+        configured: IconTransparency,
+        mode: IconMode,
+        in_floating_layer: bool,
+    ) -> IconTransparency {
+        if matches!(mode, IconMode::Blocks) {
+            return IconTransparency::Flatten;
+        }
         if self.scrim_dim.is_some() && !in_floating_layer {
             return IconTransparency::Flatten;
         }
@@ -807,10 +880,15 @@ impl IconRuntime {
 
     /// Render one recipe and mount the selected presentation.
     ///
-    /// Raster mode reserves the slot without showing a terminal glyph while the
-    /// raster is prepared. A failed recipe uses the procedural raster. A
-    /// graphics failure selects the terminal-glyph fallback only after the
-    /// failure is known.
+    /// A raster reserves the slot without showing a terminal glyph while it is
+    /// prepared. A failed recipe uses the procedural raster. A graphics failure
+    /// selects the terminal-glyph fallback only after the failure is known.
+    ///
+    /// `Glyph` mode and text-only terminals mount the codepoint immediately.
+    /// Every raster mode waits for [`ProtocolSettlement::Settled`]: while
+    /// `Pending` the raster is cached and [`IconPresentation::Pending`] is
+    /// returned without mounting, so the first visible frame never paints the
+    /// half-block fallback.
     ///
     /// # Errors
     ///
@@ -824,6 +902,9 @@ impl IconRuntime {
     ) -> Result<IconPresentation, IconRuntimeError> {
         let pixel_box = self.physical_pixel_box(request.slot())?;
         let style = request.settings().style();
+        let mode = request.settings().mode();
+        let protocol = if matches!(mode, IconMode::Blocks) { ImageProtocol::Blocks } else { ImageProtocol::Auto };
+        view.set_protocol(protocol);
 
         if matches!(&self.backend, RuntimeBackend::Unavailable(_)) {
             let glyph = self.fallback_glyph(request.recipe(), style, GlyphFallbackReason::BundledResourceUnavailable);
@@ -834,7 +915,7 @@ impl IconRuntime {
                 request.tint(),
             );
         }
-        if request.settings().mode() == super::IconMode::ForcedGlyph {
+        if matches!(mode, IconMode::Glyph) {
             let glyph = self.fallback_glyph(request.recipe(), style, GlyphFallbackReason::ForcedMode);
             return self.mount_glyph_presentation(view, glyph, GlyphFallbackReason::ForcedMode, request.tint());
         }
@@ -849,7 +930,8 @@ impl IconRuntime {
         }
 
         let graphics_fallback = self.fallback_glyph(request.recipe(), style, GlyphFallbackReason::GraphicsFailure);
-        let transparency = self.effective_transparency(request.settings().transparency(), request.in_floating_layer());
+        let transparency =
+            self.effective_transparency(request.settings().transparency(), mode, request.in_floating_layer());
         let floating = request.in_floating_layer();
         let shade = self.scrim_dim.filter(|_| !floating).map(|alpha| 255 - alpha);
         if floating {
@@ -863,6 +945,7 @@ impl IconRuntime {
         }
         let tint = shade.map_or_else(|| request.tint(), |remaining| request.tint().shaded(remaining));
         let background = shade.map_or_else(|| request.background(), |remaining| request.background().shaded(remaining));
+        let settled = matches!(self.settlement, ProtocolSettlement::Settled);
         let (generation, step) = {
             let RuntimeBackend::Ready { engine, .. } = &mut self.backend else {
                 return Err(IconRuntimeError::RasterUnavailable);
@@ -987,18 +1070,25 @@ impl IconRuntime {
                 );
                 Ok(IconPresentation::Pending { generation })
             }
-            PresentStep::Mount { pixels, procedural_fallback } => match view.mount_raster(&pixels, generation) {
-                Ok(MountOutcome::Accepted) => {
-                    Ok(IconPresentation::Raster { generation, pixel_box, procedural_fallback })
+            PresentStep::Mount { pixels, procedural_fallback } => {
+                if !settled {
+                    // The pixels are already in the cache; the reserved slot
+                    // stays empty until the protocol settles.
+                    return Ok(IconPresentation::Pending { generation });
                 }
-                Ok(MountOutcome::Stale) => Err(IconRuntimeError::StaleGeneration),
-                Err(_) => self.mount_glyph_presentation(
-                    view,
-                    graphics_fallback,
-                    GlyphFallbackReason::GraphicsFailure,
-                    request.tint(),
-                ),
-            },
+                match view.mount_raster(&pixels, generation) {
+                    Ok(MountOutcome::Accepted) => {
+                        Ok(IconPresentation::Raster { generation, pixel_box, procedural_fallback })
+                    }
+                    Ok(MountOutcome::Stale) => Err(IconRuntimeError::StaleGeneration),
+                    Err(_) => self.mount_glyph_presentation(
+                        view,
+                        graphics_fallback,
+                        GlyphFallbackReason::GraphicsFailure,
+                        request.tint(),
+                    ),
+                }
+            }
         }
     }
 
@@ -1215,7 +1305,7 @@ impl Error for IconRuntimeError {}
 mod tests {
     use super::{
         CellPixelSize, GlyphFallbackReason, GraphicsSupport, IconPresentation, IconRenderRequest, IconRuntime,
-        IconSemanticRequest, IconSlotSize, RuntimeBackend, RuntimeUnavailable, TerminalMetrics,
+        IconSemanticRequest, IconSlotSize, ProtocolSettlement, RuntimeBackend, RuntimeUnavailable, TerminalMetrics,
         graphics_support_for_session,
     };
     use crate::config::TransparentBg;
@@ -1227,7 +1317,7 @@ mod tests {
     use crate::theme::Color;
     use crate::work::cpu::CpuPool;
     use crate::work::gate::Gate;
-    use opentui::native::CapabilityFlags;
+    use opentui::native::{CapabilityFlags, ImageProtocol};
     use opentui::testing::TestApp;
     use std::sync::Arc;
     use std::sync::mpsc::{Receiver, channel};
@@ -1239,6 +1329,7 @@ mod tests {
             let _ = sender.send(result);
         });
         runtime.workers = Some(super::RasterWorkers { cpu: Arc::new(CpuPool::new(1)), gate, sink });
+        runtime.settle();
         receiver
     }
 
@@ -1253,9 +1344,27 @@ mod tests {
         )
     }
 
+    fn request_with(recipe: &IconRecipe, settings: IconSettings, in_floating_layer: bool) -> IconRenderRequest<'_> {
+        IconRenderRequest::new(
+            recipe,
+            IconSlotSize::new(2, 2),
+            settings,
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(0, 0, 0),
+            in_floating_layer,
+        )
+    }
+
     fn hits(runtime: &IconRuntime) -> u64 {
         match runtime.diagnostics() {
             super::IconRuntimeDiagnostics::Ready(diagnostics) => diagnostics.cache_hits(),
+            super::IconRuntimeDiagnostics::Unavailable(_) => 0,
+        }
+    }
+
+    fn misses(runtime: &IconRuntime) -> u64 {
+        match runtime.diagnostics() {
+            super::IconRuntimeDiagnostics::Ready(diagnostics) => diagnostics.cache_misses(),
             super::IconRuntimeDiagnostics::Unavailable(_) => 0,
         }
     }
@@ -1323,11 +1432,12 @@ mod tests {
         assert!(!GraphicsSupport::TextOnly.supports_alpha_images());
     }
 
-    /// A runtime with one capability and background mode, for the policy tests.
+    /// A runtime with one capability, background mode, and a settled protocol.
     fn policy_runtime(support: GraphicsSupport, mode: TransparentBg) -> IconRuntime {
         let mut runtime = IconRuntime::new();
         runtime.set_graphics_support(support);
         runtime.set_transparent_bg(mode);
+        runtime.settle();
         runtime
     }
 
@@ -1337,17 +1447,17 @@ mod tests {
         let runtime = policy_runtime(kitty, TransparentBg::Force);
 
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
             IconTransparency::AlphaExceptFloating,
             "force upgrades flattened resting icons to alpha"
         );
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, false).resolve(false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false).resolve(false),
             crate::icons::RasterTransparency::Alpha,
             "the resting placement keeps straight alpha"
         );
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Alpha, false),
+            runtime.effective_transparency(IconTransparency::Alpha, IconMode::Raster, false),
             IconTransparency::Alpha,
             "an explicit alpha choice is left untouched"
         );
@@ -1359,7 +1469,7 @@ mod tests {
         let runtime = policy_runtime(kitty, TransparentBg::Force);
 
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, true),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, true),
             IconTransparency::Flatten,
             "floating islands keep flattening so they stay readable"
         );
@@ -1371,7 +1481,7 @@ mod tests {
         let runtime = policy_runtime(blocks, TransparentBg::Force);
 
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
             IconTransparency::Flatten,
             "the half-block fallback cannot show alpha, so it keeps the detected backdrop"
         );
@@ -1382,9 +1492,12 @@ mod tests {
         let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
         let runtime = policy_runtime(kitty, TransparentBg::Off);
 
-        assert_eq!(runtime.effective_transparency(IconTransparency::Flatten, false), IconTransparency::Flatten);
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::AlphaExceptFloating, false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
+            IconTransparency::Flatten
+        );
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::AlphaExceptFloating, IconMode::Raster, false),
             IconTransparency::AlphaExceptFloating
         );
     }
@@ -1393,22 +1506,25 @@ mod tests {
     fn an_active_scrim_flattens_resting_icons() {
         let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
         let mut runtime = policy_runtime(kitty, TransparentBg::Off);
-        assert_eq!(runtime.effective_transparency(IconTransparency::Flatten, false), IconTransparency::Flatten);
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
+            IconTransparency::Flatten
+        );
 
         runtime.set_scrim_dim(Some(89));
 
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
             IconTransparency::Flatten,
             "the scrim dim is baked into the pixels, so the raster stays opaque"
         );
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Alpha, false),
+            runtime.effective_transparency(IconTransparency::Alpha, IconMode::Raster, false),
             IconTransparency::Flatten,
             "even an alpha choice flattens under the scrim so its background can dim with the cells"
         );
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, true),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, true),
             IconTransparency::Flatten,
             "panel icons sit above the scrim and keep their readable flatten"
         );
@@ -1419,14 +1535,14 @@ mod tests {
         let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
         let mut runtime = policy_runtime(kitty, TransparentBg::Force);
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
             IconTransparency::AlphaExceptFloating
         );
 
         runtime.set_scrim_dim(Some(89));
 
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
             IconTransparency::Flatten,
             "the force alpha path would otherwise show the undimmed desktop behind the icon"
         );
@@ -1440,7 +1556,7 @@ mod tests {
         runtime.set_scrim_dim(Some(89));
 
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
             IconTransparency::Flatten,
             "the half-block fallback samples RGB only, so it keeps the flatten backdrop"
         );
@@ -1582,7 +1698,7 @@ mod tests {
         // The startup snapshot sees no graphics flags, so Force keeps flattening.
         let mut runtime = policy_runtime(GraphicsSupport::default(), TransparentBg::Force);
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
             IconTransparency::Flatten,
             "before the terminal reports itself, the resting icon flattens"
         );
@@ -1593,18 +1709,18 @@ mod tests {
         runtime.set_graphics_support(kitty);
 
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
             IconTransparency::AlphaExceptFloating,
             "the late capability upgrades the resting icon to alpha"
         );
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, false).resolve(false),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false).resolve(false),
             crate::icons::RasterTransparency::Alpha,
             "the resting placement keeps straight alpha"
         );
         assert!(runtime.generation() > before, "the upgrade re-presents the mounted icon");
         assert_eq!(
-            runtime.effective_transparency(IconTransparency::Flatten, true),
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, true),
             IconTransparency::Flatten,
             "floating icons keep flattening even after the upgrade"
         );
@@ -1639,6 +1755,39 @@ mod tests {
         };
         assert!(after > before, "the capability upgrade re-presents the mounted icon");
         assert!(view.has_image());
+    }
+
+    #[test]
+    fn a_capability_change_re_presents_without_discarding_the_cached_pixels() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = policy_runtime(GraphicsSupport::default(), TransparentBg::Off);
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+        let request = IconRenderRequest::new(
+            &file_recipe,
+            IconSlotSize::new(2, 2),
+            IconSettings::default(),
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(0, 0, 0),
+            false,
+        );
+
+        let first = runtime.present(&mut view, request).expect("the first raster should mount");
+        let IconPresentation::Raster { generation: before, .. } = first else {
+            panic!("the first icon should be a raster");
+        };
+        let misses_after_first = misses(&runtime);
+
+        runtime.set_graphics_support(GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS });
+        let second = runtime.present(&mut view, request).expect("the re-present should mount");
+        let IconPresentation::Raster { generation: after, .. } = second else {
+            panic!("the re-presented icon should be a raster");
+        };
+
+        assert!(after > before, "the capability change re-presents the mounted icon");
+        assert_eq!(misses(&runtime), misses_after_first, "the cached pixels survive the capability change");
+        assert!(hits(&runtime) > 0, "the re-present is a cache hit");
     }
 
     #[test]
@@ -1741,7 +1890,7 @@ mod tests {
         let mut runtime = IconRuntime::new();
         runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
         let mut view = IconView::new(&app, 2, 2);
-        let settings = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let settings = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::Glyph);
 
         let presentation = runtime
             .present(
@@ -1822,6 +1971,7 @@ mod tests {
     fn a_graphics_failure_selects_the_terminal_glyph_fallback() {
         let app = TestApp::new(20, 5);
         let mut runtime = IconRuntime::new();
+        runtime.settle();
         let mut view = IconView::new(&app, 2, 2);
         view.reject_next_raster_mount();
 
@@ -1848,6 +1998,7 @@ mod tests {
     fn a_failed_glyph_uses_the_procedural_raster_instead_of_terminal_text() {
         let app = TestApp::new(20, 5);
         let mut runtime = IconRuntime::new();
+        runtime.settle();
         runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
         let mut view = IconView::new(&app, 2, 2);
         let catalog = Catalog::embedded().expect("the embedded manifest should parse");
@@ -1881,6 +2032,7 @@ mod tests {
     fn a_semantic_ui_role_mounts_a_raster_in_normal_mode() {
         let app = TestApp::new(20, 5);
         let mut runtime = IconRuntime::new();
+        runtime.settle();
         runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
         let mut view = IconView::new(&app, 1, 1);
 
@@ -1908,7 +2060,7 @@ mod tests {
         let app = TestApp::new(20, 5);
         let mut runtime = IconRuntime::new();
         let mut view = IconView::new(&app, 1, 1);
-        let settings = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::ForcedGlyph);
+        let settings = IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, IconMode::Glyph);
 
         let presentation = runtime
             .present_semantic(
@@ -1932,6 +2084,7 @@ mod tests {
     fn normal_mode_mounts_a_raster_without_a_glyph() {
         let app = TestApp::new(20, 5);
         let mut runtime = IconRuntime::new();
+        runtime.settle();
         runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
         let mut view = IconView::new(&app, 2, 2);
 
@@ -1951,6 +2104,7 @@ mod tests {
 
         assert!(matches!(presentation, IconPresentation::Raster { .. }));
         assert!(view.has_image());
+        assert_eq!(view.protocol(), ImageProtocol::Auto, "raster mode lets the terminal choose");
         assert_eq!(view.raster_size(), Some((20, 32)));
     }
 
@@ -2115,5 +2269,115 @@ mod tests {
         assert!(results.try_recv().is_err(), "no second job was queued");
         runtime.present(&mut view, worker_request(&file_recipe)).expect("the settled hit mounts");
         assert!(view.has_image());
+    }
+
+    #[test]
+    fn a_pending_protocol_never_mounts_but_fills_the_final_cache() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+        assert_eq!(runtime.protocol_settlement(), ProtocolSettlement::Pending, "startup is pending");
+
+        let presentation = runtime.present(&mut view, worker_request(&file_recipe)).expect("the miss is accepted");
+
+        assert!(matches!(presentation, IconPresentation::Pending { .. }));
+        assert!(!view.has_image(), "a pending presentation never mounts");
+        assert_eq!(view.presentation(), IconSlotPresentation::Pending);
+        assert_eq!(misses(&runtime), 1, "the pixels rasterize into the final cache anyway");
+
+        let again = runtime.present(&mut view, worker_request(&file_recipe)).expect("the pending hit is accepted");
+        assert!(matches!(again, IconPresentation::Pending { .. }));
+        assert!(!view.has_image(), "a pending cache hit does not mount either");
+        assert_eq!(hits(&runtime), 1, "the second pending presentation is already a hit");
+        assert_eq!(misses(&runtime), 1, "the second pending presentation does not rasterize");
+    }
+
+    #[test]
+    fn settling_mounts_from_the_cache_without_a_second_raster() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+        runtime.present(&mut view, worker_request(&file_recipe)).expect("the miss is cached");
+        let generation = runtime.generation();
+
+        runtime.settle();
+        runtime.settle();
+        assert_eq!(runtime.protocol_settlement(), ProtocolSettlement::Settled, "settling is idempotent");
+        assert_eq!(runtime.generation(), generation, "settling does not advance the generation");
+        assert_eq!(misses(&runtime), 1, "settling never clears the cached pixels");
+
+        let presentation = runtime.present(&mut view, worker_request(&file_recipe)).expect("the hit mounts");
+
+        assert!(matches!(presentation, IconPresentation::Raster { .. }));
+        assert!(view.has_image(), "the settled present mounts the cached pixels");
+        assert_eq!(misses(&runtime), 1, "the settled mount rasterizes nothing");
+        assert_eq!(hits(&runtime), 1, "the settled mount reuses the cache");
+    }
+
+    #[test]
+    fn blocks_always_flattens_under_force_on_an_alpha_terminal() {
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let runtime = policy_runtime(kitty, TransparentBg::Force);
+
+        for configured in [IconTransparency::Flatten, IconTransparency::Alpha] {
+            let effective = runtime.effective_transparency(configured, IconMode::Blocks, false);
+            assert_eq!(effective, IconTransparency::Flatten, "force cannot upgrade half blocks");
+            assert_eq!(effective.resolve(false), crate::icons::RasterTransparency::Flatten);
+        }
+    }
+
+    #[test]
+    fn blocks_always_flattens_inside_a_floating_layer() {
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let runtime = policy_runtime(kitty, TransparentBg::Force);
+
+        for configured in [IconTransparency::Flatten, IconTransparency::Alpha] {
+            let effective = runtime.effective_transparency(configured, IconMode::Blocks, true);
+            assert_eq!(effective, IconTransparency::Flatten, "a floating half-block icon stays flat");
+            assert_eq!(effective.resolve(true), crate::icons::RasterTransparency::Flatten);
+        }
+    }
+
+    #[test]
+    fn blocks_mode_mounts_a_half_block_raster() {
+        let app = TestApp::new(20, 5);
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let mut runtime = policy_runtime(kitty, TransparentBg::Force);
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let mut view = IconView::new(&app, 2, 2);
+        let settings = IconSettings::new(IconStyle::Filled, IconTransparency::Alpha, IconMode::Blocks);
+
+        let presentation = runtime
+            .present(&mut view, request_with(&recipe(), settings, false))
+            .expect("the block raster should mount");
+
+        assert!(matches!(presentation, IconPresentation::Raster { .. }));
+        assert!(view.has_image());
+        assert_eq!(view.protocol(), ImageProtocol::Blocks, "blocks mode forces the half-block protocol");
+    }
+
+    #[test]
+    fn glyph_mode_creates_no_image_and_queues_no_raster() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let _results = wire(&mut runtime, Arc::clone(&gate));
+        let mut view = IconView::new(&app, 2, 2);
+        let settings = IconSettings::new(IconStyle::Filled, IconTransparency::Alpha, IconMode::Glyph);
+
+        let presentation =
+            runtime.present(&mut view, request_with(&recipe(), settings, false)).expect("the glyph should mount");
+
+        assert!(matches!(presentation, IconPresentation::Glyph { reason: GlyphFallbackReason::ForcedMode, .. }));
+        assert!(!view.has_image());
+        assert_eq!(runtime.pending_count(), 0, "glyph mode queues no raster");
+        assert_eq!(misses(&runtime), 0, "glyph mode rasterizes nothing");
+        drop(held);
     }
 }

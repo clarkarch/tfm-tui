@@ -82,6 +82,7 @@ pub struct IconView {
     raster_cells: (u16, u16),
     thumbnail_cells: Option<(u16, u16)>,
     thumbnail_fit: ImageFit,
+    protocol: ImageProtocol,
     mounted: MountedIcon,
     pending: Option<u64>,
     dim_exemption: DimExemption,
@@ -130,6 +131,7 @@ impl IconView {
             raster_cells: (width_cells, height_cells),
             thumbnail_cells: None,
             thumbnail_fit: ImageFit::Contain,
+            protocol: ImageProtocol::Auto,
             mounted: MountedIcon::Empty { generation: 0 },
             pending: None,
             dim_exemption: DimExemption::Inherit,
@@ -142,6 +144,24 @@ impl IconView {
     #[must_use]
     pub fn slot(&self) -> &View {
         &self.root
+    }
+
+    /// Force the image protocol every later raster mount uses.
+    ///
+    /// [`IconView::new`] starts at [`ImageProtocol::Auto`]. The runtime sets
+    /// [`ImageProtocol::Blocks`] for `blocks` mode and `Auto` otherwise.
+    pub fn set_protocol(&mut self, protocol: ImageProtocol) {
+        if self.protocol == protocol {
+            return;
+        }
+        self.protocol = protocol;
+        self.raster.protocol(protocol);
+    }
+
+    /// The image protocol used by later raster mounts.
+    #[cfg(test)]
+    pub(crate) fn protocol(&self) -> ImageProtocol {
+        self.protocol
     }
 
     /// Keep the raster fully opaque under a modal scrim dim.
@@ -516,6 +536,20 @@ mod tests {
     use opentui::native::ImageFit;
     use opentui::prelude::{Container, Widget};
     use opentui::testing::TestApp;
+
+    #[test]
+    fn a_forced_protocol_replaces_auto_and_still_mounts() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+        assert_eq!(icon.protocol(), opentui::native::ImageProtocol::Auto, "a new slot starts automatic");
+        app.root().add(icon.slot());
+
+        icon.set_protocol(opentui::native::ImageProtocol::Blocks);
+        assert_eq!(icon.protocol(), opentui::native::ImageProtocol::Blocks);
+        icon.mount_raster(&pixels(), 1).expect("the image should mount");
+        let _ = app.render();
+        assert_eq!(icon.presentation(), IconSlotPresentation::Raster);
+    }
 
     fn pixels() -> RgbaPixels {
         RgbaPixels::from_rgba(2, 2, [20, 40, 60, 255].repeat(4)).expect("the pixel buffer should be valid")

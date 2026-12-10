@@ -311,6 +311,8 @@ pub(crate) enum RuntimeEvent {
     ThumbnailSettled(crate::thumbs::pool::ThumbnailResult),
     /// One icon raster worker settled.
     RasterSettled(crate::icons::runtime::RasterResult),
+    /// The terminal proved its graphics capability, or the settlement deadline expired.
+    ProtocolSettled,
     /// A filter rank worker settled.
     FilterRanked {
         /// The stamped search generation.

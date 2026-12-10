@@ -167,11 +167,46 @@ impl RasterTransparency {
 /// How an icon is presented to the terminal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IconMode {
-    /// Render and mount a terminal-independent raster.
+    /// Mount a raster with `OpenTUI`'s live protocol selection.
     #[default]
     Raster,
+    /// Mount a raster with the explicit half-block protocol and always flatten.
+    Blocks,
     /// Mount a terminal font character as an explicit compatibility fallback.
-    ForcedGlyph,
+    Glyph,
+}
+
+impl IconMode {
+    /// Parse a stable icon-mode name.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "raster" => Some(Self::Raster),
+            "blocks" => Some(Self::Blocks),
+            "glyph" => Some(Self::Glyph),
+            _ => None,
+        }
+    }
+
+    /// The stable public name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Raster => "raster",
+            Self::Blocks => "blocks",
+            Self::Glyph => "glyph",
+        }
+    }
+
+    /// The human-readable name shown in Settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Raster => "Raster",
+            Self::Blocks => "Blocks",
+            Self::Glyph => "Glyph",
+        }
+    }
 }
 
 /// The validated icon presentation settings.
@@ -227,8 +262,8 @@ impl IconSettings {
 
     /// Whether the compatibility glyph mode is enabled.
     #[must_use]
-    pub const fn forced_glyphs(self) -> bool {
-        matches!(self.mode, IconMode::ForcedGlyph)
+    pub const fn uses_glyphs(self) -> bool {
+        matches!(self.mode, IconMode::Glyph)
     }
 }
 
@@ -356,7 +391,7 @@ impl fmt::Display for RecipeIdentity {
 
 #[cfg(test)]
 mod tests {
-    use super::{IconTransparency, RasterTransparency};
+    use super::{IconMode, IconSettings, IconStyle, IconTransparency, RasterTransparency};
 
     #[test]
     fn alpha_except_floating_flattens_only_inside_floating_layers() {
@@ -370,5 +405,32 @@ mod tests {
         assert_eq!(IconTransparency::Flatten.resolve(true), RasterTransparency::Flatten);
         assert_eq!(IconTransparency::Alpha.resolve(false), RasterTransparency::Alpha);
         assert_eq!(IconTransparency::Alpha.resolve(true), RasterTransparency::Alpha);
+    }
+
+    #[test]
+    fn icon_mode_parses_its_stable_names_and_labels() {
+        assert_eq!(IconMode::parse("raster"), Some(IconMode::Raster));
+        assert_eq!(IconMode::parse("blocks"), Some(IconMode::Blocks));
+        assert_eq!(IconMode::parse("glyph"), Some(IconMode::Glyph));
+        assert_eq!(IconMode::parse("forced-glyphs"), None, "the retired key value is not a mode name");
+        for mode in [IconMode::Raster, IconMode::Blocks, IconMode::Glyph] {
+            assert_eq!(IconMode::parse(mode.as_str()), Some(mode), "as_str round-trips");
+            assert!(!mode.label().is_empty(), "every mode has a label");
+        }
+    }
+
+    #[test]
+    fn icon_mode_defaults_to_raster() {
+        assert_eq!(IconMode::default(), IconMode::Raster);
+        assert_eq!(IconSettings::default().mode(), IconMode::Raster);
+    }
+
+    #[test]
+    fn uses_glyphs_is_true_only_for_glyph_mode() {
+        let settings = |mode| IconSettings::new(IconStyle::Filled, IconTransparency::Flatten, mode);
+
+        assert!(!settings(IconMode::Raster).uses_glyphs());
+        assert!(!settings(IconMode::Blocks).uses_glyphs());
+        assert!(settings(IconMode::Glyph).uses_glyphs());
     }
 }

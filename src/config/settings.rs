@@ -17,7 +17,7 @@ use crate::browser::geometry::{
     TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
 };
 use crate::config::{DOUBLE_CLICK_MS_RANGE, PREVIEW_WIDTH_RANGE, SIDEBAR_WIDTH_RANGE, WHEEL_STEP_RANGE};
-use crate::icons::{IconSettings, IconStyle};
+use crate::icons::{IconMode, IconSettings, IconStyle};
 use crate::keys::action::Action;
 use crate::keys::config::KeyConfig;
 use crate::keys::presets::KeymapPreset;
@@ -66,8 +66,8 @@ pub(crate) enum SettingsRowId {
     IconStyle,
     /// The thumbnail fit row.
     ThumbnailFit,
-    /// The forced terminal-glyph row.
-    ForcedGlyphs,
+    /// The icon presentation mode row.
+    IconMode,
     /// The grid tile width row.
     TileWidth,
     /// The gap between grid tiles.
@@ -614,15 +614,12 @@ impl SettingsModel {
                 let fit = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::ThumbnailFit(fit) })
             }
-            SettingsRowId::ForcedGlyphs => {
-                let choices = [false, true];
-                let current_index = choices.iter().position(|choice| *choice == context.icons.forced_glyphs())?;
+            SettingsRowId::IconMode => {
+                let choices = [IconMode::Raster, IconMode::Blocks, IconMode::Glyph];
+                let current_index = choices.iter().position(|choice| *choice == context.icons.mode())?;
                 let next_index = next_index(current_index, choices.len(), direction);
-                let enabled = *choices.get(next_index)?;
-                Some(SettingsAdjustment {
-                    settings: self.settings.clone(),
-                    change: ConfigChange::ForcedGlyphs(enabled),
-                })
+                let mode = *choices.get(next_index)?;
+                Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::IconMode(mode) })
             }
             SettingsRowId::TileWidth
             | SettingsRowId::TileHeight
@@ -1099,7 +1096,7 @@ impl SettingsModel {
             ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => {
                 return None;
             }
-            ConfigKey::ForcedGlyphs => SettingsRowId::ForcedGlyphs,
+            ConfigKey::IconMode => SettingsRowId::IconMode,
             ConfigKey::ThumbnailFit => SettingsRowId::ThumbnailFit,
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
                 SidebarKey::Width => SettingsRowId::SidebarWidth,
@@ -1211,7 +1208,7 @@ impl SettingsModel {
             SettingsRowId::UiStyle => context.ui_style.label().to_owned(),
             SettingsRowId::TransparentBg => context.transparent_bg.label().to_owned(),
             SettingsRowId::IconStyle => context.icons.style().label().to_owned(),
-            SettingsRowId::ForcedGlyphs => on_off(context.icons.forced_glyphs()),
+            SettingsRowId::IconMode => context.icons.mode().label().to_owned(),
             SettingsRowId::ThumbnailFit => context.thumbnail_fit().label().to_owned(),
             SettingsRowId::TileWidth => format!("{} cells", context.layout().tile_width()),
             SettingsRowId::Gap => format!("{} cells", context.layout().gap()),
@@ -1467,7 +1464,7 @@ mod tests {
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
         assert_eq!(rows[3].id, SettingsRowId::TransparentBg);
         assert_eq!(rows[4].id, SettingsRowId::IconStyle);
-        assert_eq!(rows[5].id, SettingsRowId::ForcedGlyphs);
+        assert_eq!(rows[5].id, SettingsRowId::IconMode);
         assert_eq!(rows[6].id, SettingsRowId::ThumbnailFit);
         assert_eq!(rows[7].id, SettingsRowId::Wrap);
         assert_eq!(rows[8].id, SettingsRowId::TruncatePosition);
@@ -2241,6 +2238,37 @@ mod tests {
     }
 
     #[test]
+    fn icon_mode_choices_wrap_in_raster_blocks_glyph_order() {
+        let model = model();
+        let context =
+            |mode| SettingsContext { icons: IconSettings::default().with_mode(mode), ..context(UiStyle::Solid) };
+
+        let adjustment = model
+            .adjust(SettingsRowId::IconMode, SettingDirection::Next, &context(IconMode::Raster))
+            .expect("the raster mode should advance");
+        assert_eq!(adjustment.change, ConfigChange::IconMode(IconMode::Blocks));
+
+        let adjustment = model
+            .adjust(SettingsRowId::IconMode, SettingDirection::Next, &context(IconMode::Blocks))
+            .expect("the blocks mode should advance");
+        assert_eq!(adjustment.change, ConfigChange::IconMode(IconMode::Glyph));
+
+        let adjustment = model
+            .adjust(SettingsRowId::IconMode, SettingDirection::Next, &context(IconMode::Glyph))
+            .expect("the glyph mode should wrap");
+        assert_eq!(adjustment.change, ConfigChange::IconMode(IconMode::Raster));
+
+        let adjustment = model
+            .adjust(SettingsRowId::IconMode, SettingDirection::Previous, &context(IconMode::Raster))
+            .expect("the raster mode should wrap back");
+        assert_eq!(adjustment.change, ConfigChange::IconMode(IconMode::Glyph));
+
+        let rows = model.rows("", &context(IconMode::Blocks), None);
+        let row = rows.iter().find(|row| row.id == SettingsRowId::IconMode).expect("the row should exist");
+        assert_eq!(row.value, "Blocks");
+    }
+
+    #[test]
     fn icon_choices_use_the_documented_orders() {
         let model = model();
 
@@ -2253,7 +2281,7 @@ mod tests {
             UiStyle::Solid,
             TransparentBg::Off,
             ThumbnailFit::Fit,
-            IconSettings::default().with_style(IconStyle::Filled).with_mode(IconMode::ForcedGlyph),
+            IconSettings::default().with_style(IconStyle::Filled).with_mode(IconMode::Glyph),
             BrowserLayout::default(),
             crate::config::SidebarSettings::default(),
             crate::config::DOUBLE_CLICK_MS_DEFAULT,
@@ -2283,9 +2311,9 @@ mod tests {
             crate::config::ContextMenuSettings::default(),
         );
         let adjustment = model
-            .adjust(SettingsRowId::ForcedGlyphs, SettingDirection::Next, &forced)
-            .expect("forced glyphs should adjust");
-        assert_eq!(adjustment.change, ConfigChange::ForcedGlyphs(false));
+            .adjust(SettingsRowId::IconMode, SettingDirection::Next, &forced)
+            .expect("the icon mode should adjust");
+        assert_eq!(adjustment.change, ConfigChange::IconMode(IconMode::Raster));
     }
 }
 

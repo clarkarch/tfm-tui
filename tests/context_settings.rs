@@ -109,6 +109,14 @@ fn open_page_with(
         app.press("down");
     }
     app.press("enter");
+    // Test timers ride the manual clock, so walk past the protocol deadline
+    // before a test reads an icon cell, then let the rasters land.
+    app.advance(Duration::from_millis(160));
+    assert!(
+        app.wait_until(Duration::from_secs(5), || handle.icons_pending() == 0),
+        "the page icons settle:\n{}",
+        app.render().text()
+    );
     handle
 }
 
