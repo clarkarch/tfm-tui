@@ -1,6 +1,6 @@
 > [!WARNING]
 > tfm is being rewritten in Rust. WIP.
-> The Rust version is on the [`tfm-rs`](https://github.com/clarkarch/tfm-tui/tree/tfm-rs) branch if someone wants to test it. It is incomplete and buggy, not ready for daily use. `main` remains the stable branch for now.
+> The Rust version is on the [`tfm-rs`](https://github.com/clarkarch/tfm-tui/tree/tfm-rs) branch if someone wants to test it. It is incomplete and buggy, not ready for daily use yet. `main` remains the stable branch for now.
 
 <h1 align="center">
   <img src="assets/icons/tfm.svg" width="192" alt="tfm logo"><br>
