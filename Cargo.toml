@@ -9,7 +9,7 @@ publish = false
 # We keep upstream's crate names, so Rust code still imports `opentui`. Swapping
 # forks changes the source, not our imports. The fork includes the native Linux
 # library, so builds need no extra toolchain or download.
-opentui = { git = "https://github.com/clarkarch/opentui-fork", tag = "v0.9.13-fork.3" }
+opentui = { git = "https://github.com/clarkarch/opentui-fork", tag = "v0.9.13-fork.5" }
 fontdue = "=0.9.5"
 tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
 toml = "1.2.1"
@@ -45,6 +45,10 @@ path = "scripts/dump-grid.rs"
 [[example]]
 name = "filter-benchmark"
 path = "scripts/filter-benchmark.rs"
+
+[[example]]
+name = "listing-timing"
+path = "scripts/listing-timing.rs"
 
 [[example]]
 name = "thumb-benchmark"

@@ -66,10 +66,16 @@ impl CommandEditorView {
     fn new(app: &App, proxy: &AppProxy) -> Self {
         let root = View::new(app).column().width(Length::Percent(100.0)).grow(1.0).gap(0);
         let inputs = |field: EditorField, longest: usize| {
-            let input = Input::new(app).height(1).grow(1.0).max_length(longest).focusable(true);
+            let input =
+                Input::new(app).height(1).grow(1.0).max_length(longest).focusable(true).set_keymap(Input::gui_keymap());
             let focus = proxy.clone();
-            input.on_focus(move |_, _| {
-                let _ = focus.send(RuntimeEvent::State(ShellEvent::FocusDialogEditor(field)));
+            input.on_focus(move |_, focused| {
+                // The handler runs on blur too; reporting a blur would hand
+                // the editor's focus back to the field that just lost it and
+                // ping-pong between them on every key.
+                if focused {
+                    let _ = focus.send(RuntimeEvent::State(ShellEvent::FocusDialogEditor(field)));
+                }
             });
             let change = proxy.clone();
             input.on_change(move |_, value| {
@@ -108,8 +114,9 @@ impl CommandEditorView {
     fn color(&self, resolved: &ResolvedTheme, surface: OpenColor) {
         let text = super::theme_adapter::to_open_color(resolved.text_base);
         let selected = super::theme_adapter::to_open_color(resolved.surface_selected);
+        let text_selection = super::theme_adapter::text_selection_colors(resolved);
         for input in [&self.label, &self.command, &self.icon] {
-            input.colors(text, surface).focused_colors(text, selected);
+            input.colors(text, surface).focused_colors(text, selected).selection_colors(text_selection);
         }
         let muted = super::theme_adapter::to_open_color(resolved.text_muted);
         for text_widget in [&self.meta, &self.surfaces, &self.timeout, &self.preview, &self.test] {
@@ -133,7 +140,7 @@ impl BulkView {
     fn new(app: &App, proxy: &AppProxy) -> Self {
         let root = View::new(app).column().width(Length::Percent(100.0)).grow(1.0);
         let input_row = View::new(app).row().height(1).padding_x(1).gap(1);
-        let input = Input::new(app).height(1).grow(1.0).max_length(255).focusable(true);
+        let input = Input::new(app).height(1).grow(1.0).max_length(255).focusable(true).set_keymap(Input::gui_keymap());
         let change = proxy.clone();
         input.on_change(move |_, value| {
             let _ = change.send(RuntimeEvent::DialogStem(value.to_owned()));
@@ -187,7 +194,10 @@ impl BulkView {
         let surface = super::theme_adapter::to_open_color(surface);
         let text = super::theme_adapter::to_open_color(resolved.text_base);
         let selected = super::theme_adapter::to_open_color(resolved.surface_selected);
-        self.input.colors(text, surface).focused_colors(text, selected);
+        self.input
+            .colors(text, surface)
+            .focused_colors(text, selected)
+            .selection_colors(super::theme_adapter::text_selection_colors(resolved));
         let muted = super::theme_adapter::to_open_color(resolved.text_muted);
         for label in &self.labels {
             label.fg(muted);
@@ -543,7 +553,9 @@ impl DialogView {
     fn sync_bulk(&self, app: &App, dialog: &Dialog, resolved: &ResolvedTheme, surface: crate::theme::Color) {
         let stem = dialog.bulk_stem().unwrap_or_default();
         let style = dialog.bulk_style().unwrap_or(NumberStyle::Plain);
-        if self.bulk.input.value() != stem {
+        // Same ownership rule: the focused field is authoritative, and the
+        // dialog's stem trails it by one runtime event.
+        if !self.bulk.input.is_focused() && self.bulk.input.value() != stem {
             self.bulk.input.set_value(stem);
         }
         self.bulk.color(resolved, surface, style);
@@ -728,7 +740,9 @@ fn on_off(value: bool) -> &'static str {
 }
 
 fn load_input(input: &Input, value: &str) {
-    if input.value() != value {
+    // A focused Input owns its text and undo history; the editor's copy trails
+    // it by one runtime event. Rewriting it between keystrokes would clear undo.
+    if !input.is_focused() && input.value() != value {
         input.set_value(value);
     }
 }

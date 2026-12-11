@@ -144,7 +144,11 @@ impl Rows {
             } else {
                 label_fg
             };
-            slot.editor.colors(editor_fg, background).focused_colors(editor_fg, background).visible(true);
+            slot.editor
+                .colors(editor_fg, background)
+                .focused_colors(editor_fg, background)
+                .selection_colors(crate::shell::theme_adapter::text_selection_colors(context.resolved))
+                .visible(true);
         } else {
             slot.editor.visible(false);
         }

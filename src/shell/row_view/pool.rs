@@ -214,7 +214,7 @@ impl Rows {
         if self.style == RowStyle::Grid {
             label = label.align(Alignment::Center);
         }
-        let editor = Input::new(&self.app).width(label_width).height(1).visible(false);
+        let editor = Input::new(&self.app).width(label_width).height(1).visible(false).set_keymap(Input::gui_keymap());
         let change_proxy = self.proxy.clone();
         editor.on_change(move |_, value| {
             let _ = change_proxy.send(RuntimeEvent::InlineChanged(value.to_owned()));

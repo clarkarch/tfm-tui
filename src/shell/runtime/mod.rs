@@ -674,7 +674,7 @@ mod tests {
     use crate::places;
     use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent, ShellNotice, ShellNoticeKind};
     use crate::theme::ThemeSettings;
-    use opentui::prelude::Modifiers;
+    use opentui::prelude::{Event, KeyCode, KeyEvent, Modifiers};
     use opentui::testing::TestApp;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
@@ -2458,6 +2458,150 @@ mod tests {
         assert!(runtime.state.toolbar_mode().is_none());
     }
 
+    /// Open a toolbar field through the state machine, then hand it native
+    /// focus so the installed key layer routes presses as the shell does.
+    fn focused_toolbar_runtime(
+        app: &TestApp,
+        tree: &TempTree,
+        open: impl FnOnce(&mut ShellRuntime),
+    ) -> Rc<std::cell::RefCell<ShellRuntime>> {
+        let runtime = thumbnail_runtime(app, tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            open(&mut runtime);
+            runtime.sync_top_bar(app);
+            let mode = runtime.state.toolbar_mode().cloned();
+            runtime.top_bar.focus_toolbar(mode.as_ref());
+            assert!(mode.is_some(), "the toolbar opened");
+        }
+        runtime
+    }
+
+    fn path_editor_runtime(app: &TestApp, tree: &TempTree, draft: &str) -> Rc<std::cell::RefCell<ShellRuntime>> {
+        focused_toolbar_runtime(app, tree, |runtime| {
+            let _ = runtime.state.transition(ShellEvent::OpenPathEditor { draft: draft.to_owned() });
+        })
+    }
+
+    fn search_runtime(app: &TestApp, tree: &TempTree, query: &str) -> Rc<std::cell::RefCell<ShellRuntime>> {
+        focused_toolbar_runtime(app, tree, |runtime| {
+            let _ = runtime.state.transition(ShellEvent::OpenSearch);
+            let _ = runtime.state.transition(ShellEvent::ChangeSearch(query.to_owned()));
+        })
+    }
+
+    #[test]
+    fn ctrl_a_selects_the_path_value() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = path_editor_runtime(&app, &tree, "alpha beta");
+        // Leave the pre-selected open state first, so only Ctrl+A can select.
+        app.press("end");
+        app.press("ctrl+a");
+        app.type_text("x");
+        assert_eq!(runtime.borrow().top_bar.input_value(), "x", "Ctrl+A selected the whole path");
+    }
+
+    #[test]
+    fn ctrl_a_selects_the_search_value() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = search_runtime(&app, &tree, "alpha beta");
+        app.press("end");
+        app.press("ctrl+a");
+        app.type_text("x");
+        assert_eq!(runtime.borrow().top_bar.search_value(), "x", "Ctrl+A selected the whole query");
+    }
+
+    #[test]
+    fn ctrl_shift_left_extends_the_path_selection_by_a_word() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = path_editor_runtime(&app, &tree, "alpha beta");
+        app.press("end");
+        app.press("ctrl+shift+left");
+        app.type_text("x");
+        assert_eq!(runtime.borrow().top_bar.input_value(), "alpha x", "one word was selected, not one cell");
+    }
+
+    /// Dispatches keys without settling the proxy, as fast typing does: each
+    /// key's runtime change event is still queued when the next key arrives.
+    fn type_without_settling(app: &TestApp, text: &str) {
+        for character in text.chars() {
+            app.dispatch(Event::Key(KeyEvent::new(KeyCode::Char(character), Modifiers::NONE)));
+        }
+    }
+
+    #[test]
+    fn a_focused_path_input_is_not_overwritten_by_a_stale_draft() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = path_editor_runtime(&app, &tree, "x");
+        app.press("end");
+        type_without_settling(&app, "a");
+        // The shell draft is still "x": the change event has not been drained.
+        runtime.borrow_mut().sync_top_bar(&app);
+        assert_eq!(runtime.borrow().top_bar.input_value(), "xa", "the focused widget owns its text");
+    }
+
+    #[test]
+    fn ctrl_z_undoes_rapid_path_typing() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = path_editor_runtime(&app, &tree, "x");
+        app.press("end");
+        type_without_settling(&app, "abc");
+        assert_eq!(runtime.borrow().top_bar.input_value(), "xabc", "every key reached the field");
+        // Settle the queued change events, then undo. Each stale sync used to
+        // rewrite the field with the lagging draft and clear the undo history.
+        app.press("left");
+        app.press("right");
+        app.press("ctrl+z");
+        assert_eq!(runtime.borrow().top_bar.input_value(), "xab", "Ctrl+Z undid the last rapid edit");
+    }
+
+    #[test]
+    fn ctrl_z_undoes_path_typing_without_quitting() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = path_editor_runtime(&app, &tree, "x");
+        // The open editor pre-selects the path, so collapse it first.
+        app.press("end");
+        app.type_text("a");
+        assert_eq!(runtime.borrow().top_bar.input_value(), "xa");
+        app.press("ctrl+z");
+        assert_eq!(runtime.borrow().top_bar.input_value(), "x", "Ctrl+Z undid the typed text");
+        assert!(!app.is_quitting(), "Ctrl+Z did not fall through to the app default");
+    }
+
+    #[test]
+    fn ctrl_c_copies_the_path_selection_without_quitting() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = path_editor_runtime(&app, &tree, "abc");
+        app.press("ctrl+a");
+        app.press("ctrl+c");
+        assert_eq!(runtime.borrow().top_bar.input_value(), "abc", "Copy keeps the text");
+        assert!(!app.is_quitting(), "Ctrl+C did not quit the app");
+        // Copy keeps the selection, so the next character replaces it. The
+        // clipboard itself is not observable headless; the text effect is.
+        app.type_text("x");
+        assert_eq!(runtime.borrow().top_bar.input_value(), "x");
+    }
+
+    #[test]
+    fn ctrl_x_cuts_the_path_selection_and_undo_restores_it() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = path_editor_runtime(&app, &tree, "abc");
+        app.press("ctrl+a");
+        app.press("ctrl+x");
+        assert_eq!(runtime.borrow().top_bar.input_value(), "", "Cut removed the selection");
+        app.press("ctrl+z");
+        assert_eq!(runtime.borrow().top_bar.input_value(), "abc", "Undo restored the cut text");
+        assert!(!app.is_quitting());
+    }
+
     #[test]
     fn the_sort_popup_opens_and_chooses_a_mode() {
         let app = TestApp::new(120, 24);
@@ -3334,7 +3478,7 @@ mod tests {
 
     /// One pointer event with modifiers.
     fn pointer(app: &TestApp, kind: opentui::prelude::MouseEventKind, at: (u16, u16), modifiers: Modifiers) {
-        app.event(opentui::prelude::Event::Mouse(opentui::prelude::MouseEvent { kind, x: at.0, y: at.1, modifiers }));
+        app.event(Event::Mouse(opentui::prelude::MouseEvent { kind, x: at.0, y: at.1, modifiers }));
     }
 
     /// The centre cell of one mounted row.

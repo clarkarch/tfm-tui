@@ -75,6 +75,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 mod crumbs;
+mod inputs;
 
 /// The compact raster slot used by top-bar icons.
 const BAR_ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
@@ -432,8 +433,7 @@ impl TopBarView {
         // The path editor replaces the crumb trail between the navigation
         // buttons and the tools. It is a separate field from the search box so
         // both keep their own place in the bar.
-        let path_input =
-            opentui::prelude::Input::new(app).placeholder("Go to path").max_length(4096).grow(1.0).visible(false);
+        let path_input = gui_input(app).placeholder("Go to path").max_length(4096).grow(1.0).visible(false);
         attach_input_handlers(&path_input, proxy);
         let middle = View::new(app).row().grow(1.0).child(&crumb_container).child(&path_input);
 
@@ -559,27 +559,6 @@ impl TopBarView {
         self.input_adapter.clone()
     }
 
-    /// Give native focus to the active toolbar control.
-    pub(crate) fn focus_toolbar(&self, mode: Option<&ToolbarMode>) {
-        self.input_adapter.set(match mode {
-            Some(ToolbarMode::PathEditor { .. }) => ToolbarPhase::PathEditor,
-            Some(ToolbarMode::Search) => ToolbarPhase::Search,
-            Some(ToolbarMode::SortMenu { .. }) => ToolbarPhase::SortMenu,
-            None => ToolbarPhase::Off,
-        });
-        match mode {
-            Some(ToolbarMode::PathEditor { .. }) => {
-                self.path_input.focus();
-                // Select the prefilled path when the editor opens so the first
-                // keystroke replaces it, as a browser's location bar does.
-                self.path_input.perform(opentui::prelude::EditorAction::SelectAll);
-            }
-            Some(ToolbarMode::Search) => self.search_input.focus(),
-            Some(ToolbarMode::SortMenu { .. }) => self.popup.focus(),
-            None => {}
-        }
-    }
-
     /// Record a navigation-button hover, preserving its enabled bit.
     pub(crate) fn set_nav_hover(&mut self, button: NavButton, hovered: bool) {
         let widgets = match button {
@@ -672,8 +651,9 @@ impl TopBarView {
         self.sync_search_control(paint);
         self.sync_sort_control(sort_open, paint);
         self.sync_crumbs(&crumbs, &bar_layout, bar_width, editing, paint);
-        self.sync_path_input(model.toolbar, editing, &theme);
-        self.sync_search_input(searching, model.search, search_width, &theme);
+        let text_selection = crate::shell::theme_adapter::text_selection_colors(paint.resolved);
+        self.sync_path_input(model.toolbar, editing, &theme, text_selection);
+        self.sync_search_input(searching, model.search, search_width, &theme, text_selection);
         self.sync_popup(model, sort_open, search_width, paint);
 
         // The bar root keeps the directory bar's surface; only controls paint.
@@ -908,48 +888,6 @@ impl TopBarView {
                 separator.fg(theme.muted);
             }
             self.ellipsis.fg(theme.muted);
-        }
-    }
-
-    /// Paint the path editor's colors and project the live draft.
-    ///
-    /// The path editor replaces the crumbs between the navigation buttons and
-    /// the tools, and grows into the whole crumb area while it is open.
-    fn sync_path_input(&mut self, toolbar: Option<&ToolbarMode>, editing: bool, theme: &OpenTheme) {
-        self.path_input.visible(editing);
-        self.path_input
-            .colors(theme.foreground, theme.input_bg)
-            .focused_colors(theme.foreground, theme.input_focused_bg)
-            .placeholder_color(theme.muted)
-            .cursor_color(theme.cursor);
-        if let Some(ToolbarMode::PathEditor { draft }) = toolbar {
-            self.path_input.placeholder("Go to path");
-            if self.path_input.value() != *draft {
-                self.path_input.set_value(draft);
-            }
-        }
-    }
-
-    /// Present the search box: a fixed-width field at the far right, after the
-    /// tools, shown only while the search owns input.
-    ///
-    /// The crumbs stay mounted and visible; only the fixed width comes out of
-    /// their budget, exactly as the old bar's trailing search wrap did.
-    fn sync_search_input(&mut self, searching: bool, search: Option<&str>, width: u16, theme: &OpenTheme) {
-        self.search_input.visible(searching);
-        self.search_input
-            .width(width.max(1))
-            .colors(theme.foreground, theme.input_bg)
-            .focused_colors(theme.foreground, theme.input_focused_bg)
-            .placeholder_color(theme.muted)
-            .cursor_color(theme.cursor);
-        if !searching {
-            return;
-        }
-        self.search_input.placeholder("Search");
-        let query = search.unwrap_or_default();
-        if self.search_input.value() != query {
-            self.search_input.set_value(query);
         }
     }
 
@@ -1278,14 +1216,16 @@ fn build_nav_button(app: &App, proxy: &AppProxy, button: NavButton) -> NavButton
 /// It is a fixed-width field at the far right, after both tools, and starts
 /// hidden so a closed search reserves no bar cells.
 fn build_search_field(app: &App, proxy: &AppProxy) -> opentui::prelude::Input {
-    let input = opentui::prelude::Input::new(app)
-        .placeholder("Search")
-        .max_length(4096)
-        .width(SEARCH_INPUT_WIDTH)
-        .grow(0.0)
-        .visible(false);
+    let input =
+        gui_input(app).placeholder("Search").max_length(4096).width(SEARCH_INPUT_WIDTH).grow(0.0).visible(false);
     attach_input_handlers(&input, proxy);
     input
+}
+
+/// A text field with the GUI editing keys: plain arrows and Backspace stay,
+/// Ctrl+A selects all, Ctrl+C/X/V copy, cut and paste, and Ctrl+Z undoes.
+fn gui_input(app: &App) -> opentui::prelude::Input {
+    opentui::prelude::Input::new(app).set_keymap(opentui::prelude::Input::gui_keymap())
 }
 
 fn attach_input_handlers(input: &opentui::prelude::Input, proxy: &AppProxy) {

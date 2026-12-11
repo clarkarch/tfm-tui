@@ -9,7 +9,7 @@
 
 use crate::config::TransparentBg;
 use crate::theme::{Color, ResolvedMode, ResolvedTheme, TerminalThemeInput};
-use opentui::prelude::{Color as OpenColor, Theme as OpenTheme, ThemeMode as OpenThemeMode};
+use opentui::prelude::{Color as OpenColor, SelectionColors, Theme as OpenTheme, ThemeMode as OpenThemeMode};
 use opentui::term::TerminalPalette;
 
 pub(crate) fn to_opentui(theme: &ResolvedTheme, transparent_bg: TransparentBg) -> OpenTheme {
@@ -44,6 +44,26 @@ pub(crate) fn to_opentui(theme: &ResolvedTheme, transparent_bg: TransparentBg) -
         warning: to_open_color(theme.feedback_warning),
         error: to_open_color(theme.feedback_error),
     }
+}
+
+/// The selection pair editable text fields use.
+///
+/// List, tile, menu-row, and crumb selection keeps the published
+/// `selection_bg`/`selection_fg` pair. A text field selects on the accent fill
+/// instead, because the tile pair sits within about 1.1:1 of the focused input
+/// surface and the selected run disappears.
+///
+/// `readable_on` keeps the themed text hue when it can reach the 4.5:1 target.
+/// It cannot on a mid-light accent: its luminance is under 0.5, so it repairs
+/// toward white and tops out near 2.5:1 even though black reaches 8:1.
+/// `readable_text_on` is the guaranteed black-or-white fallback.
+pub(crate) fn text_selection_colors(theme: &ResolvedTheme) -> SelectionColors {
+    let background = theme.accent;
+    let mut foreground = theme.text_base.readable_on(background);
+    if foreground.contrast_ratio(background) < 4.5 {
+        foreground = theme.text_base.readable_text_on(background);
+    }
+    SelectionColors { fg: Some(to_open_color(foreground)), bg: Some(to_open_color(background)) }
 }
 
 pub(crate) fn terminal_input(palette: Option<&TerminalPalette>, mode: Option<OpenThemeMode>) -> TerminalThemeInput {
@@ -81,7 +101,7 @@ fn from_open_color(color: OpenColor) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use super::to_opentui;
+    use super::{from_open_color, text_selection_colors, to_opentui};
     use crate::config::TransparentBg;
     use crate::theme::{Color, TerminalThemeInput, ThemeSettings, resolve};
     use opentui::prelude::Color as OpenColor;
@@ -137,8 +157,37 @@ mod tests {
         let color = Color::from_rgba(1, 2, 3, 4);
         let open = super::to_open_color(color);
         assert_eq!(open, OpenColor::rgba(1, 2, 3, 4));
-        assert_eq!(super::from_open_color(open), color);
+        assert_eq!(from_open_color(open), color);
         assert_eq!(super::to_open_color(Color::from_rgb(1, 2, 3)), OpenColor::rgb(1, 2, 3));
+    }
+
+    #[test]
+    fn text_selection_is_readable_and_distinct_from_tile_selection() {
+        let theme = resolved();
+        let open = to_opentui(&theme, TransparentBg::Off);
+        let selection = text_selection_colors(&theme);
+        let background = from_open_color(selection.bg.expect("text selection has a background"));
+        let foreground = from_open_color(selection.fg.expect("text selection has a foreground"));
+        assert!(
+            foreground.contrast_ratio(background) >= 4.5,
+            "selected text is readable on its fill: {foreground} on {background}"
+        );
+        assert!(
+            background.contrast_ratio(theme.surface_high) >= 3.0,
+            "the selection fill is visible on the focused input surface: {background} on {}",
+            theme.surface_high
+        );
+        assert_eq!(
+            open.selection_bg,
+            super::to_open_color(theme.surface_selected),
+            "the tile selection background is unchanged"
+        );
+        assert_eq!(
+            open.selection_fg,
+            super::to_open_color(theme.text_selected),
+            "the tile selection text is unchanged"
+        );
+        assert_ne!(selection.bg, Some(open.selection_bg), "text selection does not reuse the tile fill");
     }
 
     #[test]

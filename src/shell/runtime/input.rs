@@ -508,12 +508,13 @@ pub(super) fn install_input_handlers(
             } else if key.matches("enter") {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::SubmitInline));
-            } else if key.matches("ctrl+c") {
+            } else if key.matches("ctrl+c") && !focus.inline_focused() {
+                // Without a mounted editor no widget consumes the copy, so the
+                // app default would quit instead of copying the name.
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::InlineCopy);
             } else {
-                // The app defaults would quit or suspend from the editor.
-                if key.matches("tab") || key.matches("shift+tab") || key.matches("ctrl+z") {
+                if inline_editor_swallows(key, focus.inline_focused()) {
                     cx.prevent_default();
                 }
                 // An unmounted editor (the row scrolled away) has no widget to
@@ -568,9 +569,10 @@ pub(super) fn install_input_handlers(
                 } else {
                     false
                 };
-                if handled || key.matches("ctrl+z") {
+                if handled {
                     cx.prevent_default();
                 }
+                // Ctrl+Z falls through to the focused Input, which undoes.
                 return;
             }
             cx.prevent_default();
@@ -648,7 +650,9 @@ pub(super) fn install_input_handlers(
                 let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::EscapeMenu));
             } else if key.matches("backspace") && key_menu_input.search_focused() {
                 // The focused search Input owns its own deletion.
-            } else if key.matches("ctrl+c") || key.matches("ctrl+z") {
+            } else if (key.matches("ctrl+c") || key.matches("ctrl+z")) && !key_menu_input.search_focused() {
+                // Without a focused search Input the app default would quit or
+                // suspend; the focused Input owns copy and undo instead.
                 cx.prevent_default();
             } else if key_menu_input.search_focused() && is_plain_char(key) {
                 // The search Input owns printable text so a bound letter still
@@ -756,10 +760,8 @@ fn handle_toolbar_key(
         } else if key.matches("tab") {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
-        } else if key.matches("ctrl+c") || key.matches("ctrl+z") {
-            cx.prevent_default();
         } else if is_plain_char(key) {
-            // The focused path Input owns printable text.
+            // The focused path Input owns printable text and the GUI editing keys.
         } else if let Some(action) = menu_input.app_action(&stroke) {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::Action(action));
@@ -782,11 +784,9 @@ fn handle_toolbar_key(
         } else if key.matches("tab") {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::State(ShellEvent::CloseToolbar));
-        } else if key.matches("ctrl+c") || key.matches("ctrl+z") {
-            cx.prevent_default();
         } else if is_plain_char(key) {
-            // The focused search Input owns printable text so bound letters
-            // still reach the query.
+            // The focused search Input owns printable text and the GUI editing
+            // keys, so bound letters still reach the query.
         } else if let Some(action) = menu_input.app_action(&stroke) {
             cx.prevent_default();
             let _ = proxy.send(RuntimeEvent::Action(action));
@@ -862,6 +862,15 @@ fn search_arrow_action(key: &KeyEvent) -> Option<Action> {
     } else {
         None
     }
+}
+
+/// Whether the inline editor branch must swallow this key itself.
+///
+/// A mounted row editor owns Ctrl+Z as undo. An unmounted one (the row scrolled
+/// away) has no widget to consume it, so the app default would suspend. Tab
+/// never reaches the editor either way.
+fn inline_editor_swallows(key: &KeyEvent, mounted: bool) -> bool {
+    key.matches("tab") || key.matches("shift+tab") || (key.matches("ctrl+z") && !mounted)
 }
 
 fn is_plain_char(key: &KeyEvent) -> bool {
@@ -953,5 +962,19 @@ mod tests {
     fn a_held_capture_key_binds_only_on_a_real_press() {
         assert!(super::capture_repeat_ignored(KeyEventKind::Repeat));
         assert!(!super::capture_repeat_ignored(KeyEventKind::Press));
+    }
+
+    #[test]
+    fn an_unmounted_inline_editor_still_swallows_ctrl_z() {
+        let key = opentui::input::KeyEvent::from_shortcut;
+        let ctrl_z = key("ctrl+z").expect("ctrl+z");
+        // Headless cannot observe the suspend itself, so the decision is the
+        // proof: an unmounted editor keeps the swallow and a mounted one
+        // hands Ctrl+Z to the widget's undo.
+        assert!(super::inline_editor_swallows(&ctrl_z, false), "an unmounted editor cannot let the app suspend");
+        assert!(!super::inline_editor_swallows(&ctrl_z, true), "a mounted editor owns Ctrl+Z as undo");
+        assert!(super::inline_editor_swallows(&key("tab").expect("tab"), true), "tab never reaches the editor");
+        assert!(super::inline_editor_swallows(&key("shift+tab").expect("shift+tab"), true));
+        assert!(!super::inline_editor_swallows(&key("a").expect("a"), true));
     }
 }

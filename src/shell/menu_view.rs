@@ -551,9 +551,12 @@ impl MenuView {
                 let open = !search_disabled && search.is_open();
                 let search_pane =
                     !search_disabled && matches!(pane, SettingsPane::Search { .. } | SettingsPane::NoResults);
-                self.set_search_open(SearchField::new(open, search_pane));
+                // Seed the field before it takes focus: a focused Input is
+                // authoritative over its text, so the sync must come first.
                 let query = search.query();
                 self.set_search_value(query);
+                self.set_search_open(SearchField::new(open, search_pane));
+                self.search_input.selection_colors(super::theme_adapter::text_selection_colors(paint.resolved));
                 let filter = if query.trim().is_empty() { Some(*category) } else { None };
                 let rows = settings.map(|model| model.rows(query, paint.context, filter)).unwrap_or_default();
                 if context_active {
@@ -938,7 +941,9 @@ impl MenuView {
     }
 
     fn set_search_value(&self, value: &str) {
-        if self.search_input.value() != value {
+        // While focused, the Input owns its text and undo history; the query
+        // trails it by one runtime event. Rewriting it would clear undo.
+        if !self.search_input.is_focused() && self.search_input.value() != value {
             self.search_input.set_value(value);
         }
     }
@@ -1392,7 +1397,12 @@ fn attach_search_handlers(input: &Input, proxy: &AppProxy) {
 
 /// The collapsed header field, shown only while the search is open.
 fn build_settings_search_field(app: &App, proxy: &AppProxy) -> Input {
-    let input = Input::new(app).placeholder("Search settings").height(1).width(0).visible(false);
+    let input = Input::new(app)
+        .placeholder("Search settings")
+        .height(1)
+        .width(0)
+        .visible(false)
+        .set_keymap(Input::gui_keymap());
     attach_search_handlers(&input, proxy);
     input
 }

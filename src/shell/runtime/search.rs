@@ -204,10 +204,13 @@ impl ShellRuntime {
         if !self.state.focus_target().accepts_type_search() {
             return;
         }
+        // The browser owns the query before the box takes focus: the toolbar
+        // sync that runs on `OpenSearch` is the last chance to seed the Input,
+        // because a focused Input is authoritative over its text.
+        self.apply_browser_event(cx.app(), BrowserEvent::OpenSearch { query, recursive });
         for effect in self.state.transition(ShellEvent::OpenSearch) {
             self.apply_effect(cx.app(), effect);
         }
-        self.apply_browser_event(cx.app(), BrowserEvent::OpenSearch { query, recursive });
     }
 
     /// Close the search box and restore focus over the listing.
