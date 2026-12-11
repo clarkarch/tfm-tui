@@ -103,6 +103,11 @@ use search::SearchJob;
 pub(crate) use thumbs::{ThumbnailDecision, ThumbnailState};
 pub(crate) use topbar::RootLabel;
 
+/// One spinner frame, shared with the status bar.
+pub(crate) fn spinner_frame(index: u8) -> &'static str {
+    files::spinner_frame(index)
+}
+
 /// A menu key handled by the floating menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKey {
@@ -260,6 +265,8 @@ struct ShellRuntime {
     stats_complete: bool,
     /// A full metadata pass is queued or in flight for this generation.
     stats_full_requested: bool,
+    /// The live scan itself stats every entry, so its pages settle the pass.
+    stats_full_scan: bool,
     settled: Arc<std::sync::atomic::AtomicU64>,
     device_pool: Option<Arc<WorkPool<DeviceJob>>>,
     /// One worker waiting out opened children so they never become zombies.
@@ -398,7 +405,10 @@ impl ShellRuntime {
             RuntimeEvent::ToolbarSubmit(value) => dispatch::topbar::toolbar_submit(self, cx, value),
             RuntimeEvent::SearchTyped(character) => dispatch::search::type_char(self, cx, *character),
             RuntimeEvent::SearchSubmit => dispatch::search::submit(self, cx),
-            RuntimeEvent::SpinnerTick => dispatch::view::spinner_tick(self, cx.app()),
+            RuntimeEvent::SpinnerTick => {
+                dispatch::status::tick_progress(self, cx.app(), self.spinner_frame);
+                dispatch::view::spinner_tick(self, cx.app());
+            }
             RuntimeEvent::ThumbnailSettled(result) => dispatch::view::thumbnail_settled(self, cx.app(), result),
             RuntimeEvent::RasterSettled(result) => dispatch::view::raster_settled(self, cx.app(), result),
             RuntimeEvent::DiskSettled(result) => dispatch::view::disk_settled(self, cx.app(), result),
@@ -416,11 +426,17 @@ impl ShellRuntime {
             RuntimeEvent::FilterRanked { generation, listing_generation, paths } => {
                 dispatch::search::filter_ranked(self, cx, *generation, *listing_generation, paths);
             }
+            RuntimeEvent::SearchBatch { generation, hits, visited } => {
+                dispatch::search::batch(self, cx, *generation, hits.clone(), *visited);
+            }
             RuntimeEvent::SearchSettled { generation, outcome } => {
                 dispatch::search::settled(self, cx, *generation, outcome);
             }
-            RuntimeEvent::ListingSettled { generation, outcome, full } => {
-                dispatch::listing::listing_settled(self, cx, *generation, outcome, *full);
+            RuntimeEvent::ListingBatch { generation, entries, done } => {
+                dispatch::listing::listing_batch(self, cx, *generation, entries, *done);
+            }
+            RuntimeEvent::ListingFailed { generation, error } => {
+                dispatch::listing::listing_failed(self, cx, *generation, error);
             }
             RuntimeEvent::LoadingPlaceholderDue { generation } => {
                 dispatch::listing::loading_placeholder_due(self, cx, *generation);
@@ -1515,6 +1531,79 @@ mod tests {
 
         assert!(found, "the walk pool settles the hit");
         assert!(runtime.borrow().search_pool.is_some(), "the long-lived pool exists after the first walk");
+    }
+
+    #[derive(Clone, Default)]
+    struct SearchEventLog {
+        batches: Vec<usize>,
+        settles: usize,
+        order: Vec<&'static str>,
+    }
+
+    fn record_search_events(app: &TestApp) -> Arc<std::sync::Mutex<SearchEventLog>> {
+        let log = Arc::new(std::sync::Mutex::new(SearchEventLog::default()));
+        let recorded = Arc::clone(&log);
+        app.on_message(move |_, event: &super::RuntimeEvent| {
+            let Ok(mut log) = recorded.lock() else {
+                return;
+            };
+            match event {
+                super::RuntimeEvent::SearchBatch { hits, .. } => {
+                    log.batches.push(hits.len());
+                    log.order.push("batch");
+                }
+                super::RuntimeEvent::SearchSettled { .. } => {
+                    log.settles += 1;
+                    log.order.push("settle");
+                }
+                _ => {}
+            }
+        });
+        log
+    }
+
+    /// Walk a 40-hit tree with the toggle on or off and return the events seen.
+    fn walk_event_log(app: &TestApp, streamed: bool) -> SearchEventLog {
+        let tree = TempTree::new();
+        for index in 0..40 {
+            std::fs::write(tree.root.join(format!("needle-{index:02}.txt")), b"x").expect("the needle writes");
+        }
+        let runtime = thumbnail_runtime(app, &tree);
+        let log = record_search_events(app);
+        let _ = runtime.borrow_mut().state.apply_config_change(ConfigChange::StreamedLoading(streamed));
+        runtime
+            .borrow_mut()
+            .apply_browser_event(app, BrowserEvent::OpenSearch { query: "needle".to_owned(), recursive: true });
+
+        app.advance(Duration::from_millis(200));
+        let settled = app.wait_until(Duration::from_secs(5), || {
+            matches!(
+                runtime.borrow().browser.search(),
+                crate::browser::Search::Open {
+                    scope: crate::browser::SearchScope::Recursive(crate::browser::SearchPhase::Ready { .. }),
+                    ..
+                }
+            )
+        });
+        assert!(settled, "the walk settles");
+        let log = log.lock().expect("the log lock");
+        SearchEventLog { batches: log.batches.clone(), settles: log.settles, order: log.order.clone() }
+    }
+
+    #[test]
+    fn the_streamed_loading_toggle_changes_only_how_many_batches_arrive() {
+        let app = TestApp::new(120, 24);
+        let streamed = walk_event_log(&app, true);
+        assert!(streamed.batches.len() > 1, "on: the hits arrive in more than one batch");
+        assert_eq!(streamed.settles, 1, "exactly one settle");
+        assert_eq!(streamed.order.last(), Some(&"settle"), "the settle is last");
+        assert_eq!(streamed.batches.iter().sum::<usize>(), 40, "every hit exactly once");
+
+        let app = TestApp::new(120, 24);
+        let held = walk_event_log(&app, false);
+        assert_eq!(held.batches, vec![40], "off: one batch holds every hit");
+        assert_eq!(held.order, vec!["batch", "settle"], "the batch arrives before the settle");
+        assert_eq!(held.settles, 1, "exactly one settle");
     }
 
     #[test]
@@ -5258,5 +5347,297 @@ mod tests {
             ),
             "the row under the pointer is the folder"
         );
+    }
+
+    fn listing_entry(name: &str) -> crate::fs::listing::Entry {
+        crate::fs::listing::Entry {
+            path: PathBuf::from(name),
+            name: name.into(),
+            kind: crate::fs::listing::EntryKind::File,
+            access: crate::fs::listing::EntryAccess::Unknown,
+            size: None,
+            modified: None,
+        }
+    }
+
+    /// Start a fresh listing generation and return it, without advancing the
+    /// app, so the real scan cannot settle over the synthetic pages.
+    fn begin_stream(runtime: &Rc<std::cell::RefCell<ShellRuntime>>, app: &TestApp) -> u64 {
+        runtime.borrow_mut().apply_browser_event(app, BrowserEvent::Refresh);
+        runtime.borrow().browser.listing_generation()
+    }
+
+    fn visible_paths(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> Vec<PathBuf> {
+        runtime.borrow().browser.visible_entries().iter().map(|entry| entry.path.clone()).collect()
+    }
+
+    fn progress_entries(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> Option<usize> {
+        match runtime.borrow().status.content() {
+            crate::shell::status::StatusContent::Transient {
+                message:
+                    crate::shell::status::StatusMessage::Progress {
+                        stage: crate::shell::status::ProgressStage::Reading { entries, .. },
+                        ..
+                    },
+                ..
+            } => Some(*entries),
+            _ => None,
+        }
+    }
+
+    fn progress_walking(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> Option<(usize, usize)> {
+        match runtime.borrow().status.content() {
+            crate::shell::status::StatusContent::Transient {
+                message:
+                    crate::shell::status::StatusMessage::Progress {
+                        stage: crate::shell::status::ProgressStage::Walking { visited, hits },
+                        ..
+                    },
+                ..
+            } => Some((*visited, *hits)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn streamed_batches_paint_and_a_stale_generation_does_not() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let generation = begin_stream(&runtime, &app);
+
+        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("a")], false);
+        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("b")], false);
+
+        assert_eq!(visible_paths(&runtime), vec![PathBuf::from("a"), PathBuf::from("b")]);
+        let stale = generation.checked_sub(1).expect("a previous generation exists");
+        runtime.borrow_mut().apply_listing_batch(&app, stale, vec![listing_entry("zzz")], false);
+        assert_eq!(
+            visible_paths(&runtime),
+            vec![PathBuf::from("a"), PathBuf::from("b")],
+            "an older generation's page changes nothing"
+        );
+    }
+
+    #[test]
+    fn the_first_batch_cancels_the_placeholder_timer() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let generation = begin_stream(&runtime, &app);
+        assert!(runtime.borrow().loading_timer.is_some(), "the caption delay is armed at the start");
+
+        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("alpha.txt")], false);
+
+        assert!(runtime.borrow().loading_timer.is_none(), "the first page cancels the caption delay");
+        // The due event cannot resurrect it once tiles are painted.
+        runtime.borrow_mut().show_loading_placeholder(&app, generation);
+        let text = app.render().text();
+        assert!(text.contains("alpha.txt"), "the page paints:\n{text}");
+        assert!(!text.contains("loading "), "no caption lands after tiles:\n{text}");
+    }
+
+    #[test]
+    fn the_progress_line_counts_pages_and_clears_on_done() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let generation = begin_stream(&runtime, &app);
+
+        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("a")], false);
+        assert_eq!(progress_entries(&runtime), Some(1));
+        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("b"), listing_entry("c")], false);
+        assert_eq!(progress_entries(&runtime), Some(3), "the count grows with the settled side");
+
+        runtime.borrow_mut().apply_listing_batch(&app, generation, Vec::new(), true);
+        assert_eq!(progress_entries(&runtime), None, "the final page closes the progress line");
+    }
+
+    /// Open a recursive search and enter its walk phase without a worker.
+    fn walking_search(runtime: &Rc<std::cell::RefCell<ShellRuntime>>, app: &TestApp) -> u64 {
+        runtime
+            .borrow_mut()
+            .apply_browser_event(app, BrowserEvent::OpenSearch { query: "needle".to_owned(), recursive: true });
+        let generation = runtime.borrow().browser.search_generation();
+        let _ = runtime.borrow_mut().browser.transition(BrowserEvent::SearchDue { generation });
+        generation
+    }
+
+    fn search_hit(name: &str) -> crate::fs::search::SearchHit {
+        crate::fs::search::SearchHit {
+            entry: listing_entry(name),
+            rank: crate::fs::search::Rank {
+                class: crate::fs::search::RankClass::Prefix,
+                start: 0,
+                gaps: 0,
+                ranges: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn search_progress_shows_walking_and_clears_on_settle_and_cancel() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let generation = walking_search(&runtime, &app);
+
+        app.proxy()
+            .send(super::RuntimeEvent::SearchBatch {
+                generation,
+                hits: vec![search_hit("one"), search_hit("two")],
+                visited: 17,
+            })
+            .expect("the batch sends");
+        app.advance(Duration::ZERO);
+        assert_eq!(progress_walking(&runtime), Some((17, 2)));
+
+        app.proxy()
+            .send(super::RuntimeEvent::SearchBatch { generation, hits: vec![search_hit("three")], visited: 33 })
+            .expect("the batch sends");
+        app.advance(Duration::ZERO);
+        assert_eq!(progress_walking(&runtime), Some((33, 3)), "the count updates in place");
+
+        app.proxy()
+            .send(super::RuntimeEvent::SearchSettled {
+                generation,
+                outcome: crate::fs::search::SearchOutcome::Found(Vec::new()),
+            })
+            .expect("the settle sends");
+        app.advance(Duration::ZERO);
+        assert_eq!(progress_walking(&runtime), None, "the settle clears the progress line");
+
+        let generation = walking_search(&runtime, &app);
+        app.proxy()
+            .send(super::RuntimeEvent::SearchBatch { generation, hits: vec![search_hit("again")], visited: 4 })
+            .expect("the batch sends");
+        app.advance(Duration::ZERO);
+        assert_eq!(progress_walking(&runtime), Some((4, 1)));
+
+        runtime.borrow_mut().cancel_search_work(&app);
+        assert_eq!(progress_walking(&runtime), None, "the cancel clears the progress line");
+    }
+
+    #[test]
+    fn a_failure_after_a_batch_keeps_the_entries_and_clears_progress() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let generation = begin_stream(&runtime, &app);
+        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("partial")], false);
+        assert_eq!(progress_entries(&runtime), Some(1));
+
+        runtime.borrow_mut().apply_listing_failed(
+            &app,
+            generation,
+            crate::fs::listing::ListingError::Open { path: tree.root.clone(), source: rustix::io::Errno::ACCESS },
+        );
+
+        assert_eq!(visible_paths(&runtime), vec![PathBuf::from("partial")], "the partial listing stays");
+        assert!(matches!(runtime.borrow().browser.phase(), crate::browser::Phase::Streaming { .. }));
+        assert_eq!(progress_entries(&runtime), None, "a failure closes the progress line");
+    }
+
+    #[test]
+    fn a_window_in_a_stream_still_requests_stats() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let generation = begin_stream(&runtime, &app);
+
+        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("a")], false);
+
+        assert!(
+            runtime.borrow().stats_timer.is_some(),
+            "a page in the window is stat'ed while the directory is still arriving"
+        );
+    }
+
+    #[test]
+    fn a_size_sort_streams_its_metadata_pass() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("small"), b"x").expect("the small file should be written");
+        std::fs::write(tree.root.join("large"), b"0123456789").expect("the large file should be written");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetSort(crate::browser::SortMode::Size));
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                let runtime = runtime.borrow();
+                runtime.stats_complete && matches!(runtime.browser.phase(), crate::browser::Phase::Ready { .. })
+            }),
+            "the streamed pass settles the metadata and the listing"
+        );
+
+        let sizes: Vec<Option<u64>> =
+            runtime.borrow().browser.visible_entries().iter().map(|entry| entry.size).collect();
+        assert_eq!(sizes, vec![Some(10), Some(1)], "pages arrive already ordered by size");
+        assert!(!runtime.borrow().stats_full_requested, "the pass is not queued a second time");
+        assert!(!runtime.borrow().stats_full_scan, "the scan no longer owns the pass");
+    }
+
+    #[test]
+    fn streamed_loading_off_applies_one_page() {
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicBool;
+
+        struct Paged {
+            page_sent: Mutex<Sender<()>>,
+            release: Mutex<Receiver<()>>,
+        }
+
+        impl super::ListingBackend for Paged {
+            fn scan_stream(
+                &self,
+                _location: &Location,
+                _places: Option<&places::PlacesEnvironment>,
+                _cancel: &AtomicBool,
+                _stats: bool,
+                emit: &mut dyn FnMut(Vec<crate::fs::listing::Entry>, bool),
+            ) -> Result<(), crate::fs::listing::ListingError> {
+                emit(vec![listing_entry("first")], false);
+                if let Ok(sent) = self.page_sent.lock() {
+                    let _ = sent.send(());
+                }
+                if let Ok(release) = self.release.lock() {
+                    let _ = release.recv();
+                }
+                emit(vec![listing_entry("second")], true);
+                Ok(())
+            }
+
+            fn stats(&self, _dir: &Path, _names: &[std::ffi::OsString]) -> Vec<crate::fs::listing::StatUpdate> {
+                Vec::new()
+            }
+        }
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let (sent, page_seen) = channel();
+        let (release, released) = channel();
+        runtime.borrow_mut().listing_backend =
+            Arc::new(Paged { page_sent: Mutex::new(sent), release: Mutex::new(released) });
+        runtime.borrow_mut().state.apply_config_change(ConfigChange::StreamedLoading(false));
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Refresh);
+
+        page_seen.recv_timeout(Duration::from_secs(5)).expect("the worker sends its first page");
+        assert!(
+            matches!(runtime.borrow().browser.phase(), crate::browser::Phase::Loading { .. }),
+            "with streaming off the first page waits for the read to end"
+        );
+        assert_eq!(runtime.borrow().browser.visible_entries().len(), 0);
+
+        release.send(()).expect("the worker is released");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || matches!(
+                runtime.borrow().browser.phase(),
+                crate::browser::Phase::Ready { .. }
+            )),
+            "the collected page applies once"
+        );
+        assert_eq!(visible_paths(&runtime), vec![PathBuf::from("first"), PathBuf::from("second")]);
     }
 }

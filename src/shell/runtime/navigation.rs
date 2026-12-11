@@ -7,10 +7,12 @@
 use super::ShellRuntime;
 use crate::browser::history::{History, HistoryEffect, HistoryEvent};
 use crate::browser::{Effect as BrowserEffect, Event as BrowserEvent};
+use crate::fs::listing::ListingError;
 use crate::fs::location::Location;
 use crate::fs::path_display;
 use crate::launch::Target;
 use crate::shell::state::ShellEvent;
+use crate::shell::status::ProgressStage;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::App;
 use std::path::{Path, PathBuf};
@@ -80,7 +82,7 @@ impl ShellRuntime {
                 | BrowserEvent::SetSort(_)
                 | BrowserEvent::ReverseSort
                 | BrowserEvent::ResetPreferences(..)
-                | BrowserEvent::ListingLoaded { .. }
+                | BrowserEvent::ListingBatch { .. }
                 | BrowserEvent::ListingFailed { .. }
                 | BrowserEvent::OpenSearch { .. }
                 | BrowserEvent::ReplaceSearch { .. }
@@ -135,6 +137,13 @@ impl ShellRuntime {
             self.browser.preferences().sort,
             crate::browser::SortMode::Size | crate::browser::SortMode::Modified
         );
+        if full_stats {
+            // This scan carries the whole metadata pass, so no second one is
+            // queued and its final page settles the pass itself.
+            self.stats_full_requested = true;
+            self.stats_full_scan = true;
+        }
+        let streamed = self.state.streamed_loading();
         let pool = self.ensure_listing_pool();
         pool.enqueue(
             super::listing::ListingJob::Scan {
@@ -144,10 +153,13 @@ impl ShellRuntime {
                 cancel,
                 places: self.places_environment.clone(),
                 full_stats,
+                streamed,
             },
             Priority::Visible(0),
             super::listing::NO_DELAY,
         );
+        // The spinner runs for the whole load, not only while the caption is up.
+        self.ensure_spinner(app);
     }
 
     /// Keep the one listing pool, spawned on the first scan.
@@ -187,13 +199,14 @@ impl ShellRuntime {
     }
 
     /// Mark any queued stale scan superseded and drop it from the queue.
-    pub(super) fn cancel_listing_scan(&mut self, _app: &App) {
+    pub(super) fn cancel_listing_scan(&mut self, app: &App) {
         if let Some(cancel) = self.listing_cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if let Some(pool) = &self.listing_pool {
             pool.clear();
         }
+        self.stop_spinner(app);
     }
 
     /// Clear the fetched and failed sets for a new generation.
@@ -204,6 +217,7 @@ impl ShellRuntime {
         self.stats_in_flight.clear();
         self.stats_complete = false;
         self.stats_full_requested = false;
+        self.stats_full_scan = false;
     }
 
     /// Drop the armed stats debounce.
@@ -213,30 +227,81 @@ impl ShellRuntime {
         }
     }
 
-    /// Apply one scan settle, dropping anything but the live generation.
-    pub(super) fn apply_listing_settle(
+    /// Apply one streamed listing page, dropping anything but the live
+    /// generation.
+    ///
+    /// The first page of a generation owns the transition away from the
+    /// placeholder window and restarts the spinner if the stream stays open.
+    /// Every applied page keeps the progress line live with the running count;
+    /// the final page closes it.
+    pub(super) fn apply_listing_batch(
         &mut self,
         app: &App,
         generation: u64,
-        outcome: super::listing::ListingOutcome,
-        full: bool,
+        entries: Vec<crate::fs::listing::Entry>,
+        done: bool,
     ) {
         if generation != self.browser.listing_generation() {
             return;
         }
-        self.cancel_loading_work(app);
-        let event = match outcome {
-            super::listing::ListingOutcome::Loaded(entries) => {
-                if full {
-                    self.stats_complete = true;
-                }
-                BrowserEvent::ListingLoaded { generation, entries }
+        let phase = self.browser.phase();
+        let first = matches!(phase, crate::browser::Phase::Loading { .. });
+        if !first && !matches!(phase, crate::browser::Phase::Streaming { .. }) {
+            // A closed or failed stream owns the generation; a late page
+            // changes nothing.
+            return;
+        }
+        if first {
+            // The first page replaces the placeholder window for good, so a
+            // delayed caption can never paint over tiles.
+            self.cancel_loading_work(app);
+            if !done {
+                self.ensure_spinner(app);
             }
-            super::listing::ListingOutcome::Failed(error) => BrowserEvent::ListingFailed { generation, error },
-        };
-        self.apply_browser_event(app, event);
+        }
+        self.apply_browser_event(app, BrowserEvent::ListingBatch { generation, entries, done });
+        if done {
+            if self.stats_full_scan {
+                // The scan itself was the full metadata pass; every entry is
+                // already stat'ed.
+                self.stats_complete = true;
+                self.stats_full_requested = false;
+                self.stats_full_scan = false;
+            }
+            // The read is over; no later sync may restart the ticker.
+            self.listing_cancel = None;
+            super::dispatch::status::clear_progress(self, app);
+            self.stop_spinner(app);
+            self.settled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else if self.stats_full_scan {
+            super::dispatch::status::show_progress(self, app, ProgressStage::Stats);
+        } else {
+            let entries = self.browser.ready_entries().len();
+            let location = super::files::location_name(self.browser.location());
+            super::dispatch::status::show_progress(self, app, ProgressStage::Reading { entries, location });
+        }
+    }
+
+    /// Apply one failed read, dropping anything but the live generation.
+    ///
+    /// The browser keeps a partial listing that already received entries and
+    /// restores the rollback only when none arrived; this method never clears
+    /// either itself.
+    pub(super) fn apply_listing_failed(&mut self, app: &App, generation: u64, error: ListingError) {
+        if generation != self.browser.listing_generation() {
+            return;
+        }
+        self.cancel_loading_work(app);
+        super::dispatch::status::clear_progress(self, app);
+        // A failed full scan left the pass unfinished, so a restored ready
+        // listing may still need one.
+        self.stats_full_requested = false;
+        self.stats_full_scan = false;
+        // The failed read is over; no later sync may restart the ticker.
+        self.listing_cancel = None;
+        self.apply_browser_event(app, BrowserEvent::ListingFailed { generation, error });
+        self.stop_spinner(app);
         self.settled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.ensure_sort_stats(app);
     }
 
     /// Apply one stats settle, recording which paths must not be fetched again.
@@ -270,8 +335,10 @@ impl ShellRuntime {
 
     /// Queue one full metadata pass when a size or modified sort needs it.
     fn ensure_sort_stats(&mut self, _app: &App) {
-        if !matches!(self.browser.phase(), crate::browser::Phase::Ready { .. })
-            || self.stats_complete
+        if !matches!(
+            self.browser.phase(),
+            crate::browser::Phase::Ready { .. } | crate::browser::Phase::Streaming { .. }
+        ) || self.stats_complete
             || self.stats_full_requested
             || !matches!(
                 self.browser.preferences().sort,
@@ -315,7 +382,10 @@ impl ShellRuntime {
         if generation != self.browser.listing_generation() {
             return;
         }
-        if !matches!(self.browser.phase(), crate::browser::Phase::Ready { .. }) {
+        if !matches!(
+            self.browser.phase(),
+            crate::browser::Phase::Ready { .. } | crate::browser::Phase::Streaming { .. }
+        ) {
             return;
         }
         let (window, selected) = self.stat_candidates();
@@ -358,31 +428,24 @@ impl ShellRuntime {
             // Virtual places already carry their stats from the store.
             return (Vec::new(), Vec::new());
         }
-        if self.stats_complete {
+        // A full scan stats every page itself, so a window pass would only
+        // repeat it.
+        if self.stats_complete || self.stats_full_scan {
             return (Vec::new(), Vec::new());
         }
-        let visible = self.browser.visible_entries();
-        let window: Vec<PathBuf> = match self.browser.preferences().view {
-            crate::browser::ViewMode::List => self
-                .list
-                .mounted_indices()
-                .into_iter()
-                .filter_map(|index| {
-                    visible.get(usize::try_from(index).unwrap_or(usize::MAX)).map(|entry| entry.path.clone())
-                })
-                .collect(),
+        let mounted = match self.browser.preferences().view {
+            crate::browser::ViewMode::List => self.list.mounted_indices(),
             // A grid tile has no size column, but its window still needs the
             // stats: a folder's access badge comes from this pass, and the
             // listed size and time are the thumbnail revalidation key.
-            crate::browser::ViewMode::Grid => self
-                .grid
-                .mounted_indices()
-                .into_iter()
-                .filter_map(|index| {
-                    visible.get(usize::try_from(index).unwrap_or(usize::MAX)).map(|entry| entry.path.clone())
-                })
-                .collect(),
+            crate::browser::ViewMode::Grid => self.grid.mounted_indices(),
         };
+        let window: Vec<PathBuf> = mounted
+            .into_iter()
+            .filter_map(|index| {
+                self.browser.visible_get(usize::try_from(index).unwrap_or(usize::MAX)).map(|entry| entry.path.clone())
+            })
+            .collect();
         let selected: Vec<PathBuf> = self
             .browser
             .selection()

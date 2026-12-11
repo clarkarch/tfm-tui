@@ -145,6 +145,7 @@ reorder-ms = 120                         # Reorder animation in milliseconds, fr
 [performance]
 # Cache and rendering settings.
 windowed-rendering = true                # Mount only the visible rows plus a small overscan.
+streamed-loading = true                  # Paint directory and search results page by page as they arrive.
 thumbnails = true                        # Show image and video thumbnails instead of icons.
 thumbnail-cache = "disk"                 # Keep decoded thumbnails off, in memory, or on disk across restarts.
 thumbnail-file-cap = 25                  # Largest file in MiB that still gets a thumbnail, from 1 to 256.

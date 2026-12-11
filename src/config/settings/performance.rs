@@ -1,4 +1,4 @@
-//! Optimization-category Settings rows: windowing, thumbnails, and the icon cache.
+//! Optimization-category Settings rows: windowing, streaming, thumbnails, and the icon cache.
 //!
 //! The category label is `Optimization` while the settings live in the
 //! `[performance]` TOML section.
@@ -21,6 +21,10 @@ impl SettingsModel {
             SettingsRowId::WindowedRendering => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::WindowedRendering(!context.windowed_rendering()),
+            }),
+            SettingsRowId::StreamedLoading => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::StreamedLoading(!context.streamed_loading()),
             }),
             SettingsRowId::Thumbnails => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
@@ -51,6 +55,7 @@ impl SettingsModel {
 pub(super) fn row_id(key: PerformanceKey) -> SettingsRowId {
     match key {
         PerformanceKey::WindowedRendering => SettingsRowId::WindowedRendering,
+        PerformanceKey::StreamedLoading => SettingsRowId::StreamedLoading,
         PerformanceKey::Thumbnails => SettingsRowId::Thumbnails,
         PerformanceKey::ThumbnailFileCap => SettingsRowId::ThumbnailFileCap,
         PerformanceKey::ThumbnailCache => SettingsRowId::ThumbnailCache,
@@ -62,6 +67,7 @@ pub(super) fn row_id(key: PerformanceKey) -> SettingsRowId {
 pub(super) fn row_value(id: SettingsRowId, context: &SettingsContext) -> String {
     match id {
         SettingsRowId::WindowedRendering => on_off(context.windowed_rendering()),
+        SettingsRowId::StreamedLoading => on_off(context.streamed_loading()),
         SettingsRowId::Thumbnails => on_off(context.thumbnails()),
         SettingsRowId::ThumbnailFileCap => format!("{} MiB", context.thumbnail_file_cap()),
         SettingsRowId::ThumbnailCache => context.thumbnail_cache().label().to_owned(),
@@ -80,7 +86,7 @@ pub(super) fn gate_open(key: PerformanceKey, context: &SettingsContext) -> bool 
             context.thumbnails()
         }
         PerformanceKey::IconCache => !context.icons.uses_glyphs(),
-        PerformanceKey::WindowedRendering => true,
+        PerformanceKey::WindowedRendering | PerformanceKey::StreamedLoading => true,
     }
 }
 

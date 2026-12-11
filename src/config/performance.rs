@@ -5,6 +5,7 @@
 //! - The windowed renderer is on by default.
 //! - The windowed flag only decides how many rows are mounted. It never changes
 //!   the layout path, so every cell keeps its absolute position either way.
+//! - Streaming is on by default. It only decides when entries paint, never which entries a listing holds.
 //! - Thumbnails are on by default and the cap defaults to 25 MiB.
 //! - The cap is an inclusive 1 to 256 MiB range and only gates new jobs.
 
@@ -13,6 +14,9 @@ use crate::thumbs::CacheMode;
 
 /// The default for `windowed-rendering`.
 pub const WINDOWED_RENDERING_DEFAULT: bool = true;
+
+/// The default for `streamed-loading`.
+pub const STREAMED_LOADING_DEFAULT: bool = true;
 
 /// The default for `thumbnails`.
 pub const THUMBNAILS_DEFAULT: bool = true;
@@ -34,6 +38,7 @@ pub const THUMBNAIL_FILE_CAP_RANGE: (u16, u16) = (THUMBNAIL_FILE_CAP_MIN, THUMBN
 #[allow(clippy::struct_excessive_bools, reason = "each bool is an independent performance toggle")]
 pub struct PerformanceSettings {
     windowed_rendering: bool,
+    streamed_loading: bool,
     thumbnails: bool,
     thumbnail_file_cap: u16,
     thumbnail_cache: CacheMode,
@@ -44,6 +49,7 @@ impl Default for PerformanceSettings {
     fn default() -> Self {
         Self::new(
             WINDOWED_RENDERING_DEFAULT,
+            STREAMED_LOADING_DEFAULT,
             THUMBNAILS_DEFAULT,
             THUMBNAIL_FILE_CAP_DEFAULT_MIB,
             THUMBNAIL_CACHE_DEFAULT,
@@ -58,18 +64,25 @@ impl PerformanceSettings {
     #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent toggles")]
     pub const fn new(
         windowed_rendering: bool,
+        streamed_loading: bool,
         thumbnails: bool,
         thumbnail_file_cap: u16,
         thumbnail_cache: CacheMode,
         icon_cache: CacheMode,
     ) -> Self {
-        Self { windowed_rendering, thumbnails, thumbnail_file_cap, thumbnail_cache, icon_cache }
+        Self { windowed_rendering, streamed_loading, thumbnails, thumbnail_file_cap, thumbnail_cache, icon_cache }
     }
 
     /// Whether only the visible rows plus overscan are mounted.
     #[must_use]
     pub const fn windowed_rendering(self) -> bool {
         self.windowed_rendering
+    }
+
+    /// Whether directory pages and search hits paint as they arrive.
+    #[must_use]
+    pub const fn streamed_loading(self) -> bool {
+        self.streamed_loading
     }
 
     /// Whether thumbnails are generated.

@@ -22,6 +22,7 @@ settings_getters! {
         folder_icons: bool,
         status_bar: StatusBarSettings,
         windowed_rendering: bool,
+        streamed_loading: bool,
         smooth_scrolling: bool,
         smooth_scroll_ms: u16,
         notifications: crate::config::NotificationSettings,
@@ -144,6 +145,7 @@ impl ShellState {
             self.overlay.visible(),
             self.overlay.corner(),
             self.windowed_rendering,
+            self.streamed_loading,
             self.smooth_scrolling,
             self.smooth_scroll_ms,
             self.notifications,
@@ -217,6 +219,7 @@ impl ShellState {
             | ConfigChange::StatusBarTransientMs(_)
             | ConfigChange::StatusBarTransientNavigation(_) => self.status_bar = self.status_bar.apply(&change),
             ConfigChange::WindowedRendering(enabled) => self.windowed_rendering = *enabled,
+            ConfigChange::StreamedLoading(enabled) => self.streamed_loading = *enabled,
             ConfigChange::SmoothScrolling(enabled) => self.smooth_scrolling = *enabled,
             ConfigChange::SmoothScrollMs(ms) => {
                 self.smooth_scroll_ms = crate::config::BehaviorSettings::clamp_smooth_ms(*ms);
@@ -476,6 +479,7 @@ impl ShellState {
         self.status_bar = status;
         self.overlay = overlay;
         self.windowed_rendering = crate::config::WINDOWED_RENDERING_DEFAULT;
+        self.streamed_loading = crate::config::STREAMED_LOADING_DEFAULT;
         self.smooth_scrolling = crate::config::SMOOTH_SCROLLING_DEFAULT;
         self.smooth_scroll_ms = crate::config::SMOOTH_SCROLL_MS_DEFAULT;
         self.notifications = notifications;
@@ -544,6 +548,7 @@ impl ShellState {
             ConfigChange::DebugOverlay(overlay.visible()),
             ConfigChange::DebugOverlayCorner(overlay.corner()),
             ConfigChange::WindowedRendering(self.windowed_rendering),
+            ConfigChange::StreamedLoading(self.streamed_loading),
             ConfigChange::SmoothScrolling(self.smooth_scrolling),
             ConfigChange::SmoothScrollMs(self.smooth_scroll_ms),
             ConfigChange::NotificationDurationMs(notifications.duration().get()),

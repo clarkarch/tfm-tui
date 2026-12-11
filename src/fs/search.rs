@@ -12,12 +12,18 @@
 //! records the first read failure. The runtime owns the completion count and
 //! settles it once; the session itself holds only inputs and partial results.
 //!
+//! A [`SearchSink`] is either coalescing, which emits at 32 pending hits or
+//! after 16 ms, or held, which emits only on [`SearchSink::flush`]. The runtime
+//! uses a held sink when streamed loading is off.
+//!
 //! ## Events
 //!
 //! - [`open_root`] opens the first directory or reports why it cannot.
 //! - [`SearchSession::run`] reads one directory, pushes its matches, and returns
 //!   its opened child directories.
-//! - [`SearchSession::finish`] sorts and truncates the hits.
+//! - [`SearchSink`] calls its emit callback with the pending hits and the
+//!   visited count, while the walk still runs.
+//! - [`SearchSession::finish`] flushes the sink, sorts, and truncates the hits.
 //!
 //! ## Invariants
 //!
@@ -32,6 +38,9 @@
 //!   share a read buffer.
 //! - Every job stops between entries as soon as the cancel flag is set.
 //! - The first read failure wins and the runtime settles once.
+//! - Every hit reaches the sink exactly once, and the visited count never
+//!   decreases.
+//! - A held sink emits exactly one batch, from [`SearchSession::finish`].
 
 use crate::fs::listing::{Entry, EntryAccess, EntryKind, SymlinkKind};
 use crate::fs::path_display;
@@ -46,13 +55,23 @@ use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+use std::time::{Duration, Instant};
 
 /// The largest number of recursive hits kept.
 pub const SEARCH_RESULT_LIMIT: usize = 200;
 
 /// The walk buffer size, measured as noise by the listing benchmark.
 const BUFFER_SIZE: usize = 32 * 1024;
+
+/// The pending hits that force a coalescing sink to emit.
+const BATCH_MIN: usize = 32;
+
+/// The longest a hit waits in a coalescing sink before its batch.
+const BATCH_INTERVAL: Duration = Duration::from_millis(16);
+
+/// The callback one [`SearchSink`] invokes with a batch and the visited count.
+type EmitBatch = Box<dyn FnMut(Vec<SearchHit>, usize) + Send + Sync>;
 
 /// The match class, strongest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -87,6 +106,106 @@ pub struct SearchHit {
     pub entry: Entry,
     /// The rank the matcher produced.
     pub rank: Rank,
+}
+
+/// The pending hits and emit state of one [`SearchSink`].
+struct SinkState {
+    pending: Vec<SearchHit>,
+    last_emit: Instant,
+    emit: EmitBatch,
+}
+
+/// When a [`SearchSink`] emits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SinkPolicy {
+    /// At 32 pending hits or after 16 ms.
+    Coalescing,
+    /// Only on [`SearchSink::flush`].
+    Held,
+}
+
+/// A bounded hit sink shared by every job of one walk.
+///
+/// A coalescing sink emits at 32 pending hits or after 16 ms, so a worker never
+/// sends one event per hit. A held sink keeps every hit until [`Self::flush`],
+/// which is what streamed loading off wants: one batch before the settle. The
+/// callback receives the pending hits and the entries visited so far.
+pub struct SearchSink {
+    state: Mutex<SinkState>,
+    visited: AtomicUsize,
+    policy: SinkPolicy,
+}
+
+impl fmt::Debug for SearchSink {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SearchSink")
+            .field("visited", &self.visited())
+            .field("policy", &self.policy)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SearchSink {
+    /// A coalescing sink: a batch leaves at 32 pending hits or after 16 ms.
+    #[must_use]
+    pub fn new(emit: EmitBatch) -> Self {
+        Self {
+            state: Mutex::new(SinkState { pending: Vec::new(), last_emit: Instant::now(), emit }),
+            visited: AtomicUsize::new(0),
+            policy: SinkPolicy::Coalescing,
+        }
+    }
+
+    /// A held sink: nothing leaves until [`Self::flush`].
+    #[must_use]
+    pub fn held(emit: EmitBatch) -> Self {
+        Self {
+            state: Mutex::new(SinkState { pending: Vec::new(), last_emit: Instant::now(), emit }),
+            visited: AtomicUsize::new(0),
+            policy: SinkPolicy::Held,
+        }
+    }
+
+    /// Count entries read by the walk.
+    pub fn visit(&self, count: usize) {
+        self.visited.fetch_add(count, AtomicOrdering::Relaxed);
+    }
+
+    /// The entries visited so far.
+    #[must_use]
+    pub fn visited(&self) -> usize {
+        self.visited.load(AtomicOrdering::Relaxed)
+    }
+
+    /// Offer one hit to the sink, emitting when the batch policy says so.
+    pub fn push(&self, hit: SearchHit) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.pending.push(hit);
+        let due = state.pending.len() >= BATCH_MIN || state.last_emit.elapsed() >= BATCH_INTERVAL;
+        if self.policy == SinkPolicy::Coalescing && due {
+            self.emit_locked(&mut state);
+        }
+    }
+
+    /// Emit every pending hit now; a no-op when none is pending.
+    pub fn flush(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            self.emit_locked(&mut state);
+        }
+    }
+
+    fn emit_locked(&self, state: &mut SinkState) {
+        if state.pending.is_empty() {
+            return;
+        }
+        let hits = std::mem::take(&mut state.pending);
+        let visited = self.visited();
+        state.last_emit = Instant::now();
+        (state.emit)(hits, visited);
+    }
 }
 
 /// The outcome of one walk.
@@ -266,7 +385,8 @@ pub struct SearchDir {
 ///
 /// Jobs clone the session behind an `Arc` and call [`Self::run`] on separate
 /// threads. The hit vector sits behind a mutex and is ordered on every insert,
-/// so wall order never reaches the caller.
+/// so wall order never reaches the caller. An optional [`SearchSink`] mirrors
+/// each hit to the runtime while the walk runs.
 #[derive(Debug)]
 pub struct SearchSession {
     query: String,
@@ -274,6 +394,7 @@ pub struct SearchSession {
     cancel: std::sync::Arc<AtomicBool>,
     hits: Mutex<Vec<SearchHit>>,
     failure: Mutex<Option<SearchError>>,
+    sink: Option<std::sync::Arc<SearchSink>>,
 }
 
 impl SearchSession {
@@ -286,7 +407,19 @@ impl SearchSession {
             cancel,
             hits: Mutex::new(Vec::new()),
             failure: Mutex::new(None),
+            sink: None,
         }
+    }
+
+    /// Start one session that also streams each hit to `sink`.
+    #[must_use]
+    pub fn with_sink(
+        query: &str,
+        options: SearchOptions,
+        cancel: std::sync::Arc<AtomicBool>,
+        sink: std::sync::Arc<SearchSink>,
+    ) -> Self {
+        Self { sink: Some(sink), ..Self::new(query, options, cancel) }
     }
 
     /// Whether the cancel flag is set.
@@ -319,6 +452,9 @@ impl SearchSession {
             if self.is_canceled() {
                 break;
             }
+            if let Some(sink) = &self.sink {
+                sink.visit(1);
+            }
             let name = entry.name().as_bytes();
             if name.first() == Some(&b'.') && !self.show_hidden {
                 continue;
@@ -330,7 +466,11 @@ impl SearchSession {
             if let Some(rank) = matched
                 && let Some(entry) = stat_entry(&dir.fd, name, absolute, relative.clone())
             {
-                push_hit_locked(&self.hits, SearchHit { entry, rank });
+                let hit = SearchHit { entry, rank };
+                push_hit_locked(&self.hits, hit.clone());
+                if let Some(sink) = &self.sink {
+                    sink.push(hit);
+                }
             }
             if entry.file_type() == FileType::Directory
                 && let Ok(fd) = sys::dir::open_dir_at(&dir.fd, Path::new(OsStr::from_bytes(name)))
@@ -341,9 +481,12 @@ impl SearchSession {
         children
     }
 
-    /// Sort, truncate, and return the best ranked hits.
+    /// Flush the sink, then sort, truncate, and return the best ranked hits.
     #[must_use]
     pub fn finish(&self) -> SearchOutcome {
+        if let Some(sink) = &self.sink {
+            sink.flush();
+        }
         match self.hits.lock() {
             Ok(mut hits) => {
                 hits.sort_by(compare_hits);
@@ -487,8 +630,8 @@ fn push_hit_locked(hits: &Mutex<Vec<SearchHit>>, hit: SearchHit) {
 #[cfg(test)]
 mod tests {
     use super::{
-        EntryKind, Rank, RankClass, SEARCH_RESULT_LIMIT, SearchError, SearchHit, SearchOptions, SearchOutcome,
-        SearchSession, match_name, open_root, search_tree,
+        BATCH_MIN, EntryKind, Rank, RankClass, SEARCH_RESULT_LIMIT, SearchError, SearchHit, SearchOptions,
+        SearchOutcome, SearchSession, SearchSink, match_name, open_root, search_tree,
     };
     use crate::fs::listing::{Entry, EntryAccess, SymlinkKind};
     use std::fs;
@@ -757,6 +900,89 @@ mod tests {
         assert_eq!(super::compare_hits(&p, &z), std::cmp::Ordering::Less);
         assert_eq!(hits.first().map(|hit| hit.entry.name.clone()), Some(std::ffi::OsString::from("needle-first")));
         assert_eq!(hits.len(), SEARCH_RESULT_LIMIT, "the bounded push drops the worst hit");
+    }
+
+    #[test]
+    fn a_walk_emits_every_hit_once_across_several_batches() {
+        type BatchLog = Arc<std::sync::Mutex<Vec<(Vec<SearchHit>, usize)>>>;
+
+        let tree = TempTree::new();
+        let expected = BATCH_MIN * 2 + 5;
+        for index in 0..expected {
+            tree.file(&format!("needle-{index:03}.txt"));
+        }
+        let batches: BatchLog = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::new(SearchSink::new(Box::new({
+            let batches = Arc::clone(&batches);
+            move |hits, visited| {
+                if let Ok(mut batches) = batches.lock() {
+                    batches.push((hits, visited));
+                }
+            }
+        })));
+        let session = SearchSession::with_sink(
+            "needle",
+            SearchOptions { show_hidden: false },
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&sink),
+        );
+        let root = open_root(&tree.root).expect("the root should open");
+        let _ = session.run(&root);
+        let SearchOutcome::Found(final_hits) = session.finish() else {
+            panic!("expected hits");
+        };
+
+        let batches = batches.lock().expect("the batches lock");
+        assert!(batches.len() > 1, "a full directory arrives in more than one batch");
+        let collected: Vec<String> = batches
+            .iter()
+            .flat_map(|(hits, _)| hits.iter())
+            .map(|hit| hit.entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(collected.len(), expected, "every hit is batched");
+        let mut unique = collected;
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), expected, "no hit is batched twice");
+        assert_eq!(final_hits.len(), expected, "the settle keeps every hit");
+        assert_eq!(
+            batches.last().map(|(_, visited)| *visited),
+            Some(sink.visited()),
+            "the batch carries the visited count"
+        );
+    }
+
+    #[test]
+    fn a_held_sink_emits_one_batch_at_finish() {
+        let tree = TempTree::new();
+        let expected = BATCH_MIN + 3;
+        for index in 0..expected {
+            tree.file(&format!("needle-{index:03}.txt"));
+        }
+        let batches: Arc<std::sync::Mutex<Vec<Vec<SearchHit>>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::new(SearchSink::held(Box::new({
+            let batches = Arc::clone(&batches);
+            move |hits, _visited| {
+                if let Ok(mut batches) = batches.lock() {
+                    batches.push(hits);
+                }
+            }
+        })));
+        let session = SearchSession::with_sink(
+            "needle",
+            SearchOptions { show_hidden: false },
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&sink),
+        );
+        let root = open_root(&tree.root).expect("the root should open");
+        let _ = session.run(&root);
+        assert!(batches.lock().expect("the batches lock").is_empty(), "a held sink emits nothing mid-walk");
+
+        let _ = session.finish();
+
+        let batches = batches.lock().expect("the batches lock");
+        assert_eq!(batches.len(), 1, "exactly one batch arrives before the settle");
+        assert_eq!(batches[0].len(), expected);
     }
 
     #[test]

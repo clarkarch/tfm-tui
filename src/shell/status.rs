@@ -12,15 +12,21 @@
 //!   while a transient is live.
 //! - [`StatusEvent::TransientShown`] stamps a new generation and returns a
 //!   deadline effect.
-//! - [`StatusEvent::TransientExpired`] clears only the named generation and
-//!   falls back to the summary.
+//! - [`StatusEvent::TransientExpired`] clears only the named navigation
+//!   generation and falls back to the summary.
 //! - [`StatusEvent::TransientCleared`] closes a live transient early.
+//! - [`StatusEvent::ProgressUpdated`] shows or updates the live progress line.
+//! - [`StatusEvent::ProgressTick`] advances its spinner frame.
+//! - [`StatusEvent::ProgressFinished`] closes it.
 //! - [`StatusEvent::SettingsChanged`] reformats the current content.
 //!
 //! ## Invariants
 //!
 //! - A transient never becomes the permanent summary.
-//! - Only one transient is live and only its generation can expire.
+//! - Only one message is live, and only a navigation generation can expire.
+//! - Progress is live rather than timed: it arms no deadline and survives a
+//!   summary change until its owner clears it.
+//! - A drag outranks progress, and progress outranks a navigation transient.
 //! - Expiry falls back to the summary so the next sync recomputes live data.
 //! - A disabled bar still accepts summary updates.
 //! - An all-content-off bar falls back to the location name.
@@ -30,6 +36,40 @@ use super::label;
 use super::list::human_bytes;
 use crate::config::status_bar::{Alignment, CountStyle, SizeFormat, StatusBarSettings};
 use opentui::prelude::App;
+
+/// Which job the live progress line reports.
+#[allow(dead_code, reason = "the progress wiring that constructs these stages lands in a later stage")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProgressStage {
+    /// Reading one directory; the count of entries read so far.
+    Reading {
+        /// Entries read so far.
+        entries: usize,
+        /// The location display name the runtime resolved.
+        location: String,
+    },
+    /// Walking one subtree; folders visited and hits so far.
+    Walking {
+        /// Directories visited so far.
+        visited: usize,
+        /// Matching entries found so far.
+        hits: usize,
+    },
+    /// A full metadata pass.
+    Stats,
+}
+
+impl ProgressStage {
+    /// The line for one stage and spinner frame.
+    fn text(&self, frame: u8) -> String {
+        let glyph = crate::shell::runtime::spinner_frame(frame);
+        match self {
+            Self::Reading { entries, location } => format!("{glyph} reading {location}… {entries} entries"),
+            Self::Walking { visited, hits } => format!("{glyph} searching… {hits} hits, {visited} visited"),
+            Self::Stats => format!("{glyph} reading metadata…"),
+        }
+    }
+}
 
 /// One navigation transient message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +84,13 @@ pub(crate) enum StatusMessage {
         /// The carried item count.
         count: u32,
     },
+    /// A live job is making progress.
+    Progress {
+        /// What the job is doing and how far it got.
+        stage: ProgressStage,
+        /// The spinner frame index, stamped by the runtime.
+        frame: u8,
+    },
 }
 
 impl StatusMessage {
@@ -51,23 +98,29 @@ impl StatusMessage {
         match self {
             Self::Navigation { target } => format!("→ {target}"),
             Self::Drag { count } => drag_text(*count),
+            Self::Progress { stage, frame } => stage.text(*frame),
         }
     }
 
     /// How long the message lives, when it is timed at all.
     ///
-    /// A drag message stays until the gesture ends, so it has no deadline and
-    /// arms no timer.
+    /// A drag stays until the gesture ends and progress stays until its owner
+    /// finishes it, so neither has a deadline nor arms a timer.
     fn deadline_ms(&self, settings: StatusBarSettings) -> Option<u64> {
         match self {
             Self::Navigation { .. } => Some(u64::from(settings.transient_ms())),
-            Self::Drag { .. } => None,
+            Self::Drag { .. } | Self::Progress { .. } => None,
         }
     }
 
     /// Whether the message is a drag count.
     const fn is_drag(&self) -> bool {
         matches!(self, Self::Drag { .. })
+    }
+
+    /// Whether the message is a progress line.
+    const fn is_progress(&self) -> bool {
+        matches!(self, Self::Progress { .. })
     }
 }
 
@@ -92,7 +145,8 @@ pub(crate) enum StatusContent {
     /// The summary is recomputed from live state on every sync.
     #[default]
     Summary,
-    /// One transient message owns the bar until its generation expires.
+    /// One transient message owns the bar until it is cleared or its
+    /// generation expires.
     Transient {
         /// The message text.
         message: StatusMessage,
@@ -112,6 +166,12 @@ pub(crate) enum StatusEvent {
     TransientExpired(u64),
     /// Close a live transient early.
     TransientCleared,
+    /// Show or update the live progress line.
+    ProgressUpdated(StatusMessage),
+    /// Advance the spinner frame of a live progress line.
+    ProgressTick(u8),
+    /// Close a live progress line.
+    ProgressFinished,
     /// Settings changed; the visible content should be reformatted.
     SettingsChanged,
 }
@@ -151,6 +211,11 @@ impl StatusModel {
         matches!(&self.content, StatusContent::Transient { message, .. } if message.is_drag())
     }
 
+    /// Whether the live content is a progress line.
+    fn is_progress(&self) -> bool {
+        matches!(&self.content, StatusContent::Transient { message, .. } if message.is_progress())
+    }
+
     /// Apply one event and return its effects.
     ///
     /// The bar settings decide which messages are timed at all.
@@ -164,14 +229,23 @@ impl StatusModel {
                 }
             }
             StatusEvent::TransientShown(message) => {
+                if self.is_progress() && matches!(message, StatusMessage::Navigation { .. }) {
+                    self.generation = self.generation.saturating_add(1);
+                    return Vec::new();
+                }
                 self.generation = self.generation.saturating_add(1);
                 let deadline = message.deadline_ms(settings);
                 self.content = StatusContent::Transient { message, generation: self.generation };
                 deadline.map_or_else(|| vec![StatusEffect::Repaint], |_| vec![StatusEffect::Deadline(self.generation)])
             }
             StatusEvent::TransientExpired(generation) => {
-                if matches!(&self.content, StatusContent::Transient { generation: current, .. } if *current == generation)
-                {
+                if matches!(
+                    &self.content,
+                    StatusContent::Transient {
+                        message: StatusMessage::Navigation { .. },
+                        generation: current,
+                    } if *current == generation
+                ) {
                     self.content = StatusContent::Summary;
                     vec![StatusEffect::Repaint]
                 } else {
@@ -180,6 +254,35 @@ impl StatusModel {
             }
             StatusEvent::TransientCleared => {
                 if matches!(self.content, StatusContent::Transient { .. }) {
+                    self.content = StatusContent::Summary;
+                    vec![StatusEffect::Repaint]
+                } else {
+                    Vec::new()
+                }
+            }
+            StatusEvent::ProgressUpdated(message) => match &self.content {
+                StatusContent::Transient { message: live, .. } if live.is_drag() => Vec::new(),
+                StatusContent::Transient { generation, .. } => {
+                    self.content = StatusContent::Transient { message, generation: *generation };
+                    vec![StatusEffect::Repaint]
+                }
+                StatusContent::Summary => {
+                    self.content = StatusContent::Transient { message, generation: self.generation };
+                    vec![StatusEffect::Repaint]
+                }
+            },
+            StatusEvent::ProgressTick(frame) => {
+                if let StatusContent::Transient { message: StatusMessage::Progress { frame: current, .. }, .. } =
+                    &mut self.content
+                {
+                    *current = frame;
+                    vec![StatusEffect::Repaint]
+                } else {
+                    Vec::new()
+                }
+            }
+            StatusEvent::ProgressFinished => {
+                if matches!(&self.content, StatusContent::Transient { message: StatusMessage::Progress { .. }, .. }) {
                     self.content = StatusContent::Summary;
                     vec![StatusEffect::Repaint]
                 } else {
@@ -285,7 +388,10 @@ fn plural(count: usize, word: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{StatusContent, StatusEvent, StatusMessage, StatusModel, StatusSummary, format_summary};
+    use super::{
+        ProgressStage, StatusContent, StatusEffect, StatusEvent, StatusMessage, StatusModel, StatusSummary, StatusTone,
+        format_summary,
+    };
     use crate::config::status_bar::{CountStyle, SizeFormat, StatusBarSettings, StatusClick, StatusSurface};
     use crate::config::writer::ConfigChange;
     use opentui::testing::TestApp;
@@ -370,7 +476,7 @@ mod tests {
         let mut model = StatusModel::new();
         let effects = model
             .transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "Target".to_owned() }), bar());
-        assert_eq!(effects, vec![super::StatusEffect::Deadline(1)]);
+        assert_eq!(effects, vec![StatusEffect::Deadline(1)]);
         model.transition(StatusEvent::SummaryChanged, bar());
         assert_eq!(
             model.content(),
@@ -380,7 +486,7 @@ mod tests {
             }
         );
 
-        assert_eq!(model.transition(StatusEvent::TransientExpired(1), bar()), vec![super::StatusEffect::Repaint]);
+        assert_eq!(model.transition(StatusEvent::TransientExpired(1), bar()), vec![StatusEffect::Repaint]);
         assert_eq!(model.content(), &StatusContent::Summary);
     }
 
@@ -395,7 +501,7 @@ mod tests {
             model.content(),
             StatusContent::Transient { message: StatusMessage::Navigation { target }, .. } if target == "Two"
         ));
-        assert_eq!(model.transition(StatusEvent::TransientExpired(2), bar()), vec![super::StatusEffect::Repaint]);
+        assert_eq!(model.transition(StatusEvent::TransientExpired(2), bar()), vec![StatusEffect::Repaint]);
     }
 
     #[test]
@@ -413,7 +519,7 @@ mod tests {
         let (text, align, tone) = model.line(&app, &summary(), settings, 8);
         assert_eq!(text, "3 selec…");
         assert_eq!(align, crate::config::Alignment::Left);
-        assert_eq!(tone, super::StatusTone::Summary);
+        assert_eq!(tone, StatusTone::Summary);
         assert!(crate::shell::label::width_of(&app, &text) <= 8);
     }
 
@@ -426,5 +532,196 @@ mod tests {
         assert_eq!(settings.click(), StatusClick::ClearSelection);
         assert_eq!(settings.surface(), StatusSurface::Raised);
         assert_eq!(settings.count(), CountStyle::Selected);
+    }
+
+    fn progress(stage: ProgressStage) -> StatusMessage {
+        StatusMessage::Progress { stage, frame: 0 }
+    }
+
+    fn reading(entries: usize, location: &str) -> ProgressStage {
+        ProgressStage::Reading { entries, location: location.to_owned() }
+    }
+
+    fn live_generation(model: &StatusModel) -> u64 {
+        match model.content() {
+            StatusContent::Transient { generation, .. } => *generation,
+            StatusContent::Summary => panic!("expected a live message"),
+        }
+    }
+
+    fn live_progress(model: &StatusModel) -> (&ProgressStage, u8) {
+        match model.content() {
+            StatusContent::Transient { message: StatusMessage::Progress { stage, frame }, .. } => (stage, *frame),
+            other => panic!("expected live progress, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_progress_update_starts_a_live_message_without_a_deadline() {
+        let mut model = StatusModel::new();
+        let effects = model.transition(StatusEvent::ProgressUpdated(progress(ProgressStage::Stats)), bar());
+        assert_eq!(effects, vec![StatusEffect::Repaint]);
+        assert!(matches!(model.content(), StatusContent::Transient { message: StatusMessage::Progress { .. }, .. }));
+        assert_eq!(live_generation(&model), 0);
+        assert_eq!(live_progress(&model), (&ProgressStage::Stats, 0));
+
+        assert_eq!(model.transition(StatusEvent::SummaryChanged, bar()), Vec::new());
+        assert!(
+            matches!(model.content(), StatusContent::Transient { message: StatusMessage::Progress { .. }, .. }),
+            "progress survives a summary change"
+        );
+    }
+
+    #[test]
+    fn a_second_progress_update_replaces_the_stage_and_keeps_the_generation() {
+        let mut model = StatusModel::new();
+        model.transition(StatusEvent::ProgressUpdated(progress(reading(3, "one"))), bar());
+        let generation = live_generation(&model);
+        let effects = model.transition(
+            StatusEvent::ProgressUpdated(StatusMessage::Progress {
+                stage: ProgressStage::Walking { visited: 9, hits: 2 },
+                frame: 5,
+            }),
+            bar(),
+        );
+        assert_eq!(effects, vec![StatusEffect::Repaint]);
+        assert_eq!(live_generation(&model), generation);
+        assert_eq!(live_progress(&model), (&ProgressStage::Walking { visited: 9, hits: 2 }, 5));
+    }
+
+    #[test]
+    fn a_tick_changes_the_frame_and_only_touches_progress() {
+        let mut model = StatusModel::new();
+        assert_eq!(model.transition(StatusEvent::ProgressTick(3), bar()), Vec::new());
+
+        model.transition(StatusEvent::ProgressUpdated(progress(ProgressStage::Stats)), bar());
+        assert_eq!(model.transition(StatusEvent::ProgressTick(3), bar()), vec![StatusEffect::Repaint]);
+        assert_eq!(live_progress(&model), (&ProgressStage::Stats, 3));
+
+        let mut navigation = StatusModel::new();
+        navigation
+            .transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "Target".to_owned() }), bar());
+        assert_eq!(navigation.transition(StatusEvent::ProgressTick(3), bar()), Vec::new());
+    }
+
+    #[test]
+    fn progress_replaces_navigation_and_navigation_cannot_replace_progress() {
+        let mut model = StatusModel::new();
+        model.transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "One".to_owned() }), bar());
+        model.transition(StatusEvent::ProgressUpdated(progress(ProgressStage::Stats)), bar());
+        let generation = live_generation(&model);
+
+        let effects = model
+            .transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "Two".to_owned() }), bar());
+        assert_eq!(effects, Vec::new(), "a navigation over progress neither repaints nor arms a deadline");
+        assert_eq!(live_generation(&model), generation, "the progress generation is untouched");
+        assert_eq!(live_progress(&model), (&ProgressStage::Stats, 0));
+    }
+
+    #[test]
+    fn finishing_progress_leaves_a_drag_and_clearing_a_transient_ends_progress() {
+        let mut drag = StatusModel::new();
+        drag.transition(StatusEvent::TransientShown(StatusMessage::Drag { count: 2 }), bar());
+        assert_eq!(drag.transition(StatusEvent::ProgressUpdated(progress(ProgressStage::Stats)), bar()), Vec::new());
+        assert_eq!(drag.transition(StatusEvent::ProgressFinished, bar()), Vec::new());
+        assert!(matches!(drag.content(), StatusContent::Transient { message: StatusMessage::Drag { count: 2 }, .. }));
+
+        let mut finished = StatusModel::new();
+        finished.transition(StatusEvent::ProgressUpdated(progress(ProgressStage::Stats)), bar());
+        assert_eq!(finished.transition(StatusEvent::ProgressFinished, bar()), vec![StatusEffect::Repaint]);
+        assert_eq!(finished.content(), &StatusContent::Summary);
+
+        let mut cleared = StatusModel::new();
+        cleared.transition(StatusEvent::ProgressUpdated(progress(ProgressStage::Stats)), bar());
+        assert_eq!(cleared.transition(StatusEvent::TransientCleared, bar()), vec![StatusEffect::Repaint]);
+        assert_eq!(cleared.content(), &StatusContent::Summary);
+    }
+
+    #[test]
+    fn an_expired_navigation_generation_does_not_disturb_progress() {
+        let mut model = StatusModel::new();
+        model.transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "One".to_owned() }), bar());
+        model.transition(StatusEvent::ProgressUpdated(progress(ProgressStage::Stats)), bar());
+        assert_eq!(live_generation(&model), 1);
+
+        assert_eq!(model.transition(StatusEvent::TransientExpired(1), bar()), Vec::new());
+        assert_eq!(live_progress(&model), (&ProgressStage::Stats, 0));
+
+        model.transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "Two".to_owned() }), bar());
+        assert_eq!(model.transition(StatusEvent::TransientExpired(1), bar()), Vec::new());
+        assert_eq!(model.transition(StatusEvent::TransientExpired(2), bar()), Vec::new());
+        assert_eq!(live_progress(&model), (&ProgressStage::Stats, 0));
+    }
+
+    #[test]
+    fn each_progress_stage_formats_its_line() {
+        assert_eq!(
+            StatusMessage::Progress { stage: reading(1204, "/usr/lib"), frame: 0 }.text(),
+            "⠋ reading /usr/lib… 1204 entries"
+        );
+        assert_eq!(
+            StatusMessage::Progress { stage: ProgressStage::Walking { visited: 4102, hits: 37 }, frame: 1 }.text(),
+            "⠙ searching… 37 hits, 4102 visited"
+        );
+        assert_eq!(StatusMessage::Progress { stage: ProgressStage::Stats, frame: 2 }.text(), "⠹ reading metadata…");
+    }
+
+    #[test]
+    fn a_long_progress_line_truncates_through_the_bar() {
+        let app = TestApp::new(120, 24);
+        let mut model = StatusModel::new();
+        model.transition(
+            StatusEvent::ProgressUpdated(StatusMessage::Progress {
+                stage: reading(usize::MAX, &"deep/".repeat(40)),
+                frame: 0,
+            }),
+            bar(),
+        );
+        let settings =
+            StatusBarSettings::default().apply(&ConfigChange::StatusBarAlign(crate::config::Alignment::Center));
+        let (text, align, tone) = model.line(&app, &summary(), settings, 24);
+        assert!(crate::shell::label::width_of(&app, &text) <= 24);
+        assert!(text.ends_with('…'));
+        assert_eq!(align, crate::config::Alignment::Left);
+        assert_eq!(tone, StatusTone::Transient);
+    }
+
+    #[test]
+    fn a_drag_clear_leaves_progress_to_its_owner() {
+        // Progress is not a drag, so the gesture-end clear must not touch it.
+        let mut progress_only = StatusModel::new();
+        progress_only.transition(StatusEvent::ProgressUpdated(progress(ProgressStage::Stats)), bar());
+        assert!(!progress_only.is_drag());
+        // A generic clear still ends it; that is the settings path, not a gesture.
+        assert_eq!(progress_only.transition(StatusEvent::TransientCleared, bar()), vec![StatusEffect::Repaint]);
+        assert_eq!(progress_only.content(), &StatusContent::Summary);
+
+        // Progress outranks a navigation transient, a drag outranks progress,
+        // and clearing the drag lets the next progress update paint again.
+        let mut model = StatusModel::new();
+        model.transition(StatusEvent::TransientShown(StatusMessage::Navigation { target: "Nav".to_owned() }), bar());
+        model.transition(StatusEvent::ProgressUpdated(progress(ProgressStage::Stats)), bar());
+        assert!(!model.is_drag());
+        assert_eq!(live_progress(&model), (&ProgressStage::Stats, 0));
+
+        model.transition(StatusEvent::TransientShown(StatusMessage::Drag { count: 1 }), bar());
+        assert!(model.is_drag());
+        assert_eq!(
+            model.transition(
+                StatusEvent::ProgressUpdated(progress(ProgressStage::Walking { visited: 1, hits: 1 })),
+                bar()
+            ),
+            Vec::new(),
+            "a drag outranks progress"
+        );
+        assert!(model.is_drag(), "progress cannot replace a drag");
+
+        assert_eq!(model.transition(StatusEvent::TransientCleared, bar()), vec![StatusEffect::Repaint]);
+        assert_eq!(model.content(), &StatusContent::Summary);
+        assert_eq!(
+            model.transition(StatusEvent::ProgressUpdated(progress(ProgressStage::Stats)), bar()),
+            vec![StatusEffect::Repaint]
+        );
+        assert_eq!(live_progress(&model), (&ProgressStage::Stats, 0));
     }
 }

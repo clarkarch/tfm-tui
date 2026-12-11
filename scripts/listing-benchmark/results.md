@@ -161,3 +161,35 @@ Two things confirm this is the floor rather than a tuning miss:
 - The gap that does exist, about 13 percent to `fs::Dir` and 20 percent to `std::fs::read_dir`, is the per-entry owned name that `RawDir` avoids, not the syscall count.
 
 The benchmark keeps the 32 KiB buffer.
+
+## Streamed pages, cold cache (2026-12-11)
+
+Measured with `scripts/listing-timing.rs` (Cargo example `listing-timing`) on
+`/usr/bin`, 3,811 entries, 536 symlinks. Protocol: `sync; echo 3 > /proc/sys/vm/drop_caches`
+before every sample, a `noop` lane first so no lane pays for its own binary, one
+sample per process, release build, medians of three.
+
+| Lane | First painted page | Whole directory |
+|---|---:|---:|
+| `full` (today's path: names, every symlink, sort) | 1,733 ms | 1,733 ms |
+| `stream` (512-name pages, symlinks deferred) | **59 ms** | 145 ms |
+| `lazy` (names only, no symlinks) | 166 ms | 166 ms |
+
+`/usr/share`, 193,123 entries, first hit against a full walk always-matching
+query:
+
+| Lane | First hit | Whole walk |
+|---|---:|---:|
+| `walk` (settle at the end) | ~25,000 ms | ~25,000 ms |
+| `walk-stream` (mark the first hit) | **~1,530 ms** | ~23,800 ms |
+
+What the numbers say:
+
+- The read is not the cost. Names are 166 ms; the symlink phase is ~1,570 ms, and
+  the window stat pass already produces the same target answer.
+- A page is 29x to first paint and a streamed hit is 17x. Whole-directory totals
+  barely move, so streaming is a latency change, never a throughput one.
+- Cold-launch timings swing 2x to 4x run to run on the same directory. One sample
+  is not a result; `scripts/listing-timing.rs` and the pty probes need
+  `drop_caches` before every sample.
+- Warm numbers are useless here: the same read is 3 ms warm.

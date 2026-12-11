@@ -1,7 +1,8 @@
-//! Search typing, submission, and worker settles.
+//! Search typing, submission, streamed batches, and worker settles.
 
 use super::super::ShellRuntime;
 use crate::browser::Event as BrowserEvent;
+use crate::fs::search::{SearchHit, SearchOutcome};
 use opentui::prelude::Cx;
 
 pub(crate) fn type_char(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, character: char) {
@@ -29,11 +30,22 @@ pub(crate) fn filter_ranked(
     );
 }
 
-pub(crate) fn settled(
+/// Apply one streamed hit batch and refresh the live progress line.
+pub(crate) fn batch(
     runtime: &mut ShellRuntime,
     cx: &mut Cx<'_>,
     generation: u64,
-    outcome: &crate::fs::search::SearchOutcome,
+    hits: Vec<SearchHit>,
+    visited: usize,
 ) {
+    runtime.search_batch(cx.app(), generation, hits, visited);
+}
+
+pub(crate) fn settled(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, generation: u64, outcome: &SearchOutcome) {
+    // A late settle from a replaced walk must not clear the newer walk's line.
+    let current = runtime.browser.search_generation() == generation;
     runtime.apply_browser_event(cx.app(), BrowserEvent::SearchLoaded { generation, outcome: outcome.clone() });
+    if current {
+        super::status::clear_progress(runtime, cx.app());
+    }
 }

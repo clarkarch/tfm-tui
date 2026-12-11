@@ -1,6 +1,6 @@
 //! Directory handles and `*at` mutations.
 //!
-//! APIs: [`open_dir`], [`open_dir_at`], [`read_names`], [`read_names_limited`],
+//! APIs: [`open_dir`], [`open_dir_at`], [`read_names`], [`DirectoryStream`],
 //! [`create_dir_all_at`], [`mkdir_exclusive_at`], [`remove_file_at`],
 //! [`rename_at`], [`rename_noreplace_at`], [`unlink_dir_at`], [`readlinkat`],
 //! [`symlinkat`].
@@ -9,6 +9,20 @@
 //! with a larger buffer once the kernel reports [`rustix::io::Errno::INVAL`] for
 //! an entry that does not fit. The caller owns the buffer between calls, so a
 //! worker keeps one allocation instead of one per directory.
+//!
+//! ## Events
+//!
+//! - `read_names` appends the remaining names of one directory and returns once
+//!   the directory is exhausted.
+//! - [`DirectoryStream::next_page`] appends at most `max` names and reports
+//!   whether the stream is exhausted.
+//!
+//! ## Invariants
+//!
+//! - A page boundary never loses an entry; parsing may run ahead of the
+//!   returned page, and the parsed remainder stays in the stream.
+//! - `pending` never holds more than one kernel buffer; a page costs at most
+//!   one `getdents64`.
 
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{
@@ -82,33 +96,12 @@ pub fn read_names<Fd: AsFd>(dirfd: &Fd, buffer: &mut Vec<u8>, out: &mut Vec<DirE
     read_names_with_minimum(dirfd, buffer, out, DIR_BUFFER_MIN)
 }
 
-/// Appends at most `max` entry names in `dirfd` to `out`.
-///
-/// Returns whether the scan stopped at the cap with entries still unread.
-///
-/// # Errors
-///
-/// [`Errno::INVAL`] when a single name needs more than the maximum buffer, or
-/// the error of the failing `getdents`.
-pub fn read_names_limited<Fd: AsFd>(
+fn read_names_with_minimum<Fd: AsFd>(
     dirfd: &Fd,
     buffer: &mut Vec<u8>,
     out: &mut Vec<DirEntryName>,
-    max: usize,
-) -> Result<bool, Errno> {
-    if max == 0 {
-        return Ok(false);
-    }
-    read_names_limited_with_minimum(dirfd, buffer, out, max, DIR_BUFFER_MIN)
-}
-
-fn read_names_limited_with_minimum<Fd: AsFd>(
-    dirfd: &Fd,
-    buffer: &mut Vec<u8>,
-    out: &mut Vec<DirEntryName>,
-    max: usize,
     minimum: usize,
-) -> Result<bool, Errno> {
+) -> Result<(), Errno> {
     if buffer.capacity() < minimum {
         buffer.reserve(minimum - buffer.capacity());
     }
@@ -124,9 +117,6 @@ fn read_names_limited_with_minimum<Fd: AsFd>(
                             continue;
                         }
                         out.push(DirEntryName { name: name.to_owned(), file_type: entry.file_type() });
-                        if out.len() >= max {
-                            return Ok(true);
-                        }
                     }
                     Err(Errno::INVAL) => {
                         retry = true;
@@ -137,7 +127,7 @@ fn read_names_limited_with_minimum<Fd: AsFd>(
             }
         }
         if !retry {
-            return Ok(false);
+            return Ok(());
         }
         if buffer.capacity() >= DIR_BUFFER_MAX {
             return Err(Errno::INVAL);
@@ -146,13 +136,109 @@ fn read_names_limited_with_minimum<Fd: AsFd>(
     }
 }
 
-fn read_names_with_minimum<Fd: AsFd>(
-    dirfd: &Fd,
-    buffer: &mut Vec<u8>,
-    out: &mut Vec<DirEntryName>,
-    minimum: usize,
-) -> Result<(), Errno> {
-    read_names_limited_with_minimum(dirfd, buffer, out, usize::MAX, minimum).map(|_| ())
+/// An owning, resumable cursor over one directory.
+///
+/// The kernel buffer and the entries parsed out of it but not yet returned stay
+/// in the cursor, so a page boundary never loses an entry.
+#[derive(Debug)]
+pub struct DirectoryStream {
+    fd: OwnedFd,
+    buffer: Vec<u8>,
+    pending: Vec<DirEntryName>,
+    done: bool,
+}
+
+impl DirectoryStream {
+    /// Opens `path` as a resumable directory stream.
+    ///
+    /// # Errors
+    ///
+    /// The error of the failing `open`. A regular file fails with
+    /// [`Errno::NOTDIR`].
+    pub fn open(path: &Path) -> Result<Self, Errno> {
+        Ok(Self::from_fd(open_dir(path)?))
+    }
+
+    /// Wraps an already open directory handle as a stream.
+    #[must_use]
+    pub fn from_fd(fd: OwnedFd) -> Self {
+        Self { fd, buffer: Vec::new(), pending: Vec::new(), done: false }
+    }
+
+    /// Appends at most `max` names to `out`, and returns whether the directory
+    /// is exhausted.
+    ///
+    /// Entries already parsed out of the kernel buffer are kept between calls,
+    /// so a page boundary never loses an entry. A page parses at most one kernel
+    /// buffer. `max == 0` appends nothing and only reports whether the stream is
+    /// exhausted; a call after exhaustion appends nothing and returns `true`.
+    ///
+    /// # Errors
+    ///
+    /// [`Errno::INVAL`] when a single name needs more than the maximum buffer,
+    /// or the error of the failing `getdents`. Entries parsed before the error
+    /// stay in the stream for the next call.
+    pub fn next_page(&mut self, max: usize, out: &mut Vec<DirEntryName>) -> Result<bool, Errno> {
+        if max == 0 {
+            return Ok(self.done && self.pending.is_empty());
+        }
+        while self.pending.is_empty() && !self.done {
+            self.done = self.fill_once()?;
+        }
+        let take = max.min(self.pending.len());
+        out.extend(self.pending.drain(..take));
+        Ok(self.done && self.pending.is_empty())
+    }
+
+    /// Parses at most one kernel buffer into `pending`.
+    ///
+    /// Returns whether the directory is exhausted. A consumed buffer returns
+    /// `false`, because EOF is only learned by the next `getdents`.
+    fn fill_once(&mut self) -> Result<bool, Errno> {
+        if self.buffer.capacity() < DIR_BUFFER_MIN {
+            self.buffer.reserve(DIR_BUFFER_MIN - self.buffer.capacity());
+        }
+        let start = self.pending.len();
+        loop {
+            let mut retry = false;
+            {
+                let mut entries = RawDir::new(&self.fd, self.buffer.spare_capacity_mut());
+                while let Some(entry) = entries.next() {
+                    match entry {
+                        Ok(entry) => {
+                            let name = entry.file_name();
+                            if name.to_bytes() != b"." && name.to_bytes() != b".." {
+                                self.pending.push(DirEntryName { name: name.to_owned(), file_type: entry.file_type() });
+                            }
+                            if entries.is_buffer_empty() {
+                                return Ok(false);
+                            }
+                        }
+                        Err(Errno::INVAL) => {
+                            retry = true;
+                            break;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            if !retry {
+                return Ok(true);
+            }
+            // The retry re-reads the failed buffer, so drop any parsed
+            // prefix to avoid returning those entries twice.
+            self.pending.truncate(start);
+            if self.buffer.capacity() >= DIR_BUFFER_MAX {
+                return Err(Errno::INVAL);
+            }
+            self.buffer.reserve(self.buffer.capacity().saturating_mul(2));
+        }
+    }
+
+    #[cfg(test)]
+    fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
 }
 
 /// Creates `path` and every missing parent below `dirfd`.
@@ -268,8 +354,8 @@ pub fn symlinkat<Fd: AsFd>(target: &Path, dirfd: &Fd, name: &Path) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::{
-        DirEntryName, create_dir_all_at, open_dir, open_dir_at, read_names, readlinkat, remove_file_at, rename_at,
-        symlinkat, unlink_dir_at,
+        DirEntryName, DirectoryStream, create_dir_all_at, open_dir, open_dir_at, read_names, readlinkat,
+        remove_file_at, rename_at, symlinkat, unlink_dir_at,
     };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -335,6 +421,100 @@ mod tests {
         super::read_names_with_minimum(&fd, &mut buffer, &mut out, 16).expect("the read should retry and finish");
         assert_eq!(out.len(), 60);
         assert!(buffer.capacity() > 16);
+    }
+
+    #[test]
+    fn paging_yields_every_entry_exactly_once() {
+        let tree = TempTree::new();
+        let long = format!("{}-0", "x".repeat(200));
+        std::fs::write(tree.join(&long), b"x").expect("the long file should be written");
+        for index in 0..999 {
+            std::fs::write(tree.join(&format!("file-{index:04}")), b"x").expect("the file should be written");
+        }
+        let mut stream = DirectoryStream::open(&tree.root).expect("the directory should open");
+        let mut seen = std::collections::HashSet::new();
+        let mut page = Vec::new();
+        loop {
+            page.clear();
+            let exhausted = stream.next_page(64, &mut page).expect("the page should read");
+            assert!(page.len() <= 64, "a page never exceeds its cap");
+            for entry in &page {
+                let name = entry.name().to_str().expect("the name should be utf8").to_owned();
+                assert!(seen.insert(name), "an entry is returned once");
+            }
+            if exhausted {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 1000);
+        assert!(seen.contains(&long));
+    }
+
+    #[test]
+    fn an_empty_directory_is_exhausted_on_the_first_page() {
+        let tree = TempTree::new();
+        let mut stream = DirectoryStream::open(&tree.root).expect("the directory should open");
+        let mut page = Vec::new();
+        let exhausted = stream.next_page(64, &mut page).expect("the page should read");
+        assert!(exhausted);
+        assert!(page.is_empty());
+    }
+
+    #[test]
+    fn a_page_larger_than_the_directory_appends_everything_and_exhausts() {
+        let tree = TempTree::new();
+        for index in 0..3 {
+            std::fs::write(tree.join(&format!("file-{index}")), b"x").expect("the file should be written");
+        }
+        let mut stream = DirectoryStream::open(&tree.root).expect("the directory should open");
+        let mut page = Vec::new();
+        assert!(
+            !stream.next_page(1_000, &mut page).expect("the page should read"),
+            "a consumed buffer reports no exhaustion until the next getdents"
+        );
+        assert!(stream.next_page(1_000, &mut page).expect("the closing page should read"));
+        assert_eq!(page.len(), 3);
+    }
+
+    #[test]
+    fn a_page_after_exhaustion_appends_nothing_and_still_reports_exhaustion() {
+        let tree = TempTree::new();
+        std::fs::write(tree.join("only"), b"x").expect("the file should be written");
+        let mut stream = DirectoryStream::open(&tree.root).expect("the directory should open");
+        let mut page = Vec::new();
+        assert!(!stream.next_page(64, &mut page).expect("the first page should read"));
+        assert!(stream.next_page(64, &mut page).expect("the closing page should read"));
+        page.clear();
+        assert!(stream.next_page(64, &mut page).expect("the repeat should read"));
+        assert!(page.is_empty());
+        assert!(stream.next_page(0, &mut page).expect("the zero page should report exhaustion"));
+        assert!(page.is_empty());
+    }
+
+    #[test]
+    fn a_zero_page_appends_nothing_and_does_not_consume() {
+        let tree = TempTree::new();
+        std::fs::write(tree.join("file"), b"x").expect("the file should be written");
+        let mut stream = DirectoryStream::open(&tree.root).expect("the directory should open");
+        let mut page = Vec::new();
+        assert!(!stream.next_page(0, &mut page).expect("the zero page should read"));
+        assert!(page.is_empty());
+        assert!(!stream.next_page(64, &mut page).expect("the next page should read"));
+        assert_eq!(page.len(), 1);
+    }
+
+    #[test]
+    fn a_page_parses_at_most_one_kernel_buffer() {
+        let tree = TempTree::new();
+        for index in 0..4_000 {
+            std::fs::write(tree.join(&format!("file-{index:04}")), b"x").expect("the file should be written");
+        }
+        let mut stream = DirectoryStream::open(&tree.root).expect("the directory should open");
+        let mut page = Vec::new();
+        let exhausted = stream.next_page(16, &mut page).expect("the page should read");
+        assert_eq!(page.len(), 16);
+        assert!(!exhausted, "4000 entries are far from exhausted after one page");
+        assert!(stream.pending_len() < 1_024, "the parsed remainder stays within one kernel buffer");
     }
 
     #[test]

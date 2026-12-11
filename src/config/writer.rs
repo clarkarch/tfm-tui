@@ -136,6 +136,8 @@ pub enum ConfigChange {
     DebugOverlayCorner(super::advanced::OverlayCorner),
     /// Change whether only the visible rows are mounted.
     WindowedRendering(bool),
+    /// Change whether directory pages and search hits paint as they arrive.
+    StreamedLoading(bool),
     /// Change whether wheel and focus scrolls glide.
     SmoothScrolling(bool),
     /// Change the drain budget for one scroll burst.
@@ -215,6 +217,7 @@ impl ConfigChange {
             Self::DebugOverlay(_) => ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlay),
             Self::DebugOverlayCorner(_) => ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlayCorner),
             Self::WindowedRendering(_) => ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering),
+            Self::StreamedLoading(_) => ConfigKey::Performance(super::schema::PerformanceKey::StreamedLoading),
             Self::SmoothScrolling(_) => ConfigKey::Behavior(super::schema::BehaviorKey::SmoothScrolling),
             Self::SmoothScrollMs(_) => ConfigKey::Behavior(super::schema::BehaviorKey::SmoothScrollMs),
             Self::Thumbnails(_) => ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails),
@@ -284,6 +287,7 @@ impl ConfigChange {
             | Self::StatusBarTransientNavigation(_)
             | Self::DebugOverlay(_)
             | Self::WindowedRendering(_)
+            | Self::StreamedLoading(_)
             | Self::SmoothScrolling(_)
             | Self::SmoothScrollMs(_)
             | Self::Thumbnails(_)
@@ -334,6 +338,7 @@ impl ConfigChange {
             | Self::StatusBarTransientNavigation(enabled)
             | Self::DebugOverlay(enabled)
             | Self::WindowedRendering(enabled)
+            | Self::StreamedLoading(enabled)
             | Self::SmoothScrolling(enabled)
             | Self::Thumbnails(enabled)
             | Self::NotificationAnimation(enabled) => Value::Boolean(*enabled),
@@ -1141,6 +1146,7 @@ mod tests {
         let writer = writer(path.clone());
 
         writer.save(&ConfigChange::WindowedRendering(false)).expect("the toggle saves");
+        writer.save(&ConfigChange::StreamedLoading(false)).expect("the streaming toggle saves");
         writer.save(&ConfigChange::SmoothScrolling(false)).expect("the smooth toggle saves");
         writer.save(&ConfigChange::SmoothScrollMs(240)).expect("the budget saves");
         writer.save(&ConfigChange::IconCache(crate::thumbs::CacheMode::Memory)).expect("the icon cache saves");
@@ -1148,6 +1154,7 @@ mod tests {
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["performance"]["windowed-rendering"].as_bool(), Some(false));
+        assert_eq!(table["performance"]["streamed-loading"].as_bool(), Some(false));
         assert_eq!(table["behavior"]["smooth-scrolling"].as_bool(), Some(false));
         assert_eq!(table["behavior"]["smooth-scroll-ms"].as_integer(), Some(240));
         assert_eq!(table["performance"]["icon-cache"].as_str(), Some("memory"));
@@ -1156,6 +1163,8 @@ mod tests {
         assert!(contents.contains("# Cache and rendering settings."));
         assert!(contents.contains("# Mount only the visible rows plus a small overscan."));
         assert!(contents.contains("# Off mounts every file, which costs memory in very large folders."));
+        assert!(contents.contains("# Paint directory and search results page by page as they arrive."));
+        assert!(contents.contains("# Off waits for the whole read before the first tile, as before."));
         assert!(contents.contains("# Glide wheel notches and focus reveals instead of jumping."));
         assert!(contents.contains("# Burst drain budget in milliseconds, from 0 to 800; 0 is instant."));
     }

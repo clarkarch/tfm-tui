@@ -304,21 +304,26 @@ impl ShellRuntime {
                 None => self.view.set_file_message(None, &mut paint),
             }
         }
-        if state.as_ref().is_some_and(|state| state.spinning) {
+        if state.as_ref().is_some_and(|state| state.spinning)
+            || (self.listing_cancel.is_some()
+                && matches!(self.browser.phase(), Phase::Loading { .. } | Phase::Streaming { .. }))
+        {
+            // The spinner covers the whole load: the placeholder window, the
+            // streamed pages, and the progress line that reports them.
             self.ensure_spinner(app);
         } else {
             self.stop_spinner(app);
         }
-        if matches!(self.browser.phase(), Phase::Ready { .. }) && state.is_none() {
+        if matches!(self.browser.phase(), Phase::Ready { .. } | Phase::Streaming { .. }) && state.is_none() {
             self.view.set_active_view(mode);
             self.sync_grid_view(app, mode);
         }
         self.request_window_stats(app);
     }
 
-    /// Re-arm the stats debounce while the ready view still needs metadata.
+    /// Re-arm the stats debounce while the listing still needs metadata.
     pub(super) fn request_window_stats(&mut self, app: &App) {
-        if !matches!(self.browser.phase(), Phase::Ready { .. }) {
+        if !matches!(self.browser.phase(), Phase::Ready { .. } | Phase::Streaming { .. }) {
             return;
         }
         let (window, selected) = self.stat_candidates();
@@ -414,14 +419,14 @@ impl ShellRuntime {
                 danger: true,
                 spinning: false,
             }),
-            Phase::Ready { .. } => {
+            Phase::Streaming { .. } | Phase::Ready { .. } => {
                 if let Some(state) = self.search_state() {
                     return Some(state);
                 }
                 // A pending search keeps the old tiles on screen; falling
                 // through here would flash "This folder is empty" whenever the
                 // previous result set was empty.
-                if self.browser.searching() || !self.browser.visible_entries().is_empty() {
+                if self.browser.searching() || self.browser.visible_len() > 0 {
                     return None;
                 }
                 let (role, caption) = match self.browser.location() {
@@ -442,8 +447,8 @@ impl ShellRuntime {
         }
     }
 
-    /// Keep one spinner timer alive while a search is running.
-    fn ensure_spinner(&mut self, app: &App) {
+    /// Keep one spinner timer alive while a load or search is running.
+    pub(super) fn ensure_spinner(&mut self, app: &App) {
         if self.spinner_timer.is_some() {
             return;
         }

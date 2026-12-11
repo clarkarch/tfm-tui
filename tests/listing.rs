@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tfm::fs::listing::{Entry, ListingError, scan_names, stat_paths};
+use tfm::fs::listing::{Entry, ListingError, scan_names, scan_names_with_stats_cancel, stat_paths};
 use tfm::fs::location::Location;
 use tfm::launch::Target;
 use tfm::places::PlacesEnvironment;
@@ -155,18 +155,25 @@ impl HoldBackend {
 }
 
 impl ListingBackend for HoldBackend {
-    fn scan(
+    fn scan_stream(
         &self,
         location: &Location,
         _places: Option<&PlacesEnvironment>,
-        _cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<Vec<Entry>, ListingError> {
+        cancel: &std::sync::atomic::AtomicBool,
+        stats: bool,
+        emit: &mut dyn FnMut(Vec<Entry>, bool),
+    ) -> Result<(), ListingError> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         self.hold(call);
         let Location::Directory(path) = location else {
-            return Ok(Vec::new());
+            emit(Vec::new(), true);
+            return Ok(());
         };
-        scan_names(path)
+        // A size or modified sort expects the scan itself to carry the
+        // metadata, exactly like the production stream.
+        let entries = if stats { scan_names_with_stats_cancel(path, cancel)? } else { scan_names(path)? };
+        emit(entries, true);
+        Ok(())
     }
 
     fn stats(&self, dir: &Path, names: &[std::ffi::OsString]) -> Vec<tfm::fs::listing::StatUpdate> {
@@ -368,10 +375,10 @@ fn a_size_sort_loads_metadata_before_the_order_is_shown() -> TestResult {
     let mid = text.find("a_mid.txt").expect("the mid file paints");
     let small = text.find("z_small.txt").expect("the small file paints");
     assert!(big < mid && mid < small, "descending size order:\n{text}");
-    assert_eq!(backend.stat_calls(), 1, "one full pass");
+    assert_eq!(backend.stat_calls(), 0, "the scan carried the pass, with no window stat job");
     app.advance(Duration::from_millis(500));
     let _ = app.render();
-    assert_eq!(backend.stat_calls(), 1, "a later sync queues no second pass");
+    assert_eq!(backend.stat_calls(), 0, "a later sync queues no second pass");
     Ok(())
 }
 

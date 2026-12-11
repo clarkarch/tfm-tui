@@ -7,19 +7,26 @@
 //!
 //! [`scan_names`] reads names and dirent kinds only. A regular file needs no
 //! stat; only a symlink's target kind is resolved, because sorting and opening
-//! need it. Size and modification time stay `None`. [`read_directory`] composes
-//! the names pass with a stat loop for callers that need the full metadata.
+//! need it. [`scan_streamed`] reads the same names page by page and leaves every
+//! symlink unresolved, because the entry stat pass classifies it. Size and
+//! modification time stay `None`. [`read_directory`] composes the names pass
+//! with a stat loop for callers that need the full metadata.
 //!
 //! ## Events
 //!
 //! - `scan_names` reads one batch of names and appends entries.
-//! - A cancel check runs between batches and before the symlink phase.
+//! - `scan_streamed` reads one directory page by page, calling its callback per
+//!   page and exactly once at the end.
+//! - A cancel check runs between entries, between pages, and before the symlink
+//!   phase.
 //! - `stat_entries` stats a caller-chosen name list over one open directory.
 //!
 //! ## Invariants
 //!
 //! - A names scan never stats a regular file.
 //! - A names scan leaves `size`, `modified`, and `access` unset or `Unknown`.
+//! - A symlink is emitted unresolved and is classified only by the stat pass.
+//! - The final emit runs exactly once, also on cancel and on a read error.
 //! - A superseded scan skips its symlink phase and returns the names it has.
 //! - A failed stat on one entry leaves that entry's size and time unset, and
 //!   its access `Unknown` unless the probe reads as an access denial.
@@ -35,7 +42,7 @@ use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::sys::{dir, stat};
 
@@ -161,6 +168,12 @@ impl Error for ListingError {}
 /// The buffer size used by production listings.
 const BUFFER_SIZE: usize = 32 * 1024;
 
+/// Entries per streamed page.
+const PAGE: usize = 64;
+
+/// Longest a streamed page waits before it is emitted.
+const PAGE_INTERVAL: Duration = Duration::from_millis(16);
+
 /// One metadata patch for a listed path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatUpdate {
@@ -172,6 +185,9 @@ pub struct StatUpdate {
     pub size: Option<u64>,
     /// The modification time, when the stat succeeded.
     pub modified: Option<SystemTime>,
+    /// The target kind of a symbolic link, once resolved. `None` for every
+    /// other entry kind.
+    pub kind: Option<EntryKind>,
 }
 
 /// Read the names of one directory without stat'ing regular files.
@@ -200,6 +216,121 @@ pub fn scan_names_with_cancel(path: &Path, cancel: &AtomicBool) -> Result<Vec<En
     Ok(entries)
 }
 
+/// Read one directory page by page, calling `emit` per page and exactly once at
+/// the end, then stop.
+///
+/// A page is `(entries, done)`. It is emitted when it holds `PAGE` entries or
+/// when `PAGE_INTERVAL` elapsed since the previous emit, whichever comes
+/// first; every call but the last has `done == false`. A cancelled scan emits
+/// what it has with `done == true` and returns `Ok(())`.
+///
+/// # Errors
+///
+/// Return [`ListingError`] when the directory cannot be opened, or when its
+/// iterator fails before the cancel check. Entries read before a failure are
+/// emitted with `done == true` before the error is returned.
+pub fn scan_streamed(
+    path: &Path,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(Vec<Entry>, bool),
+) -> Result<(), ListingError> {
+    let directory = dir::open_dir(path).map_err(|source| ListingError::Open { path: path.to_owned(), source })?;
+    let stream_fd = directory.try_clone().map_err(|error| ListingError::Open {
+        path: path.to_owned(),
+        source: Errno::from_io_error(&error).unwrap_or(Errno::IO),
+    })?;
+    let mut stream = dir::DirectoryStream::from_fd(stream_fd);
+    let mut batch = Vec::<dir::DirEntryName>::new();
+    let mut page = Vec::<Entry>::new();
+    let mut last_emit = Instant::now();
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            emit(std::mem::take(&mut page), true);
+            return Ok(());
+        }
+        batch.clear();
+        let exhausted = match stream.next_page(PAGE, &mut batch) {
+            Ok(exhausted) => exhausted,
+            Err(source) => {
+                emit(std::mem::take(&mut page), true);
+                return Err(ListingError::Read { path: path.to_owned(), source });
+            }
+        };
+        for entry in &batch {
+            if cancel.load(Ordering::Relaxed) {
+                emit(std::mem::take(&mut page), true);
+                return Ok(());
+            }
+            page.push(build_name_entry(&directory, path, entry));
+            if page.len() >= PAGE || last_emit.elapsed() >= PAGE_INTERVAL {
+                last_emit = Instant::now();
+                emit(std::mem::take(&mut page), false);
+            }
+        }
+        if exhausted {
+            break;
+        }
+    }
+    emit(page, true);
+    Ok(())
+}
+
+/// Read one directory page by page and stat each page before emitting it.
+///
+/// This is the size and modified sort path: every page is complete when it
+/// arrives, so the caller paints ordered rows without a second pass. A symlink
+/// is classified by the same page's stat, never by a separate phase.
+///
+/// # Errors
+///
+/// The same contract as [`scan_streamed`].
+pub fn scan_streamed_with_stats(
+    path: &Path,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(Vec<Entry>, bool),
+) -> Result<(), ListingError> {
+    let directory = dir::open_dir(path).map_err(|source| ListingError::Open { path: path.to_owned(), source })?;
+    let mut stream = dir::DirectoryStream::from_fd(directory.try_clone().map_err(|error| ListingError::Open {
+        path: path.to_owned(),
+        source: Errno::from_io_error(&error).unwrap_or(Errno::IO),
+    })?);
+    let mut batch = Vec::<dir::DirEntryName>::new();
+    let mut page = Vec::<Entry>::new();
+    let mut last_emit = Instant::now();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        batch.clear();
+        let exhausted = match stream.next_page(PAGE, &mut batch) {
+            Ok(exhausted) => exhausted,
+            Err(source) => {
+                stat_names(&directory, &mut page);
+                emit(std::mem::take(&mut page), true);
+                return Err(ListingError::Read { path: path.to_owned(), source });
+            }
+        };
+        for entry in &batch {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            page.push(build_name_entry(&directory, path, entry));
+            if page.len() >= PAGE || last_emit.elapsed() >= PAGE_INTERVAL {
+                last_emit = Instant::now();
+                stat_names(&directory, &mut page);
+                emit(std::mem::take(&mut page), false);
+            }
+        }
+        if exhausted {
+            break;
+        }
+    }
+    stat_names(&directory, &mut page);
+    emit(page, true);
+    Ok(())
+}
+
 /// Read the entries of one directory with size and modification time.
 ///
 /// # Errors
@@ -219,25 +350,26 @@ pub fn read_directory(path: &Path) -> Result<Vec<Entry>, ListingError> {
 /// fails before the cancel check.
 pub fn scan_names_with_stats_cancel(path: &Path, cancel: &AtomicBool) -> Result<Vec<Entry>, ListingError> {
     let directory = dir::open_dir(path).map_err(|source| ListingError::Open { path: path.to_owned(), source })?;
-    let (mut entries, symlinks) = read_name_entries(&directory, path, BUFFER_SIZE, Some(cancel))?;
+    let (mut entries, _symlinks) = read_name_entries(&directory, path, BUFFER_SIZE, Some(cancel))?;
     if cancel.load(Ordering::Relaxed) {
         return Ok(entries);
     }
-    resolve_symlinks(&directory, &mut entries, &symlinks, cancel);
-    let names: Vec<OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
-    let updates = stat_entries(&directory, &names);
-    apply_updates(&mut entries, &updates);
+    stat_names(&directory, &mut entries);
     Ok(entries)
 }
 
 fn read_directory_with_buffer(path: &Path, initial_capacity: usize) -> Result<Vec<Entry>, ListingError> {
     let directory = dir::open_dir(path).map_err(|source| ListingError::Open { path: path.to_owned(), source })?;
-    let (mut entries, symlinks) = read_name_entries(&directory, path, initial_capacity, None)?;
-    resolve_symlinks(&directory, &mut entries, &symlinks, &AtomicBool::new(false));
-    let names: Vec<OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
-    let updates = stat_entries(&directory, &names);
-    apply_updates(&mut entries, &updates);
+    let (mut entries, _symlinks) = read_name_entries(&directory, path, initial_capacity, None)?;
+    stat_names(&directory, &mut entries);
     Ok(entries)
+}
+
+/// Patch size, time, access, and any symlink target kind into `entries`.
+fn stat_names(directory: &OwnedFd, entries: &mut [Entry]) {
+    let names: Vec<OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
+    let updates = stat_entries(directory, &names);
+    apply_updates(entries, &updates);
 }
 
 /// Read every name batch, collecting names-only entries and symlink indices.
@@ -355,7 +487,12 @@ pub fn stat_entries(directory: &OwnedFd, names: &[OsString]) -> Vec<StatUpdate> 
             let name_path = Path::new(name);
             match stat::stat_at(directory, name_path) {
                 Ok(metadata) => {
-                    let access = match FileType::from_raw_mode(metadata.st_mode) {
+                    let file_type = FileType::from_raw_mode(metadata.st_mode);
+                    let kind = match file_type {
+                        FileType::Symlink => Some(EntryKind::Symlink(symlink_target(directory, name_path))),
+                        _ => None,
+                    };
+                    let access = match file_type {
                         FileType::Directory | FileType::Symlink => {
                             EntryAccess::from_probe(stat::writable_at(directory, name_path))
                         }
@@ -366,6 +503,7 @@ pub fn stat_entries(directory: &OwnedFd, names: &[OsString]) -> Vec<StatUpdate> 
                         access,
                         size: size_of(&metadata),
                         modified: stat::modified_time(&metadata),
+                        kind,
                     }
                 }
                 Err(_) => StatUpdate {
@@ -373,6 +511,7 @@ pub fn stat_entries(directory: &OwnedFd, names: &[OsString]) -> Vec<StatUpdate> 
                     access: EntryAccess::from_probe(stat::writable_at(directory, name_path)),
                     size: None,
                     modified: None,
+                    kind: None,
                 },
             }
         })
@@ -391,6 +530,7 @@ pub fn stat_paths(dir: &Path, names: &[OsString]) -> Vec<StatUpdate> {
                 access: EntryAccess::Unknown,
                 size: None,
                 modified: None,
+                kind: None,
             })
             .collect(),
     };
@@ -398,37 +538,49 @@ pub fn stat_paths(dir: &Path, names: &[OsString]) -> Vec<StatUpdate> {
 }
 
 /// Patch bare-name updates into entries by one name index.
+///
+/// A resolved symlink kind in the update replaces the unresolved `Other`
+/// placeholder, so this pass is the only link resolver.
 fn apply_updates(entries: &mut [Entry], updates: &[StatUpdate]) {
+    type Patch = (usize, EntryAccess, Option<u64>, Option<SystemTime>, Option<EntryKind>);
     let index: std::collections::HashMap<&OsStr, usize> =
         entries.iter().enumerate().map(|(index, entry)| (entry.name.as_os_str(), index)).collect();
-    let mut found: Vec<(usize, EntryAccess, Option<u64>, Option<SystemTime>)> = Vec::new();
+    let mut found: Vec<Patch> = Vec::new();
     for update in updates {
         let Some(at) = index.get(update.path.as_os_str()).copied() else { continue };
-        found.push((at, update.access, update.size, update.modified));
+        found.push((at, update.access, update.size, update.modified, update.kind));
     }
-    for (at, access, size, modified) in found {
+    for (at, access, size, modified, kind) in found {
         let Some(entry) = entries.get_mut(at) else { continue };
         entry.size = size;
         entry.modified = modified;
-        // The probe follows a link, so the symlink phase and this pass write
-        // the same target answer.
+        // The probe follows a link, so this pass and the symlink phase write the
+        // same target answer.
         entry.access = access;
+        if let Some(kind) = kind {
+            entry.kind = kind;
+        }
+    }
+}
+
+/// The target kind of a symbolic link, resolved over the open directory.
+fn symlink_target(directory: &OwnedFd, name: &Path) -> SymlinkKind {
+    match stat::stat_at_following(directory, name) {
+        Ok(metadata) => match FileType::from_raw_mode(metadata.st_mode) {
+            FileType::Directory => SymlinkKind::Directory,
+            FileType::RegularFile => SymlinkKind::File,
+            _ => SymlinkKind::Other,
+        },
+        Err(_) => SymlinkKind::Missing,
     }
 }
 
 fn symlink_kind(directory: &OwnedFd, name: &Path) -> (SymlinkKind, EntryAccess) {
-    match stat::stat_at_following(directory, name) {
-        Ok(metadata) => {
-            let access = EntryAccess::from_probe(stat::writable_at(directory, name));
-            let kind = match FileType::from_raw_mode(metadata.st_mode) {
-                FileType::Directory => SymlinkKind::Directory,
-                FileType::RegularFile => SymlinkKind::File,
-                _ => SymlinkKind::Other,
-            };
-            (kind, access)
-        }
-        Err(_) => (SymlinkKind::Missing, EntryAccess::Unknown),
+    let kind = symlink_target(directory, name);
+    if kind == SymlinkKind::Missing {
+        return (kind, EntryAccess::Unknown);
     }
+    (kind, EntryAccess::from_probe(stat::writable_at(directory, name)))
 }
 
 fn symlink_kind_at_path(path: &Path) -> (SymlinkKind, EntryAccess) {
@@ -482,7 +634,7 @@ pub fn virtual_entry(path: &Path, modified: Option<SystemTime>) -> Option<Entry>
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryAccess, EntryKind, SymlinkKind, read_directory, read_directory_with_buffer};
+    use super::{Entry, EntryAccess, EntryKind, ListingError, SymlinkKind, read_directory, read_directory_with_buffer};
     use std::ffi::OsString;
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
@@ -520,8 +672,12 @@ mod tests {
         }
     }
 
-    fn names(entries: &[super::Entry]) -> Vec<OsString> {
+    fn names(entries: &[Entry]) -> Vec<OsString> {
         entries.iter().map(|entry| entry.name.clone()).collect()
+    }
+
+    fn listed<'a>(entries: &'a [Entry], name: &str) -> &'a Entry {
+        entries.iter().find(|entry| entry.name.to_str() == Some(name)).expect("the entry should be listed")
     }
 
     #[test]
@@ -765,6 +921,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stats_page_carries_size_time_and_the_link_kind() {
+        let tree = TempTree::new();
+        fs::write(tree.path("plain.txt"), b"hello").expect("the file should be written");
+        fs::create_dir(tree.path("target-dir")).expect("the directory should be created");
+        std::os::unix::fs::symlink("target-dir", tree.path("link")).expect("the symlink should be created");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut entries = Vec::new();
+
+        super::scan_streamed_with_stats(&tree.root, &cancel, &mut |page, _| entries.extend(page))
+            .expect("the directory should stream with stats");
+
+        let plain = listed(&entries, "plain.txt");
+        assert_eq!(plain.size, Some(5), "the page is stat'ed before it paints");
+        assert!(plain.modified.is_some());
+        assert_eq!(
+            listed(&entries, "link").kind,
+            EntryKind::Symlink(SymlinkKind::Directory),
+            "the same page classifies its links, with no separate phase"
+        );
+        assert_eq!(listed(&entries, "link").access, EntryAccess::Writable);
+    }
+
+    #[test]
     fn a_full_read_fills_size_and_time() {
         let tree = TempTree::new();
         fs::write(tree.path("file"), b"hello").expect("the file should be written");
@@ -842,5 +1021,157 @@ mod tests {
         let entries = read_directory_with_buffer(&tree.root, 64).expect("the directory should list");
 
         assert!(names(&entries).contains(&OsString::from(long_name)));
+    }
+
+    #[test]
+    fn streams_a_directory_in_several_pages() {
+        let tree = TempTree::new();
+        for index in 0..150 {
+            fs::write(tree.path(&format!("file-{index:03}")), b"x").expect("the file should be written");
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut pages = Vec::new();
+
+        super::scan_streamed(&tree.root, &cancel, &mut |entries, done| pages.push((entries, done)))
+            .expect("the directory should stream");
+
+        assert!(pages.len() >= 3, "150 entries span more than one page");
+        let (last, earlier) = pages.split_last().expect("at least one page is emitted");
+        assert!(last.1, "the final page is done");
+        assert!(earlier.iter().all(|(_, done)| !done), "only the final page is done");
+        assert!(pages.iter().all(|(entries, _)| entries.len() <= super::PAGE), "a page never exceeds its cap");
+        let mut seen: Vec<OsString> =
+            pages.iter().flat_map(|(entries, _)| entries.iter().map(|entry| entry.name.clone())).collect();
+        seen.sort();
+        let mut expected: Vec<OsString> = (0..150).map(|index| OsString::from(format!("file-{index:03}"))).collect();
+        expected.sort();
+        assert_eq!(seen, expected, "every entry is emitted exactly once");
+    }
+
+    #[test]
+    fn the_first_page_arrives_before_the_directory_is_exhausted() {
+        let tree = TempTree::new();
+        for index in 0..200 {
+            fs::write(tree.path(&format!("file-{index:03}")), b"x").expect("the file should be written");
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut first = None;
+
+        super::scan_streamed(&tree.root, &cancel, &mut |entries, done| {
+            if first.is_none() {
+                first = Some((entries, done));
+            }
+        })
+        .expect("the directory should stream");
+
+        let (entries, done) = first.expect("a page arrives");
+        assert!(!done, "the first page is not the end of a 200-entry directory");
+        let first_entry = entries.first().expect("the first page holds entries");
+        assert_eq!(first_entry.kind, EntryKind::File);
+        assert!(entries.len() <= super::PAGE);
+    }
+
+    #[test]
+    fn a_streamed_symlink_is_classified_only_by_the_stat_pass() {
+        let tree = TempTree::new();
+        fs::create_dir(tree.path("target")).expect("the target should be created");
+        std::os::unix::fs::symlink("target", tree.path("to-dir")).expect("the symlink should be created");
+        std::os::unix::fs::symlink("missing", tree.path("broken")).expect("the broken symlink should be created");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut entries = Vec::new();
+
+        super::scan_streamed(&tree.root, &cancel, &mut |page, _| entries.extend(page))
+            .expect("the directory should stream");
+
+        for name in ["to-dir", "broken"] {
+            let entry = listed(&entries, name);
+            assert_eq!(entry.kind, EntryKind::Symlink(SymlinkKind::Other), "{name} starts unresolved");
+            assert_eq!(entry.access, EntryAccess::Unknown, "{name} starts unknown");
+        }
+        let names: Vec<OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
+        let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
+        let updates = super::stat_entries(&directory, &names);
+        let update_of = |name: &str| {
+            updates.iter().find(|update| update.path.to_str() == Some(name)).expect("every name is stat'ed")
+        };
+        assert_eq!(
+            update_of("to-dir").kind,
+            Some(EntryKind::Symlink(SymlinkKind::Directory)),
+            "the patch carries the target"
+        );
+        assert_eq!(
+            update_of("broken").kind,
+            Some(EntryKind::Symlink(SymlinkKind::Missing)),
+            "a dangling link reads missing"
+        );
+        super::apply_updates(&mut entries, &updates);
+
+        assert_eq!(listed(&entries, "to-dir").kind, EntryKind::Symlink(SymlinkKind::Directory));
+        assert_eq!(listed(&entries, "to-dir").access, EntryAccess::Writable);
+        assert_eq!(listed(&entries, "broken").kind, EntryKind::Symlink(SymlinkKind::Missing));
+        assert_eq!(listed(&entries, "broken").access, EntryAccess::Unknown);
+    }
+
+    #[test]
+    fn a_preset_cancel_emits_once_and_stops() {
+        let tree = TempTree::new();
+        for index in 0..200 {
+            fs::write(tree.path(&format!("file-{index:03}")), b"x").expect("the file should be written");
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let mut pages = Vec::new();
+
+        super::scan_streamed(&tree.root, &cancel, &mut |entries, done| pages.push((entries, done)))
+            .expect("a cancelled scan is not an error");
+
+        assert_eq!(pages.len(), 1, "one page is emitted");
+        assert!(pages[0].1, "the page is done");
+        assert!(pages[0].0.len() < 200, "the scan stopped before the directory was read");
+    }
+
+    #[test]
+    fn an_empty_directory_streams_one_empty_final_page() {
+        let tree = TempTree::new();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut pages = Vec::new();
+
+        super::scan_streamed(&tree.root, &cancel, &mut |entries, done| pages.push((entries, done)))
+            .expect("the directory should stream");
+
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].0, Vec::new());
+        assert!(pages[0].1);
+    }
+
+    #[test]
+    fn a_streamed_long_name_survives_buffer_growth() {
+        let tree = TempTree::new();
+        let prefix = "n".repeat(200);
+        for index in 0..100 {
+            fs::write(tree.path(&format!("{prefix}-{index:03}")), b"x").expect("the file should be written");
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut names = Vec::new();
+
+        super::scan_streamed(&tree.root, &cancel, &mut |entries, _| {
+            names.extend(entries.into_iter().map(|entry| entry.name));
+        })
+        .expect("the directory should stream");
+
+        assert_eq!(names.len(), 100);
+        assert!(names.contains(&OsString::from(format!("{prefix}-000"))), "the 200-byte name survives");
+    }
+
+    #[test]
+    fn a_missing_directory_streams_nothing() {
+        let missing = Path::new("/definitely/not/a/real/tfm/directory");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut pages = Vec::new();
+
+        let error = super::scan_streamed(missing, &cancel, &mut |entries, done| pages.push((entries, done)))
+            .expect_err("the directory cannot open");
+
+        assert!(matches!(error, ListingError::Open { .. }));
+        assert_eq!(pages, Vec::new());
     }
 }

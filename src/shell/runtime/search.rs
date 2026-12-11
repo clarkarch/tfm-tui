@@ -1,9 +1,9 @@
 //! The debounced search query, its directory work pool, and cancellation.
 //!
 //! The browser owns the query and the results. This module only schedules the
-//! debounce, enqueues one job per directory, and settles the walk. The
-//! generation is the identity of every timer and walk, so a stale one can never
-//! land. Closing or replacing a query cancels both.
+//! debounce, builds the bounded hit sink, enqueues one job per directory, and
+//! settles the walk. The generation is the identity of every timer and walk, so
+//! a stale one can never land. Closing or replacing a query cancels both.
 //!
 //! ## Completion protocol
 //!
@@ -24,12 +24,16 @@
 //! - The pool is created once on the first walk and lives for the runtime.
 //! - Exactly one settle is sent per walk, and a settled outcome is applied only
 //!   by the runtime.
+//! - A hit batch is applied only while its generation is current and its walk
+//!   is still `Walking`; the live progress line follows it and clears on settle
+//!   or cancel.
 
 use super::{RuntimeEvent, ShellRuntime};
-use crate::browser::{Event as BrowserEvent, Preferences};
+use crate::browser::{Event as BrowserEvent, Preferences, Search, SearchPhase, SearchScope};
 use crate::fs::listing::Entry;
-use crate::fs::search::{SearchDir, SearchOptions, SearchOutcome, SearchSession, open_root};
+use crate::fs::search::{SearchDir, SearchHit, SearchOptions, SearchOutcome, SearchSession, SearchSink, open_root};
 use crate::shell::state::ShellEvent;
+use crate::shell::status::ProgressStage;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::{App, AppProxy, Cx};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,9 +43,11 @@ use std::time::Duration;
 /// The quiet period after the last keystroke before a walk starts.
 const DEBOUNCE: Duration = Duration::from_millis(150);
 
-/// The worker bound: two directories at once keeps a deep tree moving without
-/// starving the UI.
-const SEARCH_WORKERS: usize = 2;
+/// The worker bound: one per core, capped at four, so the read-bound walk
+/// keeps a deep tree moving without starving the UI.
+fn search_workers() -> usize {
+    std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get).min(4)
+}
 
 /// One directory handed to a search worker.
 pub(super) struct SearchDirJob {
@@ -274,6 +280,7 @@ impl ShellRuntime {
         if let Some(pool) = &self.search_pool {
             pool.clear();
         }
+        super::dispatch::status::clear_progress(self, app);
     }
 
     fn schedule_search(&mut self, app: &App, generation: u64) {
@@ -297,7 +304,13 @@ impl ShellRuntime {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.search_cancel = Some(Arc::clone(&cancel));
-        let session = Arc::new(SearchSession::new(query, SearchOptions { show_hidden: hidden }, cancel));
+        let streamed = self.state.streamed_loading();
+        let proxy = self.proxy.clone();
+        let emit: Box<dyn FnMut(Vec<SearchHit>, usize) + Send + Sync> = Box::new(move |hits, visited| {
+            let _ = proxy.send(RuntimeEvent::SearchBatch { generation, hits, visited });
+        });
+        let sink = Arc::new(if streamed { SearchSink::new(emit) } else { SearchSink::held(emit) });
+        let session = Arc::new(SearchSession::with_sink(query, SearchOptions { show_hidden: hidden }, cancel, sink));
         let completion = Arc::new(SearchCompletion {
             state: Mutex::new(CompletionState::Running { remaining: 1 }),
             proxy: self.proxy.clone(),
@@ -305,6 +318,32 @@ impl ShellRuntime {
             pool,
         });
         completion.enqueue(dir, &session);
+    }
+
+    /// Apply one streamed hit batch and refresh the live progress line.
+    ///
+    /// A stale generation, or a batch that arrives after the walk settled,
+    /// changes nothing and leaves the bar alone.
+    pub(super) fn search_batch(&mut self, app: &App, generation: u64, hits: Vec<SearchHit>, visited: usize) {
+        if generation != self.browser.search_generation() {
+            return;
+        }
+        if !matches!(
+            self.browser.search(),
+            Search::Open { scope: SearchScope::Recursive(SearchPhase::Walking { .. }), .. }
+        ) {
+            return;
+        }
+        self.apply_browser_event(app, BrowserEvent::SearchBatch { generation, hits, visited });
+        let stage = match self.browser.search() {
+            Search::Open { scope: SearchScope::Recursive(SearchPhase::Walking { hits, visited }), .. } => {
+                Some(ProgressStage::Walking { visited: *visited, hits: hits.len() })
+            }
+            _ => None,
+        };
+        if let Some(stage) = stage {
+            super::dispatch::status::show_progress(self, app, stage);
+        }
     }
 
     /// Enqueue one filtered rank on the search pool.
@@ -331,13 +370,13 @@ impl ShellRuntime {
     /// The one long-lived search pool, spawned on the first walk or rank.
     fn ensure_search_pool(&mut self) -> Arc<WorkPool<SearchJob>> {
         self.search_pool
-            .get_or_insert_with(|| Arc::new(WorkPool::new(SEARCH_WORKERS, Arc::new(process_search_pool_job))))
+            .get_or_insert_with(|| Arc::new(WorkPool::new(search_workers(), Arc::new(process_search_pool_job))))
             .clone()
     }
 
     /// The centered state for the current search phase.
     pub(super) fn search_state(&self) -> Option<super::files::FileState> {
-        use crate::browser::{FilterPhase, Search, SearchPhase, SearchScope};
+        use crate::browser::FilterPhase;
         let Search::Open { query, scope } = self.browser.search() else {
             return None;
         };
@@ -358,13 +397,25 @@ impl ShellRuntime {
                     spinning: false,
                 })
             }
-            SearchScope::Recursive(SearchPhase::Pending | SearchPhase::Walking) => Some(super::files::FileState {
+            SearchScope::Recursive(SearchPhase::Pending) => Some(super::files::FileState {
                 role: crate::icons::catalog::SEARCH_ROLE,
                 caption: format!("{} Searching…", super::files::spinner_frame(self.spinner_frame)),
                 detail,
                 danger: false,
                 spinning: true,
             }),
+            SearchScope::Recursive(SearchPhase::Walking { hits, .. }) if hits.is_empty() => {
+                Some(super::files::FileState {
+                    role: crate::icons::catalog::SEARCH_ROLE,
+                    caption: format!("{} Searching…", super::files::spinner_frame(self.spinner_frame)),
+                    detail,
+                    danger: false,
+                    spinning: true,
+                })
+            }
+            // Partial hits own the pane while the walk runs; the progress line
+            // reports the walk instead of a centered placeholder.
+            SearchScope::Recursive(SearchPhase::Walking { .. }) => None,
             SearchScope::Recursive(SearchPhase::Failed { error }) => Some(super::files::FileState {
                 role: crate::icons::catalog::INFORMATION_ROLE,
                 caption: error.to_string(),

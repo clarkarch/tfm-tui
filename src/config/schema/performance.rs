@@ -14,6 +14,8 @@ use toml::Value;
 pub enum PerformanceKey {
     /// Whether only the visible rows plus overscan are mounted.
     WindowedRendering,
+    /// Whether directory pages and search hits paint as they arrive.
+    StreamedLoading,
     /// Whether thumbnails are generated.
     Thumbnails,
     /// The largest eligible source file in MiB.
@@ -34,6 +36,20 @@ pub(super) const WINDOWED_RENDERING_SPEC: SettingSpec = SettingSpec {
     default_text: "true",
     help: "Mount only the visible rows plus a small overscan.",
     tradeoff: Some("Off mounts every file, which costs memory in very large folders."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
+pub(super) const STREAMED_LOADING_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::StreamedLoading),
+    section: "performance",
+    toml_key: "streamed-loading",
+    kind: SettingKind::Boolean,
+    label: "Streamed loading",
+    category: SettingsCategory::Performance,
+    default_text: "true",
+    help: "Paint directory and search results page by page as they arrive.",
+    tradeoff: Some("Off waits for the whole read before the first tile, as before."),
     presentation: SettingsPresentation::Choice,
     gate: None,
 };
@@ -100,6 +116,10 @@ pub(super) fn validate_performance(key: PerformanceKey, value: &Value) -> Result
             Some(enabled) => Ok(SettingValue::Boolean(enabled)),
             None => Err(ValidationError::performance_windowed_rendering()),
         },
+        PerformanceKey::StreamedLoading => match value.as_bool() {
+            Some(enabled) => Ok(SettingValue::Boolean(enabled)),
+            None => Err(ValidationError::performance_streamed_loading()),
+        },
         PerformanceKey::Thumbnails => match value.as_bool() {
             Some(enabled) => Ok(SettingValue::Boolean(enabled)),
             None => Err(ValidationError::performance_thumbnails()),
@@ -130,6 +150,10 @@ pub(super) fn validate_performance(key: PerformanceKey, value: &Value) -> Result
 
 impl ValidationError {
     pub(super) fn performance_windowed_rendering() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
+    pub(super) fn performance_streamed_loading() -> Self {
         Self { expected: "true or false", fallback: "true" }
     }
 

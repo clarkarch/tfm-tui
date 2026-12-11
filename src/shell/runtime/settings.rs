@@ -284,7 +284,7 @@ impl ShellRuntime {
                 self.sync_toasts(cx.app());
                 self.sync_menu();
             }
-            ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
+            ConfigChange::StreamedLoading(_) | ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
         }
 
         if persist {
@@ -567,6 +567,9 @@ impl ShellRuntime {
 
         if self.state.windowed_rendering() != config.performance.windowed_rendering() {
             changes.push(ConfigChange::WindowedRendering(config.performance.windowed_rendering()));
+        }
+        if self.state.streamed_loading() != config.performance.streamed_loading() {
+            changes.push(ConfigChange::StreamedLoading(config.performance.streamed_loading()));
         }
         if self.state.thumbnails() != config.performance.thumbnails() {
             changes.push(ConfigChange::Thumbnails(config.performance.thumbnails()));

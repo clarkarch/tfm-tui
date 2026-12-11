@@ -2,7 +2,7 @@
 
 use super::super::ShellRuntime;
 use crate::browser::Event as BrowserEvent;
-use crate::shell::status::{StatusEffect, StatusEvent, StatusMessage};
+use crate::shell::status::{ProgressStage, StatusEffect, StatusEvent, StatusMessage};
 use opentui::prelude::{App, Cx};
 use std::time::Duration;
 
@@ -52,6 +52,31 @@ pub(crate) fn show_drag(runtime: &mut ShellRuntime, app: &App, count: u32) {
         return;
     }
     apply_event(runtime, app, StatusEvent::TransientShown(StatusMessage::Drag { count }));
+}
+
+/// Show or update the live progress line, if transients are enabled.
+#[allow(dead_code, reason = "the progress wiring that calls this lands in a later stage")]
+pub(crate) fn show_progress(runtime: &mut ShellRuntime, app: &App, stage: ProgressStage) {
+    if !runtime.state.status_bar().transient() {
+        return;
+    }
+    let message = StatusMessage::Progress { stage, frame: runtime.spinner_frame };
+    apply_event(runtime, app, StatusEvent::ProgressUpdated(message));
+}
+
+/// Advance the spinner frame of the live progress line, if transients are enabled.
+#[allow(dead_code, reason = "the progress wiring that calls this lands in a later stage")]
+pub(crate) fn tick_progress(runtime: &mut ShellRuntime, app: &App, frame: u8) {
+    if !runtime.state.status_bar().transient() {
+        return;
+    }
+    apply_event(runtime, app, StatusEvent::ProgressTick(frame));
+}
+
+/// Clear the live progress line; safe when nothing is live.
+#[allow(dead_code, reason = "the progress wiring that calls this lands in a later stage")]
+pub(crate) fn clear_progress(runtime: &mut ShellRuntime, app: &App) {
+    apply_event(runtime, app, StatusEvent::ProgressFinished);
 }
 
 /// Return the bar to its summary after a gesture, if a drag owned it.

@@ -326,6 +326,15 @@ pub(crate) enum RuntimeEvent {
         /// The matching paths into the ready listing.
         paths: Vec<PathBuf>,
     },
+    /// One streamed batch of recursive search hits.
+    SearchBatch {
+        /// The stamped search generation.
+        generation: u64,
+        /// The hits found since the last batch.
+        hits: Vec<crate::fs::search::SearchHit>,
+        /// Entries visited by the walk so far.
+        visited: usize,
+    },
     /// A search worker settled.
     SearchSettled {
         /// The stamped generation.
@@ -333,14 +342,21 @@ pub(crate) enum RuntimeEvent {
         /// The walk outcome.
         outcome: crate::fs::search::SearchOutcome,
     },
-    /// A listing worker settled.
-    ListingSettled {
+    /// A listing worker produced one page.
+    ListingBatch {
         /// The stamped listing generation.
         generation: u64,
-        /// The scan outcome.
-        outcome: super::listing::ListingOutcome,
-        /// Whether the scan collected metadata for every entry.
-        full: bool,
+        /// The page entries, in the order the scan read them.
+        entries: Vec<crate::fs::listing::Entry>,
+        /// Whether this is the final page of the read.
+        done: bool,
+    },
+    /// A listing worker failed.
+    ListingFailed {
+        /// The stamped listing generation.
+        generation: u64,
+        /// The typed listing error.
+        error: crate::fs::listing::ListingError,
     },
     /// The loading delay expired for one generation.
     LoadingPlaceholderDue {

@@ -194,6 +194,7 @@ impl ShellRuntime {
             stats_in_flight: std::collections::BTreeSet::new(),
             stats_complete: false,
             stats_full_requested: false,
+            stats_full_scan: false,
             settled: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             device_pool: None,
             reaper: None,

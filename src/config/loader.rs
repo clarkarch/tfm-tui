@@ -564,6 +564,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             ),
             performance: super::performance::PerformanceSettings::new(
                 performance.windowed_rendering.unwrap_or(crate::config::WINDOWED_RENDERING_DEFAULT),
+                performance.streamed_loading.unwrap_or(crate::config::STREAMED_LOADING_DEFAULT),
                 performance.thumbnails.unwrap_or(crate::config::THUMBNAILS_DEFAULT),
                 performance.thumbnail_file_cap.unwrap_or(crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB),
                 performance.thumbnail_cache.unwrap_or(crate::config::THUMBNAIL_CACHE_DEFAULT),
@@ -669,6 +670,7 @@ struct AdvancedLoading {
 #[derive(Default)]
 struct PerformanceLoading {
     windowed_rendering: Option<bool>,
+    streamed_loading: Option<bool>,
     thumbnails: Option<bool>,
     thumbnail_file_cap: Option<u16>,
     thumbnail_cache: Option<crate::thumbs::CacheMode>,
@@ -1079,6 +1081,9 @@ fn apply_performance(
                 ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering) => {
                     performance.windowed_rendering = Some(enabled);
                 }
+                ConfigKey::Performance(super::schema::PerformanceKey::StreamedLoading) => {
+                    performance.streamed_loading = Some(enabled);
+                }
                 ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails) => {
                     performance.thumbnails = Some(enabled);
                 }
@@ -1106,6 +1111,9 @@ fn apply_performance(
                 match config_key {
                     ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering) => {
                         performance.windowed_rendering = Some(crate::config::WINDOWED_RENDERING_DEFAULT);
+                    }
+                    ConfigKey::Performance(super::schema::PerformanceKey::StreamedLoading) => {
+                        performance.streamed_loading = Some(crate::config::STREAMED_LOADING_DEFAULT);
                     }
                     ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails) => {
                         performance.thumbnails = Some(crate::config::THUMBNAILS_DEFAULT);
@@ -1863,10 +1871,11 @@ mod tests {
         let path = TestPath::new("performance");
         let loaded = load_text(
             &path,
-            "[performance]\nwindowed-rendering = false\n[behavior]\nsmooth-scrolling = false\nsmooth-scroll-ms = 240\n",
+            "[performance]\nwindowed-rendering = false\nstreamed-loading = false\n[behavior]\nsmooth-scrolling = false\nsmooth-scroll-ms = 240\n",
         )
         .expect("the performance config should load");
         assert!(!loaded.config.performance.windowed_rendering());
+        assert!(!loaded.config.performance.streamed_loading());
         assert!(!loaded.config.behavior.smooth_scrolling());
         assert_eq!(loaded.config.behavior.smooth_scroll_ms(), 240);
         assert_eq!(loaded.warnings, Vec::new());
@@ -1888,6 +1897,16 @@ mod tests {
             "config warning: invalid value for 'performance.windowed-rendering': 'yes'; expected true or false; using true"
         );
         assert!(!matches!(loaded.warnings[0], ConfigWarning::UnsupportedSection { .. }));
+
+        let path = TestPath::new("invalid-streamed-loading");
+        let loaded = load_text(&path, "[performance]\nstreamed-loading = \"yes\"\n")
+            .expect("the streamed-loading config should fall back");
+        assert!(loaded.config.performance.streamed_loading());
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "config warning: invalid value for 'performance.streamed-loading': 'yes'; expected true or false; using true"
+        );
     }
 
     #[test]

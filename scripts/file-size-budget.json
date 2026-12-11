@@ -3,10 +3,10 @@
   "files": {
     "src/browser/mod.rs": 1187,
     "src/config/context_menu.rs": 1287,
-    "src/config/loader.rs": 1112,
+    "src/config/loader.rs": 1120,
     "src/config/schema/mod.rs": 2063,
-    "src/config/settings.rs": 1147,
-    "src/config/writer.rs": 738,
+    "src/config/settings.rs": 1152,
+    "src/config/writer.rs": 742,
     "src/icons/state.rs": 833,
     "src/notify/model.rs": 849,
     "src/ops/mod.rs": 818,

@@ -68,17 +68,15 @@ fn full(root: &Path) {
 /// One names-only pass with no symlink phase and no sort.
 fn single(root: &Path) {
     let started = Instant::now();
-    let fd = dir::open_dir(root).expect("the directory opens");
-    let mut buffer = Vec::with_capacity(BUFFER_SIZE);
+    let mut stream = dir::DirectoryStream::open(root).expect("the directory opens");
     let mut batch = Vec::new();
     let mut count = 0_usize;
     loop {
-        let outcome = dir::read_names(&fd, &mut buffer, &mut batch);
+        let exhausted = stream.next_page(PAGE, &mut batch).expect("the directory reads");
         count += batch.len();
         batch.clear();
-        match outcome {
-            Err(rustix::io::Errno::INVAL) => buffer.reserve(buffer.capacity()),
-            Ok(()) | Err(_) => break,
+        if exhausted {
+            break;
         }
     }
     println!("{}: {count} entries, names only {:.2} ms", root.display(), millis(started.elapsed()));
@@ -87,14 +85,13 @@ fn single(root: &Path) {
 /// Page-sized reads, marking the first page. `resolve` turns on the symlink phase.
 fn stream(root: &Path, resolve: bool) {
     let started = Instant::now();
-    let fd = dir::open_dir(root).expect("the directory opens");
-    let mut buffer = Vec::with_capacity(BUFFER_SIZE);
+    let mut stream = dir::DirectoryStream::open(root).expect("the directory opens");
     let mut batch = Vec::new();
     let mut names: Vec<(OsString, EntryKind)> = Vec::new();
     let mut first_page: Option<Duration> = None;
     let mut unresolved: Vec<usize> = Vec::new();
     loop {
-        let outcome = dir::read_names_limited(&fd, &mut buffer, &mut batch, PAGE);
+        let exhausted = stream.next_page(PAGE, &mut batch).expect("the directory reads");
         for entry in &batch {
             let name = entry.name().as_bytes();
             let kind = kind_of(entry.file_type());
@@ -115,21 +112,20 @@ fn stream(root: &Path, resolve: bool) {
             for index in unresolved.drain(..) {
                 if let Some((name, kind)) = names.get_mut(index) {
                     let name_path = Path::new(name.as_os_str());
-                    let target = stat::stat_at_following(&fd, name_path).map(|stat| {
-                        match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
-                            rustix::fs::FileType::Directory => SymlinkKind::Directory,
-                            rustix::fs::FileType::RegularFile => SymlinkKind::File,
-                            _ => SymlinkKind::Other,
-                        }
-                    });
+                    let target =
+                        stat::stat(&root.join(name_path)).map(|stat| {
+                            match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
+                                rustix::fs::FileType::Directory => SymlinkKind::Directory,
+                                rustix::fs::FileType::RegularFile => SymlinkKind::File,
+                                _ => SymlinkKind::Other,
+                            }
+                        });
                     *kind = EntryKind::Symlink(target.unwrap_or(SymlinkKind::Missing));
                 }
             }
         }
-        match outcome {
-            Ok(true) => {}
-            Err(rustix::io::Errno::INVAL) => buffer.reserve(buffer.capacity()),
-            Ok(false) | Err(_) => break,
+        if exhausted {
+            break;
         }
     }
     println!(

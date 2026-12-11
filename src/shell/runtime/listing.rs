@@ -11,7 +11,8 @@
 //!
 //! - `ListingRequested { location, generation }` enqueues one scan and marks any
 //!   older scan superseded.
-//! - `ListingSettled { generation, outcome }` applies `Loaded` or `Failed`.
+//! - `ListingBatch { generation, entries, done }` applies one page.
+//! - `ListingFailed { generation, error }` ends a read.
 //! - `StatsRequested { generation, paths }` enqueues one stat pass over an open
 //!   directory.
 //! - `StatsSettled { generation, updates }` patches the ready listing by path.
@@ -21,21 +22,23 @@
 //! - The UI thread only clones a location, enqueues a job, and applies a result.
 //! - At most one scan is queued per generation; a newer navigate clears queued
 //!   stale jobs and sets the old cancel flag.
-//! - A settle applies only when its generation equals the browser generation.
-//!   There is no abort: the token settles late work.
+//! - A page or failure applies only when its generation equals the browser
+//!   generation. There is no abort: the token settles late work.
+//! - A scan emits one page per policy decision and exactly one final page with
+//!   `done`, or one failure; a read never ends silently.
+//! - With streamed loading off, the worker collects every page and sends one
+//!   final batch, so only the paint timing changes, never the result.
 //! - A names scan never stats a regular file and leaves `size` and `modified`
 //!   unset. Only a symlink's target kind is resolved.
-//! - Stats are requested only while `Ready`, for mounted or selected paths that
-//!   are neither fetched nor failed.
+//! - Stats are requested only while `Streaming` or `Ready`, for mounted or
+//!   selected paths that are neither fetched nor failed.
 //! - Stats patch by path, not index, so a sort or scroll cannot misapply one.
 //! - The listing pool has two workers: a new visible scan must not wait behind
 //!   one that cannot be aborted.
 //! - The pool lives for the runtime and is built on the first scan.
 
 use super::RuntimeEvent;
-use crate::fs::listing::{
-    Entry, ListingError, StatUpdate, scan_names_with_cancel, scan_names_with_stats_cancel, stat_paths,
-};
+use crate::fs::listing::{Entry, ListingError, StatUpdate, scan_streamed, scan_streamed_with_stats, stat_paths};
 use crate::fs::location::Location;
 use crate::fs::virtual_places::{read_recent, read_starred};
 use crate::places::PlacesEnvironment;
@@ -49,45 +52,26 @@ use std::time::Duration;
 
 /// A read one worker can perform without the UI thread.
 pub trait ListingBackend: Send + Sync + 'static {
-    /// Read every entry of one location. The cancel flag is checked between
-    /// batches and skips the symlink phase once superseded.
+    /// Read one location, handing each page to `emit`.
+    ///
+    /// `emit(entries, done)` is called once per page worth a frame and exactly
+    /// once with `done` at the end, even when the last page is empty. The
+    /// cancel flag is checked between pages.
+    ///
+    /// `stats` asks for size, modification time, and a symlink's target kind on
+    /// every page, which the size and modified sorts need before they paint.
     ///
     /// # Errors
     ///
     /// Return the typed listing error when the location cannot be read.
-    fn scan(
+    fn scan_stream(
         &self,
         location: &Location,
         places: Option<&PlacesEnvironment>,
         cancel: &AtomicBool,
-    ) -> Result<Vec<Entry>, ListingError>;
-
-    /// Read one location with metadata for every entry, for a size or
-    /// modified sort. The default reopens the directory; production overrides
-    /// this to stat over the same opened handle.
-    ///
-    /// # Errors
-    ///
-    /// Return the typed listing error when the location cannot be read.
-    fn scan_full(
-        &self,
-        location: &Location,
-        places: Option<&PlacesEnvironment>,
-        cancel: &AtomicBool,
-    ) -> Result<Vec<Entry>, ListingError> {
-        let mut entries = self.scan(location, places, cancel)?;
-        if let Location::Directory(path) = location {
-            let names: Vec<OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
-            let updates = self.stats(path, &names);
-            for update in updates {
-                let Some(entry) = entries.iter_mut().find(|entry| entry.path == update.path) else { continue };
-                entry.access = update.access;
-                entry.size = update.size;
-                entry.modified = update.modified;
-            }
-        }
-        Ok(entries)
-    }
+        stats: bool,
+        emit: &mut dyn FnMut(Vec<Entry>, bool),
+    ) -> Result<(), ListingError>;
 
     /// Stat one window of names over one opened directory.
     fn stats(&self, dir: &Path, names: &[OsString]) -> Vec<StatUpdate>;
@@ -98,43 +82,31 @@ pub trait ListingBackend: Send + Sync + 'static {
 pub struct SystemListingBackend;
 
 impl ListingBackend for SystemListingBackend {
-    fn scan(
+    fn scan_stream(
         &self,
         location: &Location,
         places: Option<&PlacesEnvironment>,
         cancel: &AtomicBool,
-    ) -> Result<Vec<Entry>, ListingError> {
+        stats: bool,
+        emit: &mut dyn FnMut(Vec<Entry>, bool),
+    ) -> Result<(), ListingError> {
         match location {
-            Location::Directory(path) => scan_names_with_cancel(path, cancel),
-            Location::Recent => Ok(places.map(|places| read_recent(places.data_home())).unwrap_or_default()),
-            Location::Starred => Ok(places.map(|places| read_starred(places.state_home())).unwrap_or_default()),
+            Location::Directory(path) if stats => scan_streamed_with_stats(path, cancel, emit),
+            Location::Directory(path) => scan_streamed(path, cancel, emit),
+            Location::Recent => {
+                emit(places.map(|places| read_recent(places.data_home())).unwrap_or_default(), true);
+                Ok(())
+            }
+            Location::Starred => {
+                emit(places.map(|places| read_starred(places.state_home())).unwrap_or_default(), true);
+                Ok(())
+            }
         }
     }
 
     fn stats(&self, dir: &Path, names: &[OsString]) -> Vec<StatUpdate> {
         stat_paths(dir, names)
     }
-
-    fn scan_full(
-        &self,
-        location: &Location,
-        places: Option<&PlacesEnvironment>,
-        cancel: &AtomicBool,
-    ) -> Result<Vec<Entry>, ListingError> {
-        match location {
-            Location::Directory(path) => scan_names_with_stats_cancel(path, cancel),
-            Location::Recent | Location::Starred => self.scan(location, places, cancel),
-        }
-    }
-}
-
-/// One settle outcome for a scan job.
-#[derive(Debug, Clone)]
-pub(crate) enum ListingOutcome {
-    /// The read produced entries.
-    Loaded(Vec<Entry>),
-    /// The read failed.
-    Failed(ListingError),
 }
 
 /// The inputs one listing job can reach without the runtime.
@@ -159,6 +131,8 @@ pub(crate) enum ListingJob {
         places: Option<PlacesEnvironment>,
         /// Whether every name needs metadata for a size or modified sort.
         full_stats: bool,
+        /// Whether pages are sent as they arrive; off collects one page.
+        streamed: bool,
     },
     /// Stat one window of names over one directory.
     Stats {
@@ -179,19 +153,40 @@ pub(crate) enum ListingJob {
 #[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
 pub(super) fn process_job(job: ListingJob) {
     match job {
-        ListingJob::Scan { context, location, generation, cancel, places, full_stats } => {
+        ListingJob::Scan { context, location, generation, cancel, places, full_stats, streamed } => {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let outcome = match if full_stats {
-                context.backend.scan_full(&location, places.as_ref(), &cancel)
-            } else {
-                context.backend.scan(&location, places.as_ref(), &cancel)
-            } {
-                Ok(entries) => ListingOutcome::Loaded(entries),
-                Err(error) => ListingOutcome::Failed(error),
+            let proxy = &context.proxy;
+            let mut collected: Vec<Entry> = Vec::new();
+            // The final page is held until the read's outcome is known: a page
+            // marked done would close the browser stream, and a failure after
+            // it must still keep the partial listing instead of clearing it.
+            let mut tail: Option<Vec<Entry>> = None;
+            let mut emit = |entries: Vec<Entry>, done: bool| {
+                if done {
+                    tail = Some(entries);
+                } else if streamed {
+                    let _ = proxy.send(RuntimeEvent::ListingBatch { generation, entries, done: false });
+                } else {
+                    collected.extend(entries);
+                }
             };
-            let _ = context.proxy.send(RuntimeEvent::ListingSettled { generation, outcome, full: full_stats });
+            let result = context.backend.scan_stream(&location, places.as_ref(), &cancel, full_stats, &mut emit);
+            match result {
+                Ok(()) => {
+                    let tail = tail.unwrap_or_default();
+                    if streamed {
+                        let _ = proxy.send(RuntimeEvent::ListingBatch { generation, entries: tail, done: true });
+                    } else {
+                        collected.extend(tail);
+                        let _ = proxy.send(RuntimeEvent::ListingBatch { generation, entries: collected, done: true });
+                    }
+                }
+                Err(error) => {
+                    let _ = proxy.send(RuntimeEvent::ListingFailed { generation, error });
+                }
+            }
         }
         ListingJob::Stats { context, dir, generation, names, full } => {
             let updates = context.backend.stats(&dir, &names);
@@ -235,19 +230,22 @@ mod tests {
     }
 
     impl ListingBackend for ThreadBackend {
-        fn scan(
+        fn scan_stream(
             &self,
             _location: &Location,
             _places: Option<&PlacesEnvironment>,
             _cancel: &AtomicBool,
-        ) -> Result<Vec<Entry>, ListingError> {
+            _stats: bool,
+            emit: &mut dyn FnMut(Vec<Entry>, bool),
+        ) -> Result<(), ListingError> {
             if let Ok(mut name) = self.name.lock() {
                 *name = std::thread::current().name().map(str::to_owned);
             }
             if let Ok(done) = self.done.lock() {
                 let _ = done.send(());
             }
-            Ok(Vec::new())
+            emit(Vec::new(), true);
+            Ok(())
         }
 
         fn stats(&self, _dir: &Path, _names: &[OsString]) -> Vec<StatUpdate> {
@@ -269,6 +267,7 @@ mod tests {
                 cancel: Arc::new(AtomicBool::new(false)),
                 places: None,
                 full_stats: false,
+                streamed: true,
             },
             Priority::Visible(0),
             super::NO_DELAY,

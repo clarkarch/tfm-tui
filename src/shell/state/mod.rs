@@ -614,6 +614,7 @@ pub(crate) struct ShellState {
     status_bar: StatusBarSettings,
     overlay: OverlayState,
     windowed_rendering: bool,
+    streamed_loading: bool,
     smooth_scrolling: bool,
     smooth_scroll_ms: u16,
     notifications: crate::config::NotificationSettings,
@@ -676,6 +677,7 @@ impl ShellState {
             status_bar,
             overlay: OverlayState::new(advanced.enabled(), advanced.corner()),
             windowed_rendering: performance.windowed_rendering(),
+            streamed_loading: performance.streamed_loading(),
             smooth_scrolling: behavior.smooth_scrolling(),
             smooth_scroll_ms: behavior.smooth_scroll_ms(),
             notifications,
@@ -1081,12 +1083,16 @@ mod tests {
     }
 
     #[test]
-    fn applying_windowed_rendering_updates_the_accessor_and_reset_restores_on() {
+    fn applying_render_toggles_updates_the_accessors_and_reset_restores_on() {
         let mut state = state(120, 24);
         assert!(state.windowed_rendering(), "windowed rendering is on by default");
+        assert!(state.streamed_loading(), "streamed loading is on by default");
 
         let effects = state.apply_config_change(ConfigChange::WindowedRendering(false));
         assert!(!state.windowed_rendering());
+        assert!(matches!(effects.last(), Some(ShellEffect::ConfigChanged(_))));
+        let effects = state.apply_config_change(ConfigChange::StreamedLoading(false));
+        assert!(!state.streamed_loading());
         assert!(matches!(effects.last(), Some(ShellEffect::ConfigChanged(_))));
 
         open_settings(&mut state);
@@ -1095,6 +1101,7 @@ mod tests {
 
         assert!(effects.iter().any(|effect| matches!(effect, ShellEffect::ResetSettings(_))));
         assert!(state.windowed_rendering(), "reset restores the on default");
+        assert!(state.streamed_loading(), "reset restores the on default");
     }
 
     #[test]

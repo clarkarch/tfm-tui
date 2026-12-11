@@ -26,10 +26,10 @@
 //! interface style, the off or force transparent background, filled or outline
 //! icons, three icon transparency modes, and explicit forced terminal glyphs.
 //! The advanced section carries the debug overlay toggle and its corner.
-//! The performance section carries the windowed-rendering and thumbnail
-//! toggles, the thumbnail file cap, and the thumbnail cache mode. The
-//! notification section carries the toast duration, desktop-notice policy, and
-//! toast motion.
+//! The performance section carries the windowed-rendering, streamed-loading,
+//! and thumbnail toggles, the thumbnail file cap, and the thumbnail cache
+//! mode. The notification section carries the toast duration, desktop-notice
+//! policy, and toast motion.
 //! Other settings remain deferred and produce exact warnings.
 
 pub mod advanced;
@@ -70,8 +70,8 @@ pub use notification::{
 };
 pub use path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, ConfigPathError, resolve_config_path};
 pub use performance::{
-    ICON_CACHE_DEFAULT, PerformanceSettings, THUMBNAIL_CACHE_DEFAULT, THUMBNAIL_FILE_CAP_DEFAULT_MIB,
-    THUMBNAIL_FILE_CAP_RANGE, THUMBNAILS_DEFAULT, WINDOWED_RENDERING_DEFAULT,
+    ICON_CACHE_DEFAULT, PerformanceSettings, STREAMED_LOADING_DEFAULT, THUMBNAIL_CACHE_DEFAULT,
+    THUMBNAIL_FILE_CAP_DEFAULT_MIB, THUMBNAIL_FILE_CAP_RANGE, THUMBNAILS_DEFAULT, WINDOWED_RENDERING_DEFAULT,
 };
 pub use preview::{PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings};
 pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, SidebarTitle, TitlePosition};
