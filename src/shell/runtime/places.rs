@@ -1,9 +1,9 @@
 //! The sidebar place sources, its cursor, and the device probe.
 //!
-//! The probe runs on a one-worker device pool and polls `lsblk` output with a
-//! hard deadline, so a wedged helper is killed instead of holding a thread. It
-//! answers with a generation, so a stale probe can never replace a newer device
-//! list. A failed probe keeps the previous list.
+//! The probe reads `/sys/block`, `/run/udev/data`, and the mount table in
+//! process on a one-worker device pool, so a slow mount table can never block a
+//! frame. It answers with a generation, so a stale probe can never replace a
+//! newer device list. A failed probe keeps the previous list.
 
 use super::ShellRuntime;
 use crate::places::{self, DeviceProbe, PlacesEnvironment, PlacesState};
@@ -11,22 +11,36 @@ use crate::shell::layout::ShellLayout;
 use crate::shell::sidebar::SidebarPaint;
 use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
 use crate::shell::surfaces;
-use crate::sys::proc;
+use crate::sys::block::read_block_devices;
+use crate::sys::mounts::MountTable;
+use crate::sys::stat::device_number;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::{App, AppProxy, Cx};
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-/// The hard deadline for one `lsblk` probe.
-const PROBE_DEADLINE: Duration = Duration::from_secs(10);
+/// The directories one device probe reads.
+pub(super) struct DeviceSources {
+    sys_block: PathBuf,
+    udev_data: PathBuf,
+}
 
-/// The probe output cap.
-const PROBE_READ_MAX: usize = 1024 * 1024;
+impl DeviceSources {
+    /// The real kernel source roots.
+    pub(super) fn from_process() -> Self {
+        Self { sys_block: PathBuf::from("/sys/block"), udev_data: PathBuf::from("/run/udev/data") }
+    }
+
+    /// Injected roots for a fixture tree.
+    #[cfg(test)]
+    pub(super) fn new(sys_block: PathBuf, udev_data: PathBuf) -> Self {
+        Self { sys_block, udev_data }
+    }
+}
 
 /// One queued device probe.
 pub(super) struct DeviceJob {
-    command: std::process::Command,
+    sources: DeviceSources,
     proxy: AppProxy,
     generation: u64,
 }
@@ -34,7 +48,7 @@ pub(super) struct DeviceJob {
 /// Run one probe job on the device worker and answer with its generation.
 #[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
 fn process_device_probe(job: DeviceJob) {
-    let outcome = probe_with(&job.command, PROBE_DEADLINE);
+    let outcome = probe_with(&job.sources);
     let _ = job.proxy.send(super::RuntimeEvent::DevicesProbed { generation: job.generation, outcome });
 }
 
@@ -83,7 +97,7 @@ impl ShellRuntime {
         }
     }
 
-    /// Start one device probe on the device pool with a hard deadline.
+    /// Start one device probe on the device pool.
     ///
     /// A newer probe supersedes an older one by generation, and a send after
     /// the app closed is dropped. The pool is created on the first probe and
@@ -91,10 +105,9 @@ impl ShellRuntime {
     pub(super) fn probe_devices(&mut self, proxy: &AppProxy) {
         self.device_generation = self.device_generation.saturating_add(1);
         let generation = self.device_generation;
-        let mut command = std::process::Command::new("lsblk");
-        command.args(["-P", "-o", "NAME,PATH,RM,TRAN,LABEL,FSTYPE,MOUNTPOINTS,PKNAME"]);
+        let sources = DeviceSources::from_process();
         let pool = self.ensure_device_pool();
-        pool.enqueue(DeviceJob { command, proxy: proxy.clone(), generation }, Priority::Backlog, Duration::ZERO);
+        pool.enqueue(DeviceJob { sources, proxy: proxy.clone(), generation }, Priority::Backlog, Duration::ZERO);
     }
 
     /// The one long-lived device pool, spawned on the first probe.
@@ -215,41 +228,20 @@ pub(super) fn bootstrap_places(
     (PlacesState::new(data, visibility), environment)
 }
 
-/// Run one device probe command under a hard deadline.
+/// Run one device probe over the sources and derive its places.
 ///
-/// Only the program and args of `command` are used. The child's stdout is
-/// polled, read capped at [`PROBE_READ_MAX`], and killed plus reaped on
-/// expiry. EOF ends the read. Success parses the pairs output;
-/// every other outcome is a failed probe, which keeps the previous device list.
-pub(super) fn probe_with(command: &std::process::Command, deadline: Duration) -> DeviceProbe {
-    use crate::places::parse_lsblk_pairs;
-    let program = command.get_program().to_owned();
-    let args: Vec<OsString> = command.get_args().map(OsStr::to_owned).collect();
-    let arg_refs: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-    let Ok(mut child) = proc::spawn_piped(Path::new(&program), &arg_refs) else {
+/// A missing or unreadable `/sys/block` and a failed mount-table read are
+/// failures, which keep the previous device list. An unreadable udev record is
+/// not: it only leaves that device's label and unmounted type empty.
+pub(super) fn probe_with(sources: &DeviceSources) -> DeviceProbe {
+    let Ok(devices) = read_block_devices(&sources.sys_block, &sources.udev_data) else {
         return DeviceProbe::Failed;
     };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = proc::kill_and_wait(&mut child);
+    let Ok(mounts) = MountTable::read() else {
         return DeviceProbe::Failed;
     };
-    if proc::set_nonblock(&stdout).is_err() {
-        let _ = proc::kill_and_wait(&mut child);
-        return DeviceProbe::Failed;
-    }
-
-    let started = Instant::now();
-    let mut bytes = Vec::new();
-    match proc::read_until_deadline(&stdout, &mut bytes, PROBE_READ_MAX, deadline) {
-        Ok(proc::LimitedRead::Complete) => {}
-        Ok(proc::LimitedRead::Expired) | Err(_) => {
-            let _ = proc::kill_and_wait(&mut child);
-            return DeviceProbe::Failed;
-        }
-    }
-    let remaining = deadline.saturating_sub(started.elapsed());
-    match proc::wait_deadline(&mut child, remaining) {
-        Ok(Some(status)) if status.success() => DeviceProbe::Found(parse_lsblk_pairs(&String::from_utf8_lossy(&bytes))),
-        _ => DeviceProbe::Failed,
-    }
+    // Resolve source paths here, on the probe worker, so the btrfs anonymous
+    // device number still attributes a subvolume mount to its real disk.
+    let mounts = mounts.with_source_devices(|source| device_number(Path::new(source)).ok());
+    DeviceProbe::Found(places::places_from(&devices, &mounts))
 }

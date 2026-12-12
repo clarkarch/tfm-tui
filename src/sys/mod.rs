@@ -21,6 +21,7 @@
 //! Aside from the non-Linux [`path::canonicalize`] fallback, no helper calls
 //! `std::fs`.
 
+pub mod block;
 pub mod dir;
 pub mod file;
 pub mod mounts;

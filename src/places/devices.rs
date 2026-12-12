@@ -1,27 +1,33 @@
-//! The device probe model: `lsblk --pairs` parsing and probe outcomes.
+//! The device probe model: in-process derivation and the legacy text parser.
 //!
-//! Pure parsing only; the runtime owns the subprocess and its deadline.
+//! [`places_from`] is the shipped derivation: pure filters over the sysfs rows
+//! from [`crate::sys::block`] and the already parsed [`MountTable`].
+//! [`parse_lsblk_pairs`] is the old `lsblk --pairs` derivation, kept compiled
+//! and tested until the in-process list matches it on hardware.
 //!
 //! ## States
 //!
 //! A probe outcome is [`DeviceProbe::Found`] with a list (possibly empty:
 //! the probe succeeded and there are no drives) or [`DeviceProbe::Failed`]
-//! (unknown: a wedged helper, a missing binary, garbage output). A failure
-//! keeps the previous device list; it never reads as "every drive vanished".
+//! (unknown: a missing or unreadable source). A failure keeps the previous
+//! device list; it never reads as "every drive vanished".
 //!
 //! ## Invariants
 //!
 //! - Only mounted, non-system, non-pseudo filesystems become places.
 //! - Removable and USB-attached drives get the USB icon. The kernel RM flag
-//!   lies on many USB-SATA bridges, so TRAN marks a drive USB too, and both
-//!   RM and TRAN inherit from the parent device through PKNAME.
+//!   lies on many USB-SATA bridges, so the udev bus marks a drive USB too,
+//!   and both flags inherit through the disk row.
 //! - One place per mount target, deduplicated, in probe order.
-//! - `lsblk --pairs` leaves spaces literal inside quoted values, so a
-//!   mountpoint containing spaces arrives as several segments. A segment
-//!   that does not start with `/` continues the previous path.
+//! - A mounted row takes its filesystem type from the mount table, so it needs
+//!   no udev record; only an unmounted row needs the udev type.
+//! - Mount points come from mountinfo, whose escapes are already decoded, so
+//!   a path with spaces stays one path.
 
 use super::model::{Place, PlaceIcon, PlaceTarget};
 use crate::fs::location::Location;
+use crate::sys::block::BlockDevice;
+use crate::sys::mounts::MountTable;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -44,6 +50,61 @@ const NON_FILESYSTEM_FSTYPES: &[&str] = &["swap", "crypto_LUKS", "LVM2_member", 
 
 /// The system mounts that never appear in the sidebar.
 const SYSTEM_MOUNTS: &[&str] = &["/", "/boot", "/boot/efi", "/efi", "/swap"];
+
+/// Derive the sidebar device places from sysfs rows and the mount table.
+///
+/// A device with a mount row becomes one place per mount point, using the
+/// mountinfo filesystem type. A device with no mount row becomes an unmounted
+/// place only when its udev record names a real filesystem. A mount target
+/// that is a system, container, or pseudo filesystem is skipped whole.
+#[must_use]
+pub fn places_from(devices: &[BlockDevice], mounts: &MountTable) -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    for device in devices {
+        if is_virtual_device(&device.name) {
+            continue;
+        }
+        let icon = if device.removable || device.usb { PlaceIcon::Usb } else { PlaceIcon::HardDisk };
+        let mut mounted = false;
+        for mount in mounts.mounts_of(device.major, device.minor) {
+            mounted = true;
+            let target = mount.mount_point.to_string_lossy();
+            if target.starts_with('[') || SYSTEM_MOUNTS.contains(&target.as_ref()) {
+                continue;
+            }
+            if target.starts_with("/snap") || target.starts_with("/var/lib/docker") {
+                continue;
+            }
+            if PSEUDO_FSTYPES.contains(&mount.filesystem.as_str()) {
+                continue;
+            }
+            let wanted = PlaceTarget::Openable(Location::Directory(mount.mount_point.clone()));
+            if places.iter().any(|place| place.target == wanted) {
+                continue;
+            }
+            let label = if device.label.is_empty() {
+                mount
+                    .mount_point
+                    .file_name()
+                    .map_or_else(|| device.name.clone(), |name| name.to_string_lossy().into_owned())
+            } else {
+                device.label.clone()
+            };
+            places.push(Place { label, target: wanted, icon });
+        }
+        if mounted {
+            continue;
+        }
+        if !device.fstype.is_empty()
+            && !PSEUDO_FSTYPES.contains(&device.fstype.as_str())
+            && !NON_FILESYSTEM_FSTYPES.contains(&device.fstype.as_str())
+        {
+            let label = if device.label.is_empty() { device.name.clone() } else { device.label.clone() };
+            places.push(Place { label, target: PlaceTarget::Unmounted { device: device.device.clone() }, icon });
+        }
+    }
+    places
+}
 
 /// One parsed `lsblk --pairs` row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -217,9 +278,11 @@ fn parse_pairs(line: &str) -> Option<Vec<(String, String)>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeviceProbe, parse_lsblk_pairs};
+    use super::{DeviceProbe, parse_lsblk_pairs, places_from};
     use crate::fs::location::Location;
     use crate::places::model::{PlaceIcon, PlaceTarget};
+    use crate::sys::block::BlockDevice;
+    use crate::sys::mounts::MountTable;
     use std::path::PathBuf;
 
     fn mounted(target: &str) -> PlaceTarget {
@@ -329,5 +392,159 @@ mod tests {
         let places = parse_lsblk_pairs(line);
         assert_eq!(places.len(), 1);
         assert_eq!(places[0].label, "one");
+    }
+
+    const MOUNTS: &str = concat!(
+        "36 29 8:1 / /media/me/Stick\\040Drive rw - exfat /dev/sdb1 rw\n",
+        "37 29 8:2 / /mnt/one rw - ext4 /dev/sdc1 rw\n",
+        "38 29 8:2 / /mnt/two rw - ext4 /dev/sdc1 rw\n",
+        "39 29 8:3 / /boot rw - vfat /dev/sdd1 rw\n",
+        "40 29 8:3 / /snap/core/1 rw - squashfs /dev/sdd2 rw\n",
+        "41 29 8:3 / /var/lib/docker/a rw - ext4 /dev/sdd3 rw\n",
+        "42 29 8:3 / /mnt/tmpfs rw - tmpfs tmpfs rw\n",
+        "43 29 8:3 / /mnt/ok rw - ext4 /dev/sdd4 rw\n",
+        "44 29 8:6 / /mnt/removable rw - ext4 /dev/sdf1 rw\n",
+        "45 29 8:7 / /mnt/usb rw - ext4 /dev/sdg1 rw\n",
+        "46 29 8:8 / /mnt/dup rw - ext4 /dev/sdh1 rw\n",
+        "47 29 8:9 / /mnt/dup rw - ext4 /dev/sdi1 rw\n",
+        "48 29 8:10 / /mnt/plain rw - ext4 /dev/sdj1 rw\n",
+    );
+
+    #[derive(Clone, Copy)]
+    enum Attachment {
+        Fixed,
+        Removable,
+        Usb,
+    }
+
+    fn row(name: &str, major: u32, minor: u32, attachment: Attachment, fstype: &str, label: &str) -> BlockDevice {
+        BlockDevice {
+            name: name.to_owned(),
+            disk: name.to_owned(),
+            device: format!("/dev/{name}"),
+            major,
+            minor,
+            removable: matches!(attachment, Attachment::Removable),
+            usb: matches!(attachment, Attachment::Usb),
+            fstype: fstype.to_owned(),
+            label: label.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_mounted_row_uses_the_mountinfo_type_and_keeps_the_label_spaces() {
+        let devices = [row("sdb1", 8, 1, Attachment::Fixed, "", "My Stick")];
+        let places = places_from(&devices, &MountTable::parse(MOUNTS));
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].label, "My Stick");
+        assert_eq!(places[0].target, mounted("/media/me/Stick Drive"));
+    }
+
+    #[test]
+    fn every_mount_row_for_one_device_becomes_a_place() {
+        let devices = [row("sdc1", 8, 2, Attachment::Fixed, "", "")];
+        let places = places_from(&devices, &MountTable::parse(MOUNTS));
+        let targets: Vec<_> = places.iter().map(|place| place.target.identity()).collect();
+        assert_eq!(targets, ["/mnt/one", "/mnt/two"]);
+        assert_eq!(places[0].label, "one", "a missing label falls back to the mount basename");
+        assert_eq!(places[1].label, "two");
+    }
+
+    #[test]
+    fn a_mounted_device_needs_no_udev_record_but_an_unmounted_one_does() {
+        let mounts = MountTable::parse(MOUNTS);
+        let mounted_rows = [row("sdc1", 8, 2, Attachment::Fixed, "", "")];
+        assert_eq!(places_from(&mounted_rows, &mounts).len(), 2, "mountinfo supplies the filesystem type");
+
+        let recordless = [row("sdq1", 8, 200, Attachment::Fixed, "", "")];
+        assert!(places_from(&recordless, &mounts).is_empty(), "no record and no mount means no place");
+    }
+
+    #[test]
+    fn system_pseudo_and_container_mounts_stay_out() {
+        let devices = [row("sdd", 8, 3, Attachment::Fixed, "", "")];
+        let places = places_from(&devices, &MountTable::parse(MOUNTS));
+        let targets: Vec<_> = places.iter().map(|place| place.target.identity()).collect();
+        assert_eq!(targets, ["/mnt/ok"], "root, boot, snap, docker, and tmpfs are all skipped");
+    }
+
+    #[test]
+    fn an_unmounted_real_filesystem_becomes_an_unmounted_place() {
+        let mounts = MountTable::parse(MOUNTS);
+        let devices = [
+            row("sdk1", 8, 30, Attachment::Fixed, "ext4", "Data"),
+            row("sdk2", 8, 31, Attachment::Fixed, "swap", ""),
+            row("sdk3", 8, 32, Attachment::Fixed, "crypto_LUKS", ""),
+            row("sdk4", 8, 33, Attachment::Fixed, "squashfs", ""),
+        ];
+        let places = places_from(&devices, &mounts);
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].label, "Data");
+        assert_eq!(places[0].target, PlaceTarget::Unmounted { device: "/dev/sdk1".to_owned() });
+    }
+
+    #[test]
+    fn removable_and_usb_rows_take_the_usb_icon() {
+        let mounts = MountTable::parse(MOUNTS);
+        let devices = [
+            row("sdf1", 8, 6, Attachment::Removable, "", ""),
+            row("sdg1", 8, 7, Attachment::Usb, "", ""),
+            row("sdj1", 8, 10, Attachment::Fixed, "", ""),
+        ];
+        let places = places_from(&devices, &mounts);
+        assert_eq!(places[0].icon, PlaceIcon::Usb, "the removable flag marks USB");
+        assert_eq!(places[1].icon, PlaceIcon::Usb, "the USB bus marks USB even when RM lies");
+        assert_eq!(places[2].icon, PlaceIcon::HardDisk);
+    }
+
+    #[test]
+    fn duplicate_targets_appear_once_for_the_row_based_derivation() {
+        let mounts = MountTable::parse(MOUNTS);
+        let devices =
+            [row("sdh1", 8, 8, Attachment::Fixed, "", "one"), row("sdi1", 8, 9, Attachment::Fixed, "", "two")];
+        let places = places_from(&devices, &mounts);
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].label, "one");
+    }
+
+    #[test]
+    fn virtual_names_never_become_places() {
+        let mounts = MountTable::parse(MOUNTS);
+        let devices = [
+            row("loop0", 7, 0, Attachment::Fixed, "ext4", "loop"),
+            row("zram0", 252, 0, Attachment::Fixed, "ext4", "zram"),
+            row("ram0", 1, 0, Attachment::Fixed, "ext4", "ram"),
+        ];
+        assert_eq!(places_from(&devices, &mounts), Vec::new());
+    }
+
+    /// A btrfs subvolume mount reports an anonymous device number while its
+    /// source still names the real block device.
+    const BTRFS_MOUNTS: &str = concat!(
+        "574 56 0:73 / /mnt/btrfs rw - btrfs /dev/loop0 rw\n",
+        "587 574 0:73 /@home /mnt/btrfs/home rw - btrfs /dev/loop0 rw\n",
+    );
+
+    #[test]
+    fn btrfs_subvolume_mounts_attribute_by_source_device() {
+        let mounts = MountTable::parse(BTRFS_MOUNTS).with_source_devices(|_| Some((7, 0)));
+        let devices = [row("sdb1", 7, 0, Attachment::Fixed, "btrfs", "")];
+
+        let places = places_from(&devices, &mounts);
+        let targets: Vec<_> = places.iter().map(|place| place.target.identity()).collect();
+        assert_eq!(targets, ["/mnt/btrfs", "/mnt/btrfs/home"], "every subvolume mount becomes a place");
+        assert!(
+            places.iter().all(|place| matches!(place.target, PlaceTarget::Openable(_))),
+            "an already-mounted btrfs disk is never listed as unmounted"
+        );
+    }
+
+    #[test]
+    fn an_unattributed_btrfs_mount_without_a_udev_type_yields_nothing() {
+        let mounts = MountTable::parse(BTRFS_MOUNTS).with_source_devices(|_| None);
+        let devices = [row("sdb1", 7, 0, Attachment::Fixed, "", "")];
+
+        assert_eq!(places_from(&devices, &mounts), Vec::new());
+        assert_eq!(mounts.mounts()[0].source_device, None, "the source stayed unattributed");
     }
 }

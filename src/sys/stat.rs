@@ -1,7 +1,7 @@
 //! Metadata queries and effective access probes.
 //!
 //! APIs: [`stat`], [`lstat`], [`stat_at`], [`stat_at_following`], [`statx_at`],
-//! [`writable_at`], [`writable`], [`is_dir`], [`is_file`].
+//! [`device_number`], [`writable_at`], [`writable`], [`is_dir`], [`is_file`].
 //!
 //! [`stat_at`] uses `AtFlags::SYMLINK_NOFOLLOW`, because the listing already
 //! knows the entry name and must not follow a link by accident. [`statx_at`]
@@ -96,6 +96,38 @@ pub fn identity_at<Fd: rustix::fd::AsFd>(dirfd: &Fd, name: &Path) -> Result<crat
     })
 }
 
+/// The device number behind `path`, from `stat`'s `st_rdev`.
+///
+/// Only a device node reports a nonzero `st_rdev`; a regular file or directory
+/// reports zero, which is [`Errno::NODEV`] here so a caller cannot mistake it
+/// for a device. A mount source is resolved this way once per probe, on the
+/// worker, because a btrfs subvolume mount reports an anonymous kernel device
+/// number while its source field still names the real block device.
+///
+/// # Errors
+///
+/// [`Errno::NOTSUP`] off Linux, [`Errno::NODEV`] when `path` is not a device
+/// node, or the error of the failing `stat`.
+#[cfg(target_os = "linux")]
+pub fn device_number(path: &Path) -> Result<(u32, u32), Errno> {
+    let metadata = stat(path)?;
+    let device = rustix::fs::Dev::try_from(metadata.st_rdev).map_err(|_| Errno::OVERFLOW)?;
+    if device == 0 {
+        return Err(Errno::NODEV);
+    }
+    Ok((rustix::fs::major(device), rustix::fs::minor(device)))
+}
+
+/// The device number behind `path`, which this target cannot report.
+///
+/// # Errors
+///
+/// Always [`Errno::NOTSUP`].
+#[cfg(not(target_os = "linux"))]
+pub fn device_number(_path: &Path) -> Result<(u32, u32), Errno> {
+    Err(Errno::NOTSUP)
+}
+
 /// Converts a stat modification time to [`SystemTime`], including times before
 /// the epoch.
 ///
@@ -169,7 +201,9 @@ fn access_or_denied(result: Result<(), Errno>) -> Result<bool, Errno> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_dir, is_file, lstat, modified_time, stat, stat_at, stat_at_following, writable, writable_at};
+    use super::{
+        device_number, is_dir, is_file, lstat, modified_time, stat, stat_at, stat_at_following, writable, writable_at,
+    };
     use rustix::fs::StatxFlags;
     use std::path::Path;
     use std::path::PathBuf;
@@ -284,6 +318,20 @@ mod tests {
     fn a_missing_name_fails() {
         let tree = TempTree::new();
         assert!(stat(&tree.join("missing.txt")).is_err());
+    }
+
+    #[test]
+    fn a_device_node_reports_its_number_and_a_regular_file_does_not() {
+        let tree = TempTree::new();
+        let file = tree.join("file.txt");
+        std::fs::write(&file, b"x").expect("the file should be written");
+
+        assert_eq!(device_number(&file).expect_err("a regular file has no device number"), rustix::io::Errno::NODEV);
+        assert_eq!(
+            device_number(Path::new("/dev/null")).expect("the null device should stat"),
+            (1, 3),
+            "a character device reports its major and minor"
+        );
     }
 
     #[test]

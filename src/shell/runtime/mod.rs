@@ -1486,37 +1486,45 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_parses_canned_pairs_output() {
-        let sample = concat!(
-            "NAME=\"sdb\" PATH=\"/dev/sdb\" RM=\"0\" TRAN=\"usb\" LABEL=\"\" FSTYPE=\"\" MOUNTPOINTS=\"\" PKNAME=\"\"\n",
-            "NAME=\"sdb1\" PATH=\"/dev/sdb1\" RM=\"0\" TRAN=\"\" LABEL=\"Stick\" FSTYPE=\"exfat\" MOUNTPOINTS=\"/media/stick\" PKNAME=\"sdb\"\n",
-        );
-        let mut command = std::process::Command::new("printf");
-        command.args(["%s", sample]);
-        let outcome = super::places::probe_with(&command, Duration::from_secs(5));
+    fn a_probe_reads_fixture_roots_and_derives_places() {
+        let tree = TempTree::new();
+        let sys_block = tree.root.join("sys/block");
+        let udev_data = tree.root.join("udev");
+        let partition = sys_block.join("sdz/sdz1");
+        std::fs::create_dir_all(&partition).expect("the fixture tree should be created");
+        std::fs::create_dir_all(&udev_data).expect("the udev root should be created");
+        std::fs::write(sys_block.join("sdz/dev"), b"240:0\n").expect("the disk dev should be written");
+        std::fs::write(sys_block.join("sdz/removable"), b"1\n").expect("the removable flag should be written");
+        std::fs::write(partition.join("dev"), b"240:1\n").expect("the partition dev should be written");
+        std::fs::write(partition.join("partition"), b"1\n").expect("the partition number should be written");
+        std::fs::write(udev_data.join("b240:1"), b"E:ID_BUS=usb\nE:ID_FS_TYPE=exfat\nE:ID_FS_LABEL_ENC=My\\x20Stick\n")
+            .expect("the udev record should be written");
+
+        let sources = super::places::DeviceSources::new(sys_block, udev_data);
+        let outcome = super::places::probe_with(&sources);
         let places::DeviceProbe::Found(places) = outcome else {
-            panic!("the canned probe should succeed: {outcome:?}");
+            panic!("the fixture probe should succeed: {outcome:?}");
         };
         assert_eq!(places.len(), 1);
-        assert_eq!(places[0].label, "Stick");
+        assert_eq!(places[0].label, "My Stick");
         assert_eq!(places[0].icon, places::PlaceIcon::Usb);
+        assert_eq!(places[0].target, places::PlaceTarget::Unmounted { device: "/dev/sdz1".to_owned() });
     }
 
     #[test]
-    fn a_failing_or_wedged_probe_is_a_failure_not_an_empty_list() {
-        let failing = super::places::probe_with(&std::process::Command::new("false"), Duration::from_secs(5));
-        assert_eq!(failing, places::DeviceProbe::Failed);
+    fn an_empty_probe_root_is_a_list_and_a_missing_one_is_a_failure() {
+        let tree = TempTree::new();
+        let empty = tree.root.join("empty-block");
+        std::fs::create_dir_all(&empty).expect("the empty root should be created");
+        let sources = super::places::DeviceSources::new(empty, tree.root.join("no-udev"));
+        assert_eq!(
+            super::places::probe_with(&sources),
+            places::DeviceProbe::Found(Vec::new()),
+            "an empty /sys/block means no drives, not a failure"
+        );
 
-        let missing =
-            super::places::probe_with(&std::process::Command::new("tfm-no-such-probe-binary"), Duration::from_secs(5));
-        assert_eq!(missing, places::DeviceProbe::Failed);
-
-        let start = Instant::now();
-        let mut wedged_command = std::process::Command::new("sleep");
-        wedged_command.arg("30");
-        let wedged = super::places::probe_with(&wedged_command, Duration::from_millis(100));
-        assert_eq!(wedged, places::DeviceProbe::Failed);
-        assert!(start.elapsed() < Duration::from_secs(5), "the deadline kills the wedged helper");
+        let missing = super::places::DeviceSources::new(tree.root.join("missing-block"), tree.root.join("no-udev"));
+        assert_eq!(super::places::probe_with(&missing), places::DeviceProbe::Failed);
     }
 
     #[test]

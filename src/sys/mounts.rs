@@ -1,7 +1,7 @@
 //! The mount table from `/proc/self/mountinfo`.
 //!
-//! API: [`MountTable::read`], [`MountTable::find`], [`MountTable::deepest`],
-//! [`is_network_type`].
+//! API: [`MountTable::read`], [`MountTable::find`], [`MountTable::mounts_of`],
+//! [`MountTable::deepest`], [`is_network_type`].
 //!
 //! The parser keeps the mount point, filesystem type, and source for every
 //! mount. The optional fields between the options and the `-` separator are
@@ -9,7 +9,9 @@
 //! backslash) are decoded in the mount point and source.
 //!
 //! The table is a probe, not a live subscription: a caller reads a fresh table
-//! for one decision.
+//! for one decision. [`MountTable::read`] and [`MountTable::parse`] stay free
+//! of stats; [`MountTable::with_source_devices`] attaches the device number
+//! behind an absolute source path when a caller explicitly resolves it.
 
 use crate::sys::file::{open_read, read_to_string_capped};
 use rustix::io::Errno;
@@ -35,6 +37,11 @@ pub struct Mount {
     pub filesystem: String,
     /// The mount source.
     pub source: String,
+    /// The device number behind an absolute source path, when one resolves.
+    ///
+    /// A btrfs subvolume mount reports an anonymous kernel device number, so
+    /// the source path is the only evidence that ties the row to its disk.
+    pub source_device: Option<(u32, u32)>,
 }
 
 /// A parsed mount table.
@@ -96,6 +103,32 @@ impl MountTable {
     pub fn find(&self, major: u32, minor: u32) -> Option<&Mount> {
         self.mounts.iter().find(|mount| mount.major == major && mount.minor == minor)
     }
+
+    /// Every mount for one device number pair, in table order.
+    ///
+    /// A row matches when its kernel device number equals the pair or when an
+    /// absolute source path resolved to it. One device can be mounted several
+    /// times (bind mounts and subvolumes), so all rows are returned.
+    pub fn mounts_of(&self, major: u32, minor: u32) -> impl Iterator<Item = &Mount> {
+        self.mounts.iter().filter(move |mount| {
+            (mount.major == major && mount.minor == minor) || mount.source_device == Some((major, minor))
+        })
+    }
+
+    /// Resolves the device number behind every absolute mount source.
+    ///
+    /// The resolver runs once per absolute source, so a caller pays the stats
+    /// on its worker, never in [`Self::read`] on the UI thread. A relative or
+    /// pseudo source (`host:/share`, `tmpfs`) is never resolved and stays
+    /// unattributed. An unresolvable source also stays unattributed.
+    #[must_use]
+    pub fn with_source_devices(self, resolve: impl Fn(&str) -> Option<(u32, u32)>) -> Self {
+        let mut mounts = self.mounts;
+        for mount in &mut mounts {
+            mount.source_device = if Path::new(&mount.source).is_absolute() { resolve(&mount.source) } else { None };
+        }
+        Self { mounts }
+    }
 }
 
 /// Reports whether a filesystem type is a network type.
@@ -122,7 +155,7 @@ fn parse_line(line: &str) -> Option<Mount> {
     }
     let filesystem = fields.next()?.to_owned();
     let source = decode_escapes(fields.next().unwrap_or_default());
-    Some(Mount { major, minor, mount_point: PathBuf::from(mount_point), filesystem, source })
+    Some(Mount { major, minor, mount_point: PathBuf::from(mount_point), filesystem, source, source_device: None })
 }
 
 /// Whether `path` has `prefix` as a component-aligned prefix.
@@ -217,6 +250,57 @@ mod tests {
         let table = MountTable::parse(SAMPLE);
         assert!(table.find(8, 1).is_some());
         assert!(table.find(9, 9).is_none());
+    }
+
+    #[test]
+    fn every_mount_of_one_device_is_returned() {
+        let table = MountTable::parse(
+            "36 29 8:1 / /media/one rw - vfat /dev/sdb1 rw\n37 29 8:1 / /mnt/two rw - vfat /dev/sdb1 rw\n",
+        );
+        let points: Vec<_> = table.mounts_of(8, 1).map(|mount| mount.mount_point.clone()).collect();
+        assert_eq!(points, [PathBuf::from("/media/one"), PathBuf::from("/mnt/two")]);
+        assert_eq!(table.mounts_of(8, 2).count(), 0);
+    }
+
+    #[test]
+    fn a_kernel_devno_and_a_source_device_both_attribute_rows() {
+        let table = MountTable::parse(concat!(
+            "36 29 8:1 / /media/kernel rw - vfat /dev/sdb1 rw\n",
+            "37 29 0:50 / /media/source rw - vfat /dev/sdb1 rw\n",
+        ))
+        .with_source_devices(|source| (source == "/dev/sdb1").then_some((8, 1)));
+        let points: Vec<_> = table.mounts_of(8, 1).map(|mount| mount.mount_point.clone()).collect();
+        assert_eq!(points, [PathBuf::from("/media/kernel"), PathBuf::from("/media/source")]);
+        assert_eq!(table.mounts_of(0, 50).count(), 1, "the anonymous kernel number still matches its own row");
+    }
+
+    #[test]
+    fn source_devices_are_resolved_only_for_absolute_sources() {
+        let table = MountTable::parse(concat!(
+            "36 29 8:1 / /media/stick rw - vfat /dev/sdb1 rw\n",
+            "37 29 0:50 / /home/me/share rw - nfs host:/share rw\n",
+            "38 29 0:51 / /run/user/me rw - tmpfs tmpfs rw\n",
+        ));
+        let seen = std::sync::Mutex::new(Vec::new());
+        let table = table.with_source_devices(|source| {
+            if let Ok(mut seen) = seen.lock() {
+                seen.push(source.to_owned());
+            }
+            Some((8, 1))
+        });
+        let seen = seen.lock().expect("the resolver log should lock");
+        assert_eq!(*seen, ["/dev/sdb1"], "relative and pseudo sources are never resolved");
+        assert_eq!(table.mounts()[0].source_device, Some((8, 1)));
+        assert_eq!(table.mounts()[1].source_device, None);
+        assert_eq!(table.mounts()[2].source_device, None);
+    }
+
+    #[test]
+    fn an_unresolvable_source_stays_unattributed() {
+        let table =
+            MountTable::parse("36 29 0:73 / /mnt/btrfs rw - btrfs /dev/loop0 rw\n").with_source_devices(|_| None);
+        assert_eq!(table.mounts()[0].source_device, None);
+        assert_eq!(table.mounts_of(7, 0).count(), 0);
     }
 
     #[test]

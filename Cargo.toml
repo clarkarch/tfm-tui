@@ -39,6 +39,10 @@ name = "ram-probe"
 path = "scripts/ram-probe.rs"
 
 [[example]]
+name = "device-probe-compare"
+path = "scripts/device-probe-compare.rs"
+
+[[example]]
 name = "dump-grid"
 path = "scripts/dump-grid.rs"
 
