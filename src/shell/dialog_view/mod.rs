@@ -5,6 +5,7 @@
 
 mod picker;
 mod properties;
+mod props_toggles;
 
 use super::dialog::{Dialog, DialogKind, EditorField};
 use super::runtime::RuntimeEvent;
@@ -22,6 +23,7 @@ use opentui::prelude::{
 };
 use picker::PickerBody;
 use properties::PropertiesBody;
+use props_toggles::PropsToggles;
 
 /// The panel width.
 const WIDTH: u16 = 62;
@@ -49,6 +51,7 @@ pub(crate) struct DialogView {
     bulk: BulkView,
     picker: PickerBody,
     properties: PropertiesBody,
+    props_toggles: PropsToggles,
     rows: View,
     action_gap: View,
     buttons: View,
@@ -289,7 +292,9 @@ impl DialogView {
             .justify(Justify::Center)
             .mouse_pointer(MousePointer::POINTER)
             .child(close_icon.slot());
+        let props_toggles = PropsToggles::new(app, proxy);
         header.add(&title);
+        header.add(props_toggles.root());
         header.add(&View::new(app).grow(1.0));
         header.add(&close_root);
         let header_gap = View::new(app).width(Length::Percent(100.0)).height(1);
@@ -327,6 +332,7 @@ impl DialogView {
             bulk,
             picker,
             properties,
+            props_toggles,
             rows,
             action_gap,
             buttons,
@@ -420,6 +426,17 @@ impl DialogView {
         let bulk = dialog.is_bulk();
         let picker = dialog.picker();
         let properties = dialog.properties();
+        if let Some(properties) = properties {
+            self.props_toggles.sync(
+                properties,
+                resolved,
+                icons,
+                icon_settings,
+                super::theme_adapter::to_open_color(resolved.surface_raised),
+            );
+        } else {
+            self.props_toggles.hide();
+        }
         self.editor.set_visible(editor.is_some());
         self.bulk.set_visible(bulk);
         self.picker.set_visible(picker.is_some());
@@ -434,15 +451,15 @@ impl DialogView {
             UiStyle::Solid => 0,
             UiStyle::Outline => 2,
         };
-        // The picker hides the gap and button rows, so its chrome is only the
-        // vertical padding, the header, and its gap.
-        let chrome = border + if picker.is_some() { 4 } else { 6 };
+        // The picker and properties bodies hide the gap and button rows, so
+        // their chrome is only the vertical padding, the header, and its gap.
+        let chrome = border + if picker.is_some() || properties.is_some() { 4 } else { 6 };
         let content = if editor.is_some() {
             8
         } else if let Some(picker) = picker {
             picker::body_height(picker)
         } else if let Some(properties) = properties {
-            9_u16.saturating_add(properties::body_height(properties))
+            properties::body_height(properties)
         } else if bulk {
             let cap = u16::try_from(bulk_preview_cap(viewport.1, self.ui_style)).unwrap_or(1);
             u16::try_from(bulk_rows(dialog).min(15)).unwrap_or(1).min(cap).saturating_add(5)
@@ -513,7 +530,17 @@ impl DialogView {
         } else if let Some(properties) = properties {
             let props_surface = super::theme_adapter::to_open_color(surface);
             self.properties.color(resolved, props_surface);
-            self.properties.sync(app, properties, resolved, props_surface, proxy, icons, icon_settings);
+            self.properties.sync(
+                app,
+                properties,
+                resolved,
+                props_surface,
+                proxy,
+                icons,
+                icon_settings,
+                width,
+                self.ui_style,
+            );
         } else if bulk {
             self.sync_bulk(app, dialog, resolved, surface);
         } else {

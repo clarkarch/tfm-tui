@@ -80,6 +80,7 @@ mod label;
 mod layout;
 mod list;
 mod menu_view;
+mod nested_menu;
 mod notify_view;
 mod overlay;
 pub(crate) mod picker;

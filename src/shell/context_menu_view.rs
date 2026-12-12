@@ -80,7 +80,7 @@ pub(crate) fn menu_contains(
     let Some(submenu) = menu.submenu() else {
         return false;
     };
-    let height = submenu_height(submenu.rows().len(), ui_style);
+    let height = super::nested_menu::height(submenu.rows().len(), ui_style);
     let width = ContextMenu::submenu_width().min(viewport.0);
     // Anchor from the clamped panel, not the raw pointer, so hit testing
     // follows the painted submenu near the right or bottom edge.
@@ -187,18 +187,12 @@ impl ContextMenuView {
         header.add(&close_root);
         let header_gap = View::new(app).width(Length::Percent(100.0)).height(1);
         let rows_root = View::new(app).column().width(Length::Percent(100.0));
-        let submenu_root = View::new(app)
-            .column()
-            .absolute()
+        let submenu_root = super::nested_menu::panel(app)
             .position(Edge::Left, 0u32)
             .position(Edge::Top, 0u32)
             .width(20)
             .height(1)
-            // The flyout starts on its parent row: bottom padding only, so
-            // there is no blank row above the first entry.
-            .padding_edge(Edge::Bottom, 1)
             .bg(theme.surface)
-            .border(BorderStyle::Rounded)
             .visible(false);
         panel.add(&header);
         panel.add(&header_gap);
@@ -514,7 +508,7 @@ impl ContextMenuView {
             self.submenu_icons.clear();
             return;
         };
-        let height = submenu_height(submenu.rows().len(), self.ui_style);
+        let height = super::nested_menu::height(submenu.rows().len(), self.ui_style);
         let width = ContextMenu::submenu_width().min(viewport.0);
         let (left, top) = submenu_anchor(column, row, submenu.parent(), width, height, viewport);
         self.submenu_root
@@ -522,13 +516,8 @@ impl ContextMenuView {
             .position(Edge::Left, u32::from(left))
             .position(Edge::Top, u32::from(top))
             .width(width)
-            .height(height)
-            .bg(open(resolved.surface_raised))
-            .border_color(open(resolved.border_normal))
-            .border_sides(match self.ui_style {
-                UiStyle::Solid => Sides::NONE,
-                UiStyle::Outline => Sides::ALL,
-            });
+            .height(height);
+        super::nested_menu::paint(&self.submenu_root, resolved, self.ui_style);
         let signature = submenu_signature(submenu.rows(), settings);
         if signature != self.submenu_signature {
             self.submenu_signature = signature;
@@ -621,15 +610,6 @@ fn paint_row_icon(
     };
     let _ =
         icons.present_semantic(icon, IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, emphasis, true));
-}
-
-/// The flyout height: one row per entry, the bottom padding, and any border.
-fn submenu_height(rows: usize, ui_style: UiStyle) -> u16 {
-    let border = match ui_style {
-        UiStyle::Solid => 0,
-        UiStyle::Outline => 2,
-    };
-    u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(border + 1)
 }
 
 /// The divider rule width that fills the row between its one-cell paddings.
@@ -786,7 +766,8 @@ mod tests {
         })
         .menu;
         menu.open_submenu(id);
-        let submenu_height = super::submenu_height(menu.submenu().map_or(1, |open| open.rows().len()), UiStyle::Solid);
+        let submenu_height =
+            super::super::nested_menu::height(menu.submenu().map_or(1, |open| open.rows().len()), UiStyle::Solid);
         let (left, top, _, _) = panel_bounds(&menu, &document, UiStyle::Solid, viewport);
         let (painted_left, painted_top) =
             submenu_anchor(left, top, 0, ContextMenu::submenu_width(), submenu_height, viewport);

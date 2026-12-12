@@ -9,15 +9,18 @@ use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::shell::theme_adapter;
 use crate::theme::ResolvedTheme;
-use opentui::prelude::Justify;
 use opentui::prelude::{
-    Alignment, App, AppProxy, Color as OpenColor, Container, Length, MousePointer, Text, View, Widget,
+    Alignment, App, AppProxy, Color as OpenColor, Container, Justify, Length, MousePointer, Text, View, Widget,
 };
 
 /// The hero slot.
 const HERO: IconSlotSize = IconSlotSize::new(12, 6);
 /// The label column.
 const LABEL_WIDTH: u16 = 10;
+/// The description column.
+const VALUE_WIDTH: u16 = 28;
+/// The centered label-and-description block.
+const FIELD_WIDTH: u16 = LABEL_WIDTH + 1 + VALUE_WIDTH;
 
 /// The mounted properties body.
 pub(crate) struct PropertiesBody {
@@ -26,8 +29,8 @@ pub(crate) struct PropertiesBody {
     hero_row: View,
     name: Text,
     size: Text,
-    divider: Text,
     rows: View,
+    perm_panel: View,
     signature: Vec<String>,
 }
 
@@ -41,29 +44,25 @@ fn truncate(text: &str, width: usize) -> String {
 
 /// The rows the body will paint, for the panel height.
 pub(crate) fn body_height(properties: &Properties) -> u16 {
+    // The hero, name, size, and the blank under them are always mounted.
+    let mut rows: u16 = HERO.height() + 3;
     if matches!(properties.phase(), PropsPhase::Gone(_)) {
-        return 2;
+        return rows.saturating_add(2);
     }
     if properties.is_multi() {
         let len = properties.target().multi().map_or(0, <[std::path::PathBuf]>::len);
         let shown = len.min(6);
-        return u16::try_from(shown + usize::from(len > shown)).unwrap_or(u16::MAX);
+        return rows.saturating_add(u16::try_from(shown + usize::from(len > shown)).unwrap_or(u16::MAX));
     }
-    let Some(facts) = properties.facts() else {
-        return 1;
-    };
-    // The star and bookmark pills, then their blank spacer.
-    let mut rows: u16 = 2;
-    rows = rows.saturating_add(3);
+    if properties.facts().is_none() {
+        return rows.saturating_add(1);
+    }
+    // type, location, modified, accessed.
+    rows = rows.saturating_add(4);
     if properties.mode().is_some() {
-        let classes = 3_u16;
-        let popup =
-            u16::try_from(properties.popup().map_or(0, |_| props::perm_choices(properties.target_is_dir()).len()))
-                .unwrap_or(0);
-        rows = rows.saturating_add(classes + popup + 1);
-        if !facts.is_dir && (facts.executable || facts.runnable) {
-            rows = rows.saturating_add(1);
-        }
+        // The three class rows and the owner row. The nested choice panel is
+        // an overlay, so it adds no flow rows.
+        rows = rows.saturating_add(4);
     }
     rows
 }
@@ -84,15 +83,15 @@ impl PropertiesBody {
             .bold();
         let size =
             Text::new(app, "").height(1).width(Length::Percent(100.0)).align(Alignment::Center).selectable(false);
-        let divider =
-            Text::new(app, "").height(1).width(Length::Percent(100.0)).align(Alignment::Center).selectable(false);
         let rows = View::new(app).column().width(Length::Percent(100.0)).grow(1.0);
+        let perm_panel = super::super::nested_menu::panel(app).z_index(20).visible(false);
         root.add(&hero_row);
         root.add(&name);
         root.add(&size);
-        root.add(&divider);
+        root.add(&Self::blank(app));
         root.add(&rows);
-        Self { root, hero, hero_row, name, size, divider, rows, signature: Vec::new() }
+        root.add(&perm_panel);
+        Self { root, hero, hero_row, name, size, rows, perm_panel, signature: Vec::new() }
     }
 
     pub(crate) fn root(&self) -> &View {
@@ -108,7 +107,6 @@ impl PropertiesBody {
         self.hero_row.bg(surface);
         self.name.fg(theme_adapter::to_open_color(resolved.text_base));
         self.size.fg(theme_adapter::to_open_color(resolved.text_muted));
-        self.divider.fg(theme_adapter::to_open_color(resolved.border_strong));
     }
 
     /// Paints the live dialog. `Ok` means the body drew.
@@ -126,6 +124,8 @@ impl PropertiesBody {
         proxy: &AppProxy,
         icons: &mut IconRuntime,
         icon_settings: IconSettings,
+        width: u16,
+        ui_style: crate::config::UiStyle,
     ) {
         let multi = properties.target().multi();
         let (title, role) = match (multi, properties.target().single()) {
@@ -189,7 +189,6 @@ impl PropertiesBody {
         } else {
             muted
         });
-        self.divider.set_text("─".repeat(38));
 
         let mut signature = vec![format!("g:{}", properties.generation())];
         signature.push(format!("p:{:?}", properties.phase()));
@@ -204,6 +203,7 @@ impl PropertiesBody {
         }
         self.signature = signature;
         self.rows.clear();
+        self.perm_panel.visible(false);
 
         if let PropsPhase::Gone(_) = properties.phase() {
             let row = Self::row(app);
@@ -250,48 +250,6 @@ impl PropertiesBody {
         let is_dir = facts.is_dir;
         let mut actions = properties.actions();
 
-        // The star and bookmark controls share one centered row.
-        let mut first = true;
-        let star_row = Self::row(app);
-        star_row.justify(Justify::Center).gap(2);
-        for action in [PropAction::Bookmark, PropAction::Star] {
-            let Some(index) = take_action(&mut actions, action) else {
-                continue;
-            };
-            let label = match action {
-                PropAction::Bookmark => {
-                    if properties.bookmarked() {
-                        "★ bookmarked"
-                    } else {
-                        "☆ bookmark"
-                    }
-                }
-                _ => {
-                    if properties.starred() {
-                        "★ starred"
-                    } else {
-                        "☆ star"
-                    }
-                }
-            };
-            star_row.add(&self.pill(
-                app,
-                label,
-                index,
-                properties.selected() == index,
-                accent,
-                muted,
-                base,
-                selected_bg,
-                proxy,
-            ));
-            first = false;
-        }
-        if !first {
-            self.rows.add(&star_row);
-            self.rows.add(&Self::blank(app));
-        }
-
         let location = properties
             .target()
             .single()
@@ -302,6 +260,7 @@ impl PropertiesBody {
         self.field(app, "modified", &facts.modified.map_or_else(|| "—".to_owned(), props::format_time), base, muted);
         self.field(app, "accessed", &facts.accessed.map_or_else(|| "—".to_owned(), props::format_time), base, muted);
         if let Some(mode) = properties.mode() {
+            let mut class_y = HERO.height() + 3 + 4;
             for class in [
                 super::super::properties::PermClass::You,
                 super::super::properties::PermClass::Group,
@@ -325,41 +284,73 @@ impl PropertiesBody {
                 if let Some(popup) = properties.popup()
                     && popup.class == class
                 {
-                    for (choice, (label, _)) in props::perm_choices(is_dir).into_iter().enumerate() {
-                        let marker = if popup.choice == Some(choice) { "●" } else { "○" };
-                        let row = Self::row(app);
-                        row.padding_x(1);
-                        let line = Text::new(app, format!("{marker} {label}")).height(1).selectable(false).fg(base);
-                        if popup.choice == Some(choice) {
-                            line.bg(selected_bg);
-                        }
-                        let click = proxy.clone();
-                        row.mouse_pointer(MousePointer::POINTER);
-                        row.on_click(move |cx, _| {
-                            cx.stop_propagation();
-                            let _ = click.send(RuntimeEvent::PropsChoice(choice));
-                        });
-                        row.add(&line);
-                        self.rows.add(&row);
-                    }
+                    let budget = body_height(properties);
+                    self.permission_popup(
+                        app,
+                        popup,
+                        is_dir,
+                        class_y,
+                        width,
+                        budget,
+                        resolved,
+                        ui_style,
+                        selected_bg,
+                        proxy,
+                    );
                 }
+                class_y = class_y.saturating_add(1);
             }
             let owner = format!("{}:{}", facts.uid, facts.gid);
             self.field(app, "owner", &format!("{} · {}", props::user_name(facts.uid), owner), base, muted);
-            if let Some(index) = take_action(&mut actions, PropAction::Execute) {
-                let label = if mode & 0o111 == 0 { "[ ] execute as program" } else { "[x] execute as program" };
-                self.field_clickable(
-                    app,
-                    "",
-                    label,
-                    index,
-                    properties.selected() == index,
-                    base,
-                    muted,
-                    selected_bg,
-                    proxy,
-                );
+        }
+    }
+
+    /// The class choices as the shared nested menu beside the open class row.
+    #[allow(clippy::too_many_arguments, reason = "the flyout carries its palette and source rows")]
+    fn permission_popup(
+        &mut self,
+        app: &App,
+        popup: &super::super::properties::PermPopup,
+        is_dir: bool,
+        class_y: u16,
+        width: u16,
+        budget: u16,
+        resolved: &ResolvedTheme,
+        ui_style: crate::config::UiStyle,
+        selected_bg: OpenColor,
+        proxy: &AppProxy,
+    ) {
+        let choices = props::perm_choices(is_dir);
+        let panel_width = 24_u16.min(width);
+        let height = super::super::nested_menu::height(choices.len(), ui_style);
+        // The menu drops under the row it belongs to and stays inside the body.
+        let left = width.saturating_sub(panel_width) / 2;
+        let top = class_y.saturating_add(1).min(budget.saturating_sub(height));
+        self.perm_panel
+            .visible(true)
+            .position(opentui::prelude::Edge::Left, u32::from(left))
+            .position(opentui::prelude::Edge::Top, u32::from(top))
+            .width(panel_width)
+            .height(height);
+        super::super::nested_menu::paint(&self.perm_panel, resolved, ui_style);
+        self.perm_panel.clear();
+        let muted = theme_adapter::to_open_color(resolved.text_muted);
+        let base = theme_adapter::to_open_color(resolved.text_base);
+        for (choice, (label, _)) in choices.into_iter().enumerate() {
+            let nested = super::super::nested_menu::row(app);
+            nested.label.set_text(label.to_owned()).fg(base);
+            nested.hint.set_text(String::new()).fg(muted);
+            if popup.choice == Some(choice) {
+                nested.root.bg(selected_bg);
+                nested.label.bg(selected_bg);
+                nested.hint.bg(selected_bg);
             }
+            let click = proxy.clone();
+            nested.root.on_click(move |cx, _| {
+                cx.stop_propagation();
+                let _ = click.send(RuntimeEvent::PropsChoice(choice));
+            });
+            self.perm_panel.add(&nested.root);
         }
     }
 
@@ -371,16 +362,31 @@ impl PropertiesBody {
         View::new(app).row().height(1).width(Length::Percent(100.0)).gap(1)
     }
 
+    /// One centered label-and-description row.
     #[allow(clippy::unused_self, reason = "the field pushes its row into the body")]
-    fn field(&self, app: &App, label: &str, value: &str, base: OpenColor, muted: OpenColor) {
-        let row = Self::row(app);
-        row.padding_x(1);
-        row.add(&Text::new(app, truncate(label, usize::from(LABEL_WIDTH))).height(1).width(LABEL_WIDTH));
-        row.add(&Text::new(app, truncate(value, 30)).height(1).truncate(true).selectable(false).fg(base));
-        let _ = muted;
+    fn field(&self, app: &App, label: &str, value: &str, label_fg: OpenColor, value_fg: OpenColor) {
+        let row = View::new(app).row().height(1).width(Length::Percent(100.0)).justify(Justify::Center);
+        let inner = View::new(app).row().height(1).width(FIELD_WIDTH);
+        inner.add(
+            &Text::new(app, truncate(label, usize::from(LABEL_WIDTH)))
+                .height(1)
+                .width(LABEL_WIDTH)
+                .selectable(false)
+                .fg(label_fg),
+        );
+        inner.add(
+            &Text::new(app, truncate(value, usize::from(VALUE_WIDTH)))
+                .height(1)
+                .grow(1.0)
+                .truncate(true)
+                .selectable(false)
+                .fg(value_fg),
+        );
+        row.add(&inner);
         self.rows.add(&row);
     }
 
+    /// One centered clickable row, using the same selection surface as a row.
     #[allow(clippy::too_many_arguments, reason = "one clickable field carries its palette")]
     #[allow(clippy::unused_self, reason = "the field pushes its row into the body")]
     fn field_clickable(
@@ -390,67 +396,38 @@ impl PropertiesBody {
         value: &str,
         index: usize,
         focused: bool,
-        base: OpenColor,
-        muted: OpenColor,
+        label_fg: OpenColor,
+        value_fg: OpenColor,
         selected_bg: OpenColor,
         proxy: &AppProxy,
     ) {
-        let row = Self::row(app);
-        row.padding_x(1).mouse_pointer(MousePointer::POINTER);
+        let row = View::new(app).row().height(1).width(Length::Percent(100.0)).justify(Justify::Center);
+        let inner = View::new(app).row().height(1).width(FIELD_WIDTH).mouse_pointer(MousePointer::POINTER);
         let name = Text::new(app, truncate(label, usize::from(LABEL_WIDTH)))
             .height(1)
             .width(LABEL_WIDTH)
             .selectable(false)
-            .fg(muted);
-        let value = Text::new(app, truncate(value, 30)).height(1).truncate(true).selectable(false).fg(base);
+            .fg(label_fg);
+        let value = Text::new(app, truncate(value, usize::from(VALUE_WIDTH)))
+            .height(1)
+            .grow(1.0)
+            .truncate(true)
+            .selectable(false)
+            .fg(value_fg);
         if focused {
+            inner.bg(selected_bg);
             name.bg(selected_bg);
             value.bg(selected_bg);
         }
         let click = proxy.clone();
-        row.on_click(move |cx, _| {
+        inner.on_click(move |cx, _| {
             cx.stop_propagation();
             let _ = click.send(RuntimeEvent::DialogActivate(index));
         });
-        row.add(&name);
-        row.add(&value);
+        inner.add(&name);
+        inner.add(&value);
+        row.add(&inner);
         self.rows.add(&row);
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::unused_self,
-        reason = "one pill carries its palette and pushes its own row"
-    )]
-    fn pill(
-        &self,
-        app: &App,
-        label: &str,
-        index: usize,
-        focused: bool,
-        accent: OpenColor,
-        muted: OpenColor,
-        base: OpenColor,
-        selected_bg: OpenColor,
-        proxy: &AppProxy,
-    ) -> Text {
-        let text = Text::new(app, label.to_owned())
-            .height(1)
-            .padding_x(1)
-            .selectable(false)
-            .mouse_pointer(MousePointer::POINTER)
-            .fg(if focused { accent } else { base });
-        if focused {
-            text.bg(selected_bg);
-        } else {
-            let _ = muted;
-        }
-        let click = proxy.clone();
-        text.on_click(move |cx, _| {
-            cx.stop_propagation();
-            let _ = click.send(RuntimeEvent::DialogActivate(index));
-        });
-        text
     }
 }
 
