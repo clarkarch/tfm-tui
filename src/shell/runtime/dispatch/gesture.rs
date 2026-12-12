@@ -31,6 +31,11 @@ pub(crate) fn background_press(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, colu
     runtime.background_press(cx, column, row);
 }
 
+/// One uncovered left press: claim the region the pointer is over.
+pub(crate) fn region_press(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, column: u16, row: u16) {
+    runtime.claim_region_press(cx, column, row);
+}
+
 pub(crate) fn background_drag(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, column: u16, row: u16) {
     runtime.background_drag(cx, column, row);
 }

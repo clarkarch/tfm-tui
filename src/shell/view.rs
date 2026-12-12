@@ -1,9 +1,11 @@
 //! `OpenTUI` widgets for the app shell.
 
+mod pointer;
+
 use super::layout::{MAX_TERMINAL_HEIGHT, ShellLayout};
 use super::runtime::RuntimeEvent;
 use super::sidebar_title::SidebarTitleView;
-use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
+use super::state::{FocusTarget, ShellNotice, WorkspaceRegion};
 use super::status::StatusTone;
 use crate::config::status_bar::{BarPosition, StatusBarSettings};
 use crate::config::{SidebarTitle, TransparentBg, UiStyle};
@@ -209,7 +211,7 @@ impl ShellView {
         root.add(&terminal);
         root.add(ghost.widget());
 
-        attach_click_handlers(&sidebar.root, &files.root, &preview, &terminal, proxy);
+        pointer::attach_click_handlers(&sidebar.root, &files.root, &preview, &terminal, proxy);
 
         let mut view = Self {
             root,
@@ -601,11 +603,6 @@ impl ShellView {
         self.focus_adapter.clone()
     }
 
-    /// Whether one cell sits inside the open terminal drawer.
-    pub(crate) fn terminal_contains_point(&self, column: u16, row: u16) -> bool {
-        self.terminal.is_visible() && super::layout::point_inside(self.terminal.rect(), column, row)
-    }
-
     /// Mark or unmark the terminal as the live drop target.
     pub(crate) fn set_terminal_drop(&self, dropping: bool) {
         if dropping {
@@ -615,12 +612,6 @@ impl ShellView {
             self.terminal.border_color(self.theme.border);
             self.terminal_title.fg(self.theme.muted);
         }
-    }
-
-    pub(crate) fn status_contains_point(&self, column: u16, row: u16) -> bool {
-        self.status.enabled()
-            && self.files.status.is_visible()
-            && super::layout::point_inside(self.files.status.rect(), column, row)
     }
 }
 
@@ -704,25 +695,6 @@ fn build_message(app: &App, theme: &Theme) -> MessageWidgets {
         .child(&caption)
         .child(&detail);
     MessageWidgets { root, icon, caption, detail, mounted: None }
-}
-
-fn attach_click_handlers(sidebar: &View, files: &View, preview: &View, terminal: &View, proxy: &AppProxy) {
-    let sidebar_proxy = proxy.clone();
-    sidebar.on_click(move |_, _| {
-        let _ = sidebar_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar)));
-    });
-    let files_proxy = proxy.clone();
-    files.on_click(move |_, _| {
-        let _ = files_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Files)));
-    });
-    let preview_proxy = proxy.clone();
-    preview.on_click(move |_, _| {
-        let _ = preview_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Preview)));
-    });
-    let terminal_proxy = proxy.clone();
-    terminal.on_click(move |_, _| {
-        let _ = terminal_proxy.send(RuntimeEvent::State(ShellEvent::FocusTerminal));
-    });
 }
 
 #[cfg(test)]

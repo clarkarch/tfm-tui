@@ -1,10 +1,10 @@
 {
   "default": 600,
   "files": {
-    "src/browser/mod.rs": 1187,
+    "src/browser/mod.rs": 1113,
     "src/config/context_menu.rs": 1287,
     "src/config/loader.rs": 1120,
-    "src/config/schema/mod.rs": 2063,
+    "src/config/schema/mod.rs": 2061,
     "src/config/settings.rs": 1152,
     "src/config/writer.rs": 742,
     "src/icons/state.rs": 833,
@@ -12,9 +12,8 @@
     "src/ops/mod.rs": 818,
     "src/shell/context_menu_view.rs": 650,
     "src/shell/context_settings_view.rs": 749,
-    "src/shell/runtime/input.rs": 776,
-    "src/shell/top_bar.rs": 797,
-    "src/shell/view.rs": 602,
+    "src/shell/runtime/input.rs": 775,
+    "src/shell/top_bar.rs": 750,
     "src/theme/assets.rs": 3648
   }
 }

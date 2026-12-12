@@ -16,7 +16,6 @@
 
 use super::ShellRuntime;
 use crate::config::context_menu::{BuiltinCommand, MenuSurface};
-use crate::fs::listing::EntryKind;
 use crate::fs::location::Location;
 use crate::places::PlaceTarget;
 use crate::shell::context_menu::{Activation, Build, ContextMenu, MenuTargets};
@@ -102,25 +101,32 @@ impl ShellRuntime {
     }
 
     /// Handles one right click on a file tile or row.
+    ///
+    /// A right click during a navigation can land on a row that was already
+    /// unmounted, so the entry is resolved from the pressed cell too.
     pub(super) fn handle_context_click(&mut self, cx: &mut Cx<'_>, index: usize, column: u16, row: u16) {
         if !self.state.context_settings().enabled() {
             return;
         }
-        let Some(entry) = self.browser.visible_entries().get(index).map(|entry| (*entry).clone()) else {
+        let Some(path) = self.pressed_entry(index, column, row) else {
             self.open_empty_context(cx, column, row);
             return;
         };
-        self.apply_browser_event(cx.app(), crate::browser::Event::ContextClick { path: entry.path.clone() });
+        let clicked_dir = self
+            .browser
+            .visible_entries()
+            .iter()
+            .find(|entry| entry.path == path)
+            .is_some_and(|entry| entry.is_directory());
+        self.apply_browser_event(cx.app(), crate::browser::Event::ContextClick { path: path.clone() });
         let trash = self.current_directory_is_trash();
         let surface = if trash { MenuSurface::Trash } else { MenuSurface::Files };
         // Keep the clicked item first so Open targets it, and so the menu
         // actions list the clicked item before the rest of the selection.
-        let mut items: Vec<_> = self.browser.selection().iter().filter(|path| **path != entry.path).cloned().collect();
-        items.insert(0, entry.path.clone());
-        let clicked_dir =
-            matches!(entry.kind, EntryKind::Directory | EntryKind::Symlink(crate::fs::listing::SymlinkKind::Directory));
+        let mut items: Vec<_> = self.browser.selection().iter().filter(|entry| **entry != path).cloned().collect();
+        items.insert(0, path.clone());
         let title = title_for(&items);
-        self.open_context(cx, surface, MenuTargets::Items(items), Some(entry.path), clicked_dir, title, (column, row));
+        self.open_context(cx, surface, MenuTargets::Items(items), Some(path), clicked_dir, title, (column, row));
     }
 
     /// Handles one right click on the empty file-area background.

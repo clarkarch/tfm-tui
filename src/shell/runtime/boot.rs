@@ -70,7 +70,8 @@ impl ShellRuntime {
         let terminal_open = state.terminal_open();
         view.set_terminal_visible(terminal_open);
         view.set_notice(state.notice());
-        view.set_focus(state.focus_target());
+        let initial_focus = state.focus_target();
+        view.set_focus(initial_focus);
 
         let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport(), ui.style());
         menu.apply_theme(open_theme);
@@ -196,6 +197,7 @@ impl ShellRuntime {
             stats_full_requested: false,
             stats_full_scan: false,
             settled: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            focus: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             device_pool: None,
             reaper: None,
             spinner_timer: None,
@@ -229,6 +231,7 @@ impl ShellRuntime {
             shut_down: false,
         };
         runtime.state.set_binding_errors(Vec::new());
+        runtime.publish_focus(initial_focus);
         runtime.start_config_watch(app);
         runtime.refresh_folder_hints(app);
         let (visible, corner) = (runtime.state.overlay().visible(), runtime.state.overlay().corner());

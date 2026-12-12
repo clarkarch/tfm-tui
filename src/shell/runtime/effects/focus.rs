@@ -5,6 +5,7 @@ use crate::shell::state::{FocusTarget, WorkspaceRegion};
 use opentui::prelude::App;
 
 pub(crate) fn focus(runtime: &mut ShellRuntime, app: &App, target: FocusTarget) {
+    runtime.publish_focus(target);
     let previous = runtime.view.focus_adapter().target();
     runtime.view.set_focus(target);
     let sidebar = FocusTarget::Workspace(WorkspaceRegion::Sidebar);

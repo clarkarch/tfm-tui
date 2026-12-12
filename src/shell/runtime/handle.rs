@@ -16,9 +16,27 @@ pub struct ShellHandle {
     pub(super) settled: Arc<std::sync::atomic::AtomicU64>,
     pub(super) icons_pending: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) desktop_sent: Arc<std::sync::Mutex<Vec<String>>>,
+    pub(super) focus: Arc<std::sync::atomic::AtomicU8>,
 }
 
 impl ShellHandle {
+    /// The layer that owns the keyboard: `files`, `sidebar`, `preview`,
+    /// `terminal`, `menu`, `toolbar`, `context-menu`, `dialog`, or `inline`.
+    #[must_use]
+    pub fn focus_label(&self) -> &'static str {
+        match self.focus.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => "sidebar",
+            2 => "preview",
+            3 => "terminal",
+            4 => "menu",
+            5 => "toolbar",
+            6 => "context-menu",
+            7 => "dialog",
+            8 => "inline",
+            _ => "files",
+        }
+    }
+
     /// The complete warning list captured at startup.
     #[must_use]
     pub fn startup_warnings(&self) -> &[String] {

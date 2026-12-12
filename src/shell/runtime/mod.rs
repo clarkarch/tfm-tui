@@ -62,7 +62,7 @@ use super::menu_view::MenuView;
 use super::notify_view::ToastView;
 use super::sidebar::SidebarView;
 pub(crate) use super::state::WorkspaceRegion;
-use super::state::{MenuOpenSource, ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState};
+use super::state::{FocusTarget, MenuOpenSource, ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState};
 use super::status::StatusModel;
 use super::theme_adapter;
 use super::top_bar::TopBarView;
@@ -268,6 +268,8 @@ struct ShellRuntime {
     /// The live scan itself stats every entry, so its pages settle the pass.
     stats_full_scan: bool,
     settled: Arc<std::sync::atomic::AtomicU64>,
+    /// The one place the keyboard owner is published for outside readers.
+    focus: Arc<std::sync::atomic::AtomicU8>,
     device_pool: Option<Arc<WorkPool<DeviceJob>>>,
     /// One worker waiting out opened children so they never become zombies.
     reaper: Option<Arc<WorkPool<std::process::Child>>>,
@@ -324,6 +326,7 @@ impl ShellRuntime {
             RuntimeEvent::BackgroundPress { column, row } => {
                 dispatch::gesture::background_press(self, cx, *column, *row);
             }
+            RuntimeEvent::RegionPress { column, row } => dispatch::gesture::region_press(self, cx, *column, *row),
             RuntimeEvent::BackgroundDrag { column, row } => dispatch::gesture::background_drag(self, cx, *column, *row),
             RuntimeEvent::BackgroundRelease { column, row } => {
                 dispatch::gesture::background_release(self, cx, *column, *row);
@@ -594,6 +597,22 @@ impl ShellRuntime {
         {
             pool.shutdown();
         }
+    }
+
+    /// Publish the keyboard owner for outside readers.
+    fn publish_focus(&self, target: FocusTarget) {
+        let code = match target {
+            FocusTarget::Workspace(WorkspaceRegion::Files) => 0,
+            FocusTarget::Workspace(WorkspaceRegion::Sidebar) => 1,
+            FocusTarget::Workspace(WorkspaceRegion::Preview) => 2,
+            FocusTarget::Terminal => 3,
+            FocusTarget::Menu => 4,
+            FocusTarget::Toolbar => 5,
+            FocusTarget::ContextMenu => 6,
+            FocusTarget::Dialog => 7,
+            FocusTarget::InlineEdit => 8,
+        };
+        self.focus.store(code, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn apply_state_event(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {

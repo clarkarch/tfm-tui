@@ -215,6 +215,9 @@ pub(super) fn install_with_icon_setup(
     let mouse_toolbar = toolbar_input.clone();
     let mouse_context = runtime.context_gate.clone();
     app.on_mouse(move |_, event| {
+        if event.kind == MouseEventKind::Down(MouseButton::Left) {
+            let _ = mouse_proxy.send(RuntimeEvent::RegionPress { column: event.x, row: event.y });
+        }
         if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) && mouse_context.open() {
             let _ = mouse_proxy.send(RuntimeEvent::CloseContextMenu);
             return;
@@ -294,9 +297,10 @@ pub(super) fn install_with_icon_setup(
     });
 
     let settled = Arc::clone(&runtime.settled);
+    let focus = Arc::clone(&runtime.focus);
     let icons_pending = Arc::clone(&runtime.icons_pending);
     let desktop_sent = Arc::clone(&runtime.desktop_sent);
     app.on_message(move |cx, event: &RuntimeEvent| runtime.handle(cx, event));
 
-    ShellHandle { proxy, startup_warnings, settled, icons_pending, desktop_sent }
+    ShellHandle { proxy, startup_warnings, settled, icons_pending, desktop_sent, focus }
 }

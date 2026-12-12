@@ -32,7 +32,7 @@ use crate::fs::location::Location;
 use crate::fs::virtual_places::trash_files_dir;
 use crate::notify::Level;
 use crate::places::PlaceTarget;
-use crate::shell::state::{ShellEvent, WorkspaceRegion};
+use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
 use opentui::prelude::{App, Cx, Modifiers};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -76,6 +76,58 @@ impl ShellRuntime {
     ) {
         self.press(cx, index, modifiers, column, row);
         self.release(cx, column, row);
+    }
+
+    /// The entry a press belongs to, by its pressed index or, when that index
+    /// outlived its listing, by the geometry mounted under the pointer now.
+    ///
+    /// A row click is queued through the event loop, so a navigation that
+    /// lands in between unmounts the row that was pressed. The slot index then
+    /// points past the new listing; the cell under the pointer does not.
+    pub(super) fn pressed_entry(&self, index: usize, column: u16, row: u16) -> Option<PathBuf> {
+        if let Some(entry) = self.browser.visible_entries().get(index) {
+            return Some(entry.path.clone());
+        }
+        let current = match self.browser.preferences().view {
+            crate::browser::ViewMode::Grid => self.grid.index_for_point(column, row),
+            crate::browser::ViewMode::List => self.list.index_for_point(column, row),
+        }?;
+        self.browser.visible_entries().get(current).map(|entry| entry.path.clone())
+    }
+
+    /// The keyboard owner for one uncovered press cell.
+    ///
+    /// Hit testing resolves against the last painted frame, so a press that
+    /// lands where a widget was removed reaches this fallback with no target.
+    /// Every visible region still owns its cells, so claim the one under the
+    /// pointer instead of dropping the click.
+    ///
+    /// A suspended layer (context menu, menu, dialog, inline editor) keeps the
+    /// keyboard: its own outside-click rules decide later, and they must not
+    /// see the region already claimed here.
+    pub(super) fn claim_region_press(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
+        if !matches!(self.state.focus_target(), FocusTarget::Workspace(_) | FocusTarget::Terminal) {
+            return;
+        }
+        if self.view.terminal_contains_point(column, row) {
+            self.apply_state_event(cx, ShellEvent::FocusTerminal);
+        } else if self.view.sidebar_contains_point(column, row) {
+            self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        } else if self.view.preview_contains_point(column, row) {
+            self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Preview));
+        } else if self.view.files_contains_point(column, row) {
+            self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        }
+    }
+
+    /// Claim the file area for a press, so a later bare key reaches
+    /// type-to-search even when the pressed row has gone stale.
+    fn claim_file_press(&mut self, cx: &mut Cx<'_>) {
+        self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        if self.state.toolbar_mode() != Some(&crate::shell::state::ToolbarMode::Search) {
+            self.apply_state_event(cx, ShellEvent::CloseToolbar);
+        }
+        self.apply_state_event(cx, ShellEvent::CloseContextMenu);
     }
 
     /// Resolve the drop target under one cell, per the plan's hit order.
@@ -235,22 +287,22 @@ impl ShellRuntime {
 
     /// A left press landed on one row: arm the payload and the deferred toggle.
     pub(super) fn press(&mut self, cx: &mut Cx<'_>, index: usize, modifiers: Modifiers, column: u16, row: u16) {
-        let Some(path) = self.browser.visible_entries().get(index).map(|entry| entry.path.clone()) else {
-            return;
-        };
-        self.dnd.log(&format!("press index={index} cell={column},{row} path={}", path.display()));
         let app = cx.app();
         self.cancel_dnd(app);
-        if self.state.inline_path().is_some_and(|editing| editing != path) {
+        let entry = self.pressed_entry(index, column, row);
+        if let Some(path) = &entry
+            && self.state.inline_path().is_some_and(|editing| editing != *path)
+        {
             self.settle_inline_before_navigation(app);
         }
         // A row press stops propagation, so the file region must claim focus
-        // itself or a later bare key never reaches type-to-search.
-        self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
-        if self.state.toolbar_mode() != Some(&crate::shell::state::ToolbarMode::Search) {
-            self.apply_state_event(cx, ShellEvent::CloseToolbar);
-        }
-        self.apply_state_event(cx, ShellEvent::CloseContextMenu);
+        // itself or a later bare key never reaches type-to-search. Focus is
+        // not about the entry, so a stale row claims it too.
+        self.claim_file_press(cx);
+        let Some(path) = entry else {
+            return;
+        };
+        self.dnd.log(&format!("press index={index} cell={column},{row} path={}", path.display()));
         let selected = self.browser.selection().contains(&path);
         let at: Point = (column, row);
         let ctrl = modifiers.contains(Modifiers::CTRL);

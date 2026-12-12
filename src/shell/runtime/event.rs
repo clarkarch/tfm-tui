@@ -93,6 +93,17 @@ pub(crate) enum RuntimeEvent {
         /// The pointer row.
         row: u16,
     },
+    /// A left press that no widget consumed, resolved by its region.
+    ///
+    /// Hit testing uses the last painted frame, so a press can land on a cell
+    /// whose widget is already gone. The region under the pointer still owns
+    /// the keyboard, so the press claims it here.
+    RegionPress {
+        /// The pointer column.
+        column: u16,
+        /// The pointer row.
+        row: u16,
+    },
     /// The pointer moved while the file-area background holds the press.
     BackgroundDrag {
         /// The pointer column.
