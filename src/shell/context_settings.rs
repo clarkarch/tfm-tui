@@ -750,7 +750,8 @@ mod tests {
         let document = ContextMenuSettings::default();
         let choices = page.available(&document);
         assert!(!choices.contains(&InsertChoice::Builtin(BuiltinCommand::Copy)));
-        assert!(!choices.contains(&InsertChoice::Builtin(BuiltinCommand::OpenWithDefault)));
+        // The Open row hides Default in its flyout, so a standalone row stays available.
+        assert!(choices.contains(&InsertChoice::Builtin(BuiltinCommand::OpenWithDefault)));
     }
 
     #[test]

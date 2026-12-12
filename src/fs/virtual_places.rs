@@ -63,6 +63,17 @@ pub fn read_starred(state_home: &Path) -> Vec<Entry> {
         .collect()
 }
 
+/// Adds or removes one path in `tfm/starred.list` under the state home.
+///
+/// # Errors
+///
+/// The error of the failing store write.
+pub fn set_starred(state_home: &Path, path: &Path, on: bool) -> Result<(), rustix::io::Errno> {
+    let store = state_home.join("tfm").join("starred.list");
+    let target = path.to_string_lossy().into_owned();
+    crate::fs::line_store::set_line(&store, |line| line == target, on.then_some(target.as_str()))
+}
+
 /// Parse XBEL bookmarks into paths with modification times, newest first,
 /// one row per path.
 fn parse_xbel(text: &str) -> Vec<(PathBuf, Option<SystemTime>)> {

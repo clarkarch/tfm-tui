@@ -97,6 +97,7 @@ for sec in ["appearance", "file-view", "sidebar", "preview", "status-bar", "beha
     if sec == "context-menu":
         lines.append((None, "Each layout is an ordered token list. A token is a built-in name,"))
         lines.append((None, "cmd:ID, menu:ID, sep, or blank. Missing surfaces use their defaults."))
+        lines.append((None, "A menu:ID token is a flyout; its action is the left-click and Enter default."))
         lines.append((None, "Custom commands run on the serial operation queue."))
         lines.append((None, "Placeholders: {path} {name} {stem} {ext} {parent} {paths} {cwd}."))
         lines.append((None, "Shell mode single-quotes every path; argv mode splits on quotes."))

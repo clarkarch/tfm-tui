@@ -1,0 +1,336 @@
+//! The built-in command catalog.
+//!
+//! One variant per row the document can name. The parent module owns the
+//! document, the layout, the submenus, and parsing; this module owns only the
+//! stable token, label, icon, danger flag, and surface relevance of each
+//! built-in.
+//!
+//! ## Invariants
+//!
+//! - [`BuiltinCommand::ALL`] holds every variant exactly once.
+//! - A token round-trips through [`BuiltinCommand::name`] and
+//!   [`BuiltinCommand::parse`].
+//! - A row that ships but whose subsystem is missing reports a
+//!   [`BuiltinCommand::planned_reason`]; the row is built disabled with that
+//!   text, never dropped.
+
+use super::MenuSurface;
+
+/// A built-in command with a stable config name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltinCommand {
+    /// Open the target.
+    Open,
+    /// Copy the targets.
+    Copy,
+    /// Cut the targets.
+    Cut,
+    /// Paste into the clicked folder or background.
+    Paste,
+    /// Duplicate beside the source.
+    Duplicate,
+    /// Rename inline.
+    Rename,
+    /// Move to Trash.
+    Trash,
+    /// Restore from Trash.
+    Restore,
+    /// Delete permanently.
+    DeleteForever,
+    /// Empty every trash root.
+    EmptyTrash,
+    /// Create a new file.
+    NewFile,
+    /// Create a new folder.
+    NewFolder,
+    /// Select every entry.
+    SelectAll,
+    /// Open in a new tab.
+    OpenInNewTab,
+    /// Open in a new pane.
+    OpenInNewPane,
+    /// Open a terminal at the path.
+    OpenTerminalHere,
+    /// Mount a partition.
+    Mount,
+    /// Open with the default application.
+    OpenWithDefault,
+    /// Choose another application.
+    OpenWithOther,
+    /// Run an executable.
+    Run,
+    /// Run in the embedded terminal.
+    RunInTerminal,
+    /// Show properties.
+    Properties,
+    /// Toggle a bookmark.
+    Bookmark,
+    /// Compress.
+    Compress,
+    /// Extract.
+    Extract,
+    /// Eject a device.
+    Eject,
+    /// Disconnect a share.
+    Disconnect,
+    /// Copy the path text.
+    CopyPath,
+    /// Show the item in the preview pane.
+    Preview,
+    /// Open the parent in the embedded terminal.
+    OpenInTerminal,
+    /// The header text row.
+    Header,
+    /// The fallback `No actions` row.
+    NoActions,
+    /// Open the menu editor.
+    Customize,
+}
+
+impl BuiltinCommand {
+    /// Every built-in command.
+    pub const ALL: [Self; 33] = [
+        Self::Open,
+        Self::Copy,
+        Self::Cut,
+        Self::Paste,
+        Self::Duplicate,
+        Self::Rename,
+        Self::Trash,
+        Self::Restore,
+        Self::DeleteForever,
+        Self::EmptyTrash,
+        Self::NewFile,
+        Self::NewFolder,
+        Self::SelectAll,
+        Self::OpenInNewTab,
+        Self::OpenInNewPane,
+        Self::OpenTerminalHere,
+        Self::Mount,
+        Self::OpenWithDefault,
+        Self::OpenWithOther,
+        Self::Run,
+        Self::RunInTerminal,
+        Self::Properties,
+        Self::Bookmark,
+        Self::Compress,
+        Self::Extract,
+        Self::Eject,
+        Self::Disconnect,
+        Self::CopyPath,
+        Self::Preview,
+        Self::OpenInTerminal,
+        Self::Header,
+        Self::NoActions,
+        Self::Customize,
+    ];
+
+    /// The stable token.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Copy => "copy",
+            Self::Cut => "cut",
+            Self::Paste => "paste",
+            Self::Duplicate => "duplicate",
+            Self::Rename => "rename",
+            Self::Trash => "trash",
+            Self::Restore => "restore",
+            Self::DeleteForever => "delete-forever",
+            Self::EmptyTrash => "empty-trash",
+            Self::NewFile => "new-file",
+            Self::NewFolder => "new-folder",
+            Self::SelectAll => "select-all",
+            Self::OpenInNewTab => "open-in-new-tab",
+            Self::OpenInNewPane => "open-in-new-pane",
+            Self::OpenTerminalHere => "open-terminal-here",
+            Self::Mount => "mount",
+            Self::OpenWithDefault => "open-with-default",
+            Self::OpenWithOther => "open-with-other",
+            Self::Run => "run",
+            Self::RunInTerminal => "run-in-terminal",
+            Self::Properties => "properties",
+            Self::Bookmark => "bookmark",
+            Self::Compress => "compress",
+            Self::Extract => "extract",
+            Self::Eject => "eject",
+            Self::Disconnect => "disconnect",
+            Self::CopyPath => "copy-path",
+            Self::Preview => "preview",
+            Self::OpenInTerminal => "open-in-terminal",
+            Self::Header => "header",
+            Self::NoActions => "no-actions",
+            Self::Customize => "customize",
+        }
+    }
+
+    /// Parses a stable token.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|command| command.name() == text)
+    }
+
+    /// The base label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Copy => "Copy",
+            Self::Cut => "Cut",
+            Self::Paste => "Paste",
+            Self::Duplicate => "Duplicate",
+            Self::Rename => "Rename",
+            Self::Trash => "Move to Trash",
+            Self::Restore => "Restore",
+            Self::DeleteForever => "Delete Permanently",
+            Self::EmptyTrash => "Empty Trash",
+            Self::NewFile => "New File",
+            Self::NewFolder => "New Folder",
+            Self::SelectAll => "Select All",
+            Self::OpenInNewTab => "Open in New Tab",
+            Self::OpenInNewPane => "Open in New Pane",
+            Self::OpenTerminalHere => "Terminal Here",
+            Self::Mount => "Mount",
+            Self::OpenWithDefault => "Open With Default",
+            Self::OpenWithOther => "Open With…",
+            Self::Run => "Run",
+            Self::RunInTerminal => "Run in Terminal",
+            Self::Properties => "Properties…",
+            Self::Bookmark => "Bookmark",
+            Self::Compress => "Compress To...",
+            Self::Extract => "Extract Here",
+            Self::Eject => "Eject",
+            Self::Disconnect => "Disconnect",
+            Self::CopyPath => "Copy Path",
+            Self::Preview => "Preview",
+            Self::OpenInTerminal => "Open in Terminal",
+            Self::Header => "",
+            Self::NoActions => "No actions",
+            Self::Customize => "Customize this menu...",
+        }
+    }
+
+    /// The semantic icon role.
+    ///
+    /// `Open` names the file artwork; the builder swaps in the folder icon on a
+    /// directory target.
+    #[must_use]
+    pub const fn icon(self) -> &'static str {
+        match self {
+            Self::Open | Self::OpenWithDefault => "generic-file",
+            Self::OpenInNewTab => "plus",
+            Self::OpenInNewPane => "folder",
+            Self::Copy | Self::CopyPath => "content-copy",
+            Self::Cut => "content-cut",
+            Self::Paste => "content-paste",
+            Self::Duplicate => "content-duplicate",
+            Self::Rename => "pencil",
+            Self::Trash | Self::DeleteForever | Self::EmptyTrash => "trash",
+            Self::Restore => "rotate-left",
+            Self::NewFile => "file",
+            Self::NewFolder => "folder-plus",
+            Self::SelectAll => "select-all",
+            Self::OpenTerminalHere | Self::RunInTerminal | Self::OpenInTerminal => "terminal",
+            Self::Mount => "drive",
+            Self::OpenWithOther => "cog",
+            Self::Run => "play",
+            Self::Properties => "information",
+            Self::Bookmark => "star",
+            Self::Compress | Self::Extract => "archive",
+            Self::Eject => "eject",
+            Self::Disconnect => "network",
+            Self::Preview => "eye",
+            Self::Header | Self::NoActions => "",
+            Self::Customize => "cog",
+        }
+    }
+
+    /// Whether the command is destructive.
+    #[must_use]
+    pub const fn danger(self) -> bool {
+        matches!(self, Self::Trash | Self::DeleteForever | Self::EmptyTrash)
+    }
+
+    /// Whether the row ships.
+    ///
+    /// Availability means the row exists in the catalog and the default or inserted
+    /// layout may hold it, not that its subsystem is finished. A shipped row whose
+    /// subsystem is missing is built disabled with [`Self::planned_reason`].
+    #[must_use]
+    pub const fn available(self) -> bool {
+        matches!(
+            self,
+            Self::Open
+                | Self::Copy
+                | Self::Cut
+                | Self::Paste
+                | Self::Duplicate
+                | Self::Rename
+                | Self::Trash
+                | Self::Restore
+                | Self::DeleteForever
+                | Self::EmptyTrash
+                | Self::NewFile
+                | Self::NewFolder
+                | Self::SelectAll
+                | Self::OpenInNewTab
+                | Self::OpenInNewPane
+                | Self::OpenTerminalHere
+                | Self::Mount
+                | Self::OpenWithDefault
+                | Self::OpenWithOther
+                | Self::Preview
+                | Self::OpenInTerminal
+                | Self::Properties
+                | Self::Header
+                | Self::NoActions
+                | Self::Customize
+        )
+    }
+
+    /// Why a shipped row is disabled until its subsystem lands.
+    #[must_use]
+    pub const fn planned_reason(self) -> Option<&'static str> {
+        match self {
+            Self::OpenInNewTab => Some("No tabs yet"),
+            Self::OpenInNewPane => Some("No panes yet"),
+            Self::OpenTerminalHere | Self::OpenInTerminal => Some("No terminal"),
+            _ => None,
+        }
+    }
+
+    /// Whether a fresh default surface can apply this command.
+    #[must_use]
+    pub const fn applies_to(self, surface: MenuSurface) -> bool {
+        match self {
+            Self::Open | Self::Copy | Self::Cut | Self::Duplicate | Self::Rename | Self::Trash => {
+                matches!(surface, MenuSurface::Files | MenuSurface::Trash)
+            }
+            Self::Paste => matches!(surface, MenuSurface::Background | MenuSurface::Sidebar),
+            Self::Restore | Self::DeleteForever | Self::EmptyTrash => {
+                matches!(surface, MenuSurface::Trash | MenuSurface::Sidebar)
+            }
+            Self::NewFile | Self::NewFolder | Self::SelectAll => {
+                matches!(surface, MenuSurface::Background | MenuSurface::Trash)
+            }
+            Self::OpenInNewTab
+            | Self::OpenInNewPane
+            | Self::OpenTerminalHere
+            | Self::OpenWithDefault
+            | Self::OpenWithOther
+            | Self::Preview
+            | Self::OpenInTerminal => matches!(surface, MenuSurface::Files),
+            Self::Properties => matches!(surface, MenuSurface::Files | MenuSurface::Background),
+            Self::Run
+            | Self::RunInTerminal
+            | Self::Bookmark
+            | Self::Compress
+            | Self::Extract
+            | Self::Eject
+            | Self::Disconnect
+            | Self::CopyPath => matches!(surface, MenuSurface::Files | MenuSurface::Sidebar),
+            Self::Mount | Self::Header | Self::NoActions | Self::Customize => true,
+        }
+    }
+}

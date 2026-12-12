@@ -95,7 +95,7 @@ pub(crate) fn to_open_color(color: Color) -> OpenColor {
     OpenColor::rgba(color.red(), color.green(), color.blue(), color.alpha())
 }
 
-fn from_open_color(color: OpenColor) -> Color {
+pub(crate) fn from_open_color(color: OpenColor) -> Color {
     Color::from_rgba(color.r, color.g, color.b, color.a)
 }
 

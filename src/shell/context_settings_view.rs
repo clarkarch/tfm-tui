@@ -670,7 +670,12 @@ impl ContextSettingsView {
         let left = ROW_PADDING;
         let right = self.content_width.saturating_sub(ROW_PADDING + RIGHT_PADDING + SCROLLBAR);
         let width = right.saturating_sub(left).clamp(1, ADD_PANEL_WIDTH);
-        let wanted = u16::try_from(choices.len()).unwrap_or(u16::MAX).saturating_add(border + 2);
+        // The panel never eats the whole viewport: half of it stays list so the
+        // row the slot sits in stays readable.
+        let wanted = u16::try_from(choices.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(border + 2)
+            .min((self.content_height / 2).max(8));
         // Rows start below the tab strip, so the panel opens one row under the
         // slot in the row viewport, not over the header. The slot row is a
         // content row, so subtract the scroll offset before placing it.
@@ -720,6 +725,9 @@ impl ContextSettingsView {
                 self.add_scroll.add(&row);
                 self.add_rows.push(row);
             }
+            // The repeatable structural rows sit last; open on them so they are
+            // reachable without scrolling past every command.
+            self.add_scroll.scroll_to(0.0, f64::from(u16::try_from(self.add_rows.len()).unwrap_or(u16::MAX)));
         }
         for (index, row) in self.add_rows.iter().enumerate() {
             let focused =

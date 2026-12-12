@@ -3,6 +3,9 @@
 //! A full-screen scrim and one centered panel. Destructive rows carry the error
 //! tint; the command editor mounts native `Input` fields and a live preview.
 
+mod picker;
+mod properties;
+
 use super::dialog::{Dialog, DialogKind, EditorField};
 use super::runtime::RuntimeEvent;
 use super::state::ShellEvent;
@@ -17,11 +20,17 @@ use opentui::prelude::{
     Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Input, Justify, Length, MouseButton,
     MouseEventKind, MousePointer, Sides, Text, Theme, View, Widget,
 };
+use picker::PickerBody;
+use properties::PropertiesBody;
 
 /// The panel width.
 const WIDTH: u16 = 62;
 /// The wider panel the bulk preview needs.
 const BULK_WIDTH: u16 = 76;
+/// The picker panel width.
+const PICKER_WIDTH: u16 = 60;
+/// The properties panel width.
+const PROPS_WIDTH: u16 = 46;
 /// The header close slot.
 const CLOSE_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// The bulk name column label width.
@@ -38,6 +47,8 @@ pub(crate) struct DialogView {
     close_icon: IconView,
     editor: CommandEditorView,
     bulk: BulkView,
+    picker: PickerBody,
+    properties: PropertiesBody,
     rows: View,
     action_gap: View,
     buttons: View,
@@ -220,6 +231,7 @@ fn field_row(app: &App, title: &str, input: &Input) -> View {
 
 impl DialogView {
     /// Builds the hidden layer.
+    #[allow(clippy::too_many_lines, reason = "one mount sets up every body and field")]
     pub(crate) fn new(app: &App, proxy: &AppProxy, theme: &Theme) -> Self {
         let scrim = View::new(app)
             .absolute()
@@ -228,7 +240,7 @@ impl DialogView {
             .width(Length::Percent(100.0))
             .height(Length::Percent(100.0))
             .z_index(200)
-            .bg(OpenColor::rgba(0, 0, 0, 110))
+            .bg(super::surfaces::modal_scrim())
             .fill_dims_images(true)
             .visible(false);
         let click_proxy = proxy.clone();
@@ -292,6 +304,12 @@ impl DialogView {
         bulk.set_visible(false);
         panel.add(&editor.root);
         panel.add(&bulk.root);
+        let picker = PickerBody::new(app, proxy);
+        picker.set_visible(false);
+        panel.add(picker.root());
+        let properties = PropertiesBody::new(app);
+        properties.set_visible(false);
+        panel.add(properties.root());
         panel.add(&rows);
         panel.add(&action_gap);
         panel.add(&buttons);
@@ -307,6 +325,8 @@ impl DialogView {
             close_icon,
             editor,
             bulk,
+            picker,
+            properties,
             rows,
             action_gap,
             buttons,
@@ -333,6 +353,8 @@ impl DialogView {
         self.header_gap.bg(surface);
         self.action_gap.bg(surface);
         self.bulk.root.bg(surface);
+        self.picker.root().bg(surface);
+        self.properties.root().bg(surface);
         self.rows.bg(surface);
         self.buttons.bg(surface);
         self.close_root.bg(surface);
@@ -343,6 +365,8 @@ impl DialogView {
         self.panel.visible(false);
         self.editor.set_visible(false);
         self.bulk.set_visible(false);
+        self.picker.set_visible(false);
+        self.properties.set_visible(false);
     }
 
     /// The close icon's mounted presentation.
@@ -394,19 +418,31 @@ impl DialogView {
         let rows = body_rows(dialog);
         let editor = dialog.editor();
         let bulk = dialog.is_bulk();
+        let picker = dialog.picker();
+        let properties = dialog.properties();
         self.editor.set_visible(editor.is_some());
         self.bulk.set_visible(bulk);
-        self.panel.focusable(!bulk);
-        self.rows.visible(editor.is_none() && !bulk);
-        gate.set_text(editor.is_some_and(|editor| editor.focus.is_text()) || bulk);
+        self.picker.set_visible(picker.is_some());
+        self.properties.set_visible(properties.is_some());
+        self.panel.focusable(!bulk && picker.is_none() && properties.is_none());
+        self.rows.visible(editor.is_none() && !bulk && picker.is_none() && properties.is_none());
+        self.action_gap.visible(picker.is_none() && properties.is_none());
+        self.buttons.visible(picker.is_none() && properties.is_none());
+        gate.set_text(editor.is_some_and(|editor| editor.focus.is_text()) || bulk || picker.is_some());
         gate.set_bulk(bulk);
         let border = match self.ui_style {
             UiStyle::Solid => 0,
             UiStyle::Outline => 2,
         };
-        let chrome = border + 6;
+        // The picker hides the gap and button rows, so its chrome is only the
+        // vertical padding, the header, and its gap.
+        let chrome = border + if picker.is_some() { 4 } else { 6 };
         let content = if editor.is_some() {
             8
+        } else if let Some(picker) = picker {
+            picker::body_height(picker)
+        } else if let Some(properties) = properties {
+            9_u16.saturating_add(properties::body_height(properties))
         } else if bulk {
             let cap = u16::try_from(bulk_preview_cap(viewport.1, self.ui_style)).unwrap_or(1);
             u16::try_from(bulk_rows(dialog).min(15)).unwrap_or(1).min(cap).saturating_add(5)
@@ -414,7 +450,15 @@ impl DialogView {
             u16::try_from(rows.len()).unwrap_or(1)
         };
         let height = content.saturating_add(chrome);
-        let width = if bulk { BULK_WIDTH } else { WIDTH };
+        let width = if bulk {
+            BULK_WIDTH
+        } else if picker.is_some() {
+            PICKER_WIDTH
+        } else if properties.is_some() {
+            PROPS_WIDTH
+        } else {
+            WIDTH
+        };
         let left = viewport.0.saturating_sub(width) / 2;
         let top = viewport.1.saturating_sub(height) / 2;
         let surface = resolved.surface_raised;
@@ -430,7 +474,9 @@ impl DialogView {
         self.header_gap.bg(super::theme_adapter::to_open_color(surface));
         self.action_gap.bg(super::theme_adapter::to_open_color(surface));
         self.bulk.root.bg(super::theme_adapter::to_open_color(surface));
+        self.picker.root().bg(super::theme_adapter::to_open_color(surface));
         self.rows.bg(super::theme_adapter::to_open_color(surface));
+        self.properties.root().bg(super::theme_adapter::to_open_color(surface));
         self.buttons.bg(super::theme_adapter::to_open_color(surface));
         self.title.set_text(format!("  {}", dialog.title()));
         self.title.fg(super::theme_adapter::to_open_color(resolved.accent));
@@ -460,6 +506,14 @@ impl DialogView {
         self.editor.color(resolved, super::theme_adapter::to_open_color(surface));
         if let Some(editor) = editor {
             self.sync_editor(editor);
+        } else if let Some(picker) = picker {
+            let picker_surface = super::theme_adapter::to_open_color(surface);
+            self.picker.color(resolved, picker_surface);
+            self.picker.sync(app, picker, resolved, picker_surface, proxy);
+        } else if let Some(properties) = properties {
+            let props_surface = super::theme_adapter::to_open_color(surface);
+            self.properties.color(resolved, props_surface);
+            self.properties.sync(app, properties, resolved, props_surface, proxy, icons, icon_settings);
         } else if bulk {
             self.sync_bulk(app, dialog, resolved, surface);
         } else {
@@ -489,6 +543,9 @@ impl DialogView {
                 }
             }
             self.buttons.clear();
+            if picker.is_some() || properties.is_some() {
+                return;
+            }
             let apply_enabled = dialog.apply_enabled();
             for (index, label) in dialog.actions().iter().enumerate() {
                 let text = Text::new(app, *label)
@@ -699,6 +756,7 @@ fn body_rows(dialog: &Dialog) -> Vec<(String, u8)> {
                 None => {}
             }
         }
+        DialogKind::Picker(_) | DialogKind::Properties(_) => {}
         DialogKind::Command(editor) => {
             rows.push((format!("Label     [ {} ]", editor.command.label), 0));
             rows.push((format!("Command   [ {} ]", editor.command.run), 0));

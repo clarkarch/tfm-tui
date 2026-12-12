@@ -55,8 +55,6 @@ pub(crate) struct MenuPaint<'a> {
     pub(crate) settings_focused: bool,
 }
 
-/// The fixed opacity for the shared floating-panel scrim.
-pub(super) const SCRIM_ALPHA: u8 = 89;
 /// The width of each Settings value chevron.
 const SETTINGS_CHEVRON_WIDTH: usize = 2;
 /// The width of the centered Settings value between the chevrons.
@@ -307,7 +305,7 @@ impl MenuView {
             .position(Edge::Left, 0)
             .position(Edge::Top, 0)
             .z_index(100)
-            .bg(Color::rgba(0, 0, 0, SCRIM_ALPHA))
+            .bg(super::surfaces::modal_scrim())
             .fill_dims_images(true)
             .visible(false);
         attach_scrim_handler(&scrim, proxy);

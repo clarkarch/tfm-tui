@@ -23,6 +23,8 @@ use crate::config::context_menu::{
     CommandFolder, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, MenuSurface,
 };
 use crate::fs::bulk_rename::{BulkError, BulkPlan, NumberStyle, plan};
+use crate::shell::picker::{Picker, PickerOutcome};
+use crate::shell::properties::{Properties, PropsOutcome};
 
 /// The dialog kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,19 @@ pub enum DialogKind {
     },
     /// The custom command editor.
     Command(CommandEditor),
+    /// The Open With application picker.
+    Picker(Picker),
+    /// The properties dialog.
+    Properties(Properties),
+}
+
+/// What Escape did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscapeOutcome {
+    /// A popup above the dialog closed.
+    PopupClosed,
+    /// The dialog closed.
+    Closed,
 }
 
 /// A command editor field.
@@ -441,6 +456,18 @@ impl Dialog {
         Self { kind: DialogKind::Command(editor), selected: 0, preview: None, bulk_attempted: false }
     }
 
+    /// The Open With picker.
+    #[must_use]
+    pub fn with_picker(picker: Picker) -> Self {
+        Self { kind: DialogKind::Picker(picker), selected: 0, preview: None, bulk_attempted: false }
+    }
+
+    /// A properties dialog.
+    #[must_use]
+    pub fn with_properties(properties: Properties) -> Self {
+        Self { kind: DialogKind::Properties(properties), selected: 0, preview: None, bulk_attempted: false }
+    }
+
     /// The kind.
     #[must_use]
     pub const fn kind(&self) -> &DialogKind {
@@ -455,22 +482,48 @@ impl Dialog {
             DialogKind::Conflict { .. } => "Replace the existing item?".to_owned(),
             DialogKind::BulkRename { paths, .. } => format!("Rename {} items", paths.len()),
             DialogKind::Command(editor) => if editor.existing { "Edit command" } else { "New command" }.to_owned(),
+            DialogKind::Picker(_) => "Open with…".to_owned(),
+            DialogKind::Properties(properties) => match properties.target() {
+                crate::shell::properties::PropsTarget::Single(_) => "Properties".to_owned(),
+                crate::shell::properties::PropsTarget::Multi(paths) => format!("{} items selected", paths.len()),
+            },
         }
     }
 
     /// The selected action.
     #[must_use]
     pub const fn selected(&self) -> usize {
-        self.selected
+        match &self.kind {
+            DialogKind::Properties(properties) => properties.selected(),
+            _ => self.selected,
+        }
     }
 
-    /// Moves the action cursor.
+    /// Moves the action cursor, or the picker and properties cursor.
     pub fn move_selection(&mut self, down: bool) {
+        if let DialogKind::Picker(picker) = &mut self.kind {
+            picker.move_cursor(down);
+            return;
+        }
+        if let DialogKind::Properties(properties) = &mut self.kind {
+            properties.move_selection(down);
+            return;
+        }
         let len = self.actions().len();
         if len == 0 {
             return;
         }
         self.selected = if down { (self.selected + 1).min(len - 1) } else { self.selected.saturating_sub(1) };
+    }
+
+    /// Escape order: a class popup first, then close.
+    pub fn escape(&mut self) -> EscapeOutcome {
+        if let DialogKind::Properties(properties) = &mut self.kind
+            && properties.close_popup()
+        {
+            return EscapeOutcome::PopupClosed;
+        }
+        EscapeOutcome::Closed
     }
 
     /// The actions.
@@ -495,6 +548,10 @@ impl Dialog {
                     vec!["Test", "Save", "Cancel"]
                 }
             }
+            // Both pickers paint their own rows and skip the button row. The
+            // action list still supplies the cursor bound.
+            DialogKind::Picker(picker) => vec!["Pick"; picker.choices().len()],
+            DialogKind::Properties(properties) => vec!["Toggle"; properties.actions().len()],
         }
     }
 
@@ -615,7 +672,81 @@ impl Dialog {
     /// Whether the confirming action is allowed.
     #[must_use]
     pub fn apply_enabled(&self) -> bool {
-        !matches!(self.kind, DialogKind::BulkRename { .. }) || self.bulk_plan().is_some()
+        match &self.kind {
+            DialogKind::BulkRename { .. } => self.bulk_plan().is_some(),
+            DialogKind::Picker(picker) => picker.has_selection(),
+            DialogKind::Properties(properties) => {
+                properties.actions().is_empty()
+                    || properties.phase() != &crate::shell::properties::PropsPhase::Gone(String::new())
+            }
+            _ => true,
+        }
+    }
+
+    /// The picker, when this is the picker.
+    #[must_use]
+    pub fn picker(&self) -> Option<&Picker> {
+        match &self.kind {
+            DialogKind::Picker(picker) => Some(picker),
+            _ => None,
+        }
+    }
+
+    /// The picker for mutation.
+    pub fn picker_mut(&mut self) -> Option<&mut Picker> {
+        match &mut self.kind {
+            DialogKind::Picker(picker) => Some(picker),
+            _ => None,
+        }
+    }
+
+    /// The selected picker choice.
+    #[must_use]
+    pub fn picker_choice(&self) -> Option<crate::desktop::apps::AppChoice> {
+        self.picker().and_then(Picker::selected).cloned()
+    }
+
+    /// Replaces the picker filter.
+    pub fn picker_filter(&mut self, value: String) {
+        if let Some(picker) = self.picker_mut() {
+            picker.set_filter(value);
+        }
+    }
+
+    /// Moves the picker cursor to one visible row.
+    pub fn picker_hover(&mut self, index: usize) {
+        if let Some(picker) = self.picker_mut()
+            && picker.selected_visible() != Some(index)
+        {
+            picker.select(index);
+        }
+    }
+
+    /// Settles one picker generation. Returns whether it applied.
+    pub fn settle_picker(&mut self, generation: u64, outcome: PickerOutcome) -> bool {
+        self.picker_mut().is_some_and(|picker| picker.settle(generation, outcome))
+    }
+
+    /// The properties dialog, when this is it.
+    #[must_use]
+    pub fn properties(&self) -> Option<&Properties> {
+        match &self.kind {
+            DialogKind::Properties(properties) => Some(properties),
+            _ => None,
+        }
+    }
+
+    /// The properties dialog for mutation.
+    pub fn properties_mut(&mut self) -> Option<&mut Properties> {
+        match &mut self.kind {
+            DialogKind::Properties(properties) => Some(properties),
+            _ => None,
+        }
+    }
+
+    /// Settles one properties generation. Returns whether it applied.
+    pub fn settle_properties(&mut self, generation: u64, outcome: PropsOutcome) -> bool {
+        self.properties_mut().is_some_and(|properties| properties.settle(generation, outcome))
     }
 
     /// The command editor, when this is the editor.
@@ -754,6 +885,45 @@ mod tests {
                 std::ffi::OsString::from("printf %s 'a.png'"),
             ]
         );
+    }
+
+    #[test]
+    fn a_picker_starts_without_a_cursor_and_escape_closes() {
+        let mut dialog =
+            Dialog::with_picker(crate::shell::picker::Picker::new(std::path::PathBuf::from("/tmp/a.txt"), 3));
+        assert!(!dialog.apply_enabled());
+        assert_eq!(dialog.escape(), super::EscapeOutcome::Closed);
+        assert!(dialog.picker().is_some());
+    }
+
+    #[test]
+    fn the_picker_cursor_bound_is_its_visible_count() {
+        let mut picker = crate::shell::picker::Picker::new(std::path::PathBuf::from("/tmp/a.txt"), 3);
+        picker.settle(
+            3,
+            crate::shell::picker::PickerOutcome::Apps(vec![
+                crate::desktop::apps::AppChoice {
+                    id: crate::desktop::apps::AppId::new("a.App.desktop"),
+                    name: "A".to_owned(),
+                    file: std::path::PathBuf::from("/apps/a.App.desktop"),
+                    default: true,
+                },
+                crate::desktop::apps::AppChoice {
+                    id: crate::desktop::apps::AppId::new("b.App.desktop"),
+                    name: "B".to_owned(),
+                    file: std::path::PathBuf::from("/apps/b.App.desktop"),
+                    default: false,
+                },
+            ]),
+        );
+        let mut dialog = Dialog::with_picker(picker);
+        assert_eq!(dialog.actions().len(), 2);
+        assert!(dialog.apply_enabled(), "the first choice is selected on open");
+        assert_eq!(dialog.picker_choice().map(|choice| choice.name), Some("A".to_owned()));
+        dialog.move_selection(true);
+        assert_eq!(dialog.picker_choice().map(|choice| choice.name), Some("B".to_owned()));
+        dialog.picker_hover(0);
+        assert_eq!(dialog.picker_choice().map(|choice| choice.name), Some("A".to_owned()));
     }
 
     #[test]

@@ -7,14 +7,18 @@ use crate::shell::state::ShellEvent;
 use opentui::prelude::App;
 
 pub(crate) fn changed(runtime: &mut ShellRuntime, app: &App) {
-    runtime.sync_dialog(app);
-    // A dialog opened from a menu replaces that layer on screen.
-    runtime.sync_menu();
+    if !super::scrim::sync(runtime, app) {
+        runtime.sync_dialog(app);
+        // A dialog opened from a menu replaces that layer on screen.
+        runtime.sync_menu();
+    }
 }
 
-pub(crate) fn closed(runtime: &mut ShellRuntime, _app: &App) {
+pub(crate) fn closed(runtime: &mut ShellRuntime, app: &App) {
     runtime.hide_dialog();
-    runtime.sync_menu();
+    if !super::scrim::sync(runtime, app) {
+        runtime.sync_menu();
+    }
 }
 
 pub(crate) fn open_command_editor(runtime: &mut ShellRuntime, app: &App, id: Option<CustomCommandId>) {

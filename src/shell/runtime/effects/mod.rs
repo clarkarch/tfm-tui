@@ -14,5 +14,6 @@ pub(super) mod navigation;
 pub(super) mod notice;
 pub(super) mod overlay;
 pub(super) mod quit;
+pub(super) mod scrim;
 pub(super) mod settings;
 pub(super) mod toolbar;

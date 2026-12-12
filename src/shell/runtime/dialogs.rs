@@ -95,7 +95,13 @@ impl ShellRuntime {
             self.answer_conflict(cx, answer);
             return;
         }
-        self.close_dialog(cx);
+        let Some(mut dialog) = self.state.dialog().cloned() else {
+            return;
+        };
+        match dialog.escape() {
+            crate::shell::dialog::EscapeOutcome::PopupClosed => self.replace_dialog(cx, dialog),
+            crate::shell::dialog::EscapeOutcome::Closed => self.close_dialog(cx),
+        }
     }
 
     pub(super) fn activate_dialog(&mut self, cx: &mut Cx<'_>, index: usize) {
@@ -165,6 +171,11 @@ impl ShellRuntime {
                 }
                 self.close_dialog(cx);
             }
+            DialogKind::Picker(_) => {
+                let picked = (requested != usize::MAX).then_some(index);
+                self.launch_picker_choice(cx, picked);
+            }
+            DialogKind::Properties(_) => self.activate_property(cx, (requested != usize::MAX).then_some(index)),
         }
     }
 
@@ -204,6 +215,7 @@ impl ShellRuntime {
                         let session = command.session;
                         crate::shell::dialog::save_command(self.state.context_settings_mut(), command);
                         if let Some(slot) = self.state.take_pending_insert() {
+                            let mut focus = None;
                             if let Some(page) = self.state.context_page().cloned() {
                                 let mut document = self.state.context_settings().clone();
                                 let mut page = page;
@@ -212,10 +224,18 @@ impl ShellRuntime {
                                     slot,
                                     crate::shell::context_settings::InsertChoice::Custom(session),
                                 );
+                                focus = page.focus();
                                 self.state.set_context_document(document);
                             }
                             for effect in self.state.transition(ShellEvent::CloseContextInsert) {
                                 self.apply_effect(cx.app(), effect);
+                            }
+                            // The inserted row takes the cursor so the viewport
+                            // follows it instead of staying at the bottom.
+                            if focus.is_some() {
+                                for effect in self.state.transition(ShellEvent::FocusContextRow(focus)) {
+                                    self.apply_effect(cx.app(), effect);
+                                }
                             }
                         }
                         let document = self.state.context_settings().clone();
@@ -246,7 +266,7 @@ impl ShellRuntime {
         }
     }
 
-    fn replace_dialog(&mut self, cx: &mut Cx<'_>, dialog: Dialog) {
+    pub(super) fn replace_dialog(&mut self, cx: &mut Cx<'_>, dialog: Dialog) {
         for effect in self.state.transition(ShellEvent::CloseDialog) {
             self.apply_effect(cx.app(), effect);
         }

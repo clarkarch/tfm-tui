@@ -147,6 +147,26 @@ pub fn uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
+/// Whether `path` is an executable regular file.
+#[must_use]
+pub fn is_executable(path: &Path) -> bool {
+    let is_file = crate::sys::stat::stat(path).is_ok_and(|stat| crate::sys::stat::is_file(&stat));
+    is_file && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+}
+
+/// Finds `name` as an executable on `$PATH`.
+#[must_use]
+pub fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
+    find_in_path_from(name, std::env::var_os("PATH"))
+}
+
+/// [`find_in_path`] over an explicit `PATH` value.
+#[must_use]
+pub fn find_in_path_from(name: &str, path: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    let path = path?;
+    std::env::split_paths(&path).map(|directory| directory.join(name)).find(|candidate| is_executable(candidate))
+}
+
 /// Reads `/proc/self/status`, capped at [`STATUS_READ_MAX`].
 ///
 /// # Errors
@@ -445,6 +465,31 @@ mod tests {
         let status = wait_deadline(&mut child, Duration::from_secs(5)).expect("the wait should run");
 
         assert!(status.is_some_and(|status| status.success()));
+    }
+
+    #[test]
+    fn a_path_lookup_finds_an_executable_and_skips_a_missing_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("tfm-path-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("the directory should create");
+        let program = directory.join("tfm-probe");
+        std::fs::write(&program, b"#!/bin/sh\n").expect("the probe should write");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("the mode should set");
+        let path = Some(directory.clone().into_os_string());
+        assert_eq!(super::find_in_path_from("tfm-probe", path.clone()), Some(program));
+        assert_eq!(super::find_in_path_from("tfm-absent-probe", path), None);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_non_executable_file_is_not_found() {
+        let directory = std::env::temp_dir().join(format!("tfm-path-plain-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("the directory should create");
+        let file = directory.join("tfm-plain");
+        std::fs::write(&file, b"plain").expect("the file should write");
+        let path = Some(directory.clone().into_os_string());
+        assert_eq!(super::find_in_path_from("tfm-plain", path), None);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

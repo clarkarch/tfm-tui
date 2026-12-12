@@ -46,7 +46,9 @@ mod manage;
 mod memory;
 mod navigation;
 mod notify_ops;
+mod picker;
 mod places;
+mod properties;
 mod resolve;
 mod save;
 mod search;
@@ -301,6 +303,11 @@ struct ShellRuntime {
     pending_commands: Option<Vec<crate::ops::CommandSpec>>,
     pending_create: Option<(crate::ops::OpId, PathBuf, crate::shell::inline_edit::CreateKind)>,
     test_generation: u64,
+    picker_generation: u64,
+    picker_jobs: Option<Arc<WorkPool<picker::PickerJob>>>,
+    props_generation: u64,
+    props_jobs: Option<Arc<WorkPool<properties::StampedJob>>>,
+    props_followup: Option<properties::PropsFollowup>,
     /// Whether the teardown already ran, so a repeated quit keeps it idempotent.
     shut_down: bool,
 }
@@ -370,6 +377,11 @@ impl ShellRuntime {
             RuntimeEvent::DialogBackspace => dispatch::dialog::backspace(self, cx),
             RuntimeEvent::DialogActivate(index) => dispatch::dialog::activate(self, cx, *index),
             RuntimeEvent::DialogEscape => dispatch::dialog::escape(self, cx),
+            RuntimeEvent::PickerQuery(value) => dispatch::dialog::picker_query(self, cx, value),
+            RuntimeEvent::PickerRetry => dispatch::dialog::picker_retry(self, cx),
+            RuntimeEvent::PickerApps { generation, outcome } => {
+                dispatch::dialog::picker_apps(self, cx, *generation, outcome.clone());
+            }
             RuntimeEvent::DialogStem(stem) => dispatch::dialog::stem(self, cx, stem),
             RuntimeEvent::DialogStyle(style) => dispatch::dialog::style(self, cx, *style),
             RuntimeEvent::DialogCycleStyle(backwards) => dispatch::dialog::cycle_style(self, cx, *backwards),
@@ -471,6 +483,10 @@ impl ShellRuntime {
             RuntimeEvent::Op(event) => dispatch::notify::op(self, cx.app(), event),
             RuntimeEvent::OpToastDue { batch, generation } => {
                 dispatch::notify::op_toast_due(self, cx.app(), *batch, *generation);
+            }
+            RuntimeEvent::PropsChoice(choice) => dispatch::dialog::props_choice(self, cx, *choice),
+            RuntimeEvent::PropsSettled { generation, outcome } => {
+                dispatch::dialog::props_settled(self, cx, *generation, outcome.clone());
             }
         }
     }

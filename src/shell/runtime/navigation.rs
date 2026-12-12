@@ -15,7 +15,7 @@ use crate::shell::state::ShellEvent;
 use crate::shell::status::ProgressStage;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::App;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -26,25 +26,40 @@ pub(crate) const NO_OPEN_ENV: &str = "TFM_NO_OPEN";
 
 /// Whether an open settled by spawning the desktop handler or was gated off.
 #[derive(Debug)]
-enum OpenOutcome {
+pub(super) enum OpenOutcome {
     /// The handler process is running and needs reaping.
     Spawned(std::process::Child),
     /// `TFM_NO_OPEN` is set; nothing was started.
     Suppressed,
 }
 
-/// Start the desktop handler for one path, unless the test gate is on.
-fn open_path_with(program: &str, path: &Path) -> std::io::Result<OpenOutcome> {
+/// Start one program detached, unless the test gate is on.
+pub(super) fn launch_detached(program: &str, args: &[std::ffi::OsString]) -> std::io::Result<OpenOutcome> {
     if std::env::var_os(NO_OPEN_ENV).is_some_and(|value| value != "0") {
         return Ok(OpenOutcome::Suppressed);
     }
     let child = std::process::Command::new(program)
-        .arg(path)
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()?;
     Ok(OpenOutcome::Spawned(child))
+}
+
+impl ShellRuntime {
+    /// The one shared worker that reaps detached children.
+    pub(super) fn child_reaper(&mut self) -> Arc<WorkPool<std::process::Child>> {
+        self.reaper
+            .get_or_insert_with(|| {
+                let processor: Arc<dyn Fn(std::process::Child) + Send + Sync> =
+                    Arc::new(|mut child: std::process::Child| {
+                        let _ = child.wait();
+                    });
+                Arc::new(WorkPool::new(1, processor))
+            })
+            .clone()
+    }
 }
 
 /// Seed the navigation history with the launch location as its first entry.
@@ -476,29 +491,31 @@ impl ShellRuntime {
                 None => self.push_info(app, "Home unavailable", "The home directory is not set."),
             },
             BrowserEffect::Navigate { location, selected } => self.navigate_fresh(app, location, selected),
-            BrowserEffect::OpenFile { path } => match open_path_with("xdg-open", &path) {
-                Ok(OpenOutcome::Spawned(child)) => {
-                    // The desktop handler is the visible outcome. One shared
-                    // reaper worker waits children out so none becomes a zombie.
-                    let reaper = self.reaper.get_or_insert_with(|| {
-                        let processor: Arc<dyn Fn(std::process::Child) + Send + Sync> =
-                            Arc::new(|mut child: std::process::Child| {
-                                let _ = child.wait();
-                            });
-                        Arc::new(WorkPool::new(1, processor))
-                    });
-                    reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
+            BrowserEffect::OpenFile { path } => {
+                match launch_detached("xdg-open", &[path.as_os_str().to_owned()]) {
+                    Ok(OpenOutcome::Spawned(child)) => {
+                        // The desktop handler is the visible outcome. One shared
+                        // reaper worker waits children out so none becomes a zombie.
+                        let reaper = self.reaper.get_or_insert_with(|| {
+                            let processor: Arc<dyn Fn(std::process::Child) + Send + Sync> =
+                                Arc::new(|mut child: std::process::Child| {
+                                    let _ = child.wait();
+                                });
+                            Arc::new(WorkPool::new(1, processor))
+                        });
+                        reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
+                    }
+                    // A gated open still settles successfully, so no toast appears.
+                    Ok(OpenOutcome::Suppressed) => {}
+                    Err(error) => {
+                        self.push_error(
+                            app,
+                            "Open failed",
+                            &format!("Could not open {}: {error}", path_display::encode_path(&path)),
+                        );
+                    }
                 }
-                // A gated open still settles successfully, so no toast appears.
-                Ok(OpenOutcome::Suppressed) => {}
-                Err(error) => {
-                    self.push_error(
-                        app,
-                        "Open failed",
-                        &format!("Could not open {}: {error}", path_display::encode_path(&path)),
-                    );
-                }
-            },
+            }
             BrowserEffect::CannotOpen { path } => {
                 self.push_error(
                     app,
@@ -593,8 +610,7 @@ impl ShellRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::{NO_OPEN_ENV, OpenOutcome, open_path_with};
-    use std::path::Path;
+    use super::{NO_OPEN_ENV, OpenOutcome, launch_detached};
     use std::sync::Mutex;
 
     static ENV: Mutex<()> = Mutex::new(());
@@ -611,14 +627,14 @@ mod tests {
 
     #[test]
     fn the_gate_suppresses_the_handler_and_still_succeeds() {
-        let outcome = with_gate(Some("1"), || open_path_with("definitely-not-an-opener", Path::new("a.txt")))
+        let outcome = with_gate(Some("1"), || launch_detached("definitely-not-an-opener", &[]))
             .expect("the gated open succeeds without a process");
         assert!(matches!(outcome, OpenOutcome::Suppressed));
     }
 
     #[test]
     fn the_ungated_path_still_spawns_and_reaps() {
-        let outcome = with_gate(None, || open_path_with("true", Path::new("a.txt"))).expect("the probe process starts");
+        let outcome = with_gate(None, || launch_detached("true", &[])).expect("the probe process starts");
         let OpenOutcome::Spawned(mut child) = outcome else {
             panic!("the ungated open must spawn");
         };

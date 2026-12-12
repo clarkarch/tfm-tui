@@ -80,11 +80,7 @@ pub(crate) fn menu_contains(
     let Some(submenu) = menu.submenu() else {
         return false;
     };
-    let border = match ui_style {
-        UiStyle::Solid => 0,
-        UiStyle::Outline => 2,
-    };
-    let height = u16::try_from(submenu.rows().len()).unwrap_or(u16::MAX).saturating_add(border + 2);
+    let height = submenu_height(submenu.rows().len(), ui_style);
     let width = ContextMenu::submenu_width().min(viewport.0);
     // Anchor from the clamped panel, not the raw pointer, so hit testing
     // follows the painted submenu near the right or bottom edge.
@@ -116,9 +112,9 @@ pub(crate) fn submenu_anchor(
     viewport: (u16, u16),
 ) -> (u16, u16) {
     let width = width.min(viewport.0);
-    let right = column.saturating_add(width).saturating_add(1);
-    let column =
-        if right.saturating_add(width) > viewport.0 { column.saturating_sub(width.saturating_add(1)) } else { right };
+    // The flyout sticks to the parent panel: no gap column between them.
+    let right = column.saturating_add(width);
+    let column = if right.saturating_add(width) > viewport.0 { column.saturating_sub(width) } else { right };
     let row = row.saturating_add(u16::try_from(parent).unwrap_or(0));
     (column, row.min(viewport.1.saturating_sub(height)))
 }
@@ -197,8 +193,10 @@ impl ContextMenuView {
             .position(Edge::Left, 0u32)
             .position(Edge::Top, 0u32)
             .width(20)
-            .height(2)
-            .padding_y(1)
+            .height(1)
+            // The flyout starts on its parent row: bottom padding only, so
+            // there is no blank row above the first entry.
+            .padding_edge(Edge::Bottom, 1)
             .bg(theme.surface)
             .border(BorderStyle::Rounded)
             .visible(false);
@@ -440,7 +438,7 @@ impl ContextMenuView {
                 }
             }
         }
-        let actionable = matches!(row, MenuRow::Command { enabled: true, .. } | MenuRow::Submenu { enabled: true, .. });
+        let actionable = row.actionable();
         // Only an interactive row gets a pointer and a hover highlight, so a
         // divider or a blank row never looks clickable.
         root.mouse_pointer(if actionable { MousePointer::POINTER } else { MousePointer::DEFAULT });
@@ -482,15 +480,8 @@ impl ContextMenuView {
         icon_settings: crate::icons::IconSettings,
     ) {
         let selected = menu.selected();
-        let hovered = menu.hovered();
         for (index, root) in self.row_roots.iter().enumerate() {
-            let emphasis = if selected == Some(index) {
-                resolved.surface_selected
-            } else if hovered == Some(index) {
-                resolved.surface_high
-            } else {
-                resolved.surface_raised
-            };
+            let emphasis = if selected == Some(index) { resolved.surface_selected } else { resolved.surface_raised };
             root.bg(open(emphasis));
             let Some(Some(icon)) = self.row_icons.get_mut(index) else {
                 continue;
@@ -523,11 +514,7 @@ impl ContextMenuView {
             self.submenu_icons.clear();
             return;
         };
-        let border = match self.ui_style {
-            UiStyle::Solid => 0,
-            UiStyle::Outline => 2,
-        };
-        let height = u16::try_from(submenu.rows().len()).unwrap_or(u16::MAX).saturating_add(border + 2);
+        let height = submenu_height(submenu.rows().len(), self.ui_style);
         let width = ContextMenu::submenu_width().min(viewport.0);
         let (left, top) = submenu_anchor(column, row, submenu.parent(), width, height, viewport);
         self.submenu_root
@@ -571,15 +558,8 @@ impl ContextMenuView {
             }
         }
         let selected = submenu.selected();
-        let hovered = submenu.hovered();
         for (index, root) in self.submenu_rows.iter().enumerate() {
-            let emphasis = if selected == Some(index) {
-                resolved.surface_selected
-            } else if hovered == Some(index) {
-                resolved.surface_high
-            } else {
-                resolved.surface_raised
-            };
+            let emphasis = if selected == Some(index) { resolved.surface_selected } else { resolved.surface_raised };
             root.bg(open(emphasis));
             let Some(Some(icon)) = self.submenu_icons.get_mut(index) else {
                 continue;
@@ -641,6 +621,15 @@ fn paint_row_icon(
     };
     let _ =
         icons.present_semantic(icon, IconSemanticRequest::new(role, ICON_SLOT, icon_settings, tint, emphasis, true));
+}
+
+/// The flyout height: one row per entry, the bottom padding, and any border.
+fn submenu_height(rows: usize, ui_style: UiStyle) -> u16 {
+    let border = match ui_style {
+        UiStyle::Solid => 0,
+        UiStyle::Outline => 2,
+    };
+    u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(border + 1)
 }
 
 /// The divider rule width that fills the row between its one-cell paddings.
@@ -761,6 +750,14 @@ mod tests {
     }
 
     #[test]
+    fn a_submenu_sticks_to_its_parent_on_either_side() {
+        // Plenty of room: the flyout starts exactly at the parent's right edge.
+        assert_eq!(submenu_anchor(10, 4, 1, 20, 10, (80, 30)).0, 30);
+        // Near the right edge it flips and ends exactly at the parent's left edge.
+        assert_eq!(submenu_anchor(60, 4, 1, 20, 10, (80, 30)).0, 40);
+    }
+
+    #[test]
     fn a_submenu_clamps_vertically() {
         let (_, top) = submenu_anchor(5, 24, 4, 20, 10, (80, 30));
         assert_eq!(top, 20);
@@ -789,8 +786,7 @@ mod tests {
         })
         .menu;
         menu.open_submenu(id);
-        let submenu_height =
-            menu.submenu().and_then(|open| u16::try_from(open.rows().len()).ok()).unwrap_or(1).saturating_add(2);
+        let submenu_height = super::submenu_height(menu.submenu().map_or(1, |open| open.rows().len()), UiStyle::Solid);
         let (left, top, _, _) = panel_bounds(&menu, &document, UiStyle::Solid, viewport);
         let (painted_left, painted_top) =
             submenu_anchor(left, top, 0, ContextMenu::submenu_width(), submenu_height, viewport);

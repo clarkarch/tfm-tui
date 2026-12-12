@@ -32,7 +32,11 @@
     reason = "data model has many small flags and local indexing"
 )]
 
-use crate::icons::catalog;
+pub mod catalog;
+
+pub use catalog::BuiltinCommand;
+
+use crate::icons::catalog as icon_catalog;
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -111,284 +115,6 @@ impl MenuSurface {
     }
 }
 
-/// A built-in command with a stable config name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BuiltinCommand {
-    /// Open the target.
-    Open,
-    /// Copy the targets.
-    Copy,
-    /// Cut the targets.
-    Cut,
-    /// Paste into the clicked folder or background.
-    Paste,
-    /// Duplicate beside the source.
-    Duplicate,
-    /// Rename inline.
-    Rename,
-    /// Move to Trash.
-    Trash,
-    /// Restore from Trash.
-    Restore,
-    /// Delete permanently.
-    DeleteForever,
-    /// Empty every trash root.
-    EmptyTrash,
-    /// Create a new file.
-    NewFile,
-    /// Create a new folder.
-    NewFolder,
-    /// Select every entry.
-    SelectAll,
-    /// Open in a new tab.
-    OpenInNewTab,
-    /// Open in a new pane.
-    OpenInNewPane,
-    /// Open a terminal at the path.
-    OpenTerminalHere,
-    /// Mount a partition.
-    Mount,
-    /// Open with the default application.
-    OpenWithDefault,
-    /// Choose another application.
-    OpenWithOther,
-    /// Run an executable.
-    Run,
-    /// Run in the embedded terminal.
-    RunInTerminal,
-    /// Show properties.
-    Properties,
-    /// Toggle a bookmark.
-    Bookmark,
-    /// Compress.
-    Compress,
-    /// Extract.
-    Extract,
-    /// Eject a device.
-    Eject,
-    /// Disconnect a share.
-    Disconnect,
-    /// Copy the path text.
-    CopyPath,
-    /// The header text row.
-    Header,
-    /// The fallback `No actions` row.
-    NoActions,
-    /// Open the menu editor.
-    Customize,
-}
-
-impl BuiltinCommand {
-    /// Every built-in command.
-    pub const ALL: [Self; 31] = [
-        Self::Open,
-        Self::Copy,
-        Self::Cut,
-        Self::Paste,
-        Self::Duplicate,
-        Self::Rename,
-        Self::Trash,
-        Self::Restore,
-        Self::DeleteForever,
-        Self::EmptyTrash,
-        Self::NewFile,
-        Self::NewFolder,
-        Self::SelectAll,
-        Self::OpenInNewTab,
-        Self::OpenInNewPane,
-        Self::OpenTerminalHere,
-        Self::Mount,
-        Self::OpenWithDefault,
-        Self::OpenWithOther,
-        Self::Run,
-        Self::RunInTerminal,
-        Self::Properties,
-        Self::Bookmark,
-        Self::Compress,
-        Self::Extract,
-        Self::Eject,
-        Self::Disconnect,
-        Self::CopyPath,
-        Self::Header,
-        Self::NoActions,
-        Self::Customize,
-    ];
-
-    /// The stable token.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Copy => "copy",
-            Self::Cut => "cut",
-            Self::Paste => "paste",
-            Self::Duplicate => "duplicate",
-            Self::Rename => "rename",
-            Self::Trash => "trash",
-            Self::Restore => "restore",
-            Self::DeleteForever => "delete-forever",
-            Self::EmptyTrash => "empty-trash",
-            Self::NewFile => "new-file",
-            Self::NewFolder => "new-folder",
-            Self::SelectAll => "select-all",
-            Self::OpenInNewTab => "open-in-new-tab",
-            Self::OpenInNewPane => "open-in-new-pane",
-            Self::OpenTerminalHere => "open-terminal-here",
-            Self::Mount => "mount",
-            Self::OpenWithDefault => "open-with-default",
-            Self::OpenWithOther => "open-with-other",
-            Self::Run => "run",
-            Self::RunInTerminal => "run-in-terminal",
-            Self::Properties => "properties",
-            Self::Bookmark => "bookmark",
-            Self::Compress => "compress",
-            Self::Extract => "extract",
-            Self::Eject => "eject",
-            Self::Disconnect => "disconnect",
-            Self::CopyPath => "copy-path",
-            Self::Header => "header",
-            Self::NoActions => "no-actions",
-            Self::Customize => "customize",
-        }
-    }
-
-    /// Parses a stable token.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|command| command.name() == text)
-    }
-
-    /// The base label.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Open => "Open",
-            Self::Copy => "Copy",
-            Self::Cut => "Cut",
-            Self::Paste => "Paste",
-            Self::Duplicate => "Duplicate",
-            Self::Rename => "Rename",
-            Self::Trash => "Move to Trash",
-            Self::Restore => "Restore",
-            Self::DeleteForever => "Delete Permanently",
-            Self::EmptyTrash => "Empty Trash",
-            Self::NewFile => "New File",
-            Self::NewFolder => "New Folder",
-            Self::SelectAll => "Select All",
-            Self::OpenInNewTab => "Open in New Tab",
-            Self::OpenInNewPane => "Open in New Pane",
-            Self::OpenTerminalHere => "Open Terminal Here",
-            Self::Mount => "Mount",
-            Self::OpenWithDefault => "Open With Default",
-            Self::OpenWithOther => "Open With...",
-            Self::Run => "Run",
-            Self::RunInTerminal => "Run in Terminal",
-            Self::Properties => "Properties...",
-            Self::Bookmark => "Bookmark",
-            Self::Compress => "Compress To...",
-            Self::Extract => "Extract Here",
-            Self::Eject => "Eject",
-            Self::Disconnect => "Disconnect",
-            Self::CopyPath => "Copy Path",
-            Self::Header => "",
-            Self::NoActions => "No actions",
-            Self::Customize => "Customize this menu...",
-        }
-    }
-
-    /// The semantic icon role.
-    #[must_use]
-    pub const fn icon(self) -> &'static str {
-        match self {
-            Self::Open | Self::OpenInNewTab | Self::OpenInNewPane => "folder",
-            Self::Copy | Self::CopyPath => "content-copy",
-            Self::Cut => "content-cut",
-            Self::Paste => "content-paste",
-            Self::Duplicate => "content-duplicate",
-            Self::Rename => "pencil",
-            Self::Trash | Self::DeleteForever | Self::EmptyTrash => "trash",
-            Self::Restore => "rotate-left",
-            Self::NewFile => "file",
-            Self::NewFolder => "folder-plus",
-            Self::SelectAll => "select-all",
-            Self::OpenTerminalHere | Self::RunInTerminal => "terminal",
-            Self::Mount => "drive",
-            Self::OpenWithDefault | Self::OpenWithOther => "executable-file",
-            Self::Run => "play",
-            Self::Properties => "information",
-            Self::Bookmark => "star",
-            Self::Compress | Self::Extract => "archive",
-            Self::Eject => "eject",
-            Self::Disconnect => "network",
-            Self::Header | Self::NoActions => "",
-            Self::Customize => "cog",
-        }
-    }
-
-    /// Whether the command is destructive.
-    #[must_use]
-    pub const fn danger(self) -> bool {
-        matches!(self, Self::Trash | Self::DeleteForever | Self::EmptyTrash)
-    }
-
-    /// Whether the command has a shipped subsystem.
-    #[must_use]
-    pub const fn available(self) -> bool {
-        matches!(
-            self,
-            Self::Open
-                | Self::Copy
-                | Self::Cut
-                | Self::Paste
-                | Self::Duplicate
-                | Self::Rename
-                | Self::Trash
-                | Self::Restore
-                | Self::DeleteForever
-                | Self::EmptyTrash
-                | Self::NewFile
-                | Self::NewFolder
-                | Self::SelectAll
-                | Self::Mount
-                | Self::Header
-                | Self::NoActions
-                | Self::Customize
-        )
-    }
-
-    /// Whether a fresh default surface can apply this command.
-    #[must_use]
-    pub const fn applies_to(self, surface: MenuSurface) -> bool {
-        match self {
-            Self::Open | Self::Copy | Self::Cut | Self::Duplicate | Self::Rename | Self::Trash => {
-                matches!(surface, MenuSurface::Files | MenuSurface::Trash)
-            }
-            Self::Paste => matches!(surface, MenuSurface::Background | MenuSurface::Sidebar),
-            Self::Restore | Self::DeleteForever | Self::EmptyTrash => {
-                matches!(surface, MenuSurface::Trash | MenuSurface::Sidebar)
-            }
-            Self::NewFile | Self::NewFolder | Self::SelectAll => {
-                matches!(surface, MenuSurface::Background | MenuSurface::Trash)
-            }
-            Self::OpenInNewTab
-            | Self::OpenInNewPane
-            | Self::OpenTerminalHere
-            | Self::OpenWithDefault
-            | Self::OpenWithOther
-            | Self::Run
-            | Self::RunInTerminal
-            | Self::Properties
-            | Self::Bookmark
-            | Self::Compress
-            | Self::Extract
-            | Self::Eject
-            | Self::Disconnect
-            | Self::CopyPath => matches!(surface, MenuSurface::Files | MenuSurface::Sidebar),
-            Self::Mount | Self::Header | Self::NoActions | Self::Customize => true,
-        }
-    }
-}
-
 /// A session-local entry id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntryId(u64);
@@ -400,6 +126,14 @@ pub struct CustomCommandId(u64);
 /// A session-local submenu id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SubmenuId(u64);
+
+impl SubmenuId {
+    /// An id that never names a real submenu.
+    #[must_use]
+    pub const fn stray() -> Self {
+        Self(0)
+    }
+}
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -440,7 +174,9 @@ impl PartialEq for MenuEntry {
         match (self, other) {
             (Self::Action(left), Self::Action(right)) => left == right,
             (Self::Divider { .. }, Self::Divider { .. }) | (Self::Blank { .. }, Self::Blank { .. }) => true,
-            (Self::Submenu(left), Self::Submenu(right)) => left == right,
+            // Session ids differ between two equal documents, so a submenu
+            // reference compares by kind; the submenus themselves carry the shape.
+            (Self::Submenu(_), Self::Submenu(_)) => true,
             _ => false,
         }
     }
@@ -692,8 +428,11 @@ fn valid_id(id: &str) -> bool {
         && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// The stable slug of the built-in `Open` submenu.
+pub const DEFAULT_SUBMENU_ID: &str = "open";
+
 /// One submenu.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Submenu {
     /// The stable slug.
     pub id: String,
@@ -705,9 +444,24 @@ pub struct Submenu {
     pub icon: String,
     /// The surfaces that offer it.
     pub surfaces: Vec<MenuSurface>,
+    /// The primary action, run by a left click or Enter on the row.
+    pub action: Option<BuiltinCommand>,
     /// Its entries.
     pub entries: Vec<MenuEntry>,
 }
+
+impl PartialEq for Submenu {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.label == other.label
+            && self.icon == other.icon
+            && self.surfaces == other.surfaces
+            && self.action == other.action
+            && self.entries == other.entries
+    }
+}
+
+impl Eq for Submenu {}
 
 impl Submenu {
     /// Builds a submenu.
@@ -719,9 +473,32 @@ impl Submenu {
             label,
             icon: "folder".to_owned(),
             surfaces: vec![MenuSurface::Files],
+            action: None,
             entries: Vec::new(),
         }
     }
+
+    /// Sets the primary action.
+    pub fn set_action(&mut self, action: Option<BuiltinCommand>) {
+        self.action = action;
+    }
+}
+
+/// The built-in `Open` submenu.
+#[must_use]
+pub fn default_submenus() -> Vec<Submenu> {
+    let mut open = Submenu::new(DEFAULT_SUBMENU_ID.to_owned(), BuiltinCommand::Open.label().to_owned());
+    BuiltinCommand::Open.icon().clone_into(&mut open.icon);
+    open.surfaces = vec![MenuSurface::Files];
+    open.action = Some(BuiltinCommand::Open);
+    open.entries = vec![
+        MenuEntry::builtin(BuiltinCommand::OpenInNewTab),
+        MenuEntry::builtin(BuiltinCommand::OpenInNewPane),
+        MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
+        MenuEntry::builtin(BuiltinCommand::Preview),
+        MenuEntry::builtin(BuiltinCommand::OpenInTerminal),
+    ];
+    vec![open]
 }
 
 /// The layout for every surface.
@@ -738,12 +515,13 @@ pub struct MenuLayout {
 }
 
 impl MenuLayout {
-    /// A layout holding the defaults.
+    /// A layout holding the defaults, wired to the `open` submenu.
     #[must_use]
-    pub fn defaults() -> Self {
+    pub fn defaults(open: SubmenuId) -> Self {
         Self {
             files: vec![
-                MenuEntry::builtin(BuiltinCommand::Open),
+                MenuEntry::Submenu(open),
+                MenuEntry::builtin(BuiltinCommand::OpenWithOther),
                 MenuEntry::divider(),
                 MenuEntry::builtin(BuiltinCommand::Copy),
                 MenuEntry::builtin(BuiltinCommand::Cut),
@@ -753,12 +531,16 @@ impl MenuLayout {
                 MenuEntry::builtin(BuiltinCommand::Rename),
                 MenuEntry::divider(),
                 MenuEntry::builtin(BuiltinCommand::Trash),
+                MenuEntry::divider(),
+                MenuEntry::builtin(BuiltinCommand::Properties),
             ],
             background: vec![
                 MenuEntry::builtin(BuiltinCommand::NewFile),
                 MenuEntry::builtin(BuiltinCommand::NewFolder),
                 MenuEntry::builtin(BuiltinCommand::SelectAll),
                 MenuEntry::builtin(BuiltinCommand::Paste),
+                MenuEntry::divider(),
+                MenuEntry::builtin(BuiltinCommand::Properties),
             ],
             trash: vec![
                 MenuEntry::builtin(BuiltinCommand::Restore),
@@ -832,6 +614,20 @@ pub struct ContextMenuSettings {
 
 impl Default for ContextMenuSettings {
     fn default() -> Self {
+        Self::with_defaults()
+    }
+}
+
+impl ContextMenuSettings {
+    /// A fresh document with defaults.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn with_defaults() -> Self {
+        let submenus = default_submenus();
+        let open = submenus.first().map_or_else(SubmenuId::stray, |submenu| submenu.session);
         Self {
             enabled: true,
             show_icons: true,
@@ -842,19 +638,11 @@ impl Default for ContextMenuSettings {
             type_ahead: true,
             animate_reorder: true,
             reorder_ms: REORDER_MS_DEFAULT,
-            layout: MenuLayout::defaults(),
-            submenus: Vec::new(),
+            layout: MenuLayout::defaults(open),
+            submenus,
             commands: Vec::new(),
             warnings: Vec::new(),
         }
-    }
-}
-
-impl ContextMenuSettings {
-    /// A fresh document with defaults.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
     }
 
     /// Whether menus are enabled.
@@ -933,6 +721,11 @@ impl ContextMenuSettings {
         &mut self.submenus
     }
 
+    /// Removes every submenu.
+    pub fn clear_submenus(&mut self) {
+        self.submenus.clear();
+    }
+
     /// The custom commands.
     #[must_use]
     pub fn commands(&self) -> &[CustomCommand] {
@@ -1003,20 +796,39 @@ impl ContextMenuSettings {
     }
 
     /// Replaces the layout with the defaults.
+    ///
+    /// The built-in submenu is restored first when a parse dropped it, so the
+    /// default `menu:open` row never dangles. Custom submenus stay.
     pub fn reset_layout(&mut self) {
-        self.layout = MenuLayout::defaults();
+        let open = self.ensure_default_submenu();
+        self.layout = MenuLayout::defaults(open);
     }
 
     /// Replaces one surface with its default list.
     pub fn reset_surface(&mut self, surface: MenuSurface) {
-        self.layout.surface_mut(surface).clone_from(MenuLayout::defaults().surface_mut(surface));
+        let open = self.ensure_default_submenu();
+        self.layout.surface_mut(surface).clone_from(MenuLayout::defaults(open).surface_mut(surface));
     }
 
     /// Removes every custom command and submenu and restores every layout.
     pub fn reset_all(&mut self) {
-        self.reset_layout();
-        self.submenus.clear();
+        self.submenus = default_submenus();
         self.commands.clear();
+        self.reset_layout();
+    }
+
+    /// The session id of the built-in `open` submenu, adding it when missing.
+    fn ensure_default_submenu(&mut self) -> SubmenuId {
+        if let Some(submenu) = self.submenus.iter().find(|submenu| submenu.id == DEFAULT_SUBMENU_ID) {
+            return submenu.session;
+        }
+        let default = default_submenus();
+        let Some(submenu) = default.first() else {
+            return SubmenuId::stray();
+        };
+        let session = submenu.session;
+        self.submenus.push(submenu.clone());
+        session
     }
 
     /// Adds a submenu.
@@ -1171,6 +983,7 @@ impl ContextMenuSettings {
         let Some(submenus) = table.get("submenu").and_then(Value::as_array) else {
             return;
         };
+        let mut seen: Vec<String> = Vec::new();
         for value in submenus {
             let Some(submenu) = value.as_table() else {
                 self.warn("context-menu.submenu", display(value), "a table", "the row is skipped");
@@ -1180,15 +993,35 @@ impl ContextMenuSettings {
                 self.warn("context-menu.submenu", "a row", "a string id", "the row is skipped");
                 continue;
             };
-            if !valid_id(id) || self.submenu_slug(id).is_some() {
+            if !valid_id(id) || seen.iter().any(|seen_id| seen_id == id) {
                 let expected = "1 to 48 lowercase letters, digits, or dashes, once";
                 self.warn(format!("context-menu.submenu.{id}"), id, expected, "the row is skipped");
                 continue;
             }
+            seen.push(id.to_owned());
+            // A built-in id replaces its row in place, so the session id and
+            // every `menu:` reference keep working.
+            let replace_at = self.submenus.iter().position(|submenu| submenu.id == id);
             let label = submenu.get("label").and_then(Value::as_str).unwrap_or(id).to_owned();
             let mut parsed = Submenu::new(id.to_owned(), label);
             if let Some(icon) = submenu.get("icon").and_then(Value::as_str) {
                 icon.clone_into(&mut parsed.icon);
+            }
+            if let Some(action) = submenu.get("action") {
+                let valid = action
+                    .as_str()
+                    .and_then(BuiltinCommand::parse)
+                    .filter(|command| command.available() && *command != BuiltinCommand::Customize);
+                if let Some(action) = valid {
+                    parsed.set_action(Some(action));
+                } else {
+                    self.warn(
+                        format!("context-menu.submenu.{id}.action"),
+                        display(action),
+                        "an available command token other than customize",
+                        "the row keeps no primary action",
+                    );
+                }
             }
             if let Some(surfaces) = submenu.get("surfaces")
                 && let Some(surfaces) =
@@ -1199,7 +1032,13 @@ impl ContextMenuSettings {
             if let Some(entries) = submenu.get("entries").and_then(Value::as_array) {
                 parsed.entries = self.parse_tokens(entries, MAX_SUBMENU_ENTRIES, &format!("submenu.{id}"));
             }
-            self.submenus.push(parsed);
+            match replace_at {
+                Some(index) => {
+                    parsed.session = self.submenus[index].session;
+                    self.submenus[index] = parsed;
+                }
+                None => self.submenus.push(parsed),
+            }
         }
     }
 
@@ -1319,6 +1158,9 @@ impl ContextMenuSettings {
                 row.insert("id".to_owned(), Value::String(submenu.id.clone()));
                 row.insert("label".to_owned(), Value::String(submenu.label.clone()));
                 row.insert("icon".to_owned(), Value::String(submenu.icon.clone()));
+                if let Some(action) = submenu.action {
+                    row.insert("action".to_owned(), Value::String(action.name().to_owned()));
+                }
                 row.insert("surfaces".to_owned(), Value::Array(surface_values(&submenu.surfaces)));
                 row.insert(
                     "entries".to_owned(),
@@ -1643,15 +1485,15 @@ pub fn tokenize(text: &str) -> Result<Vec<String>, ExpandError> {
 /// The icon role of a file menu entry.
 #[must_use]
 pub fn catalog_role(role: &str) -> &str {
-    let known = catalog::Catalog::embedded().is_ok_and(|catalog| catalog.role(role).is_ok());
+    let known = icon_catalog::Catalog::embedded().is_ok_and(|catalog| catalog.role(role).is_ok());
     if known { role } else { "executable-file" }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        BuiltinCommand, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, ExpandTarget, MenuEntry,
-        MenuSurface, OsString, expand_argv, expand_shell, tokenize,
+        BuiltinCommand, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, ExpandTarget, MenuCommand,
+        MenuEntry, MenuSurface, OsString, expand_argv, expand_shell, tokenize,
     };
     use toml::Value;
 
@@ -1724,7 +1566,7 @@ mod tests {
             .layout()
             .surface(MenuSurface::Files)
             .iter()
-            .filter(|entry| entry.command() == Some(super::MenuCommand::Builtin(BuiltinCommand::Copy)))
+            .filter(|entry| entry.command() == Some(MenuCommand::Builtin(BuiltinCommand::Copy)))
             .count();
         assert_eq!(copies, 1);
     }
@@ -1759,9 +1601,7 @@ mod tests {
         document.upsert_command(command);
         document.layout_mut().files.push(MenuEntry::custom(session));
         assert!(document.delete_command(session));
-        assert!(
-            !document.layout().files.iter().any(|entry| entry.command() == Some(super::MenuCommand::Custom(session)))
-        );
+        assert!(!document.layout().files.iter().any(|entry| entry.command() == Some(MenuCommand::Custom(session))));
     }
 
     #[test]
@@ -1839,5 +1679,154 @@ mod tests {
         bad.targets = CommandTargets::None;
         bad.mode = CommandMode::Capture;
         assert!(bad.validate().is_none());
+    }
+
+    #[test]
+    fn the_files_default_opens_with_the_flyout_and_ends_with_properties() {
+        let document = ContextMenuSettings::default();
+        let tokens = document.layout_tokens(MenuSurface::Files);
+        assert!(tokens.first().is_some_and(|token| token.starts_with("menu:")), "{tokens:?}");
+        assert_eq!(tokens.get(1).map(String::as_str), Some("open-with-other"), "{tokens:?}");
+        assert_eq!(tokens.last().map(String::as_str), Some("properties"), "{tokens:?}");
+        let background = document.layout_tokens(MenuSurface::Background);
+        assert_eq!(background.last().map(String::as_str), Some("properties"), "{background:?}");
+        assert_eq!(background.get(background.len().saturating_sub(2)).map(String::as_str), Some("sep"));
+    }
+
+    #[test]
+    fn the_open_submenu_is_built_in_with_the_open_action() {
+        let document = ContextMenuSettings::default();
+        assert_eq!(document.submenus().len(), 1);
+        let submenu = document.submenus().first().expect("the built-in submenu");
+        assert_eq!(submenu.id, super::DEFAULT_SUBMENU_ID);
+        assert_eq!(submenu.action, Some(BuiltinCommand::Open));
+        assert_eq!(submenu.label, "Open");
+        assert_eq!(submenu.surfaces, vec![MenuSurface::Files]);
+        let entries: Vec<MenuCommand> = submenu.entries.iter().filter_map(|entry| entry.command()).collect();
+        assert_eq!(
+            entries,
+            vec![
+                MenuCommand::Builtin(BuiltinCommand::OpenInNewTab),
+                MenuCommand::Builtin(BuiltinCommand::OpenInNewPane),
+                MenuCommand::Builtin(BuiltinCommand::OpenTerminalHere),
+                MenuCommand::Builtin(BuiltinCommand::Preview),
+                MenuCommand::Builtin(BuiltinCommand::OpenInTerminal),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_rows_that_ship_report_available_for_their_surfaces() {
+        for command in [
+            BuiltinCommand::OpenWithDefault,
+            BuiltinCommand::OpenWithOther,
+            BuiltinCommand::Properties,
+            BuiltinCommand::Preview,
+            BuiltinCommand::OpenInNewTab,
+            BuiltinCommand::OpenInNewPane,
+            BuiltinCommand::OpenTerminalHere,
+            BuiltinCommand::OpenInTerminal,
+        ] {
+            assert!(command.available(), "{command:?} ships as a row");
+        }
+        assert!(BuiltinCommand::OpenWithOther.applies_to(MenuSurface::Files));
+        assert!(!BuiltinCommand::OpenWithOther.applies_to(MenuSurface::Background));
+        assert!(BuiltinCommand::Properties.applies_to(MenuSurface::Files));
+        assert!(BuiltinCommand::Properties.applies_to(MenuSurface::Background));
+        assert!(!BuiltinCommand::Preview.applies_to(MenuSurface::Sidebar));
+    }
+
+    #[test]
+    fn planned_rows_name_their_missing_subsystem() {
+        assert_eq!(BuiltinCommand::OpenInNewTab.planned_reason(), Some("No tabs yet"));
+        assert_eq!(BuiltinCommand::OpenInNewPane.planned_reason(), Some("No panes yet"));
+        assert_eq!(BuiltinCommand::OpenTerminalHere.planned_reason(), Some("No terminal"));
+        assert_eq!(BuiltinCommand::OpenInTerminal.planned_reason(), Some("No terminal"));
+        assert_eq!(BuiltinCommand::Open.planned_reason(), None);
+    }
+
+    #[test]
+    fn the_open_row_and_terminal_label_use_the_new_shape() {
+        assert_eq!(BuiltinCommand::Open.icon(), "generic-file");
+        assert_eq!(BuiltinCommand::OpenWithOther.icon(), "cog");
+        assert_eq!(BuiltinCommand::Preview.icon(), "eye");
+        assert_eq!(BuiltinCommand::OpenTerminalHere.label(), "Terminal Here");
+        assert_eq!(BuiltinCommand::OpenTerminalHere.icon(), "terminal");
+    }
+
+    fn submenu_table(action: Option<&str>) -> toml::Table {
+        let mut row = toml::Table::new();
+        row.insert("id".to_owned(), Value::String(super::DEFAULT_SUBMENU_ID.to_owned()));
+        row.insert("label".to_owned(), Value::String("Ouvrir".to_owned()));
+        row.insert("entries".to_owned(), Value::Array(vec![Value::String("preview".to_owned())]));
+        if let Some(action) = action {
+            row.insert("action".to_owned(), Value::String(action.to_owned()));
+        }
+        let mut table = toml::Table::new();
+        table.insert("submenu".to_owned(), Value::Array(vec![Value::Table(row)]));
+        table
+    }
+
+    #[test]
+    fn a_submenu_action_round_trips() {
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(submenu_table(Some("preview"))));
+        let submenu = parsed.submenus().first().expect("the parsed submenu");
+        assert_eq!(submenu.action, Some(BuiltinCommand::Preview));
+        let written = parsed.to_toml();
+        let rows = written["submenu"].as_array().expect("the submenu rows");
+        let action = rows.first().and_then(|row| row.get("action")).and_then(Value::as_str);
+        assert_eq!(action, Some("preview"));
+    }
+
+    #[test]
+    fn an_unknown_submenu_action_warns_and_clears() {
+        for token in ["nope", "customize"] {
+            let parsed = ContextMenuSettings::from_toml(&Value::Table(submenu_table(Some(token))));
+            let submenu = parsed.submenus().first().expect("the parsed submenu");
+            assert_eq!(submenu.action, None, "{token}");
+            assert!(
+                parsed.warnings().iter().any(|warning| warning.setting.ends_with(".action")),
+                "{token} should warn"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parsed_builtin_submenu_replaces_it_in_place() {
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(submenu_table(Some("open"))));
+        assert_eq!(parsed.submenus().len(), 1, "the built-in is replaced, not duplicated");
+        let submenu = parsed.submenus().first().expect("the parsed submenu");
+        let listed = parsed.layout().surface(MenuSurface::Files).first().and_then(|entry| entry_id(*entry));
+        assert_eq!(Some(submenu.session), listed, "the layout reference keeps targeting it");
+        assert_eq!(submenu.label, "Ouvrir");
+        assert_eq!(submenu.entries.len(), 1);
+    }
+
+    fn entry_id(entry: MenuEntry) -> Option<super::SubmenuId> {
+        match entry {
+            MenuEntry::Submenu(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn reset_all_keeps_the_open_row_resolvable() {
+        let mut document = ContextMenuSettings::default();
+        document.clear_submenus();
+        document.reset_all();
+        for token in document.layout_tokens(MenuSurface::Files) {
+            if let Some(slug) = token.strip_prefix("menu:") {
+                assert!(document.submenus().iter().any(|submenu| submenu.id == slug), "{token} dangles");
+            }
+        }
+    }
+
+    #[test]
+    fn resetting_one_surface_restores_the_open_row() {
+        let mut document = ContextMenuSettings::default();
+        document.clear_submenus();
+        document.reset_surface(MenuSurface::Files);
+        let tokens = document.layout_tokens(MenuSurface::Files);
+        assert!(tokens.first().is_some_and(|token| token.starts_with("menu:")), "{tokens:?}");
     }
 }

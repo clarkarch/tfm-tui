@@ -19,6 +19,7 @@ use crate::config::context_menu::{BuiltinCommand, MenuSurface};
 use crate::fs::location::Location;
 use crate::places::PlaceTarget;
 use crate::shell::context_menu::{Activation, Build, ContextMenu, MenuTargets};
+use crate::shell::properties::PropsTarget;
 use crate::shell::state::ShellEvent;
 use opentui::prelude::{App, Cx};
 
@@ -329,13 +330,21 @@ impl ShellRuntime {
     fn run_builtin(&mut self, cx: &mut Cx<'_>, command: BuiltinCommand, targets: &MenuTargets) {
         let app = cx.app();
         match command {
-            BuiltinCommand::Open => {
+            BuiltinCommand::Open | BuiltinCommand::OpenWithDefault => {
                 if let MenuTargets::Place { open: Some(location), .. } = targets {
                     self.navigate_fresh(app, location.clone(), None);
                 } else if let Some(path) = click_target(targets) {
                     self.apply_browser_event(app, crate::browser::Event::Click { path });
                     self.apply_browser_event(app, crate::browser::Event::OpenFocused);
                 }
+            }
+            BuiltinCommand::Preview => {
+                if !self.state.preview_open() {
+                    for effect in self.state.transition(ShellEvent::TogglePreview) {
+                        self.apply_effect(app, effect);
+                    }
+                }
+                self.apply_state_event(cx, ShellEvent::FocusRegion(crate::shell::state::WorkspaceRegion::Files));
             }
             BuiltinCommand::Copy => {
                 self.apply_targets(app, targets);
@@ -380,6 +389,24 @@ impl ShellRuntime {
                 self.apply_targets(app, targets);
                 self.rename_selection(cx);
             }
+            BuiltinCommand::OpenWithOther => {
+                if let Some(path) = click_target(targets) {
+                    self.open_picker(cx, path);
+                }
+            }
+            BuiltinCommand::Properties => match targets {
+                MenuTargets::EmptyArea { directory: Some(path) }
+                | MenuTargets::Place { destination: Some(path), .. } => {
+                    self.open_properties(cx, PropsTarget::Single(path.clone()));
+                }
+                MenuTargets::Items(many) => match many.as_slice() {
+                    [one] => self.open_properties(cx, PropsTarget::Single(one.clone())),
+                    _ => self.open_properties(cx, PropsTarget::Multi(many.clone().into())),
+                },
+                MenuTargets::EmptyArea { directory: None } | MenuTargets::Place { destination: None, .. } => {
+                    self.push_info(app, "No properties", "This target has no path.");
+                }
+            },
             BuiltinCommand::Mount => {
                 let effects = self.places.transition(crate::places::Event::Activate);
                 self.apply_places_effects(app, effects);

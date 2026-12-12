@@ -179,6 +179,20 @@ fn click_text(app: &TestApp, needle: &str) {
     app.click(x.saturating_add(1), y);
 }
 
+/// Wheel the page until one predicate matches, so tests never depend on where
+/// the fixed-height viewport happens to sit.
+fn scroll_until(app: &TestApp, down: bool, found: impl Fn(&str) -> bool) -> String {
+    for _ in 0..60 {
+        let text = app.render().text();
+        if found(&text) {
+            return text;
+        }
+        app.scroll(60, 15, down);
+        app.advance(Duration::from_millis(20));
+    }
+    panic!("the row never scrolled into view:\n{}", app.render().text())
+}
+
 fn show_new_command(app: &TestApp) {
     app.press("end");
     app.advance(Duration::from_millis(80));
@@ -445,14 +459,22 @@ fn the_section_titles_start_at_the_page_padding() -> TestResult {
     let _shell = open_page(&app, &tree);
     let screen = app.render().text();
     let (padding, _) = cell_of(&screen, "Layout").expect("the tab row marks the page padding");
-    let available = screen.lines().find(|line| line.contains("Available")).expect("the available title");
-    assert!(!available.contains('+'), "the title has no plus prefix: {available}");
-    let title = available.chars().nth(usize::from(padding));
-    assert_eq!(title, Some('A'), "the title starts at the page padding: {available}");
     let reorder = screen.lines().find(|line| line.contains("Right-click menu")).expect("the reorder title");
     assert_eq!(reorder.chars().nth(usize::from(padding)), Some('R'), "the reorder title matches: {reorder}");
     let entry = screen.lines().find(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
     assert_eq!(entry.chars().nth(usize::from(padding)), Some('C'), "the label starts at the padding: {entry}");
+
+    // The available block sits below the fold in the ordinary panel height.
+    app.press("end");
+    app.advance(Duration::from_millis(120));
+    let screen = scroll_until(&app, false, |text| text.contains("Available"));
+    let available = screen.lines().find(|line| line.contains("Available")).expect("the available title");
+    assert!(!available.contains('+'), "the title has no plus prefix: {available}");
+    assert_eq!(
+        available.chars().nth(usize::from(padding)),
+        Some('A'),
+        "the title starts at the page padding: {available}"
+    );
     Ok(())
 }
 
@@ -465,12 +487,11 @@ fn the_reorder_block_has_no_fill() -> TestResult {
     let (entry_row, entry) =
         screen.lines().enumerate().find(|(_, line)| line.contains("Copy") && line.contains("Remove")).expect("entry");
     let entry_x = entry[..entry.find("Copy").expect("label")].chars().count();
-    let (available_row, _) =
-        screen.lines().enumerate().find(|(_, line)| line.contains("Available")).expect("available title");
+    let (tabs_x, tabs_row) = cell_of(&screen, "Layout").expect("the tab row");
     let frame = app.render();
     let entry_bg = frame.cell(u32::try_from(entry_x)?, u32::try_from(entry_row)?).expect("entry cell").bg;
-    let page_bg =
-        frame.cell(u32::try_from(entry_x)?, u32::try_from(available_row.saturating_sub(1))?).expect("gap cell").bg;
+    // The gap between the tab labels is bare page surface.
+    let page_bg = frame.cell(u32::from(tabs_x) + 6, u32::from(tabs_row)).expect("the page background cell").bg;
     assert_eq!(entry_bg, page_bg, "the reorder block has no separate fill");
     Ok(())
 }
@@ -705,6 +726,10 @@ fn the_available_title_is_not_clickable() -> TestResult {
     let tree = Tree::new("available-title")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
+    // Bring the available block into the fixed-height viewport.
+    app.press("end");
+    app.advance(Duration::from_millis(120));
+    let _ = scroll_until(&app, false, |text| text.contains("Available"));
     click_text(&app, "Available");
     app.advance(Duration::from_millis(320));
     let text = app.render().text();
@@ -743,7 +768,12 @@ fn the_remove_cell_removes_a_submenu_row_instead_of_opening_it() -> TestResult {
     assert!(app.render().text().contains("Name: New submenu"), "the label editor opens");
     click_text(&app, "← Back");
     app.advance(Duration::from_millis(320));
-    let screen = app.render().text();
+    // The new submenu row is appended at the end of the entry block.
+    app.press("end");
+    app.advance(Duration::from_millis(120));
+    let screen = scroll_until(&app, false, |text| {
+        text.lines().any(|line| line.contains("New submenu") && line.contains("Remove"))
+    });
     let (row, line) = screen
         .lines()
         .enumerate()
@@ -767,11 +797,12 @@ fn clicking_an_enabled_row_removes_it() -> TestResult {
     let tree = Tree::new("remove")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
-    let before = app.render().text().matches("Remove").count();
+    let is_copy_row = |text: &str| text.lines().any(|line| line.contains("Copy") && line.contains("Remove"));
+    assert!(is_copy_row(&app.render().text()), "the Copy row starts in the layout");
     click_text(&app, "Copy");
     app.advance(Duration::from_millis(320));
-    let after = app.render().text().matches("Remove").count();
-    assert_eq!(after, before - 1, "one enabled row left the layout");
+    let text = app.render().text();
+    assert!(!is_copy_row(&text), "the Copy row left the layout:\n{text}");
     Ok(())
 }
 
@@ -780,9 +811,8 @@ fn clicking_an_available_row_adds_it() -> TestResult {
     let tree = Tree::new("add")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
-    for _ in 0..12 {
-        app.press("down");
-    }
+    // The available block sits below the fold in the ordinary panel height.
+    app.press("end");
     app.advance(Duration::from_millis(120));
     let screen = app.render().text();
     let (add, line) = screen
@@ -790,13 +820,19 @@ fn clicking_an_available_row_adds_it() -> TestResult {
         .enumerate()
         .find(|(_, line)| line.contains("Add") && !line.contains("New command..."))
         .expect("an available row");
-    let removes = screen.matches("Remove").count();
+    let label = line[..line.find("Add").unwrap_or(0)].trim().trim_end_matches("Edit").trim().to_owned();
     let byte = line.find("Add").unwrap_or(0);
     let x = line[..byte].chars().count();
     app.click(u16::try_from(x)?, u16::try_from(add)?);
     app.advance(Duration::from_millis(320));
-    let text = app.render().text();
-    assert_eq!(text.matches("Remove").count(), removes + 1, "the available row joined the layout:\n{text}");
+    app.press("end");
+    app.advance(Duration::from_millis(120));
+    let text =
+        scroll_until(&app, false, |text| text.lines().any(|line| line.contains(&label) && line.contains("Remove")));
+    assert!(
+        text.lines().any(|line| line.contains(&label) && line.contains("Remove")),
+        "the available row {label:?} joined the layout:\n{text}"
+    );
     Ok(())
 }
 

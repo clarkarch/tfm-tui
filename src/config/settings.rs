@@ -1456,7 +1456,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 143);
+        assert_eq!(rows.len(), 144);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1531,10 +1531,10 @@ mod tests {
         assert_eq!(rows[71].id, SettingsRowId::IconCache);
         assert_eq!(rows[72].id, SettingsRowId::DebugOverlay);
         assert!(matches!(rows[73].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[142].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[143].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
-        assert_eq!(keys.len(), 70);
+        assert_eq!(keys.len(), 71);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
     }
 

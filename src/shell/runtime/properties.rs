@@ -1,0 +1,399 @@
+//! Properties facts, size walks, chmod, and bookmark/star writes.
+//!
+//! One bounded worker per runtime. Every job carries the dialog generation, so a
+//! settle after close and reopen changes nothing. Chmod is a three-step chain:
+//! re-read the mode, apply it, then re-read it again, so an external chmod that
+//! lands mid-click is what the change is built on and what the dialog shows.
+//!
+//! ## Invariants
+//!
+//! - A generation is bumped before every open.
+//! - A stale settle is dropped by [`crate::shell::properties::Properties::settle`].
+//! - A chmod always re-reads the mode first and after.
+//! - A toggle write reports its success or failure; a failure reverts the icon.
+
+use super::{RuntimeEvent, ShellRuntime};
+use crate::shell::dialog::Dialog;
+use crate::shell::properties::{
+    Facts, PermClass, PropAction, Properties, PropsOutcome, PropsTarget, apply_class, execute_off, execute_on, runnable,
+};
+use crate::shell::state::ShellEvent;
+use crate::work::{Priority, WorkPool};
+use opentui::prelude::{AppProxy, Cx};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// What one mode re-read leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PropsFollowup {
+    /// Replace one class triad with these bits.
+    Class { class: PermClass, bits: u32 },
+    /// Grant or clear every execute bit.
+    Execute(bool),
+}
+
+/// One properties job.
+pub(super) enum PropsJob {
+    /// Read the facts and mode of one target.
+    Facts(PathBuf),
+    /// Walk one folder for its aggregate.
+    Size(PathBuf),
+    /// Walk every target of a multi-selection and merge the aggregates.
+    Aggregate(Vec<PathBuf>),
+    /// Re-read the mode.
+    Mode(PathBuf),
+    /// Apply a mode.
+    Chmod {
+        /// The target.
+        path: PathBuf,
+        /// Write the subject's original mode.
+        mode: Option<u32>,
+    },
+    /// Add or remove a GTK bookmark.
+    Bookmark {
+        /// The target.
+        path: PathBuf,
+        /// The config home holding the store.
+        config_home: PathBuf,
+        /// Whether to add it.
+        on: bool,
+    },
+    /// Add or remove a star.
+    Star {
+        /// The target.
+        path: PathBuf,
+        /// The state home holding the store.
+        state_home: PathBuf,
+        /// Whether to add it.
+        on: bool,
+    },
+}
+
+/// The stamped copy of a job.
+pub(super) struct StampedJob {
+    generation: u64,
+    job: PropsJob,
+    proxy: AppProxy,
+}
+
+/// A stat time as a `SystemTime`.
+fn system_time(seconds: i64, nanos: u64) -> Option<SystemTime> {
+    let seconds = u64::try_from(seconds).ok()?;
+    let nanos = u32::try_from(nanos.min(999_999_999)).ok()?;
+    Some(UNIX_EPOCH + Duration::new(seconds, nanos))
+}
+
+/// Read the facts of one path.
+fn facts(path: &Path) -> Result<(Facts, u32), String> {
+    let stat = crate::sys::stat::lstat(path).map_err(|error| error.to_string())?;
+    let mode = stat.st_mode & 0o7777;
+    let facts = Facts {
+        size: u64::try_from(stat.st_size).unwrap_or(0),
+        modified: system_time(stat.st_mtime, stat.st_mtime_nsec),
+        accessed: system_time(stat.st_atime, stat.st_atime_nsec),
+        uid: stat.st_uid,
+        gid: stat.st_gid,
+        is_dir: crate::sys::stat::is_dir(&stat),
+        is_symlink: crate::sys::stat::is_symlink(&stat),
+        executable: mode & 0o111 != 0,
+        runnable: runnable(path, crate::sys::stat::is_dir(&stat)),
+    };
+    Ok((facts, mode))
+}
+
+/// Apply one mode through an open handle.
+fn chmod(path: &Path, mode: u32) -> Result<u32, String> {
+    let fd = crate::sys::file::open_read(path).map_err(|error| error.to_string())?;
+    crate::sys::file::fchmod(&fd, rustix::fs::Mode::from_raw_mode(mode)).map_err(|error| error.to_string())?;
+    crate::sys::stat::lstat(path).map(|stat| stat.st_mode & 0o7777).map_err(|error| error.to_string())
+}
+
+#[allow(clippy::needless_pass_by_value, reason = "the work pool processor takes the job by value")]
+fn processor(job: StampedJob) {
+    let generation = job.generation;
+    let send = |outcome| {
+        let _ = job.proxy.send(RuntimeEvent::PropsSettled { generation, outcome });
+    };
+    match job.job {
+        PropsJob::Facts(path) => match facts(&path) {
+            Ok((facts, mode)) => send(PropsOutcome::Facts(facts, mode)),
+            Err(reason) => send(PropsOutcome::Gone(reason)),
+        },
+        PropsJob::Size(path) => send(PropsOutcome::Size(crate::fs::props::walk_stats(&path, &AtomicBool::new(false)))),
+        PropsJob::Aggregate(paths) => {
+            let mut total = crate::fs::props::DirStats::default();
+            let mut capped = false;
+            for path in paths {
+                if let Some(stats) = crate::fs::props::walk_stats(&path, &AtomicBool::new(false)) {
+                    total.merge(stats);
+                } else {
+                    capped = true;
+                    break;
+                }
+            }
+            send(PropsOutcome::Size((!capped).then_some(total)));
+        }
+        PropsJob::Mode(path) => match crate::sys::stat::lstat(&path) {
+            Ok(stat) => send(PropsOutcome::Mode(stat.st_mode & 0o7777)),
+            Err(error) => send(PropsOutcome::ChmodFailed(error.to_string())),
+        },
+        PropsJob::Chmod { path, mode } => match mode {
+            Some(mode) => match chmod(&path, mode) {
+                Ok(fresh) => send(PropsOutcome::Mode(fresh)),
+                Err(reason) => send(PropsOutcome::ChmodFailed(reason)),
+            },
+            None => send(PropsOutcome::ChmodFailed("the target has no mode".to_owned())),
+        },
+        PropsJob::Bookmark { path, config_home, on } => {
+            let ok = crate::places::bookmarks::set_bookmarked(&config_home, &path, on).is_ok();
+            send(PropsOutcome::Bookmark(ok));
+        }
+        PropsJob::Star { path, state_home, on } => {
+            let ok = crate::fs::virtual_places::set_starred(&state_home, &path, on).is_ok();
+            send(PropsOutcome::Star(ok));
+        }
+    }
+}
+
+impl ShellRuntime {
+    fn props_pool(&mut self) -> Arc<WorkPool<StampedJob>> {
+        self.props_jobs.get_or_insert_with(|| Arc::new(WorkPool::new(1, Arc::new(processor)))).clone()
+    }
+
+    fn enqueue_props(&mut self, generation: u64, job: PropsJob) {
+        let proxy = self.proxy.clone();
+        let pool = self.props_pool();
+        pool.enqueue(StampedJob { generation, job, proxy }, Priority::Visible(0), Duration::ZERO);
+    }
+
+    /// The properties target: the whole selection, or the focused entry.
+    pub(super) fn props_target(&self) -> Option<PropsTarget> {
+        let selection = self.browser.selection();
+        if selection.len() > 1 {
+            return Some(PropsTarget::Multi(selection.iter().cloned().collect::<Vec<_>>().into()));
+        }
+        match self.browser.focus() {
+            crate::browser::Focus::Entry { path, .. } => Some(PropsTarget::Single(path.clone())),
+            crate::browser::Focus::None => None,
+        }
+    }
+
+    /// Opens the dialog for one path or a frozen selection.
+    pub(super) fn open_properties(&mut self, cx: &mut Cx<'_>, target: PropsTarget) {
+        self.props_generation = self.props_generation.wrapping_add(1);
+        let generation = self.props_generation;
+        let dialog = match &target {
+            PropsTarget::Single(path) => {
+                let starred = self.starred_now(path);
+                let bookmarked = self.bookmarked_now(path);
+                Dialog::with_properties(Properties::single(path.clone(), generation, starred, bookmarked))
+            }
+            PropsTarget::Multi(paths) => Dialog::with_properties(Properties::multi(Arc::clone(paths), generation)),
+        };
+        for effect in self.state.transition(ShellEvent::OpenDialog(dialog)) {
+            self.apply_effect(cx.app(), effect);
+        }
+        match target {
+            PropsTarget::Single(path) => self.enqueue_props(generation, PropsJob::Facts(path)),
+            PropsTarget::Multi(paths) => {
+                self.enqueue_props(generation, PropsJob::Aggregate(paths.to_vec()));
+            }
+        }
+    }
+
+    fn starred_now(&self, path: &Path) -> bool {
+        let Some(environment) = self.places_environment.as_ref() else {
+            return false;
+        };
+        crate::fs::virtual_places::read_starred(environment.state_home()).iter().any(|entry| entry.path == path)
+    }
+
+    fn bookmarked_now(&self, path: &Path) -> bool {
+        let Some(environment) = self.places_environment.as_ref() else {
+            return false;
+        };
+        let uri = crate::fs::uri::path_to_uri(path);
+        let file = environment.config_home().join("gtk-3.0").join("bookmarks");
+        let Ok(fd) = crate::sys::file::open_read(&file) else {
+            return false;
+        };
+        crate::sys::file::read_to_string_capped(&fd, crate::sys::file::CONFIG_READ_MAX)
+            .is_ok_and(|read| read.text.lines().any(|line| line.split(' ').next() == Some(uri.as_str())))
+    }
+
+    /// Activates one property row, or the popup choice when one is open.
+    pub(super) fn activate_property(&mut self, cx: &mut Cx<'_>, index: Option<usize>) {
+        let Some(mut dialog) = self.state.dialog().cloned() else {
+            return;
+        };
+        let Some(properties) = dialog.properties_mut() else {
+            return;
+        };
+        if let Some(index) = index {
+            properties.focus(index);
+        }
+        if properties.popup().is_some() {
+            if let Some(bits) = properties.popup_bits() {
+                let Some(class) = properties.popup().map(|popup| popup.class) else {
+                    return;
+                };
+                let generation = properties.generation();
+                properties.close_popup();
+                self.replace_dialog(cx, dialog);
+                self.chmod_recheck(generation, PropsFollowup::Class { class, bits });
+            }
+            return;
+        }
+        match properties.action(properties.selected()) {
+            Some(PropAction::Bookmark) => {
+                let Some(path) = properties.target().single().cloned() else {
+                    return;
+                };
+                let Some(config_home) = self.places_environment.as_ref().map(|env| env.config_home().to_owned()) else {
+                    return;
+                };
+                let on = !properties.bookmarked();
+                let generation = properties.generation();
+                self.enqueue_props(generation, PropsJob::Bookmark { path, config_home, on });
+            }
+            Some(PropAction::Star) => {
+                let Some(path) = properties.target().single().cloned() else {
+                    return;
+                };
+                let Some(state_home) = self.places_environment.as_ref().map(|env| env.state_home().to_owned()) else {
+                    return;
+                };
+                let on = !properties.starred();
+                let generation = properties.generation();
+                self.enqueue_props(generation, PropsJob::Star { path, state_home, on });
+            }
+            Some(PropAction::Class(_)) => {
+                properties.toggle(true);
+                self.replace_dialog(cx, dialog);
+            }
+            Some(PropAction::Execute) => {
+                let Some(mode) = properties.mode() else {
+                    return;
+                };
+                let generation = properties.generation();
+                self.chmod_recheck(generation, PropsFollowup::Execute(mode & 0o111 == 0));
+            }
+            None => self.close_dialog(cx),
+        }
+    }
+
+    /// Picks one permission popup choice.
+    pub(super) fn props_choice(&mut self, cx: &mut Cx<'_>, choice: usize) {
+        let Some(mut dialog) = self.state.dialog().cloned() else {
+            return;
+        };
+        let Some(properties) = dialog.properties_mut() else {
+            return;
+        };
+        let Some(popup) = properties.popup().cloned() else {
+            return;
+        };
+        let Some(bits) =
+            crate::shell::properties::perm_choices(properties.target_is_dir()).get(choice).map(|(_, bits)| *bits)
+        else {
+            return;
+        };
+        let generation = properties.generation();
+        properties.close_popup();
+        self.replace_dialog(cx, dialog);
+        self.chmod_recheck(generation, PropsFollowup::Class { class: popup.class, bits });
+    }
+
+    /// Re-reads the mode, then applies the followup through the worker.
+    fn chmod_recheck(&mut self, generation: u64, followup: PropsFollowup) {
+        let path = self
+            .state
+            .dialog()
+            .and_then(Dialog::properties)
+            .and_then(|properties| properties.target().single().cloned());
+        let Some(path) = path else {
+            return;
+        };
+        self.props_followup = Some(followup);
+        self.enqueue_props(generation, PropsJob::Mode(path));
+    }
+
+    /// Settles one worker outcome into the live dialog.
+    pub(super) fn props_settled(&mut self, cx: &mut Cx<'_>, generation: u64, outcome: PropsOutcome) {
+        let mut followup = None;
+        if matches!(outcome, PropsOutcome::Mode(_)) {
+            followup = self.props_followup.take();
+        }
+        let mut size_target = None;
+        let mut bookmark = None;
+        let mut star = None;
+        let mut failure = None;
+        for effect in self.state.transition(ShellEvent::PropsSettle { generation, outcome: outcome.clone() }) {
+            self.apply_effect(cx.app(), effect);
+        }
+        let Some(dialog) = self.state.dialog().cloned() else {
+            return;
+        };
+        let Some(properties) = dialog.properties() else {
+            return;
+        };
+        let generation = properties.generation();
+        match outcome {
+            PropsOutcome::Facts(facts, _mode) => {
+                if facts.is_dir
+                    && let Some(path) = properties.target().single().cloned()
+                {
+                    size_target = Some(path);
+                }
+            }
+            PropsOutcome::Mode(mode) => {
+                if let Some(followup) = followup {
+                    let path = properties.target().single().cloned();
+                    if let Some(path) = path {
+                        let next = match followup {
+                            PropsFollowup::Class { class, bits } => Some(apply_class(mode, class.shift(), bits)),
+                            PropsFollowup::Execute(on) => Some(if on { execute_on(mode) } else { execute_off(mode) }),
+                        };
+                        self.enqueue_props(generation, PropsJob::Chmod { path, mode: next });
+                    }
+                }
+            }
+            PropsOutcome::Gone(_) | PropsOutcome::Size(_) => {}
+            PropsOutcome::Bookmark(ok) => bookmark = Some(ok),
+            PropsOutcome::Star(ok) => star = Some(ok),
+            PropsOutcome::ChmodFailed(reason) => failure = Some(reason),
+        }
+        if let Some(path) = size_target {
+            self.enqueue_props(generation, PropsJob::Size(path));
+        }
+        if let Some(ok) = bookmark {
+            if ok {
+                // The sidebar reads the same store, so a successful write reloads it.
+                self.reload_places(cx.app());
+                self.push_success(cx.app(), "Bookmarked", "Bookmarked.");
+            } else {
+                if let Some(mut dialog) = self.state.dialog().cloned()
+                    && let Some(properties) = dialog.properties_mut()
+                {
+                    properties.revert_bookmark();
+                    self.replace_dialog(cx, dialog);
+                }
+                self.push_error(cx.app(), "Bookmark failed", "The bookmark store could not be written.");
+            }
+        }
+        if let Some(false) = star {
+            if let Some(mut dialog) = self.state.dialog().cloned()
+                && let Some(properties) = dialog.properties_mut()
+            {
+                properties.revert_star();
+                self.replace_dialog(cx, dialog);
+            }
+            self.push_error(cx.app(), "Star failed", "The star store could not be written.");
+        }
+        if let Some(reason) = failure {
+            self.push_error(cx.app(), "Permissions failed", &reason);
+        }
+    }
+}

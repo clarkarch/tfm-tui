@@ -328,6 +328,14 @@ impl ShellRuntime {
             Action::RangeFirst => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::First)),
             Action::RangeLast => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Last)),
             Action::Open => self.apply_browser_event(app, BrowserEvent::OpenFocused),
+            Action::OpenWith => match self.open_with_target() {
+                Some(path) => self.open_picker(cx, path),
+                None => self.push_info(app, "Select one item", "Open With needs one file."),
+            },
+            Action::Properties => match self.props_target() {
+                Some(target) => self.open_properties(cx, target),
+                None => self.push_info(app, "Nothing selected", "This view has no properties."),
+            },
             Action::Copy => self.mark_clipboard(app, false),
             Action::Cut => self.mark_clipboard(app, true),
             Action::Paste => self.paste_clipboard(app),
@@ -403,6 +411,14 @@ impl ShellRuntime {
                 let effects = self.places.transition(places::Event::Activate);
                 self.apply_places_effects(app, effects);
             }
+            Action::OpenWith => match self.open_with_place() {
+                Some(path) => self.open_picker(cx, path),
+                None => self.push_info(app, "Select one item", "Open With needs one file."),
+            },
+            Action::Properties => match self.open_with_place() {
+                Some(path) => self.open_properties(cx, crate::shell::properties::PropsTarget::Single(path)),
+                None => self.push_info(app, "Nothing selected", "This place has no properties."),
+            },
             Action::MoveLeft | Action::MoveRight | Action::RangeLeft | Action::RangeRight => {
                 self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
                 // A place click left the listing unfocused. Handing the keyboard

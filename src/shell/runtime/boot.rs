@@ -228,6 +228,11 @@ impl ShellRuntime {
             pending_commands: None,
             pending_create: None,
             test_generation: 0,
+            picker_generation: 0,
+            picker_jobs: None,
+            props_generation: 0,
+            props_jobs: None,
+            props_followup: None,
             shut_down: false,
         };
         runtime.state.set_binding_errors(Vec::new());

@@ -59,17 +59,11 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
 pub fn find_ffmpeg_from(configured: Option<OsString>, path: Option<OsString>) -> Option<PathBuf> {
     if let Some(configured) = configured {
         let path = PathBuf::from(configured);
-        if is_executable(&path) {
+        if proc::is_executable(&path) {
             return Some(path);
         }
     }
-    let path = path?;
-    std::env::split_paths(&path).map(|directory| directory.join("ffmpeg")).find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    proc::find_in_path_from("ffmpeg", path)
 }
 
 /// The exact argument list for one extraction at `seconds`.

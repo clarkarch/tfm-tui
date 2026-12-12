@@ -151,6 +151,34 @@ pub fn base_name(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
 }
 
+/// The MIME-ish category label for an extension that the shared MIME database
+/// does not register.
+///
+/// The props dialog uses this as its last fallback, so it reuses the icon
+/// category table instead of a second extension list.
+#[must_use]
+pub fn mime_category(extension: &str) -> Option<&'static str> {
+    let label = match known_category(&extension.to_ascii_lowercase())? {
+        FileCategory::Image => "image/*",
+        FileCategory::Video => "video/*",
+        FileCategory::Audio => "audio/*",
+        FileCategory::Archive => "archive",
+        FileCategory::Pdf => "application/pdf",
+        FileCategory::Code | FileCategory::Config => "code",
+        FileCategory::Document | FileCategory::EBook | FileCategory::Email => "document",
+        FileCategory::Font
+        | FileCategory::Executable
+        | FileCategory::Package
+        | FileCategory::Disk
+        | FileCategory::Database
+        | FileCategory::Certificate
+        | FileCategory::Model
+        | FileCategory::Torrent
+        | FileCategory::Generic => "data",
+    };
+    Some(label)
+}
+
 fn known_category(extension: &str) -> Option<FileCategory> {
     let category = if IMAGE_EXTENSIONS.contains(&extension) {
         FileCategory::Image

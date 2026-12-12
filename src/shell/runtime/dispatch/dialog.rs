@@ -35,6 +35,36 @@ pub(crate) fn activate(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, index: usize
     runtime.activate_dialog(cx, index);
 }
 
+pub(crate) fn picker_query(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, value: &str) {
+    runtime.picker_query(cx, value);
+}
+
+pub(crate) fn picker_retry(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
+    runtime.picker_retry(cx);
+}
+
+pub(crate) fn picker_apps(
+    runtime: &mut ShellRuntime,
+    cx: &mut Cx<'_>,
+    generation: u64,
+    outcome: crate::shell::picker::PickerOutcome,
+) {
+    runtime.picker_apps(cx, generation, outcome);
+}
+
+pub(crate) fn props_choice(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, choice: usize) {
+    runtime.props_choice(cx, choice);
+}
+
+pub(crate) fn props_settled(
+    runtime: &mut ShellRuntime,
+    cx: &mut Cx<'_>,
+    generation: u64,
+    outcome: crate::shell::properties::PropsOutcome,
+) {
+    runtime.props_settled(cx, generation, outcome);
+}
+
 pub(crate) fn escape(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
     runtime.escape_dialog(cx);
 }

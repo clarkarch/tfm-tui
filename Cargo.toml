@@ -21,6 +21,7 @@ jpeg-decoder = "=0.3.2"
 base64 = "0.22"
 sha2 = "0.10"
 hmac = "0.12"
+jiff = { version = "1.1.1", features = ["tz-system"] }
 
 [[example]]
 name = "icon-benchmark"

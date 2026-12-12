@@ -23,6 +23,7 @@
 //! - The current-directory highlight is computed at paint time, never stored.
 //! - Tests inject every path; the machine never reads the real home.
 
+pub mod bookmarks;
 pub mod devices;
 pub mod folder_kinds;
 pub mod model;

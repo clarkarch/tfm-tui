@@ -7,6 +7,7 @@ pub mod browser;
 pub mod cache;
 pub mod cli;
 pub mod config;
+pub mod desktop;
 pub mod dnd;
 pub mod fs;
 pub mod icons;

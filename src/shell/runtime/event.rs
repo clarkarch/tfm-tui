@@ -207,6 +207,26 @@ pub(crate) enum RuntimeEvent {
     },
     /// Escape the dialog.
     DialogEscape,
+    /// Replace the picker filter from its input.
+    PickerQuery(String),
+    /// Retry the picker discovery.
+    PickerRetry,
+    /// One picker discovery settled.
+    PickerApps {
+        /// The stamped generation.
+        generation: u64,
+        /// The outcome.
+        outcome: crate::shell::picker::PickerOutcome,
+    },
+    /// Choose one permission popup entry.
+    PropsChoice(usize),
+    /// One properties job settled.
+    PropsSettled {
+        /// The stamped generation.
+        generation: u64,
+        /// The outcome.
+        outcome: crate::shell::properties::PropsOutcome,
+    },
     /// Replace the bulk-rename stem from its input.
     DialogStem(String),
     /// Select one bulk numbering style.

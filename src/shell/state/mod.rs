@@ -490,6 +490,24 @@ pub(crate) enum ShellEvent {
     DialogType(char),
     /// Remove one dialog text character.
     DialogBackspace,
+    /// Replace the picker filter.
+    SetPickerQuery(String),
+    /// Move the picker cursor to one visible row.
+    PickerHover(usize),
+    /// Settle one properties job into the dialog.
+    PropsSettle {
+        /// The stamped generation.
+        generation: u64,
+        /// The outcome.
+        outcome: crate::shell::properties::PropsOutcome,
+    },
+    /// Settle one picker generation.
+    PickerSettle {
+        /// The stamped generation.
+        generation: u64,
+        /// The discovery outcome.
+        outcome: crate::shell::picker::PickerOutcome,
+    },
     /// Open an inline editor.
     OpenInlineEdit {
         /// The editor.
@@ -861,9 +879,23 @@ impl ShellState {
             ShellEvent::DialogBackspace => self.dialog_action(|dialog| {
                 if let Some(editor) = dialog.editor_mut() {
                     editor.backspace();
+                } else if dialog.picker().is_some() {
+                    if let Some(picker) = dialog.picker_mut() {
+                        let mut filter = picker.filter().to_owned();
+                        let _ = filter.pop();
+                        picker.set_filter(filter);
+                    }
                 } else {
                     dialog.bulk_backspace();
                 }
+            }),
+            ShellEvent::PropsSettle { generation, outcome } => self.dialog_action(|dialog| {
+                dialog.settle_properties(generation, outcome.clone());
+            }),
+            ShellEvent::SetPickerQuery(value) => self.dialog_action(|dialog| dialog.picker_filter(value)),
+            ShellEvent::PickerHover(index) => self.dialog_action(|dialog| dialog.picker_hover(index)),
+            ShellEvent::PickerSettle { generation, outcome } => self.dialog_action(move |dialog| {
+                let _ = dialog.settle_picker(generation, outcome);
             }),
             ShellEvent::OpenInlineEdit { edit, path } => self.open_inline(edit, path),
             ShellEvent::InlineDraft(draft) => self.inline_action(|edit| edit.set(draft)),

@@ -578,7 +578,7 @@ mod tests {
         );
 
         assert_eq!(wide.profile, FloatingLayoutProfile::Landscape);
-        assert_eq!(wide.height, 22);
+        assert_eq!(wide.height, 22, "the Settings panel keeps its preferred height");
         assert_eq!(wide.width, 80);
         assert_eq!(wide.content_width, 80);
         assert_eq!(wide.content_height, 20);

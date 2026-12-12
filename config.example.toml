@@ -138,6 +138,7 @@ animate-reorder = true                   # Slide rows when the layout editor reo
 reorder-ms = 120                         # Reorder animation in milliseconds, from 0 to 400.
 # Each layout is an ordered token list. A token is a built-in name,
 # cmd:ID, menu:ID, sep, or blank. Missing surfaces use their defaults.
+# A menu:ID token is a flyout; its action is the left-click and Enter default.
 # Custom commands run on the serial operation queue.
 # Placeholders: {path} {name} {stem} {ext} {parent} {paths} {cwd}.
 # Shell mode single-quotes every path; argv mode splits on quotes.
@@ -238,6 +239,7 @@ preset = "tfm"                           # Choose the TfM or Yazi key bindings.
 "archive.compress" = ["f8"]              # Create an archive.
 # file actions
 "file.open-with" = ["f10"]               # Choose an application.
+"file.properties" = ["alt+enter"]        # Show details and permissions.
 "file.run" = ["f11"]                     # Run the selected executable.
 "file.run-terminal" = ["f12"]            # Run an executable in the shell.
 # listing actions

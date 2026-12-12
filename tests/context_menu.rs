@@ -412,7 +412,7 @@ fn a_left_click_on_a_submenu_blank_keeps_it_open() -> TestResult {
     app.hover(column, row);
     let _ = app.wait_until(Duration::from_millis(400), || false);
     let opened = app.render().text();
-    assert!(opened.lines().filter(|line| line.contains("New File")).count() > 1, "the submenu opens:\n{opened}");
+    assert!(opened.matches("New File").count() > 1, "the submenu opens:\n{opened}");
     let (blank_column, blank) = {
         let text = app.render().text();
         let (position, line) = text
@@ -826,6 +826,62 @@ fn a_left_click_on_empty_workspace_closes_the_menu() -> TestResult {
     app.click(90, 20);
     let _ = app.wait_until(Duration::from_millis(400), || false);
     assert!(!app.render().text().contains("New File"), "the menu closes on an empty click");
+    Ok(())
+}
+
+fn text_background(app: &TestApp, needle: &str) -> Result<opentui::prelude::Color, Box<dyn Error>> {
+    let frame = app.render();
+    let text = frame.text();
+    let missing = || io::Error::other(format!("{needle} is visible:\n{text}"));
+    let line = text.lines().position(|line| line.contains(needle)).ok_or_else(missing)?;
+    let source = text.lines().nth(line).ok_or_else(missing)?;
+    let byte = source.find(needle).ok_or_else(missing)?;
+    let column = u16::try_from(source[..byte].chars().count()).unwrap_or(0);
+    let row = u16::try_from(line).unwrap_or(0);
+    let cell = frame.cell(u32::from(column), u32::from(row)).ok_or_else(|| io::Error::other("the menu cell exists"))?;
+    Ok(cell.bg)
+}
+
+#[test]
+fn hovering_a_second_menu_row_clears_the_first_highlight() -> TestResult {
+    let tree = Tree::new("hover-one")?;
+    let app = TestApp::new(140, 30);
+    let mut loaded = tree.loaded();
+    let mut submenu = tfm::config::context_menu::Submenu::new("tools".to_owned(), "Tools".to_owned());
+    submenu.surfaces = vec![tfm::config::MenuSurface::Files];
+    submenu.entries.push(tfm::config::MenuEntry::builtin(tfm::config::context_menu::BuiltinCommand::Duplicate));
+    let id = submenu.session;
+    loaded.config.context_menu.add_submenu(submenu);
+    loaded.config.context_menu.layout_mut().files.insert(0, tfm::config::MenuEntry::Submenu(id));
+    support::no_open();
+    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
+    app.mouse(MouseEventKind::Up(MouseButton::Right), 30, 3);
+    assert!(wait(&app, "Tools"), "the menu opens:\n{}", app.render().text());
+
+    let resting = text_background(&app, "Properties…")?;
+    let (tools_column, tools_row) = cell_of(&app, "Tools");
+    app.hover(tools_column, tools_row);
+    app.advance(Duration::from_millis(40));
+    assert_ne!(
+        text_background(&app, "Tools")?,
+        resting,
+        "the first row takes the cursor on hover:\n{}",
+        app.render().text()
+    );
+
+    let (rename_column, rename_row) = cell_of(&app, "Rename");
+    app.hover(rename_column, rename_row);
+    app.advance(Duration::from_millis(40));
+
+    assert_ne!(text_background(&app, "Rename")?, resting, "the row under the pointer highlights");
+    assert_eq!(
+        text_background(&app, "Tools")?,
+        resting,
+        "the previously hovered row drops its highlight when the pointer moves on:\n{}",
+        app.render().text()
+    );
     Ok(())
 }
 

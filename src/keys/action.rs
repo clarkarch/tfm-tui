@@ -127,6 +127,7 @@ define_actions! {
     (ExtractHere, "Extract an archive here.", "archive.extract", "Extract here", "Extract into this folder.", &["f7"]),
     (CompressTo, "Compress a selection.", "archive.compress", "Compress", "Create an archive.", &["f8"]),
     (OpenWith, "Open with another app.", "file.open-with", "Open with", "Choose an application.", &["f10"]),
+    (Properties, "Show item properties.", "file.properties", "Properties", "Show details and permissions.", &["alt+enter"]),
     (Run, "Run an executable.", "file.run", "Run", "Run the selected executable.", &["f11"]),
     (RunInTerminal, "Run in the terminal.", "file.run-terminal", "Run in terminal", "Run an executable in the shell.", &["f12"]),
     (Sort, "Choose a sort mode.", "listing.sort", "Sort", "Change the sort mode.", &[]),
@@ -148,7 +149,7 @@ mod tests {
     #[test]
     fn every_action_has_a_stable_unique_name() {
         let names: Vec<_> = Action::all().map(Action::command_name).collect();
-        assert_eq!(names.len(), 69);
+        assert_eq!(names.len(), 70);
         for name in &names {
             assert_eq!(names.iter().filter(|candidate| **candidate == *name).count(), 1);
             assert_eq!(Action::from_name(name).map(Action::command_name), Some(*name));
