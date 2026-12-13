@@ -104,7 +104,9 @@ impl ShellRuntime {
 
         let mut notify = NotificationApi::new(notifications);
         notify.set_focused(true);
-        let toasts = ToastView::new(app, proxy);
+        let measure = |text: &str| crate::shell::label::width_of(app, text);
+        let _ = notify.set_border(crate::shell::notify_view::toast_border(ui.style()), &measure);
+        let toasts = ToastView::new(app, proxy, ui.style());
         let desktop_sent = Arc::new(std::sync::Mutex::new(Vec::new()));
         let op_proxy = proxy.clone();
         let op_sink: OpEventSink = Arc::new(move |event| {

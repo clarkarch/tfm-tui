@@ -1391,6 +1391,14 @@ impl ShellRuntime {
         }
     }
 
+    /// Apply one interface style to the mounted stack and the card geometry.
+    pub(super) fn apply_toast_ui_style(&mut self, app: &App, ui_style: crate::config::UiStyle) {
+        self.toasts.apply_ui_style(ui_style);
+        let measure = |text: &str| super::super::label::width_of(app, text);
+        let effects = self.notify.set_border(super::super::notify_view::toast_border(ui_style), &measure);
+        self.apply_toast_effects(app, effects);
+    }
+
     pub(super) fn push_info(&mut self, app: &App, title: &str, message: &str) {
         let (width, height) = app.size();
         let measure = |text: &str| super::super::label::width_of(app, text);

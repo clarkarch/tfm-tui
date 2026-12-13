@@ -1,6 +1,7 @@
 //! Workspace layout and the terminal drawer.
 
 use super::super::ShellRuntime;
+use crate::config::UiStyle;
 use crate::shell::layout::ShellLayout;
 use crate::shell::menu_view::MenuPanelKind;
 use crate::shell::state::MenuView as MenuState;
@@ -20,6 +21,20 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
     // bar, and the sidebar all have to follow in the same update. A keyboard
     // preview toggle takes this path with no further sync of its own.
     runtime.sync_file_area(app);
+}
+
+/// Apply one interface style to every surface whose geometry or fill it changes.
+pub(crate) fn ui_style(runtime: &mut ShellRuntime, app: &App, style: UiStyle) {
+    runtime.view.apply_ui_style(style);
+    runtime.menu.apply_ui_style(style);
+    runtime.context_view.apply_ui_style(style);
+    runtime.dialog_view.apply_ui_style(style);
+    runtime.apply_toast_ui_style(app, style);
+    // The file-area resting icon backdrop and the file geometry both depend on
+    // the style. sync_file_area also resyncs the sidebar.
+    runtime.sync_file_area(app);
+    runtime.sync_menu();
+    runtime.sync_dialog(app);
 }
 
 pub(crate) fn terminal_visibility(runtime: &mut ShellRuntime, app: &App, visible: bool) {

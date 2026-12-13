@@ -34,6 +34,8 @@
 //!   viewport minus the card chrome.
 //! - `clear` removes every toast and every timer immediately.
 
+mod geometry;
+
 use super::desktop::DesktopOutcome;
 use super::progress::ProgressStart;
 
@@ -412,6 +414,7 @@ pub struct ToastModel {
     revision: u64,
     width: u16,
     height: u16,
+    border: u16,
     duration_ms: u64,
     animation: bool,
     focused: bool,
@@ -427,6 +430,7 @@ impl Default for ToastModel {
             revision: 0,
             width: 80,
             height: 24,
+            border: 0,
             duration_ms: 3000,
             animation: true,
             focused: true,
@@ -493,57 +497,29 @@ impl ToastModel {
         &self.toasts
     }
 
-    /// The card width for the current viewport.
-    #[must_use]
-    pub fn card_width(&self) -> u16 {
-        let room = self.width.saturating_sub(4).clamp(12, 32);
-        room.min(self.width.max(1))
-    }
-
-    /// The top inset for the current viewport.
-    #[must_use]
-    pub const fn top_inset(&self) -> u16 {
-        if self.height > 1 { 1 } else { 0 }
-    }
-
-    /// The right inset for the current viewport.
-    #[must_use]
-    pub fn right_inset(&self) -> u16 {
-        let width = self.card_width();
-        self.width.saturating_sub(width).min(2)
-    }
-
-    /// The card's left cell.
-    #[must_use]
-    pub fn left_inset(&self) -> u16 {
-        self.width.saturating_sub(self.card_width()).saturating_sub(self.right_inset())
-    }
-
-    /// The horizontal padding one card uses.
-    #[must_use]
-    pub fn card_padding(&self) -> u16 {
-        u16::from(self.card_width() > 2)
-    }
-
-    /// The text budget inside a card.
-    #[must_use]
-    pub fn text_budget(&self) -> usize {
-        usize::from(
-            self.card_width()
-                .saturating_sub(self.card_padding() * 2)
-                .saturating_sub(Self::ICON_WIDTH)
-                .saturating_sub(Self::ICON_GAP),
-        )
-    }
-
-    /// The card height for one toast.
-    #[must_use]
-    pub fn card_height(&self, toast: &Toast) -> u16 {
-        if matches!(toast.kind, ToastKind::Progress { .. }) {
-            return 5;
+    /// Set the border chrome in cells and re-wrap every body.
+    ///
+    /// The border changes the text budget and the card height, so the stack
+    /// rewraps and re-caps in the same step.
+    pub fn set_border(&mut self, border: u16, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
+        if self.border == border {
+            return Vec::new();
         }
-        let rows = body_rows(toast);
-        u16::try_from(rows.saturating_add(3)).unwrap_or(u16::MAX)
+        self.border = border;
+        self.rewrap(measure)
+    }
+
+    fn rewrap(&mut self, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
+        let mut effects = self.evict_for_capacity();
+        let mut bodies = Vec::with_capacity(self.toasts.len());
+        for toast in &self.toasts {
+            bodies.push(self.body(&toast.message, measure));
+        }
+        for (toast, body) in self.toasts.iter_mut().zip(bodies) {
+            toast.body = body;
+        }
+        effects.push(self.bump());
+        effects
     }
 
     /// The body rows currently shown for one toast.
@@ -566,8 +542,9 @@ impl ToastModel {
         // chrome plus one body row, and a gap follows every card but the first.
         const CARD_ROWS: usize = 4;
         const GAP_ROWS: usize = 1;
+        let card_rows = CARD_ROWS.saturating_add(usize::from(self.border));
         let available = usize::from(self.height.saturating_sub(1)).saturating_sub(usize::from(self.top_inset()));
-        available.saturating_add(GAP_ROWS).checked_div(CARD_ROWS + GAP_ROWS).unwrap_or(0).clamp(1, Self::MAX_VISIBLE)
+        available.saturating_add(GAP_ROWS).checked_div(card_rows + GAP_ROWS).unwrap_or(0).clamp(1, Self::MAX_VISIBLE)
     }
 
     /// Make room for one new toast.
@@ -606,7 +583,7 @@ impl ToastModel {
     }
 
     fn expanded_cap(&self) -> usize {
-        let chrome = 3_u16;
+        let chrome = 3_u16.saturating_add(self.border);
         let room = self.height / 2;
         let available = room.saturating_sub(chrome);
         usize::from(available.clamp(
@@ -873,16 +850,7 @@ impl ToastModel {
         }
         self.width = width;
         self.height = height;
-        let mut effects = self.evict_for_capacity();
-        let mut bodies = Vec::with_capacity(self.toasts.len());
-        for toast in &self.toasts {
-            bodies.push(self.body(&toast.message, measure));
-        }
-        for (toast, body) in self.toasts.iter_mut().zip(bodies) {
-            toast.body = body;
-        }
-        effects.push(self.bump());
-        effects
+        self.rewrap(measure)
     }
 
     /// Hold or release every visible toast for a focus change.
@@ -1448,6 +1416,29 @@ mod tests {
         model.relayout(80, 24, &width);
         assert_eq!(model.card_width(), 32);
         assert_eq!(model.right_inset(), 2);
+    }
+
+    #[test]
+    fn an_outline_border_takes_text_columns_and_card_rows() {
+        let mut model = ToastModel::default();
+        model.push(ToastDraft::new(Level::Info, "a", "one two three"), 80, 24, &width);
+        let solid_budget = model.text_budget();
+        let solid_height = model.card_height(&model.toasts()[0]);
+        let effects = model.set_border(2, &width);
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::Sync)));
+        assert_eq!(model.text_budget(), solid_budget.saturating_sub(2), "the border takes two columns");
+        assert_eq!(model.card_height(&model.toasts()[0]), solid_height.saturating_add(2), "the border takes two rows");
+    }
+
+    #[test]
+    fn an_outline_border_lowers_the_toast_cap() {
+        let mut model = ToastModel::default();
+        let _ = model.set_border(2, &width);
+        for index in 0..3 {
+            model.push(ToastDraft::new(Level::Info, format!("a{index}"), "a"), 80, 10, &width);
+        }
+        assert_eq!(model.toasts().len(), 1, "a bordered card fits one slot");
+        assert_eq!(model.overflow(), 2);
     }
 
     #[test]

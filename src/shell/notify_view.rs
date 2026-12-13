@@ -16,7 +16,8 @@
 //!
 //! - The stack takes no keyboard focus and never adds a scrim.
 //! - Cards sit at `z_index` 3500, above the menu scrim and panel.
-//! - Every card is a filled block in Solid, Outline, and Force.
+//! - Every card is a filled block in Solid, Outline, and Force. Outline adds a
+//!   rounded border around the same fill.
 //! - A two-cell level icon sits in the left column, tinted like the title.
 //! - Only the icon and the title take the level color; the body stays muted.
 //! - The width is `min(32, viewport - 4).max(12)` clamped to the viewport,
@@ -28,6 +29,7 @@
 //! - Hover pauses; leaving resumes.
 
 use super::runtime::RuntimeEvent;
+use crate::config::UiStyle;
 use crate::icons::IconSettings;
 use crate::icons::catalog::{CHECK_ROLE, ERROR_ROLE, INFORMATION_ROLE};
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
@@ -36,11 +38,19 @@ use crate::notify::model::{Level, Phase, ProgressStatus, Toast, ToastId, ToastKi
 use crate::notify::progress::{ProgressSnapshot, bar};
 use crate::shell::label;
 use crate::theme::{Color, ResolvedTheme};
-use opentui::prelude::{Align, App, AppProxy, Container, Edge, MousePointer, Text, View, Widget};
+use opentui::prelude::{Align, App, AppProxy, BorderStyle, Container, Edge, MousePointer, Sides, Text, View, Widget};
 use std::collections::HashMap;
 
 /// The small square level-icon slot, the same shape as every other chrome icon.
 const TOAST_ICON_SLOT: IconSlotSize = IconSlotSize::new(ToastModel::ICON_WIDTH, 1);
+
+/// The border chrome one toast card reserves in each direction.
+pub(crate) const fn toast_border(ui_style: UiStyle) -> u16 {
+    match ui_style {
+        UiStyle::Solid => 0,
+        UiStyle::Outline => 2,
+    }
+}
 
 /// A progress control label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +59,42 @@ pub(crate) enum ProgressAction {
     Toggle,
     /// Cancel the operation.
     Cancel,
+}
+
+impl ToastCard {
+    /// Paint the card fill, text colors, and interface-style border.
+    fn paint(
+        &self,
+        fill: Color,
+        title_fg: Color,
+        body_fg: Color,
+        size: (u16, u16),
+        ui_style: UiStyle,
+        resolved: &ResolvedTheme,
+    ) {
+        let (width, height) = size;
+        let fill = crate::shell::theme_adapter::to_open_color(fill);
+        let title_fg = crate::shell::theme_adapter::to_open_color(title_fg);
+        let body_fg = crate::shell::theme_adapter::to_open_color(body_fg);
+        let border_sides = match ui_style {
+            UiStyle::Solid => Sides::NONE,
+            UiStyle::Outline => Sides::ALL,
+        };
+        self.root
+            .bg(fill)
+            .border_sides(border_sides)
+            .border_color(crate::shell::theme_adapter::to_open_color(resolved.border_normal))
+            .width(width)
+            .height(height);
+        self.icon.slot().bg(fill);
+        self.title.fg(title_fg).bg(fill);
+        self.body.fg(body_fg).bg(fill);
+        self.bar.fg(title_fg).bg(fill);
+        self.count.fg(body_fg).bg(fill);
+        self.pause.fg(title_fg).bg(fill);
+        self.cancel.fg(title_fg).bg(fill);
+        self.controls.bg(fill);
+    }
 }
 
 struct ToastCard {
@@ -86,11 +132,12 @@ pub(crate) struct ToastView {
     viewport: (u16, u16),
     revision: u64,
     width: u16,
+    ui_style: UiStyle,
 }
 
 impl ToastView {
     /// Build the empty stack above the menu layer.
-    pub(crate) fn new(app: &App, proxy: &AppProxy) -> Self {
+    pub(crate) fn new(app: &App, proxy: &AppProxy, ui_style: UiStyle) -> Self {
         let root = View::new(app)
             .absolute()
             .position(Edge::Left, 0)
@@ -122,7 +169,14 @@ impl ToastView {
             viewport: (app.size().0, app.size().1),
             revision: u64::MAX,
             width: 0,
+            ui_style,
         }
+    }
+
+    /// Apply the live interface style and force the next sync to repaint.
+    pub(crate) fn apply_ui_style(&mut self, ui_style: UiStyle) {
+        self.ui_style = ui_style;
+        self.invalidate();
     }
 
     /// The model revision this view painted.
@@ -236,6 +290,7 @@ impl ToastView {
             .position(Edge::Top, top)
             .z_index(3500)
             .row()
+            .border(BorderStyle::Rounded)
             .align_items(Align::Start)
             .gap(ToastModel::ICON_GAP)
             .padding_x(model_padding)
@@ -345,17 +400,7 @@ impl ToastView {
             }
         }
 
-        let fill = crate::shell::theme_adapter::to_open_color(fill);
-        let title_fg = crate::shell::theme_adapter::to_open_color(title_fg);
-        card.root.bg(fill).width(width).height(height);
-        card.icon.slot().bg(fill);
-        card.title.fg(title_fg).bg(fill);
-        card.body.fg(crate::shell::theme_adapter::to_open_color(body_fg)).bg(fill);
-        card.bar.fg(title_fg).bg(fill);
-        card.count.fg(crate::shell::theme_adapter::to_open_color(body_fg)).bg(fill);
-        card.pause.fg(title_fg).bg(fill);
-        card.cancel.fg(title_fg).bg(fill);
-        card.controls.bg(fill);
+        card.paint(fill, title_fg, body_fg, (width, height), self.ui_style, resolved);
         card.title.set_text(title_line(toast, budget, &self.app));
 
         match toast.kind() {
@@ -509,8 +554,15 @@ fn title_line(toast: &Toast, budget: usize, app: &App) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Level, card_colors};
+    use super::{Level, card_colors, toast_border};
+    use crate::config::UiStyle;
     use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
+
+    #[test]
+    fn outline_cards_reserve_a_border_in_each_direction() {
+        assert_eq!(toast_border(UiStyle::Solid), 0, "a solid card has no border");
+        assert_eq!(toast_border(UiStyle::Outline), 2, "an outline card draws both sides");
+    }
 
     #[test]
     fn the_body_is_quieter_than_the_title_and_stays_readable() {

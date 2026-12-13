@@ -1015,10 +1015,10 @@ impl MenuView {
     }
 
     fn resting_surface(&self) -> Color {
-        match self.ui_style {
-            UiStyle::Solid => self.theme.surface,
-            UiStyle::Outline => Color::TRANSPARENT,
-        }
+        // A floating panel keeps its raised fill in Outline mode too: the
+        // border defines it while the dimmed workspace stays outside. Only
+        // workspace chrome goes transparent.
+        self.theme.surface
     }
 
     fn set_save_error(&self, error: Option<&str>) {
@@ -1477,4 +1477,30 @@ fn build_about_content(app: &App, theme: &OpenTheme) -> AboutWidgets {
         .child(&rewrite)
         .child(&link);
     AboutWidgets { root, title, version, rewrite, link }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MenuView;
+    use crate::config::UiStyle;
+    use crate::shell::layout::{FloatingPanelKind, ShellViewport, floating_panel_layout};
+    use opentui::prelude::Theme;
+    use opentui::testing::TestApp;
+
+    #[test]
+    fn an_outline_menu_keeps_its_raised_fill_inside_the_border() {
+        let app = TestApp::new(120, 32);
+        let proxy = app.proxy();
+        let theme = Theme::dark();
+        let viewport = ShellViewport { width: 120, height: 32 };
+        let menu = MenuView::new(&app, &proxy, &theme, viewport, UiStyle::Outline);
+        menu.set_visible(true);
+
+        let frame = app.render();
+        let layout = floating_panel_layout(viewport, FloatingPanelKind::Root, UiStyle::Outline);
+        let corner = frame.cell(u32::from(layout.left), u32::from(layout.top)).expect("the panel corner");
+        assert_eq!(corner.symbol.as_str(), "╭", "outline draws the rounded border");
+        let inside = frame.cell(u32::from(layout.left + 2), u32::from(layout.top + 2)).expect("inside the panel");
+        assert_eq!(inside.bg, theme.surface, "the floating panel keeps its raised fill");
+    }
 }

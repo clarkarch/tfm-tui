@@ -278,10 +278,9 @@ impl ContextSettingsView {
         proxy: &AppProxy,
         focused: bool,
     ) {
-        let surface = match self.ui_style {
-            UiStyle::Solid => open(resolved.surface_raised),
-            UiStyle::Outline => OpenColor::TRANSPARENT,
-        };
+        // The page is part of the floating menu panel, so it keeps the raised
+        // fill in both styles. Outline only adds the panel border.
+        let surface = open(resolved.surface_raised);
         // Extras has no surface strip, so its header is one row shorter.
         let header_height =
             if page.tab() == ContextTab::Layout { HEADER_HEIGHT } else { HEADER_HEIGHT.saturating_sub(1) };

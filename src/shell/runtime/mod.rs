@@ -2120,6 +2120,61 @@ mod tests {
     }
 
     #[test]
+    fn an_outline_toast_keeps_its_fill_inside_a_rounded_border() {
+        let app = TestApp::new(120, 32);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let mut runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::new(
+                    crate::config::UiStyle::Outline,
+                    crate::config::TransparentBg::Off,
+                    crate::config::ThumbnailFit::Fit,
+                ),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::new(
+                    3000,
+                    crate::config::DesktopNoticePolicy::Auto,
+                    false,
+                ),
+                context_menu: crate::config::ContextMenuSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+                listing_backend: Arc::new(SystemListingBackend),
+            },
+        );
+        runtime.push_info(&app, "Copied", "one item");
+        let frame = app.render();
+        let x = u32::from(runtime.notify.model().left_inset());
+        let y = u32::from(runtime.notify.model().top_inset());
+        assert_eq!(frame.cell(x, y).map(|cell| cell.symbol.as_str()), Some("╭"), "outline draws the card border");
+        let inside = frame.cell(x + 1, y + 1).expect("inside the card");
+        assert_eq!(
+            inside.bg,
+            crate::shell::theme_adapter::to_open_color(runtime.published_theme.surface_selected),
+            "the accent fill stays under the border"
+        );
+    }
+
+    #[test]
     fn forced_glyph_mode_explicitly_mounts_the_menu_icons_as_glyphs() {
         let app = TestApp::new(120, 24);
         let proxy = app.proxy();

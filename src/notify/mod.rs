@@ -180,6 +180,11 @@ impl NotificationApi {
         self.model.relayout(width, height, measure)
     }
 
+    /// Set the card border chrome and re-wrap the stack.
+    pub fn set_border(&mut self, border: u16, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
+        self.model.set_border(border, measure)
+    }
+
     /// Apply a terminal focus change.
     pub fn focus_changed(&mut self, focused: bool, remaining: &dyn Fn(ToastId) -> u64) -> Vec<Effect> {
         self.focused = focused;

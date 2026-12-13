@@ -911,10 +911,9 @@ impl TopBarView {
             popup_width,
             popup_height,
         );
-        let surface = match model.ui_style {
-            UiStyle::Solid => theme.surface,
-            UiStyle::Outline => OpenColor::TRANSPARENT,
-        };
+        // A floating popup keeps its raised fill in both styles. Outline only
+        // adds the border, because the dimmed workspace stays outside it.
+        let surface = theme.surface;
         let border_sides = match model.ui_style {
             UiStyle::Solid => Sides::NONE,
             UiStyle::Outline => Sides::ALL,
@@ -929,13 +928,9 @@ impl TopBarView {
             .border(BorderStyle::Rounded)
             .border_sides(border_sides);
 
-        // A solid popup paints its own raised surface, so a resting row icon
-        // flattens onto that. An outline popup is transparent, so the icon
-        // flattens onto whatever sits behind it.
-        let resting_flatten = match model.ui_style {
-            UiStyle::Solid => paint.resolved.surface_raised,
-            UiStyle::Outline => paint.resting_base,
-        };
+        // The popup paints its own raised surface in both styles, so a
+        // resting row icon flattens onto that.
+        let resting_flatten = paint.resolved.surface_raised;
         let selected = match model.toolbar {
             Some(ToolbarMode::SortMenu { selected }) => *selected,
             _ => model.sort,

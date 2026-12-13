@@ -350,10 +350,9 @@ impl DialogView {
     pub(crate) fn apply_ui_style(&mut self, ui_style: UiStyle) {
         self.ui_style = ui_style;
         let border = dialog_border_sides(ui_style);
-        let surface = match ui_style {
-            UiStyle::Solid => OpenColor::rgb(0x18, 0x18, 0x18),
-            UiStyle::Outline => OpenColor::TRANSPARENT,
-        };
+        // A floating dialog keeps its fill in Outline mode; only the border
+        // changes. Workspace chrome is what goes transparent.
+        let surface = OpenColor::rgb(0x18, 0x18, 0x18);
         self.panel.border_sides(border).bg(surface);
         self.header.bg(surface);
         self.header_gap.bg(surface);
