@@ -61,10 +61,11 @@ impl ShellRuntime {
             self.state.sidebar_width(),
             self.state.preview_open(),
             self.state.preview_width(),
+            self.state.terminal().height(),
         );
         let (_, height) = layout.sidebar_content_size(
             viewport,
-            self.state.terminal_open(),
+            self.state.terminal_space(),
             self.state.ui_style(),
             self.state.sidebar().title(),
         );
@@ -173,10 +174,11 @@ impl ShellRuntime {
             self.state.sidebar_width(),
             self.state.preview_open(),
             self.state.preview_width(),
+            self.state.terminal().height(),
         );
         let area = layout.sidebar_content_size(
             viewport,
-            self.state.terminal_open(),
+            self.state.terminal_space(),
             self.state.ui_style(),
             self.state.sidebar().title(),
         );

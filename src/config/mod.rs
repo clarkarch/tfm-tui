@@ -46,6 +46,7 @@ pub mod schema;
 pub(crate) mod settings;
 pub mod sidebar;
 pub mod status_bar;
+pub mod terminal;
 mod ui;
 mod warning;
 pub mod writer;
@@ -78,6 +79,10 @@ pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, S
 pub use status_bar::{
     Alignment, BarPosition, CountStyle, STATUS_PADDING_DEFAULT, STATUS_PADDING_RANGE, SizeFormat, StatusBarSettings,
     StatusClick, StatusSurface, TRANSIENT_MS_DEFAULT, TRANSIENT_MS_RANGE,
+};
+pub use terminal::{
+    TERMINAL_HEIGHT_DEFAULT, TERMINAL_HEIGHT_RANGE, TERMINAL_SCROLLBACK_MB_DEFAULT, TERMINAL_SCROLLBACK_MB_RANGE,
+    TerminalSettings,
 };
 pub use ui::{
     ThumbnailFit, TransparentBg, UiSettings, UiStyle, UnknownThumbnailFit, UnknownTransparentBg, UnknownUiStyle,

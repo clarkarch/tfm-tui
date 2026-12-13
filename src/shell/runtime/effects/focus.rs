@@ -26,6 +26,9 @@ pub(crate) fn focus(runtime: &mut ShellRuntime, app: &App, target: FocusTarget) 
     if target == FocusTarget::InlineEdit {
         runtime.focus_inline();
     }
+    if target == FocusTarget::Terminal {
+        runtime.terminal.focus();
+    }
     if target == FocusTarget::Toolbar {
         runtime.top_bar.focus_toolbar(runtime.state.toolbar_mode());
     } else {

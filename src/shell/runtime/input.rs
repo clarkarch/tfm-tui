@@ -8,6 +8,7 @@
 use super::ShellRuntime;
 use super::files::MoveDirection;
 use super::notify_ops::OperationPlace;
+use super::terminal::TerminalHost;
 use super::{MenuKey, RuntimeEvent};
 use crate::browser::{Event as BrowserEvent, FocusMove};
 use crate::fs::location::Location;
@@ -23,7 +24,19 @@ use opentui::input::KeyEventKind;
 use opentui::keymap::Keymap;
 use opentui::prelude::{App, AppProxy, Cx, KeyCode, KeyEvent, Modifiers};
 use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
+
+/// What a terminal command does with its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TerminalIntent<'a> {
+    /// Open or focus the terminal only.
+    Open,
+    /// Paste the quoted path without submitting it.
+    Paste(&'a Path),
+    /// Type the quoted path and press Enter.
+    Run(&'a Path),
+}
 
 /// The capture mode projected for the key-capture closure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +318,7 @@ impl ShellRuntime {
                 self.apply_state_event(cx, ShellEvent::OpenMenu { source, settings });
             }
             Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
+            Action::RunInTerminal => self.run_in_terminal(cx),
             Action::TogglePreview => self.apply_state_event(cx, ShellEvent::TogglePreview),
             Action::DebugOverlay => self.apply_state_event(cx, ShellEvent::ToggleDebugOverlay),
             Action::MoveUp => self.dispatch_move(app, MoveDirection::Up, false),
@@ -382,6 +396,44 @@ impl ShellRuntime {
             Action::ZoomOut => self.apply_browser_event(app, BrowserEvent::ZoomOut),
             Action::ReverseSort => self.apply_browser_event(app, BrowserEvent::ReverseSort),
             other => self.push_info(app, other.label(), &format!("{} is not available yet.", other.label())),
+        }
+    }
+
+    /// Open the drawer at the focused item's parent and type its quoted path.
+    fn run_in_terminal(&mut self, cx: &mut Cx<'_>) {
+        let app = cx.app();
+        self.seed_file_focus(app);
+        let path = match self.browser.focus() {
+            crate::browser::Focus::Entry { path, .. } => path.clone(),
+            crate::browser::Focus::None => {
+                self.push_info(app, "Nothing selected", "Select an item to run.");
+                return;
+            }
+        };
+        self.open_terminal(cx, TerminalIntent::Run(&path));
+    }
+
+    /// Open the drawer, reusing a live shell, then act on the path.
+    ///
+    /// The path is absolute, so a reused shell does not need to start in the
+    /// item's parent. Only a drawer with no live shell is closed and reopened.
+    pub(super) fn open_terminal(&mut self, cx: &mut Cx<'_>, intent: TerminalIntent<'_>) {
+        if self.state.terminal_open() && self.terminal.is_open() {
+            self.apply_state_event(cx, ShellEvent::FocusTerminal);
+        } else {
+            if self.state.terminal_open() {
+                self.apply_state_event(cx, ShellEvent::CloseTerminal);
+            }
+            self.apply_state_event(cx, ShellEvent::ToggleTerminal);
+        }
+        let (path, submit) = match intent {
+            TerminalIntent::Open => return,
+            TerminalIntent::Paste(path) => (path, false),
+            TerminalIntent::Run(path) => (path, true),
+        };
+        let line = crate::terminal::paste::command_text(path, submit);
+        if let Err(message) = self.terminal.write(line.as_bytes()) {
+            self.push_error(cx.app(), "Terminal", &message);
         }
     }
 

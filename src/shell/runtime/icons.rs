@@ -127,6 +127,8 @@ impl ShellRuntime {
         // Dialogs own a close icon and settle outside the workspace surface,
         // so they need the same re-sync as every other icon owner.
         self.sync_dialog(app);
+        let settings = self.state.icons();
+        self.view.sync_terminal_close(&mut self.icon_runtime, settings);
         self.toasts.invalidate();
         self.sync_toasts(app);
     }

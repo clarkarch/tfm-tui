@@ -86,6 +86,22 @@ pub enum ConfigChange {
     PreviewWidth(u16),
     /// Change whether the preview starts open.
     PreviewEnabled(bool),
+    /// Change the terminal drawer height.
+    TerminalHeight(u16),
+    /// Change whether the drawer sits inside the file view.
+    TerminalInsideFileView(bool),
+    /// Change the terminal scrollback size in MiB.
+    TerminalScrollbackMb(u16),
+    /// Change whether a theme publish writes the shell palette.
+    TerminalThemeSync(bool),
+    /// Change whether the final screen stays after the shell exits.
+    TerminalKeepOpenOnExit(bool),
+    /// Change whether a drawer drop pastes quoted paths.
+    TerminalPasteOnDrop(bool),
+    /// Change whether the shell starts in the home directory.
+    TerminalOpenAtHome(bool),
+    /// Change the shell program override.
+    TerminalShell(String),
     /// Change whether a bare printable key starts a search.
     TypeToSearch(bool),
     /// Change whether arrows steer the file cursor while the search box owns input.
@@ -190,6 +206,14 @@ impl ConfigChange {
             Self::WheelStep(_) => ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep),
             Self::PreviewWidth(_) => ConfigKey::Preview(super::schema::PreviewKey::Width),
             Self::PreviewEnabled(_) => ConfigKey::Preview(super::schema::PreviewKey::Enabled),
+            Self::TerminalHeight(_) => ConfigKey::Terminal(super::schema::TerminalKey::Height),
+            Self::TerminalInsideFileView(_) => ConfigKey::Terminal(super::schema::TerminalKey::InsideFileView),
+            Self::TerminalScrollbackMb(_) => ConfigKey::Terminal(super::schema::TerminalKey::ScrollbackMb),
+            Self::TerminalThemeSync(_) => ConfigKey::Terminal(super::schema::TerminalKey::ThemeSync),
+            Self::TerminalKeepOpenOnExit(_) => ConfigKey::Terminal(super::schema::TerminalKey::KeepOpenOnExit),
+            Self::TerminalPasteOnDrop(_) => ConfigKey::Terminal(super::schema::TerminalKey::PasteOnDrop),
+            Self::TerminalOpenAtHome(_) => ConfigKey::Terminal(super::schema::TerminalKey::OpenAtHome),
+            Self::TerminalShell(_) => ConfigKey::Terminal(super::schema::TerminalKey::Shell),
             Self::TypeToSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::TypeToSearch),
             Self::SearchArrowNavigation(_) => ConfigKey::FileView(super::schema::FileViewKey::SearchArrowNavigation),
             Self::RecursiveSearch(_) => ConfigKey::FileView(super::schema::FileViewKey::RecursiveSearch),
@@ -295,7 +319,15 @@ impl ConfigChange {
             | Self::ThumbnailCache(_)
             | Self::IconCache(_)
             | Self::NotificationDurationMs(_)
-            | Self::NotificationAnimation(_) => None,
+            | Self::NotificationAnimation(_)
+            | Self::TerminalHeight(_)
+            | Self::TerminalInsideFileView(_)
+            | Self::TerminalScrollbackMb(_)
+            | Self::TerminalThemeSync(_)
+            | Self::TerminalKeepOpenOnExit(_)
+            | Self::TerminalPasteOnDrop(_)
+            | Self::TerminalOpenAtHome(_)
+            | Self::TerminalShell(_) => None,
         }
     }
 
@@ -305,6 +337,7 @@ impl ConfigChange {
         }
         match self {
             Self::ThemeName(name) => Value::String(name.as_str().to_owned()),
+            Self::TerminalShell(text) => Value::String(text.clone()),
             Self::ThemeMode(mode) => Value::String(mode.as_str().to_owned()),
             Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
             Self::TransparentBg(mode) => Value::String(mode.as_str().to_owned()),
@@ -341,8 +374,16 @@ impl ConfigChange {
             | Self::StreamedLoading(enabled)
             | Self::SmoothScrolling(enabled)
             | Self::Thumbnails(enabled)
-            | Self::NotificationAnimation(enabled) => Value::Boolean(*enabled),
-            Self::StatusBarPadding(value) | Self::StatusBarTransientMs(value) => Value::Integer(i64::from(*value)),
+            | Self::NotificationAnimation(enabled)
+            | Self::TerminalInsideFileView(enabled)
+            | Self::TerminalThemeSync(enabled)
+            | Self::TerminalKeepOpenOnExit(enabled)
+            | Self::TerminalPasteOnDrop(enabled)
+            | Self::TerminalOpenAtHome(enabled) => Value::Boolean(*enabled),
+            Self::StatusBarPadding(value)
+            | Self::StatusBarTransientMs(value)
+            | Self::TerminalHeight(value)
+            | Self::TerminalScrollbackMb(value) => Value::Integer(i64::from(*value)),
             Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
             Self::SidebarTitlePosition(position) => Value::String(position.as_str().to_owned()),
             Self::SidebarTitle(title) => Value::String(title.as_str().to_owned()),
@@ -839,7 +880,7 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
             }
             appearance.insert(spec.toml_key.to_owned(), change.toml_value());
         }
-        "sidebar" | "file-view" | "behavior" | "preview" | "status-bar" | "advanced" | "performance"
+        "sidebar" | "file-view" | "behavior" | "preview" | "terminal" | "status-bar" | "advanced" | "performance"
         | "notifications" | "keys" => {
             let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
             let Some(section) = section.as_table_mut() else {

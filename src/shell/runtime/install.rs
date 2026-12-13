@@ -31,6 +31,8 @@ pub(crate) struct ShellInstall<'a> {
     pub(crate) behavior: crate::config::BehaviorSettings,
     /// The validated preview settings.
     pub(crate) preview: crate::config::PreviewSettings,
+    /// The validated embedded-terminal settings.
+    pub(crate) terminal: crate::config::TerminalSettings,
     /// The validated status bar settings.
     pub(crate) status_bar: crate::config::StatusBarSettings,
     /// The validated diagnostics settings.
@@ -69,6 +71,7 @@ impl Default for ShellInstall<'_> {
             browser: crate::config::browser::BrowserSettings::default(),
             behavior: crate::config::BehaviorSettings::default(),
             preview: crate::config::PreviewSettings::default(),
+            terminal: crate::config::TerminalSettings::default(),
             status_bar: crate::config::StatusBarSettings::default(),
             advanced: crate::config::AdvancedSettings::default(),
             performance: crate::config::PerformanceSettings::default(),
@@ -127,6 +130,7 @@ pub(super) fn install_with_icon_setup(
         browser,
         behavior,
         preview,
+        terminal,
         status_bar,
         advanced,
         performance,
@@ -159,6 +163,7 @@ pub(super) fn install_with_icon_setup(
             browser,
             behavior,
             preview,
+            terminal,
             status_bar,
             advanced,
             performance,

@@ -5,12 +5,37 @@ use opentui::testing::{Capture, Cell, TestApp};
 use std::error::Error;
 use std::path::PathBuf;
 use std::time::Duration;
+use tfm::config::{Config, ConfigLocation, ConfigOrigin, LoadedConfig, TerminalSettings};
 use tfm::launch::Target;
 use tfm::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
 mod support;
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// A shell whose terminal cannot spawn, so a drawer test never forks a shell.
+fn shell_with_broken_terminal(app: &TestApp, tree: &TempTree) -> tfm::shell::ShellHandle {
+    let config = Config {
+        terminal: TerminalSettings::new(
+            12,
+            10,
+            true,
+            true,
+            true,
+            false,
+            "/nonexistent/tfm-test-shell".to_owned(),
+            true,
+        ),
+        ..Config::default()
+    };
+    let loaded = LoadedConfig {
+        config,
+        location: ConfigLocation { path: tree.root.join("config.toml"), origin: ConfigOrigin::Default },
+        warnings: Vec::new(),
+    };
+    support::no_open();
+    tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()))
+}
+
 #[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
 fn shell_with_places(
     app: &TestApp,
@@ -25,7 +50,7 @@ fn shell_with_places(
 fn shell_with_loaded(
     app: &TestApp,
     target: &Target,
-    loaded: &tfm::config::LoadedConfig,
+    loaded: &LoadedConfig,
     places: Option<tfm::places::PlacesEnvironment>,
 ) -> tfm::shell::ShellHandle {
     support::no_open();
@@ -195,17 +220,37 @@ fn a_resize_updates_the_visible_regions() {
 fn f4_opens_and_closes_the_terminal_drawer() {
     let app = TestApp::new(80, 20);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_broken_terminal(&app, &tree);
     settle_listing(&app, &shell);
 
     app.press("f4");
     let open = app.render().text();
-    assert!(open.contains("Terminal"), "the terminal is open:\n{open}");
-    assert!(open.contains("embedded terminal"), "the terminal empty state is visible:\n{open}");
+    assert!(open.contains("terminal ·"), "the terminal is open:\n{open}");
 
     app.press("f4");
     let closed = app.render().text();
-    assert!(!closed.contains("Terminal"), "the terminal is closed:\n{closed}");
+    assert!(!closed.contains("terminal ·"), "the terminal is closed:\n{closed}");
+}
+
+#[test]
+fn the_terminal_header_close_button_closes_the_drawer() {
+    let app = TestApp::new(80, 20);
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let shell = shell_with_broken_terminal(&app, &tree);
+    settle_listing(&app, &shell);
+
+    app.press("f4");
+    let open = app.render();
+    let row = u16::try_from(
+        open.text().lines().position(|line| line.contains("terminal ·")).expect("the drawer title is painted"),
+    )
+    .expect("the drawer row fits a terminal");
+    // The drawer is the last row of the file column at width 80: the sidebar
+    // takes 24 cells, and the close slot is the two cells before the right
+    // padding at column 79.
+    app.click(78, row);
+    let closed = app.render().text();
+    assert!(!closed.contains("terminal ·"), "the close button closes the drawer:\n{closed}");
 }
 
 #[test]
@@ -226,7 +271,7 @@ fn ctrl_q_quits_but_a_bare_q_does_not() {
 fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> {
     let app = TestApp::new(120, 24);
     let tree = TempTree::new().expect("the temporary directory should be created");
-    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    let shell = shell_with_broken_terminal(&app, &tree);
     settle_listing(&app, &shell);
 
     app.press("f3");
@@ -288,15 +333,9 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
 
     app.press("f4");
     let with_terminal = app.render();
-    assert_eq!(text_cell(&with_terminal, "Terminal")?.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
-    assert_eq!(
-        text_cell(&with_terminal, "The embedded terminal is not available yet.")?.fg,
-        OpenColor::rgb(0x8b, 0x94, 0x9e)
-    );
-    assert_eq!(
-        text_cell(&with_terminal, "The embedded terminal is not available yet.")?.bg,
-        OpenColor::rgb(0x01, 0x04, 0x09)
-    );
+    let terminal_title = text_cell(&with_terminal, "terminal ·")?;
+    assert_eq!(terminal_title.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(terminal_title.bg, OpenColor::rgb(0x01, 0x04, 0x09));
     Ok(())
 }
 

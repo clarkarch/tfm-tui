@@ -63,6 +63,7 @@ fn loaded(notifications: NotificationSettings) -> tfm::config::LoadedConfig {
             browser: BrowserSettings::default(),
             behavior: BehaviorSettings::default(),
             preview: PreviewSettings::default(),
+            terminal: tfm::config::TerminalSettings::default(),
             keys: KeyConfig::default(),
             theme: ThemeSettings::default(),
             ui: UiSettings::default(),

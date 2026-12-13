@@ -97,6 +97,17 @@ show-devices = true                      # Show drives in the sidebar.
 preview-width = 40                       # Preview pane width in cells, from 20 to 80.
 preview-enabled = false                  # Start with the preview pane open. F3 toggles it any time.
 
+[terminal]
+# Embedded terminal settings.
+height = 12                              # Drawer height in rows, from 4 to 30.
+inside-file-view = true                  # Place the drawer inside the file area instead of below the workspace.
+scrollback-mb = 10                       # Scrollback size in MiB, from 1 to 64.
+theme-sync = true                        # Recolor the shell when the theme changes.
+keep-open-on-exit = false                # Keep the final screen after the shell exits.
+paste-on-drop = true                     # Paste dropped paths into the shell.
+open-at-home = false                     # Start the shell in your home directory.
+shell = ""                               # The shell program; empty uses $SHELL.
+
 [status-bar]
 # Status bar settings.
 enabled = true                           # Show the selection bar in the file area.

@@ -71,6 +71,7 @@ impl Tree {
                 browser: BrowserSettings::default(),
                 behavior: tfm::config::BehaviorSettings::default(),
                 preview: tfm::config::PreviewSettings::default(),
+                terminal: tfm::config::TerminalSettings::default(),
                 keys: KeyConfig::default(),
                 theme: ThemeSettings::new(ThemeName::default(), ThemeMode::Dark, ThemeOverrides::default()),
                 ui: UiSettings::new(style, tfm::config::TransparentBg::Off, tfm::config::ThumbnailFit::Fit),

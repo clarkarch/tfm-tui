@@ -260,6 +260,8 @@ pub(crate) enum ShellEvent {
     FocusTerminal,
     /// Open and focus the terminal drawer, or close it.
     ToggleTerminal,
+    /// Close the terminal drawer without toggling an open one back on.
+    CloseTerminal,
     /// Show or hide the preview pane.
     TogglePreview,
     /// Show or hide the native debug overlay.
@@ -620,6 +622,7 @@ pub(crate) struct ShellState {
     wheel_step: u16,
     preview_open: bool,
     preview_width: u16,
+    terminal: crate::config::TerminalSettings,
     file_view: crate::config::BrowserView,
     key_config: crate::keys::config::KeyConfig,
     binding_errors: Vec<(crate::keys::action::Action, String)>,
@@ -660,6 +663,7 @@ impl ShellState {
         browser: crate::config::browser::BrowserSettings,
         behavior: crate::config::BehaviorSettings,
         preview: crate::config::PreviewSettings,
+        terminal: crate::config::TerminalSettings,
         keys: crate::keys::config::KeyConfig,
         status_bar: StatusBarSettings,
         advanced: AdvancedSettings,
@@ -683,6 +687,7 @@ impl ShellState {
             wheel_step: behavior.wheel_step(),
             preview_open: preview.enabled(),
             preview_width: preview.width(),
+            terminal,
             file_view: browser.preferences().view,
             key_config: keys,
             binding_errors: Vec::new(),
@@ -718,6 +723,7 @@ impl ShellState {
             ShellEvent::FocusRegion(region) => self.focus_region(region),
             ShellEvent::FocusTerminal => self.focus_terminal(),
             ShellEvent::ToggleTerminal => self.toggle_terminal(),
+            ShellEvent::CloseTerminal => self.close_terminal(),
             ShellEvent::TogglePreview => self.toggle_preview(),
             ShellEvent::ToggleDebugOverlay => self.toggle_debug_overlay(),
             ShellEvent::ViewportResized { width, height } => self.resize(width, height),
@@ -1190,6 +1196,14 @@ mod tests {
     }
 
     #[test]
+    fn a_live_terminal_height_change_asks_for_a_layout() {
+        let mut state = state(120, 24);
+        let effects = state.apply_config_change(ConfigChange::TerminalHeight(20));
+        assert_eq!(state.terminal().height(), 20);
+        assert!(effects.contains(&ShellEffect::Layout));
+    }
+
+    #[test]
     fn the_file_view_mirror_follows_set_file_view() {
         let mut state = state(120, 24);
         assert_eq!(state.settings_context().view(), crate::config::BrowserView::Grid);
@@ -1231,6 +1245,7 @@ mod tests {
             crate::config::browser::BrowserSettings::default(),
             crate::config::BehaviorSettings::default(),
             crate::config::PreviewSettings::default(),
+            crate::config::TerminalSettings::default(),
             crate::keys::config::KeyConfig::default(),
             crate::config::StatusBarSettings::default(),
             crate::config::AdvancedSettings::default(),
@@ -1379,6 +1394,23 @@ mod tests {
         state.transition(ShellEvent::ToggleTerminal);
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
         assert!(!state.terminal_open());
+    }
+
+    #[test]
+    fn closing_the_terminal_is_idempotent_and_restores_the_opening_focus() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        state.transition(ShellEvent::ToggleTerminal);
+
+        assert_eq!(
+            state.transition(ShellEvent::CloseTerminal),
+            vec![
+                ShellEffect::TerminalVisibility(false),
+                ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Sidebar)),
+            ]
+        );
+        assert!(!state.terminal_open());
+        assert_eq!(state.transition(ShellEvent::CloseTerminal), Vec::new());
     }
 
     #[test]

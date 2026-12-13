@@ -25,6 +25,7 @@
 //! - The gesture gate follows `Dnd::is_live` after every feed, so Escape and the
 //!   key layer never need the runtime.
 
+use super::terminal::TerminalHost;
 use super::{ClickState, ShellRuntime};
 use crate::browser::Event as BrowserEvent;
 use crate::dnd::{DndEffect, DndEvent, Payload, PendingItem, PendingToggle, Point, PressMods, Target};
@@ -132,7 +133,7 @@ impl ShellRuntime {
 
     /// Resolve the drop target under one cell, per the plan's hit order.
     pub(super) fn drop_target(&self, column: u16, row: u16) -> Option<Target> {
-        if self.terminal_host.is_open() && self.view.terminal_contains_point(column, row) {
+        if self.terminal.is_open() && self.view.terminal_contains_point(column, row) {
             return Some(Target::Terminal);
         }
         if let Some(index) = self.sidebar.place_for_point(column, row) {

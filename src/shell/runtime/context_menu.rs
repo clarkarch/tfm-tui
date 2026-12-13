@@ -15,6 +15,7 @@
 #![allow(clippy::single_match_else, clippy::indexing_slicing, reason = "one activation table reads top to bottom")]
 
 use super::ShellRuntime;
+use super::input::TerminalIntent;
 use crate::config::context_menu::{BuiltinCommand, MenuSurface};
 use crate::fs::location::Location;
 use crate::places::PlaceTarget;
@@ -411,6 +412,19 @@ impl ShellRuntime {
                 let effects = self.places.transition(crate::places::Event::Activate);
                 self.apply_places_effects(app, effects);
             }
+            BuiltinCommand::OpenInTerminal | BuiltinCommand::OpenTerminalHere | BuiltinCommand::RunInTerminal => {
+                let Some((directory, request)) = terminal_target(command, targets) else {
+                    self.push_info(app, command.label(), "No path for the terminal.");
+                    return;
+                };
+                self.navigate_fresh(app, Location::Directory(directory), None);
+                let intent = match &request {
+                    TerminalRequest::Open => TerminalIntent::Open,
+                    TerminalRequest::Paste(path) => TerminalIntent::Paste(path),
+                    TerminalRequest::Run(path) => TerminalIntent::Run(path),
+                };
+                self.open_terminal(cx, intent);
+            }
             BuiltinCommand::Header | BuiltinCommand::NoActions | BuiltinCommand::Customize => {}
             _ => self.push_info(app, command.label(), "Not available yet."),
         }
@@ -528,6 +542,40 @@ fn click_target(targets: &MenuTargets) -> Option<std::path::PathBuf> {
     match targets {
         MenuTargets::Items(paths) => paths.first().cloned(),
         MenuTargets::EmptyArea { .. } | MenuTargets::Place { .. } => None,
+    }
+}
+
+/// What a terminal command does once the drawer is open.
+enum TerminalRequest {
+    /// Open or focus the shell only.
+    Open,
+    /// Paste the path without submitting it.
+    Paste(std::path::PathBuf),
+    /// Type the path and press Enter.
+    Run(std::path::PathBuf),
+}
+
+/// The directory a terminal command opens in, and what it does with the path.
+fn terminal_target(command: BuiltinCommand, targets: &MenuTargets) -> Option<(std::path::PathBuf, TerminalRequest)> {
+    match targets {
+        MenuTargets::Items(paths) => {
+            let path = paths.first()?;
+            let clicked_dir = crate::sys::stat::stat(path).is_ok_and(|stat| crate::sys::stat::is_dir(&stat));
+            let directory = if clicked_dir {
+                path.clone()
+            } else {
+                path.parent().map_or_else(|| path.clone(), std::path::Path::to_path_buf)
+            };
+            let request = match command {
+                BuiltinCommand::RunInTerminal => TerminalRequest::Run(path.clone()),
+                BuiltinCommand::OpenInTerminal => TerminalRequest::Paste(path.clone()),
+                _ => TerminalRequest::Open,
+            };
+            Some((directory, request))
+        }
+        MenuTargets::EmptyArea { directory: Some(directory) }
+        | MenuTargets::Place { destination: Some(directory), .. } => Some((directory.clone(), TerminalRequest::Open)),
+        MenuTargets::EmptyArea { directory: None } | MenuTargets::Place { destination: None, .. } => None,
     }
 }
 

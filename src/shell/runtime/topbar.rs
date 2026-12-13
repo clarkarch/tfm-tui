@@ -63,6 +63,7 @@ impl ShellRuntime {
             self.state.sidebar_width(),
             self.state.preview_open(),
             self.state.preview_width(),
+            self.state.terminal().height(),
         );
         let resolved = self.published_theme;
         let resting_base = self.resting_icon_base(resolved.surface_base.bumped());

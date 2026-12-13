@@ -4,7 +4,7 @@ use super::advanced::OverlayCorner;
 use super::notification::NotificationSettings;
 use super::schema::{
     AdvancedKey, BehaviorKey, ConfigKey, FileViewKey, NotificationKey, PreviewKey, SettingSpec, SettingsCategory,
-    SidebarKey, StatusBarKey, visible_specs,
+    SidebarKey, StatusBarKey, TerminalKey, visible_specs,
 };
 use super::settings::labels::{mode_label, next_index, row_matches, theme_label};
 use super::status_bar::{
@@ -16,6 +16,7 @@ use crate::browser::geometry::{
     BrowserLayout, ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_GAP_RANGE, TILE_HEIGHT_RANGE,
     TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
 };
+use crate::config::TerminalSettings;
 use crate::config::{DOUBLE_CLICK_MS_RANGE, PREVIEW_WIDTH_RANGE, SIDEBAR_WIDTH_RANGE, WHEEL_STEP_RANGE};
 use crate::icons::{IconMode, IconSettings, IconStyle};
 use crate::keys::action::Action;
@@ -113,6 +114,8 @@ pub(crate) enum SettingsRowId {
     LoadingDelayMs,
     /// The wheel step per notch: list rows or grid cells.
     WheelStep,
+    /// One embedded-terminal row.
+    Terminal(TerminalKey),
     /// The preview pane width.
     PreviewWidth,
     /// Whether the preview starts open.
@@ -285,6 +288,8 @@ settings_context! {
     wheel_step: u16,
     /// The current file view.
     view: crate::config::BrowserView,
+    /// The embedded-terminal settings.
+    terminal: TerminalSettings,
     /// The preview pane width in cells.
     preview_width: u16,
     /// Whether the preview pane is open.
@@ -350,6 +355,11 @@ settings_getters! {
 }
 
 impl SettingsContext {
+    /// The embedded-terminal settings.
+    pub(crate) fn terminal(&self) -> &TerminalSettings {
+        &self.terminal
+    }
+
     /// The running keybinding configuration.
     pub(crate) fn keys(&self) -> &KeyConfig {
         &self.keys
@@ -576,6 +586,7 @@ impl SettingsModel {
         context: &SettingsContext,
     ) -> Option<SettingsAdjustment> {
         match id {
+            SettingsRowId::Terminal(key) => self.adjust_terminal(key, direction, context),
             SettingsRowId::ThemeName => {
                 let current = self.settings.name().as_str();
                 let mut choices = vec!["system".to_owned()];
@@ -1079,6 +1090,37 @@ impl SettingsModel {
     }
 
     #[allow(clippy::too_many_lines, reason = "one exhaustive row map keeps every key in one place")]
+    fn adjust_terminal(
+        &self,
+        key: TerminalKey,
+        direction: SettingDirection,
+        context: &SettingsContext,
+    ) -> Option<SettingsAdjustment> {
+        let current = context.terminal();
+        let change = match key {
+            TerminalKey::Height => ConfigChange::TerminalHeight(step_size(
+                current.height(),
+                crate::config::TERMINAL_HEIGHT_RANGE,
+                1,
+                direction,
+            )),
+            TerminalKey::InsideFileView => ConfigChange::TerminalInsideFileView(!current.inside_file_view()),
+            TerminalKey::ScrollbackMb => ConfigChange::TerminalScrollbackMb(step_size(
+                current.scrollback_mb(),
+                crate::config::TERMINAL_SCROLLBACK_MB_RANGE,
+                1,
+                direction,
+            )),
+            TerminalKey::ThemeSync => ConfigChange::TerminalThemeSync(!current.theme_sync()),
+            TerminalKey::KeepOpenOnExit => ConfigChange::TerminalKeepOpenOnExit(!current.keep_open_on_exit()),
+            TerminalKey::PasteOnDrop => ConfigChange::TerminalPasteOnDrop(!current.paste_on_drop()),
+            TerminalKey::OpenAtHome => ConfigChange::TerminalOpenAtHome(!current.open_at_home()),
+            TerminalKey::Shell => return None,
+        };
+        Some(SettingsAdjustment { settings: self.settings.clone(), change })
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one exhaustive row map keeps every key in one place")]
     fn row_for(&self, spec: SettingSpec, context: &SettingsContext) -> Option<SettingsRow> {
         let id = match spec.key {
             ConfigKey::ThemeName => SettingsRowId::ThemeName,
@@ -1138,6 +1180,7 @@ impl SettingsModel {
                 BehaviorKey::SmoothScrolling => SettingsRowId::SmoothScrolling,
                 BehaviorKey::SmoothScrollMs => SettingsRowId::SmoothScrollMs,
             },
+            ConfigKey::Terminal(terminal_key) => SettingsRowId::Terminal(terminal_key),
             ConfigKey::Preview(preview_key) => match preview_key {
                 PreviewKey::Width => SettingsRowId::PreviewWidth,
                 PreviewKey::Enabled => SettingsRowId::PreviewEnabled,
@@ -1189,6 +1232,7 @@ impl SettingsModel {
     }
 
     /// The current human-readable value for one row.
+    #[allow(clippy::too_many_lines, reason = "one exhaustive value map keeps every row in one place")]
     fn row_value(&self, id: SettingsRowId, context: &SettingsContext) -> String {
         match id {
             SettingsRowId::ThemeName => theme_label(self.settings.name()),
@@ -1222,6 +1266,22 @@ impl SettingsModel {
             SettingsRowId::WheelStep => match context.view() {
                 crate::config::BrowserView::Grid => format!("{} cells", context.wheel_step()),
                 crate::config::BrowserView::List => format!("{} rows", context.wheel_step()),
+            },
+            SettingsRowId::Terminal(key) => match key {
+                TerminalKey::Height => format!("{} rows", context.terminal().height()),
+                TerminalKey::InsideFileView => on_off(context.terminal().inside_file_view()),
+                TerminalKey::ScrollbackMb => format!("{} MiB", context.terminal().scrollback_mb()),
+                TerminalKey::ThemeSync => on_off(context.terminal().theme_sync()),
+                TerminalKey::KeepOpenOnExit => on_off(context.terminal().keep_open_on_exit()),
+                TerminalKey::PasteOnDrop => on_off(context.terminal().paste_on_drop()),
+                TerminalKey::OpenAtHome => on_off(context.terminal().open_at_home()),
+                TerminalKey::Shell => {
+                    if context.terminal().shell().is_empty() {
+                        "$SHELL".to_owned()
+                    } else {
+                        context.terminal().shell().to_owned()
+                    }
+                }
             },
             SettingsRowId::PreviewWidth => format!("{} cells", context.preview_width()),
             SettingsRowId::PreviewEnabled => on_off(context.preview_enabled()),
@@ -1338,7 +1398,12 @@ fn size_adjustment(
     direction: SettingDirection,
     change: fn(u16) -> ConfigChange,
 ) -> SettingsAdjustment {
-    let next = match direction {
+    SettingsAdjustment { settings: model.settings.clone(), change: change(step_size(current, range, step, direction)) }
+}
+
+/// Step one bounded size, wrapping at both ends.
+fn step_size(current: u16, range: (u16, u16), step: u16, direction: SettingDirection) -> u16 {
+    match direction {
         SettingDirection::Previous => {
             if current <= range.0 {
                 range.1
@@ -1353,8 +1418,7 @@ fn size_adjustment(
                 current.saturating_add(step).min(range.1)
             }
         }
-    };
-    SettingsAdjustment { settings: model.settings.clone(), change: change(next) }
+    }
 }
 
 /// The On/Off label for one boolean row.
@@ -1384,6 +1448,7 @@ mod tests {
     };
     use crate::config::NotificationSettings;
     use crate::config::advanced::OverlayCorner;
+    use crate::config::schema::TerminalKey;
     use crate::config::ui::{ThumbnailFit, TransparentBg, UiStyle};
     use crate::config::writer::ConfigChange;
     use crate::icons::{IconMode, IconSettings, IconStyle};
@@ -1427,6 +1492,7 @@ mod tests {
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
+            crate::config::TerminalSettings::default(),
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
             true,
@@ -1456,7 +1522,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 144);
+        assert_eq!(rows.len(), 151);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1488,50 +1554,57 @@ mod tests {
         assert_eq!(rows[28].id, SettingsRowId::ShowDevices);
         assert_eq!(rows[29].id, SettingsRowId::PreviewWidth);
         assert_eq!(rows[30].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[31].id, SettingsRowId::StatusEnabled);
-        assert_eq!(rows[32].id, SettingsRowId::StatusAlign);
-        assert_eq!(rows[33].id, SettingsRowId::StatusPadding);
-        assert_eq!(rows[34].id, SettingsRowId::StatusSurface);
-        assert_eq!(rows[35].id, SettingsRowId::StatusCount);
-        assert_eq!(rows[36].id, SettingsRowId::StatusShowSize);
-        assert_eq!(rows[37].id, SettingsRowId::StatusSizeFormat);
-        assert_eq!(rows[38].id, SettingsRowId::StatusShowHidden);
-        assert_eq!(rows[39].id, SettingsRowId::StatusShowBreakdown);
-        assert_eq!(rows[40].id, SettingsRowId::StatusShowSort);
-        assert_eq!(rows[41].id, SettingsRowId::StatusShowView);
-        assert_eq!(rows[42].id, SettingsRowId::StatusClick);
-        assert_eq!(rows[43].id, SettingsRowId::StatusPosition);
-        assert_eq!(rows[44].id, SettingsRowId::StatusTransient);
-        assert_eq!(rows[45].id, SettingsRowId::StatusTransientMs);
-        assert_eq!(rows[46].id, SettingsRowId::StatusTransientNavigation);
-        assert_eq!(rows[47].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[48].id, SettingsRowId::DragThresholdCells);
-        assert_eq!(rows[49].id, SettingsRowId::LoadingDelayMs);
-        assert_eq!(rows[50].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[51].id, SettingsRowId::SmoothScrolling);
-        assert_eq!(rows[52].id, SettingsRowId::SmoothScrollMs);
-        assert_eq!(rows[53].id, SettingsRowId::NotificationDurationMs);
-        assert_eq!(rows[54].id, SettingsRowId::NotificationDesktop);
-        assert_eq!(rows[55].id, SettingsRowId::NotificationAnimation);
-        assert_eq!(rows[56].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[57].id, SettingsRowId::ContextEnabled);
-        assert_eq!(rows[58].id, SettingsRowId::ContextShowIcons);
-        assert_eq!(rows[59].id, SettingsRowId::ContextShowShortcuts);
-        assert_eq!(rows[60].id, SettingsRowId::ContextLabelCounts);
-        assert_eq!(rows[61].id, SettingsRowId::ContextShowHeader);
-        assert_eq!(rows[62].id, SettingsRowId::ContextShowCustomizeRow);
-        assert_eq!(rows[63].id, SettingsRowId::ContextTypeAhead);
-        assert_eq!(rows[64].id, SettingsRowId::ContextAnimateReorder);
-        assert_eq!(rows[65].id, SettingsRowId::ContextReorderMs);
-        assert_eq!(rows[66].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[67].id, SettingsRowId::StreamedLoading);
-        assert_eq!(rows[68].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[69].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[70].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[71].id, SettingsRowId::IconCache);
-        assert_eq!(rows[72].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[73].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[143].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[31].id, SettingsRowId::Terminal(TerminalKey::Height));
+        assert_eq!(rows[32].id, SettingsRowId::Terminal(TerminalKey::InsideFileView));
+        assert_eq!(rows[33].id, SettingsRowId::Terminal(TerminalKey::ScrollbackMb));
+        assert_eq!(rows[34].id, SettingsRowId::Terminal(TerminalKey::ThemeSync));
+        assert_eq!(rows[35].id, SettingsRowId::Terminal(TerminalKey::KeepOpenOnExit));
+        assert_eq!(rows[36].id, SettingsRowId::Terminal(TerminalKey::PasteOnDrop));
+        assert_eq!(rows[37].id, SettingsRowId::Terminal(TerminalKey::OpenAtHome));
+        assert_eq!(rows[38].id, SettingsRowId::StatusEnabled);
+        assert_eq!(rows[39].id, SettingsRowId::StatusAlign);
+        assert_eq!(rows[40].id, SettingsRowId::StatusPadding);
+        assert_eq!(rows[41].id, SettingsRowId::StatusSurface);
+        assert_eq!(rows[42].id, SettingsRowId::StatusCount);
+        assert_eq!(rows[43].id, SettingsRowId::StatusShowSize);
+        assert_eq!(rows[44].id, SettingsRowId::StatusSizeFormat);
+        assert_eq!(rows[45].id, SettingsRowId::StatusShowHidden);
+        assert_eq!(rows[46].id, SettingsRowId::StatusShowBreakdown);
+        assert_eq!(rows[47].id, SettingsRowId::StatusShowSort);
+        assert_eq!(rows[48].id, SettingsRowId::StatusShowView);
+        assert_eq!(rows[49].id, SettingsRowId::StatusClick);
+        assert_eq!(rows[50].id, SettingsRowId::StatusPosition);
+        assert_eq!(rows[51].id, SettingsRowId::StatusTransient);
+        assert_eq!(rows[52].id, SettingsRowId::StatusTransientMs);
+        assert_eq!(rows[53].id, SettingsRowId::StatusTransientNavigation);
+        assert_eq!(rows[54].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[55].id, SettingsRowId::DragThresholdCells);
+        assert_eq!(rows[56].id, SettingsRowId::LoadingDelayMs);
+        assert_eq!(rows[57].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[58].id, SettingsRowId::SmoothScrolling);
+        assert_eq!(rows[59].id, SettingsRowId::SmoothScrollMs);
+        assert_eq!(rows[60].id, SettingsRowId::NotificationDurationMs);
+        assert_eq!(rows[61].id, SettingsRowId::NotificationDesktop);
+        assert_eq!(rows[62].id, SettingsRowId::NotificationAnimation);
+        assert_eq!(rows[63].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[64].id, SettingsRowId::ContextEnabled);
+        assert_eq!(rows[65].id, SettingsRowId::ContextShowIcons);
+        assert_eq!(rows[66].id, SettingsRowId::ContextShowShortcuts);
+        assert_eq!(rows[67].id, SettingsRowId::ContextLabelCounts);
+        assert_eq!(rows[68].id, SettingsRowId::ContextShowHeader);
+        assert_eq!(rows[69].id, SettingsRowId::ContextShowCustomizeRow);
+        assert_eq!(rows[70].id, SettingsRowId::ContextTypeAhead);
+        assert_eq!(rows[71].id, SettingsRowId::ContextAnimateReorder);
+        assert_eq!(rows[72].id, SettingsRowId::ContextReorderMs);
+        assert_eq!(rows[73].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[74].id, SettingsRowId::StreamedLoading);
+        assert_eq!(rows[75].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[76].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[77].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[78].id, SettingsRowId::IconCache);
+        assert_eq!(rows[79].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[80].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[150].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 71);
@@ -1756,6 +1829,7 @@ mod tests {
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::List,
+            crate::config::TerminalSettings::default(),
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
             true,
@@ -1798,6 +1872,7 @@ mod tests {
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
+            crate::config::TerminalSettings::default(),
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
             true,
@@ -1848,6 +1923,7 @@ mod tests {
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
+            crate::config::TerminalSettings::default(),
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
             true,
@@ -1945,6 +2021,7 @@ mod tests {
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
+            crate::config::TerminalSettings::default(),
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
             true,
@@ -2020,6 +2097,7 @@ mod tests {
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
+            crate::config::TerminalSettings::default(),
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
             true,
@@ -2140,6 +2218,32 @@ mod tests {
     }
 
     #[test]
+    fn terminal_rows_cycle_and_toggle() {
+        let model = model();
+        let context = context(UiStyle::Solid);
+        let rows = model.rows("", &context, Some(super::SettingsCategory::Terminal));
+        assert_eq!(rows.len(), 7, "the shell row is TOML-only");
+
+        let height = model
+            .adjust(SettingsRowId::Terminal(TerminalKey::Height), SettingDirection::Next, &context)
+            .expect("the height row adjusts");
+        assert_eq!(height.change, ConfigChange::TerminalHeight(13));
+
+        let placement = model
+            .adjust(SettingsRowId::Terminal(TerminalKey::InsideFileView), SettingDirection::Next, &context)
+            .expect("the placement row adjusts");
+        assert_eq!(placement.change, ConfigChange::TerminalInsideFileView(false));
+
+        let keep = model
+            .adjust(SettingsRowId::Terminal(TerminalKey::KeepOpenOnExit), SettingDirection::Next, &context)
+            .expect("the keep row adjusts");
+        assert_eq!(keep.change, ConfigChange::TerminalKeepOpenOnExit(true));
+
+        let shell = model.adjust(SettingsRowId::Terminal(TerminalKey::Shell), SettingDirection::Next, &context);
+        assert!(shell.is_none(), "the shell override has no GUI row");
+    }
+
+    #[test]
     fn wrap_and_ellipsis_rows_cycle_their_choices() {
         let model = model();
         let adjustment = model
@@ -2157,7 +2261,7 @@ mod tests {
     fn rows_filter_by_label_help_and_current_value() {
         let model = model();
 
-        assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 2);
+        assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 3);
         assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 6);
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
@@ -2375,6 +2479,7 @@ mod tests {
             crate::config::LOADING_DELAY_MS_DEFAULT,
             crate::config::WHEEL_STEP_DEFAULT,
             crate::config::BrowserView::Grid,
+            crate::config::TerminalSettings::default(),
             crate::config::PREVIEW_WIDTH_DEFAULT,
             false,
             true,

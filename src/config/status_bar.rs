@@ -489,7 +489,15 @@ impl StatusBarSettings {
             | ConfigChange::SmoothScrollMs(_)
             | ConfigChange::NotificationDurationMs(_)
             | ConfigChange::NotificationDesktop(_)
-            | ConfigChange::NotificationAnimation(_) => {}
+            | ConfigChange::NotificationAnimation(_)
+            | ConfigChange::TerminalHeight(_)
+            | ConfigChange::TerminalInsideFileView(_)
+            | ConfigChange::TerminalScrollbackMb(_)
+            | ConfigChange::TerminalThemeSync(_)
+            | ConfigChange::TerminalKeepOpenOnExit(_)
+            | ConfigChange::TerminalPasteOnDrop(_)
+            | ConfigChange::TerminalOpenAtHome(_)
+            | ConfigChange::TerminalShell(_) => {}
         }
         next
     }

@@ -22,6 +22,7 @@ impl ShellRuntime {
             browser,
             behavior,
             preview,
+            terminal: terminal_settings,
             status_bar,
             advanced,
             performance,
@@ -43,6 +44,7 @@ impl ShellRuntime {
             browser,
             behavior,
             preview,
+            terminal_settings.clone(),
             keys.clone(),
             status_bar,
             advanced,
@@ -58,7 +60,16 @@ impl ShellRuntime {
         let open_theme = theme_adapter::to_opentui(&resolved, state.transparent_bg());
         app.set_theme(open_theme);
 
-        let mut view = ShellView::new(app, target, proxy, ui.style(), ui.transparent_bg(), resolved, status_bar);
+        let mut view = ShellView::new(
+            app,
+            target,
+            proxy,
+            ui.style(),
+            ui.transparent_bg(),
+            resolved,
+            status_bar,
+            &terminal_settings,
+        );
         view.apply_theme(open_theme);
         view.show_sidebar_title(state.sidebar().title());
         view.apply_layout(ShellLayout::calculate(
@@ -66,9 +77,16 @@ impl ShellRuntime {
             state.sidebar_width(),
             state.preview_open(),
             state.preview_width(),
+            state.terminal().height(),
         ));
         let terminal_open = state.terminal_open();
         view.set_terminal_visible(terminal_open);
+        let embedded_terminal =
+            super::terminal::EmbeddedTerminal::new(proxy, view.terminal_view(), terminal_open, &terminal_settings);
+        // The launch theme must reach the shell before it spawns, through the
+        // same path a live publish uses, or a fresh launch shows the default
+        // terminal palette until the next theme switch.
+        embedded_terminal.sync_theme(&resolved, state.transparent_bg());
         view.set_notice(state.notice());
         let initial_focus = state.focus_target();
         view.set_focus(initial_focus);
@@ -96,6 +114,7 @@ impl ShellRuntime {
 
         let icon_cache = performance.icon_cache();
         let mut icon_runtime = icons::build_icon_runtime(app, ui, icon_cache);
+        view.sync_terminal_close(&mut icon_runtime, icons);
         let icons_pending = icon_runtime.pending_counter();
         let graphics = icons::graphics_support_from_app(app);
         let cell = icon_runtime.metrics().cell();
@@ -140,7 +159,7 @@ impl ShellRuntime {
         let mut runtime = Self {
             state,
             view,
-            terminal_host: Box::new(super::terminal::PlaceholderTerminal::new(terminal_open)),
+            terminal: embedded_terminal,
             menu,
             context_view,
             context_gate,

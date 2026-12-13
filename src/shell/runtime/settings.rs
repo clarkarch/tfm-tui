@@ -155,7 +155,15 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
-            ConfigChange::SidebarWidth(_) => {
+            ConfigChange::SidebarWidth(_) | ConfigChange::TerminalHeight(_) => {
+                self.apply_effect(cx.app(), ShellEffect::Layout);
+                self.sync_file_area(cx.app());
+                self.sync_menu();
+            }
+            ConfigChange::TerminalInsideFileView(inside) => {
+                // Moving the drawer between the workspace and the file column
+                // reparents the mounted terminal, so its live session survives.
+                self.view.set_terminal_placement(*inside);
                 self.apply_effect(cx.app(), ShellEffect::Layout);
                 self.sync_file_area(cx.app());
                 self.sync_menu();
@@ -190,6 +198,22 @@ impl ShellRuntime {
             | ConfigChange::LoadingDelayMs(_)
             | ConfigChange::TypeToSearch(_)
             | ConfigChange::SearchArrowNavigation(_) => {
+                self.sync_menu();
+            }
+            ConfigChange::TerminalThemeSync(_) => {
+                // Apply the live flag first: turning sync back on must write
+                // the palette now, and turning it off must not write once more.
+                self.apply_settings_to_terminal();
+                let resolved = self.published_theme;
+                self.terminal.sync_theme(&resolved, self.state.transparent_bg());
+                self.sync_menu();
+            }
+            ConfigChange::TerminalScrollbackMb(_)
+            | ConfigChange::TerminalKeepOpenOnExit(_)
+            | ConfigChange::TerminalPasteOnDrop(_)
+            | ConfigChange::TerminalOpenAtHome(_)
+            | ConfigChange::TerminalShell(_) => {
+                self.apply_settings_to_terminal();
                 self.sync_menu();
             }
             ConfigChange::WheelStep(_)
@@ -644,6 +668,12 @@ impl ShellRuntime {
         self.search_arrow_gate.sync(self.state.search_arrow_navigation());
     }
 
+    /// Push the live terminal settings into the widget adapter.
+    fn apply_settings_to_terminal(&mut self) {
+        let settings = self.state.terminal().clone();
+        self.terminal.apply_settings(&settings);
+    }
+
     pub(super) fn publish_theme(&mut self, cx: &mut Cx<'_>, resolved: &ResolvedTheme) {
         let changed_colors = self
             .published_theme
@@ -663,6 +693,7 @@ impl ShellRuntime {
         self.list.apply_theme(&open_theme);
         self.sidebar.apply_theme(&open_theme);
         self.top_bar.apply_theme(open_theme);
+        self.terminal.sync_theme(resolved, self.state.transparent_bg());
         self.published_theme = *resolved;
         self.repaint_icon_surfaces(cx.app());
     }

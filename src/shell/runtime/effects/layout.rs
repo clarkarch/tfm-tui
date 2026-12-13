@@ -12,6 +12,7 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
         runtime.state.sidebar_width(),
         runtime.state.preview_open(),
         runtime.state.preview_width(),
+        runtime.state.terminal().height(),
     );
     runtime.view.apply_layout(layout);
     runtime.menu.apply_layout(runtime.state.viewport(), menu_panel_kind(runtime.state.menu_view()));
@@ -23,11 +24,54 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
 
 pub(crate) fn terminal_visibility(runtime: &mut ShellRuntime, app: &App, visible: bool) {
     runtime.view.set_terminal_visible(visible);
-    // The host follows the drawer, so a closed drawer is never a drop target.
-    runtime.terminal_host = Box::new(super::super::terminal::PlaceholderTerminal::new(visible));
+    // The session follows the drawer, but only a real close hangs up the
+    // process group. Hiding the drawer later must not end a session.
+    runtime.terminal.set_visible(visible);
+    let notices = if visible {
+        let cwd = terminal_cwd(runtime);
+        runtime.terminal.open(cwd)
+    } else {
+        runtime.terminal.close()
+    };
+    for notice in notices {
+        runtime.push_error(app, "Terminal", &notice.message);
+    }
+    runtime.view.set_terminal_title(&runtime.terminal.title());
     // The drawer changes the workspace height, so every scroll
     // viewport must re-derive its explicit height.
     runtime.sync_file_area(app);
+}
+
+/// The shell's starting directory: the browser's folder, or `$HOME` for a
+/// virtual location.
+fn terminal_cwd(runtime: &ShellRuntime) -> std::path::PathBuf {
+    terminal_start(
+        runtime.browser.location().as_path(),
+        runtime.state.terminal().open_at_home(),
+        home_directory(runtime),
+    )
+}
+
+/// Choose the shell's starting directory from the browser location.
+fn terminal_start(
+    location: Option<&std::path::Path>,
+    open_at_home: bool,
+    home: std::path::PathBuf,
+) -> std::path::PathBuf {
+    if open_at_home {
+        return home;
+    }
+    location.map_or(home.clone(), std::path::Path::to_path_buf)
+}
+
+/// The home directory, from the injected places environment or the process.
+fn home_directory(runtime: &ShellRuntime) -> std::path::PathBuf {
+    runtime
+        .places_environment
+        .as_ref()
+        .map(|environment| environment.home().to_path_buf())
+        .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))
+        .unwrap_or_else(|| std::path::PathBuf::from("/"))
 }
 
 fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
@@ -36,5 +80,19 @@ fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
         Some(MenuState::Settings { .. }) => MenuPanelKind::Settings,
         Some(MenuState::Help) => MenuPanelKind::Help,
         Some(MenuState::About) => MenuPanelKind::About,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_start;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn the_terminal_starts_at_home_or_the_browser_folder() {
+        let home = PathBuf::from("/home/u");
+        assert_eq!(terminal_start(Some(Path::new("/tmp/x")), false, home.clone()), PathBuf::from("/tmp/x"));
+        assert_eq!(terminal_start(Some(Path::new("/tmp/x")), true, home.clone()), home);
+        assert_eq!(terminal_start(None, false, home.clone()), home, "a virtual location falls back home");
     }
 }

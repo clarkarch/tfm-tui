@@ -94,6 +94,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
             browser: BrowserSettings::default(),
             behavior: tfm::config::BehaviorSettings::default(),
             preview: tfm::config::PreviewSettings::default(),
+            terminal: tfm::config::TerminalSettings::default(),
             keys: KeyConfig::default(),
             theme: ThemeSettings::default(),
             ui: UiSettings::new(ui_style, tfm::config::TransparentBg::Off, tfm::config::ThumbnailFit::Fit),
@@ -1196,7 +1197,7 @@ fn escape_in_the_terminal_does_not_open_the_menu() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("Settings"), "the terminal should keep Escape:\n{text}");
-    assert!(text.contains("Terminal"), "the terminal should stay open:\n{text}");
+    assert!(text.contains("terminal ·"), "the terminal should stay open:\n{text}");
     Ok(())
 }
 
@@ -1600,7 +1601,7 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     let text = app.render().text();
     assert!(!text.contains("or wheel to scroll"), "six Appearance rows fit without a hint:\n{text}");
 
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.press("down");
     }
     app.press("enter");
@@ -1631,7 +1632,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.press("down");
     }
     app.press("enter");

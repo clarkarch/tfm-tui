@@ -167,6 +167,7 @@ pub(super) struct ShellStartup<'a> {
     pub(super) browser: crate::config::browser::BrowserSettings,
     pub(super) behavior: crate::config::BehaviorSettings,
     pub(super) preview: crate::config::PreviewSettings,
+    pub(super) terminal: crate::config::TerminalSettings,
     pub(super) status_bar: crate::config::StatusBarSettings,
     pub(super) advanced: crate::config::AdvancedSettings,
     pub(super) performance: crate::config::PerformanceSettings,
@@ -194,7 +195,7 @@ struct ShellRuntime {
     state: ShellState,
     view: ShellView,
     /// The embedded terminal behind the drawer, the paste seam for a drop.
-    terminal_host: Box<dyn terminal::TerminalHost>,
+    terminal: terminal::EmbeddedTerminal,
     menu: MenuView,
     context_view: super::context_menu_view::ContextMenuView,
     context_gate: super::context_menu_view::ContextMenuGate,
@@ -480,6 +481,8 @@ impl ShellRuntime {
             }
             RuntimeEvent::ToastProgress { id, action } => dispatch::notify::progress(self, cx.app(), *id, *action),
             RuntimeEvent::TerminalFocus(focused) => dispatch::window::terminal_focus(self, cx.app(), *focused),
+            RuntimeEvent::TerminalExited { id, status } => dispatch::terminal::exited(self, cx, *id, *status),
+            RuntimeEvent::TerminalPaneFocus => dispatch::terminal::pane_focus(self, cx),
             RuntimeEvent::Op(event) => dispatch::notify::op(self, cx.app(), event),
             RuntimeEvent::OpToastDue { batch, generation } => {
                 dispatch::notify::op_toast_due(self, cx.app(), *batch, *generation);
@@ -569,6 +572,8 @@ impl ShellRuntime {
         }
         self.shut_down = true;
         self.stop_edge_scroll(app);
+        // Hang up the shell's process group before the workers stop.
+        let _ = self.terminal.close();
         dnd::shutdown(self, app);
         dnd_remote::shutdown(self, app);
         effects::quit::cancel_config_retry(self, app);
@@ -783,6 +788,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -797,6 +803,7 @@ mod tests {
                 listing_backend: Arc::new(SystemListingBackend),
             },
         )));
+        runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
         let handler = Rc::clone(&runtime);
         app.on_message(move |cx, event| {
             if let Ok(mut runtime) = handler.try_borrow_mut() {
@@ -850,6 +857,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -864,6 +872,7 @@ mod tests {
                 listing_backend: Arc::new(SystemListingBackend),
             },
         )));
+        runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
         let handler = Rc::clone(&runtime);
         app.on_message(move |cx, event| {
             if let Ok(mut runtime) = handler.try_borrow_mut() {
@@ -899,6 +908,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -913,6 +923,7 @@ mod tests {
                 listing_backend: Arc::new(SystemListingBackend),
             },
         )));
+        runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
         let handler = Rc::clone(&runtime);
         app.on_message(move |cx, event| {
             if let Ok(mut runtime) = handler.try_borrow_mut() {
@@ -1666,6 +1677,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -1710,6 +1722,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -1831,6 +1844,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -1995,6 +2009,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -2038,6 +2053,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -2123,6 +2139,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -2179,6 +2196,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -2423,6 +2441,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -2769,6 +2788,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced: crate::config::AdvancedSettings::default(),
                 performance: crate::config::PerformanceSettings::default(),
@@ -2887,6 +2907,7 @@ mod tests {
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),
                 advanced,
                 performance: crate::config::PerformanceSettings::default(),
@@ -5077,8 +5098,15 @@ mod tests {
     /// The first cell of the drawer's title row.
     fn drawer_title(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> (u16, u16) {
         let runtime = runtime.borrow();
-        let top = (0..32).find(|row| runtime.view.terminal_contains_point(1, *row)).expect("the drawer is open");
-        (1, top)
+        // The drawer can sit inside the file column, so find its own top-left
+        // instead of assuming it starts at the left edge of the screen.
+        let top = (0..32)
+            .find(|row| (0..120).any(|column| runtime.view.terminal_contains_point(column, *row)))
+            .expect("the drawer is open");
+        let left = (0..120)
+            .find(|column| runtime.view.terminal_contains_point(*column, top))
+            .expect("the drawer has a left edge");
+        (left.saturating_add(1), top)
     }
 
     /// One cell inside the drawer, scanned from the bottom of the screen.
@@ -5093,6 +5121,18 @@ mod tests {
         let (x, y) = cell_at(cell.0, cell.1);
         let frame = app.render();
         (x.saturating_sub(8)..x.saturating_add(8)).map(|column| frame.cell(column, y).map(|paint| paint.bg)).collect()
+    }
+
+    #[test]
+    fn the_launch_theme_reaches_the_terminal_widget() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let runtime = runtime.borrow();
+
+        let (theme, transparent_bg) = runtime.terminal.last_theme_sync().expect("boot pushes the launch palette");
+        assert_eq!(theme, runtime.published_theme, "the shell gets the same resolved theme");
+        assert_eq!(transparent_bg, crate::config::TransparentBg::Off, "the default mode leaves the terminal opaque");
     }
 
     #[test]
@@ -5141,7 +5181,65 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_cues_only_while_open_and_the_placeholder_refuses_the_drop() {
+    fn the_terminal_background_is_opaque_while_transparent_bg_is_off() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        app.press("f4");
+        let _ = app.render();
+        let cell = terminal_cell(&app, &runtime);
+        let frame = app.render();
+        let paint = frame.cell(u32::from(cell.0), u32::from(cell.1)).expect("the drawer has cells");
+        assert_eq!(paint.bg, app.theme().background, "the shell keeps the opaque canvas");
+    }
+
+    #[test]
+    fn keep_on_exit_controls_whether_the_drawer_stays() {
+        use crate::config::writer::ConfigChange;
+        use crate::terminal::session::Exit;
+
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        app.press("f4");
+        assert!(runtime.borrow().state.terminal_open());
+
+        let _ = app.proxy().send(super::RuntimeEvent::TerminalExited { id: 1, status: Exit::Code(0) });
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(10));
+                !runtime.borrow().state.terminal_open()
+            }),
+            "keep on exit is off by default, so an exit closes the drawer"
+        );
+
+        let _ = runtime.borrow_mut().state.apply_config_change(ConfigChange::TerminalKeepOpenOnExit(true));
+        app.press("f4");
+        let _ = app.proxy().send(super::RuntimeEvent::TerminalExited { id: 2, status: Exit::Code(0) });
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(10));
+                runtime.borrow().terminal.is_exited()
+            }),
+            "the exit reaches the session"
+        );
+        assert!(runtime.borrow().state.terminal_open(), "keep on exit keeps the final screen");
+
+        let _ = runtime.borrow_mut().state.apply_config_change(ConfigChange::TerminalKeepOpenOnExit(false));
+        app.press("f4");
+        app.press("f4");
+        let _ = app.proxy().send(super::RuntimeEvent::TerminalExited { id: 3, status: Exit::Code(7) });
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(10));
+                !runtime.borrow().state.terminal_open()
+            }),
+            "keep on exit off closes the drawer when the shell ends"
+        );
+    }
+
+    #[test]
+    fn the_terminal_cues_only_while_open_and_a_running_shell_takes_the_drop() {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
         let runtime = thumbnail_runtime(&app, &tree);
@@ -5168,14 +5266,7 @@ mod tests {
 
         dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", cell.0, cell.1)));
         let frames = dnd_frames(&app);
-        assert!(frames.iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=0")), "the placeholder refuses");
-        app.advance(Duration::from_millis(50));
-        assert!(app.render().text().contains("Terminal paste is"), "the toast wraps inside the panel");
-        assert_eq!(
-            app.render().cell(u32::from(title.0), u32::from(title.1)).map(|paint| paint.fg),
-            Some(crate::shell::theme_adapter::to_open_color(runtime.borrow().published_theme.text_muted)),
-            "the cue clears after the refusal"
-        );
+        assert!(frames.iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=2")), "a running shell accepts the paste");
     }
 
     #[test]

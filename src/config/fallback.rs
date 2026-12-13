@@ -4,7 +4,7 @@ use super::schema::ConfigKey;
 use toml::Value;
 
 pub(crate) fn fallback_for(key: ConfigKey, error: &super::schema::ValidationError) -> String {
-    use super::schema::{BehaviorKey, FileViewKey, StatusBarKey};
+    use super::schema::{BehaviorKey, FileViewKey, StatusBarKey, TerminalKey};
     use crate::browser::geometry::BrowserLayout;
     match key {
         ConfigKey::FileView(key) => {
@@ -28,6 +28,19 @@ pub(crate) fn fallback_for(key: ConfigKey, error: &super::schema::ValidationErro
                 | FileViewKey::MatchHighlight
                 | FileViewKey::HiddenMuted
                 | FileViewKey::FolderIcons => error.fallback.to_owned(),
+            }
+        }
+        ConfigKey::Terminal(key) => {
+            let terminal = super::terminal::TerminalSettings::default();
+            match key {
+                TerminalKey::Height => terminal.height().to_string(),
+                TerminalKey::InsideFileView => terminal.inside_file_view().to_string(),
+                TerminalKey::ScrollbackMb => terminal.scrollback_mb().to_string(),
+                TerminalKey::ThemeSync => terminal.theme_sync().to_string(),
+                TerminalKey::KeepOpenOnExit => terminal.keep_open_on_exit().to_string(),
+                TerminalKey::PasteOnDrop => terminal.paste_on_drop().to_string(),
+                TerminalKey::OpenAtHome => terminal.open_at_home().to_string(),
+                TerminalKey::Shell => "'$SHELL'".to_owned(),
             }
         }
         ConfigKey::StatusBar(key) => {

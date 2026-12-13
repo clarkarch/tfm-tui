@@ -19,9 +19,8 @@ pub(crate) fn to_opentui(theme: &ResolvedTheme, transparent_bg: TransparentBg) -
     // the preset background. A translucent configured surface wins over the
     // nudge, because nudging would not make it opaque anyway.
     let canvas = match transparent_bg {
-        TransparentBg::Off if theme.surface_base.is_opaque() => to_open_color(theme.surface_base.bumped()),
-        TransparentBg::Off => to_open_color(theme.surface_base),
         TransparentBg::Force => OpenColor::TRANSPARENT,
+        TransparentBg::Off => to_open_color(canvas_color(theme, transparent_bg)),
     };
     OpenTheme {
         background: canvas,
@@ -43,6 +42,19 @@ pub(crate) fn to_opentui(theme: &ResolvedTheme, transparent_bg: TransparentBg) -
         success: to_open_color(theme.feedback_success),
         warning: to_open_color(theme.feedback_warning),
         error: to_open_color(theme.feedback_error),
+    }
+}
+
+/// The concrete canvas color for a background mode.
+///
+/// Off keeps an opaque surface one step above the raw theme color, so a
+/// compositing terminal cannot treat it as its own default and make it
+/// see-through. Force has no opaque canvas, so callers that need a color (the
+/// embedded shell's OSC 11) get the raw theme background.
+pub(crate) fn canvas_color(theme: &ResolvedTheme, transparent_bg: TransparentBg) -> Color {
+    match transparent_bg {
+        TransparentBg::Off if theme.surface_base.is_opaque() => theme.surface_base.bumped(),
+        TransparentBg::Off | TransparentBg::Force => theme.surface_base,
     }
 }
 

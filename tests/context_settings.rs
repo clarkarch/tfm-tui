@@ -47,6 +47,7 @@ impl Tree {
                 browser: BrowserSettings::default(),
                 behavior: tfm::config::BehaviorSettings::default(),
                 preview: tfm::config::PreviewSettings::default(),
+                terminal: tfm::config::TerminalSettings::default(),
                 keys: KeyConfig::default(),
                 theme: ThemeSettings::new(ThemeName::default(), ThemeMode::Dark, ThemeOverrides::default()),
                 ui: UiSettings::new(style, tfm::config::TransparentBg::Off, tfm::config::ThumbnailFit::Fit),
@@ -105,7 +106,7 @@ fn open_page_with(
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
@@ -369,7 +370,7 @@ fn reset_all_asks_and_restores_the_defaults() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");

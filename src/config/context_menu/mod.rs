@@ -497,6 +497,7 @@ pub fn default_submenus() -> Vec<Submenu> {
         MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
         MenuEntry::builtin(BuiltinCommand::Preview),
         MenuEntry::builtin(BuiltinCommand::OpenInTerminal),
+        MenuEntry::builtin(BuiltinCommand::RunInTerminal),
     ];
     vec![open]
 }
@@ -539,12 +540,14 @@ impl MenuLayout {
                 MenuEntry::builtin(BuiltinCommand::NewFolder),
                 MenuEntry::builtin(BuiltinCommand::SelectAll),
                 MenuEntry::builtin(BuiltinCommand::Paste),
+                MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
                 MenuEntry::divider(),
                 MenuEntry::builtin(BuiltinCommand::Properties),
             ],
             trash: vec![
                 MenuEntry::builtin(BuiltinCommand::Restore),
                 MenuEntry::builtin(BuiltinCommand::Open),
+                MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
                 MenuEntry::builtin(BuiltinCommand::DeleteForever),
                 MenuEntry::divider(),
                 MenuEntry::builtin(BuiltinCommand::EmptyTrash),
@@ -552,6 +555,7 @@ impl MenuLayout {
             ],
             sidebar: vec![
                 MenuEntry::builtin(BuiltinCommand::Open),
+                MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
                 MenuEntry::builtin(BuiltinCommand::Paste),
                 MenuEntry::builtin(BuiltinCommand::EmptyTrash),
                 MenuEntry::builtin(BuiltinCommand::Mount),
@@ -1711,6 +1715,7 @@ mod tests {
                 MenuCommand::Builtin(BuiltinCommand::OpenTerminalHere),
                 MenuCommand::Builtin(BuiltinCommand::Preview),
                 MenuCommand::Builtin(BuiltinCommand::OpenInTerminal),
+                MenuCommand::Builtin(BuiltinCommand::RunInTerminal),
             ]
         );
     }
@@ -1726,6 +1731,7 @@ mod tests {
             BuiltinCommand::OpenInNewPane,
             BuiltinCommand::OpenTerminalHere,
             BuiltinCommand::OpenInTerminal,
+            BuiltinCommand::RunInTerminal,
         ] {
             assert!(command.available(), "{command:?} ships as a row");
         }
@@ -1737,11 +1743,33 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_commands_apply_to_exactly_the_surfaces_they_can_reach() {
+        for surface in [MenuSurface::Files, MenuSurface::Background, MenuSurface::Trash, MenuSurface::Sidebar] {
+            assert!(
+                BuiltinCommand::OpenTerminalHere.applies_to(surface),
+                "Open in Terminal is offered on {surface:?} when the target is a directory"
+            );
+        }
+        assert!(BuiltinCommand::OpenInTerminal.applies_to(MenuSurface::Files));
+        assert!(!BuiltinCommand::OpenInTerminal.applies_to(MenuSurface::Sidebar));
+        assert!(BuiltinCommand::RunInTerminal.applies_to(MenuSurface::Files));
+        assert!(
+            !BuiltinCommand::RunInTerminal.applies_to(MenuSurface::Sidebar),
+            "the sidebar has no run path, so it is not advertised there"
+        );
+        for command in [BuiltinCommand::OpenTerminalHere, BuiltinCommand::OpenInTerminal, BuiltinCommand::RunInTerminal]
+        {
+            assert_eq!(command.planned_reason(), None, "{command:?} ships");
+        }
+    }
+
+    #[test]
     fn planned_rows_name_their_missing_subsystem() {
         assert_eq!(BuiltinCommand::OpenInNewTab.planned_reason(), Some("No tabs yet"));
         assert_eq!(BuiltinCommand::OpenInNewPane.planned_reason(), Some("No panes yet"));
-        assert_eq!(BuiltinCommand::OpenTerminalHere.planned_reason(), Some("No terminal"));
-        assert_eq!(BuiltinCommand::OpenInTerminal.planned_reason(), Some("No terminal"));
+        assert_eq!(BuiltinCommand::OpenTerminalHere.planned_reason(), None);
+        assert_eq!(BuiltinCommand::OpenInTerminal.planned_reason(), None);
+        assert_eq!(BuiltinCommand::RunInTerminal.planned_reason(), None);
         assert_eq!(BuiltinCommand::Open.planned_reason(), None);
     }
 
@@ -1750,7 +1778,7 @@ mod tests {
         assert_eq!(BuiltinCommand::Open.icon(), "generic-file");
         assert_eq!(BuiltinCommand::OpenWithOther.icon(), "cog");
         assert_eq!(BuiltinCommand::Preview.icon(), "eye");
-        assert_eq!(BuiltinCommand::OpenTerminalHere.label(), "Terminal Here");
+        assert_eq!(BuiltinCommand::OpenTerminalHere.label(), "Open in Terminal");
         assert_eq!(BuiltinCommand::OpenTerminalHere.icon(), "terminal");
     }
 

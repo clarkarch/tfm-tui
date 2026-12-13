@@ -59,6 +59,12 @@ impl ShellState {
         self.sidebar
     }
 
+    /// The running embedded-terminal settings.
+    #[must_use]
+    pub(crate) const fn terminal(&self) -> &crate::config::TerminalSettings {
+        &self.terminal
+    }
+
     /// The places sidebar width in cells.
     #[must_use]
     pub(crate) const fn sidebar_width(&self) -> u16 {
@@ -133,6 +139,7 @@ impl ShellState {
             self.loading_delay_ms,
             self.wheel_step,
             self.file_view,
+            self.terminal.clone(),
             self.preview_width,
             self.preview_open,
             self.type_to_search,
@@ -195,6 +202,14 @@ impl ShellState {
             ConfigChange::LoadingDelayMs(ms) => self.loading_delay_ms = *ms,
             ConfigChange::WheelStep(step) => self.wheel_step = *step,
             ConfigChange::PreviewWidth(width) => self.preview_width = *width,
+            ConfigChange::TerminalHeight(_)
+            | ConfigChange::TerminalInsideFileView(_)
+            | ConfigChange::TerminalScrollbackMb(_)
+            | ConfigChange::TerminalThemeSync(_)
+            | ConfigChange::TerminalKeepOpenOnExit(_)
+            | ConfigChange::TerminalPasteOnDrop(_)
+            | ConfigChange::TerminalOpenAtHome(_)
+            | ConfigChange::TerminalShell(_) => self.terminal = self.terminal.apply(&change),
             ConfigChange::PreviewEnabled(enabled) => self.preview_open = *enabled,
             ConfigChange::TypeToSearch(enabled) => self.type_to_search = *enabled,
             ConfigChange::SearchArrowNavigation(enabled) => self.search_arrow_navigation = *enabled,
@@ -269,7 +284,13 @@ impl ShellState {
         let mut effects: Vec<ShellEffect> = overlay.into_iter().collect();
         // A preview width or visibility change moves geometry just like the
         // keyboard toggle. A disable also repairs any focus the hide strands.
-        if matches!(&change, ConfigChange::PreviewWidth(_) | ConfigChange::PreviewEnabled(_)) {
+        if matches!(
+            &change,
+            ConfigChange::PreviewWidth(_)
+                | ConfigChange::PreviewEnabled(_)
+                | ConfigChange::TerminalHeight(_)
+                | ConfigChange::TerminalInsideFileView(_)
+        ) {
             effects.push(ShellEffect::Layout);
         }
         if matches!(&change, ConfigChange::PreviewEnabled(false)) {
@@ -469,6 +490,7 @@ impl ShellState {
         self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
         self.preview_open = false;
         self.preview_width = crate::config::PREVIEW_WIDTH_DEFAULT;
+        self.terminal = crate::config::TerminalSettings::default();
         self.file_view = preset.browser_view();
         self.type_to_search = !preset.disables_type_to_search();
         self.search_arrow_navigation = true;
@@ -523,6 +545,14 @@ impl ShellState {
             ConfigChange::WheelStep(self.wheel_step),
             ConfigChange::PreviewWidth(self.preview_width),
             ConfigChange::PreviewEnabled(self.preview_open),
+            ConfigChange::TerminalHeight(self.terminal.height()),
+            ConfigChange::TerminalInsideFileView(self.terminal.inside_file_view()),
+            ConfigChange::TerminalScrollbackMb(self.terminal.scrollback_mb()),
+            ConfigChange::TerminalThemeSync(self.terminal.theme_sync()),
+            ConfigChange::TerminalKeepOpenOnExit(self.terminal.keep_open_on_exit()),
+            ConfigChange::TerminalPasteOnDrop(self.terminal.paste_on_drop()),
+            ConfigChange::TerminalOpenAtHome(self.terminal.open_at_home()),
+            ConfigChange::TerminalShell(self.terminal.shell().to_owned()),
             ConfigChange::TypeToSearch(self.type_to_search),
             ConfigChange::SearchArrowNavigation(self.search_arrow_navigation),
             ConfigChange::RecursiveSearch(self.recursive_search),

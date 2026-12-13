@@ -19,21 +19,34 @@ pub(crate) struct ShellViewport {
 const SIDEBAR_BREAKPOINT: u16 = 60;
 /// The width at which the preview appears.
 const PREVIEW_BREAKPOINT: u16 = 100;
-/// The largest terminal drawer height in cells.
-pub(crate) const MAX_TERMINAL_HEIGHT: u16 = 12;
 /// The optional notice row reserved outside the workspace.
 const GLOBAL_CHROME_ROWS: u16 = 1;
 
-/// The terminal drawer height in cells for a viewport.
+/// The terminal drawer height in cells for a viewport and a configured height.
 ///
-/// The drawer takes forty percent of the full viewport, rounded and clamped to
-/// `1..=MAX_TERMINAL_HEIGHT`. The widget carries the same rule as a percentage
-/// basis, so a resize without a shell event still sizes it; this number serves
-/// the parts that need a value, such as the sidebar and file content sizes.
-fn drawer_height(viewport_height: u16) -> u16 {
-    // Forty percent, rounded half up, without a float: floor((4 * h + 5) / 10).
-    let height = (u32::from(viewport_height) * 4 + 5) / 10;
-    u16::try_from(height.clamp(1, u32::from(MAX_TERMINAL_HEIGHT))).unwrap_or(MAX_TERMINAL_HEIGHT)
+/// The configured height wins unless the viewport is too short: the drawer
+/// never takes more than the viewport minus three rows, so a workspace and its
+/// chrome always remain, and it never drops below one row.
+fn drawer_height(viewport_height: u16, configured: u16) -> u16 {
+    configured.min(viewport_height.saturating_sub(3)).max(1)
+}
+
+/// Where the open terminal drawer takes its rows from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalSpace {
+    /// The drawer is closed.
+    Closed,
+    /// The drawer is a workspace sibling, so the sidebar loses rows too.
+    WorkspaceDrawer,
+    /// The drawer lives in the file column, so only the files lose rows.
+    InsideFileView,
+}
+
+impl TerminalSpace {
+    /// Whether the drawer reserves rows outside the file region.
+    const fn takes_workspace_rows(self) -> bool {
+        matches!(self, Self::WorkspaceDrawer)
+    }
 }
 
 /// Whether a region is visible.
@@ -63,8 +76,9 @@ impl ShellLayout {
         sidebar_width: u16,
         preview_open: bool,
         preview_width: u16,
+        terminal_height: u16,
     ) -> Self {
-        let terminal_height = drawer_height(viewport.height);
+        let terminal_height = drawer_height(viewport.height, terminal_height);
 
         Self {
             sidebar: if viewport.width >= SIDEBAR_BREAKPOINT {
@@ -122,7 +136,7 @@ impl ShellLayout {
     pub(crate) fn sidebar_content_size(
         self,
         viewport: ShellViewport,
-        terminal_open: bool,
+        terminal: TerminalSpace,
         ui_style: UiStyle,
         title: crate::config::SidebarTitle,
     ) -> (u16, u16) {
@@ -131,10 +145,13 @@ impl ShellLayout {
             UiStyle::Outline => (2, 2),
         };
         let width = self.sidebar_width.saturating_sub(horizontal_chrome);
+        // A drawer inside the file column takes its rows from the files only;
+        // the sidebar keeps the whole workspace height.
+        let terminal_rows = if terminal.takes_workspace_rows() { self.terminal_height } else { 0 };
         let height = viewport
             .height
             .saturating_sub(GLOBAL_CHROME_ROWS)
-            .saturating_sub(if terminal_open { self.terminal_height } else { 0 })
+            .saturating_sub(terminal_rows)
             .saturating_sub(title.height())
             .saturating_sub(vertical_chrome);
         (width, height)
@@ -523,7 +540,9 @@ pub(crate) fn screen_cell(value: f64) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::{FloatingLayoutProfile, FloatingPanelKind, ShellLayout, ShellViewport, floating_panel_layout};
+    use super::{
+        FloatingLayoutProfile, FloatingPanelKind, ShellLayout, ShellViewport, TerminalSpace, floating_panel_layout,
+    };
     use crate::config::UiStyle;
     #[test]
     fn portrait_panels_keep_their_width_and_follow_their_content_height() {
@@ -611,6 +630,7 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
         assert!(!layout.shows_sidebar());
@@ -624,12 +644,14 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
         let visible = ShellLayout::calculate(
             ShellViewport { width: 60, height: 24 },
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
         assert!(!narrow.shows_sidebar());
@@ -643,6 +665,7 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             false,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
         assert!(!layout.shows_preview(), "the preview starts closed");
     }
@@ -654,12 +677,14 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
         let visible = ShellLayout::calculate(
             ShellViewport { width: 100, height: 24 },
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
         assert!(!narrow.shows_preview());
@@ -672,35 +697,38 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         )
         .terminal_height()
     }
 
-    fn forty_percent_of(height: u16) -> f64 {
-        (f64::from(height) * 0.4).round().clamp(1.0, 12.0)
+    #[test]
+    fn the_terminal_drawer_uses_the_configured_height() {
+        assert_eq!(drawer_height_at(24), crate::config::TERMINAL_HEIGHT_DEFAULT);
+        assert_eq!(drawer_height_at(100), crate::config::TERMINAL_HEIGHT_DEFAULT);
     }
 
     #[test]
-    fn the_terminal_drawer_takes_forty_percent_of_the_full_viewport() {
-        for height in [5u16, 8, 10, 13, 24, 30] {
-            assert_eq!(f64::from(drawer_height_at(height)), forty_percent_of(height), "viewport {height}");
-        }
-        assert_eq!(drawer_height_at(24), 10, "9.6 rounds up");
-        assert_eq!(drawer_height_at(8), 3, "the notice row is not subtracted from the viewport");
-    }
-
-    #[test]
-    fn the_terminal_drawer_has_a_small_height_cap() {
-        assert_eq!(drawer_height_at(100), 12);
-        assert_eq!(drawer_height_at(u16::MAX), 12);
-    }
-
-    #[test]
-    fn the_terminal_drawer_stays_at_least_one_row_at_very_small_heights() {
+    fn a_short_viewport_clamps_the_terminal_drawer() {
+        assert_eq!(drawer_height_at(5), 2, "five rows keep three for the workspace");
+        assert_eq!(drawer_height_at(4), 1);
         assert_eq!(drawer_height_at(1), 1);
-        assert_eq!(drawer_height_at(2), 1);
-        assert_eq!(drawer_height_at(3), 1);
-        assert_eq!(f64::from(drawer_height_at(5)), forty_percent_of(5));
+        let tall = ShellLayout::calculate(
+            ShellViewport { width: 80, height: 40 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            30,
+        );
+        assert_eq!(tall.terminal_height(), 30, "a configured height under the clamp is kept");
+        let short = ShellLayout::calculate(
+            ShellViewport { width: 80, height: 10 },
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            30,
+        );
+        assert_eq!(short.terminal_height(), 7);
     }
 
     #[test]
@@ -711,28 +739,56 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             false,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
-        let (width, height) =
-            layout.sidebar_content_size(viewport, false, UiStyle::Solid, crate::config::SidebarTitle::Tfm);
+        let (width, height) = layout.sidebar_content_size(
+            viewport,
+            TerminalSpace::Closed,
+            UiStyle::Solid,
+            crate::config::SidebarTitle::Tfm,
+        );
         assert_eq!(width, 24);
         assert_eq!(height, 24 - 1 - 5, "the notice row and the five-row title block");
 
-        let (outline_width, outline_height) =
-            layout.sidebar_content_size(viewport, false, UiStyle::Outline, crate::config::SidebarTitle::Tfm);
+        let (outline_width, outline_height) = layout.sidebar_content_size(
+            viewport,
+            TerminalSpace::Closed,
+            UiStyle::Outline,
+            crate::config::SidebarTitle::Tfm,
+        );
         assert_eq!(outline_width, 22);
         assert_eq!(outline_height, height - 2);
 
-        let (_, files_height) =
-            layout.sidebar_content_size(viewport, false, UiStyle::Solid, crate::config::SidebarTitle::Files);
+        let (_, files_height) = layout.sidebar_content_size(
+            viewport,
+            TerminalSpace::Closed,
+            UiStyle::Solid,
+            crate::config::SidebarTitle::Files,
+        );
         assert_eq!(files_height, height + 1, "the Files title drops the tagline row");
-        let (_, none_height) =
-            layout.sidebar_content_size(viewport, false, UiStyle::Solid, crate::config::SidebarTitle::None);
+        let (_, none_height) = layout.sidebar_content_size(
+            viewport,
+            TerminalSpace::Closed,
+            UiStyle::Solid,
+            crate::config::SidebarTitle::None,
+        );
         assert_eq!(none_height, height + 5, "the None title drops the whole block");
 
-        let (_, with_terminal) =
-            layout.sidebar_content_size(viewport, true, UiStyle::Solid, crate::config::SidebarTitle::Tfm);
+        let (_, with_terminal) = layout.sidebar_content_size(
+            viewport,
+            TerminalSpace::WorkspaceDrawer,
+            UiStyle::Solid,
+            crate::config::SidebarTitle::Tfm,
+        );
         assert_eq!(with_terminal, height - layout.terminal_height());
+        let (_, inside_file_view) = layout.sidebar_content_size(
+            viewport,
+            TerminalSpace::InsideFileView,
+            UiStyle::Solid,
+            crate::config::SidebarTitle::Tfm,
+        );
+        assert_eq!(inside_file_view, height, "an inside drawer leaves the sidebar every row");
     }
 
     #[test]
@@ -743,6 +799,7 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
         let (width, height) = layout.file_content_size(viewport, false, UiStyle::Solid, 0);
@@ -765,6 +822,7 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
         let without = layout.file_content_size(viewport, false, UiStyle::Solid, 0);
@@ -781,6 +839,7 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
         assert_eq!(layout.status_content_width(viewport, UiStyle::Solid, 1), 120 - 24 - 40 - 2);
@@ -796,6 +855,7 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
         let (width, height) = layout.file_content_size(viewport, true, UiStyle::Outline, 0);
@@ -889,7 +949,7 @@ mod tests {
     #[test]
     fn the_sort_popup_anchors_below_and_clamps_to_the_viewport() {
         let viewport = ShellViewport { width: 120, height: 24 };
-        let layout = ShellLayout::calculate(viewport, 24, false, 40);
+        let layout = ShellLayout::calculate(viewport, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
         let (left, top) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 0, 2, 0, 14, 4);
         assert_eq!(top, 1, "the popup sits below the one-row bar");
         assert!(left + 14 <= 120);
@@ -904,7 +964,7 @@ mod tests {
         assert!(top_clamped + 4 <= 4, "the popup clamps into a tiny viewport");
 
         let narrow = ShellViewport { width: 30, height: 24 };
-        let narrow_layout = ShellLayout::calculate(narrow, 24, false, 40);
+        let narrow_layout = ShellLayout::calculate(narrow, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
         let (left_narrow, _) = sort_popup_position(narrow, narrow_layout, UiStyle::Solid, false, 0, 2, 0, 14, 4);
         assert!(left_narrow + 14 <= 30, "the popup shifts left to stay inside");
     }
@@ -912,7 +972,7 @@ mod tests {
     #[test]
     fn a_top_status_bar_pushes_the_bar_and_popup_down() {
         let viewport = ShellViewport { width: 120, height: 24 };
-        let layout = ShellLayout::calculate(viewport, 24, false, 40);
+        let layout = ShellLayout::calculate(viewport, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
 
         let (_, bar_y, _) = file_bar_geometry(viewport, layout, UiStyle::Solid, false, 1);
         assert_eq!(bar_y, 1, "the top status bar sits above the directory bar");
@@ -924,7 +984,7 @@ mod tests {
     #[test]
     fn the_sort_popup_follows_its_control_left_of_an_open_search_box() {
         let viewport = ShellViewport { width: 120, height: 24 };
-        let layout = ShellLayout::calculate(viewport, 24, false, 40);
+        let layout = ShellLayout::calculate(viewport, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
         // A narrow popup keeps the viewport clamp out of the way so the
         // anchor itself is measured.
         let (closed, _) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 0, 2, 0, 4, 4);

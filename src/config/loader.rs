@@ -35,6 +35,8 @@ pub struct Config {
     pub behavior: super::behavior::BehaviorSettings,
     /// The validated preview pane settings.
     pub preview: super::preview::PreviewSettings,
+    /// The validated embedded-terminal settings.
+    pub terminal: super::terminal::TerminalSettings,
     /// The validated status bar settings.
     pub status_bar: super::status_bar::StatusBarSettings,
     /// The validated diagnostics settings.
@@ -270,6 +272,7 @@ struct EntryBuckets {
     file_view: Vec<(ConfigKey, String, Value)>,
     behavior: Vec<(ConfigKey, String, Value)>,
     preview: Vec<(ConfigKey, String, Value)>,
+    terminal: Vec<(ConfigKey, String, Value)>,
     status_bar: Vec<(ConfigKey, String, Value)>,
     advanced: Vec<(ConfigKey, String, Value)>,
     performance: Vec<(ConfigKey, String, Value)>,
@@ -293,6 +296,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::FileView(_) => &mut buckets.file_view,
         ConfigKey::Behavior(_) => &mut buckets.behavior,
         ConfigKey::Preview(_) => &mut buckets.preview,
+        ConfigKey::Terminal(_) => &mut buckets.terminal,
         ConfigKey::StatusBar(_) => &mut buckets.status_bar,
         ConfigKey::Advanced(_) => &mut buckets.advanced,
         ConfigKey::Performance(_) => &mut buckets.performance,
@@ -316,6 +320,7 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
             | "file-view"
             | "sidebar"
             | "preview"
+            | "terminal"
             | "behavior"
             | "status-bar"
             | "advanced"
@@ -421,6 +426,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut browser = BrowserLoading::default();
     let mut behavior = BehaviorLoading::default();
     let mut preview = PreviewLoading::default();
+    let mut terminal = TerminalLoading::default();
     let mut status_bar = StatusBarLoading::default();
     let mut advanced = AdvancedLoading::default();
     let mut performance = PerformanceLoading::default();
@@ -460,6 +466,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     apply_browser(&buckets.file_view, &mut browser, &mut warnings);
     apply_behavior(&buckets.behavior, &mut behavior, &mut warnings);
     apply_preview(&buckets.preview, &mut preview, &mut warnings);
+    apply_terminal(&buckets.terminal, &mut terminal, &mut warnings);
     apply_status_bar(&buckets.status_bar, &mut status_bar, &mut warnings);
     apply_advanced(&buckets.advanced, &mut advanced, &mut warnings);
     apply_performance(&buckets.performance, &mut performance, &mut warnings);
@@ -539,6 +546,16 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             preview: super::preview::PreviewSettings::new(
                 preview.width.unwrap_or(crate::config::PREVIEW_WIDTH_DEFAULT),
                 preview.enabled.unwrap_or_default(),
+            ),
+            terminal: super::terminal::TerminalSettings::new(
+                terminal.height.unwrap_or(crate::config::TERMINAL_HEIGHT_DEFAULT),
+                terminal.scrollback_mb.unwrap_or(crate::config::TERMINAL_SCROLLBACK_MB_DEFAULT),
+                terminal.theme_sync.unwrap_or(true),
+                terminal.keep_open_on_exit.unwrap_or(false),
+                terminal.paste_on_drop.unwrap_or(true),
+                terminal.open_at_home.unwrap_or(false),
+                terminal.shell.unwrap_or_default(),
+                terminal.inside_file_view.unwrap_or(true),
             ),
             status_bar: super::status_bar::StatusBarSettings::new(
                 status_bar.enabled.unwrap_or(true),
@@ -636,6 +653,19 @@ struct BehaviorLoading {
 struct PreviewLoading {
     width: Option<u16>,
     enabled: Option<bool>,
+}
+
+/// The embedded-terminal settings still being loaded from `[terminal]`.
+#[derive(Default)]
+struct TerminalLoading {
+    height: Option<u16>,
+    inside_file_view: Option<bool>,
+    scrollback_mb: Option<u16>,
+    theme_sync: Option<bool>,
+    keep_open_on_exit: Option<bool>,
+    paste_on_drop: Option<bool>,
+    open_at_home: Option<bool>,
+    shell: Option<String>,
 }
 
 /// The status bar settings still being loaded from `[status-bar]`.
@@ -978,6 +1008,49 @@ fn apply_preview(
                 }
             }
             Ok(SettingValue::Boolean(enabled)) => preview.enabled = Some(enabled),
+            Ok(_) => {}
+            Err(error) => warnings.push(ConfigWarning::InvalidValue {
+                setting,
+                value: display_value(value),
+                expected: error.expected.to_owned(),
+                fallback: fallback_for(*config_key, &error),
+            }),
+        }
+    }
+}
+
+fn apply_terminal(
+    entries: &[(ConfigKey, String, Value)],
+    terminal: &mut TerminalLoading,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (config_key, setting, value) in entries {
+        let setting = setting.clone();
+        match validate(*config_key, value) {
+            Ok(SettingValue::Integer(number)) => {
+                if let Ok(size) = u16::try_from(number) {
+                    match config_key {
+                        ConfigKey::Terminal(super::schema::TerminalKey::Height) => terminal.height = Some(size),
+                        ConfigKey::Terminal(super::schema::TerminalKey::ScrollbackMb) => {
+                            terminal.scrollback_mb = Some(size);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(SettingValue::Boolean(enabled)) => match config_key {
+                ConfigKey::Terminal(super::schema::TerminalKey::InsideFileView) => {
+                    terminal.inside_file_view = Some(enabled);
+                }
+                ConfigKey::Terminal(super::schema::TerminalKey::ThemeSync) => terminal.theme_sync = Some(enabled),
+                ConfigKey::Terminal(super::schema::TerminalKey::KeepOpenOnExit) => {
+                    terminal.keep_open_on_exit = Some(enabled);
+                }
+                ConfigKey::Terminal(super::schema::TerminalKey::PasteOnDrop) => terminal.paste_on_drop = Some(enabled),
+                ConfigKey::Terminal(super::schema::TerminalKey::OpenAtHome) => terminal.open_at_home = Some(enabled),
+                _ => {}
+            },
+            Ok(SettingValue::TerminalShell(text)) => terminal.shell = Some(text),
             Ok(_) => {}
             Err(error) => warnings.push(ConfigWarning::InvalidValue {
                 setting,
@@ -2209,6 +2282,34 @@ mod tests {
     fn a_valid_built_in_name_keeps_its_slug() {
         let name = ThemeName::parse("github").expect("the built-in theme should parse");
         assert_eq!(name.as_str(), "github");
+    }
+
+    #[test]
+    fn terminal_settings_load_and_the_legacy_ui_height_moves() {
+        let path = TestPath::new("terminal");
+        let loaded = load_text(
+            &path,
+            "[terminal]\nheight = 20\ninside-file-view = false\nscrollback-mb = 4\ntheme-sync = false\nkeep-open-on-exit = false\npaste-on-drop = false\nopen-at-home = true\nshell = \"/bin/fish\"\n",
+        )
+        .expect("the terminal section loads");
+        let terminal = loaded.config.terminal;
+        assert_eq!(terminal.height(), 20);
+        assert!(!terminal.inside_file_view());
+        assert_eq!(terminal.scrollback_mb(), 4);
+        assert!(!terminal.theme_sync());
+        assert!(!terminal.keep_open_on_exit());
+        assert!(!terminal.paste_on_drop());
+        assert!(terminal.open_at_home());
+        assert_eq!(terminal.shell(), "/bin/fish");
+        assert_eq!(loaded.warnings, Vec::new());
+
+        let legacy = load_text(&path, "[ui]\nterminal-height = 9\n").expect("the legacy key loads");
+        assert_eq!(legacy.config.terminal.height(), 9);
+        assert!(
+            legacy.warnings.iter().any(|warning| matches!(warning, ConfigWarning::MovedSetting { from, to } if from == "ui.terminal-height" && to == "terminal.height")),
+            "the legacy spelling warns: {:?}",
+            legacy.warnings
+        );
     }
 
     #[test]

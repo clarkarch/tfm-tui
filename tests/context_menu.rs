@@ -43,6 +43,7 @@ impl Tree {
                 browser: BrowserSettings::default(),
                 behavior: tfm::config::BehaviorSettings::default(),
                 preview: tfm::config::PreviewSettings::default(),
+                terminal: tfm::config::TerminalSettings::default(),
                 keys: KeyConfig::default(),
                 theme: ThemeSettings::new(ThemeName::default(), ThemeMode::Dark, ThemeOverrides::default()),
                 ui: UiSettings::new(
@@ -219,7 +220,7 @@ fn the_settings_category_shows_the_tabs() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
@@ -561,7 +562,7 @@ fn an_outside_click_on_the_status_bar_applies_its_action() -> TestResult {
     app.press("ctrl+a");
     app.render();
     assert!(app.render().text().contains("2 selected"), "the selection is visible");
-    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 15);
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
     assert!(wait(&app, "New File"), "the background menu opens");
     let (column, row) = cell_of(&app, "2 selected");
     app.click(column, row);
@@ -660,7 +661,7 @@ fn toggling_row_options_remounts_the_next_menu() -> TestResult {
     app.advance(Duration::from_millis(30));
     app.press("enter");
     app.advance(Duration::from_millis(60));
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
         app.advance(Duration::from_millis(20));
     }

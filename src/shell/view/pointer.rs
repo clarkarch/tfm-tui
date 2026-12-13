@@ -64,8 +64,18 @@ pub(super) fn attach_click_handlers(sidebar: &View, files: &View, preview: &View
     preview.on_click(move |_, _| {
         let _ = preview_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Preview)));
     });
+    // The drawer can be a child of the file region, so a press inside it must
+    // not also claim file focus on the way up.
+    let terminal_press_proxy = proxy.clone();
+    terminal.on_mouse(move |cx, event| {
+        if event.kind == MouseEventKind::Down(MouseButton::Left) {
+            cx.stop_propagation();
+            let _ = terminal_press_proxy.send(RuntimeEvent::State(ShellEvent::FocusTerminal));
+        }
+    });
     let terminal_proxy = proxy.clone();
-    terminal.on_click(move |_, _| {
+    terminal.on_click(move |cx, _| {
+        cx.stop_propagation();
         let _ = terminal_proxy.send(RuntimeEvent::State(ShellEvent::FocusTerminal));
     });
 }

@@ -26,6 +26,18 @@ fn restore_has_terminal(target: &RestoreFocus) -> bool {
     }
 }
 
+/// Rewrite one restore chain so a closed terminal is not reopened when the
+/// suspended layer unwinds.
+fn close_restore(target: &mut RestoreFocus) {
+    match target {
+        RestoreFocus::Workspace { terminal, .. } => *terminal = TerminalDrawer::Closed,
+        RestoreFocus::Terminal { return_to } => {
+            *target = RestoreFocus::Workspace { region: *return_to, terminal: TerminalDrawer::Closed };
+        }
+        RestoreFocus::Menu(menu) => close_restore(menu.return_to.as_mut()),
+    }
+}
+
 impl ShellState {
     /// Whether the terminal drawer is visible.
     #[must_use]
@@ -50,6 +62,17 @@ impl ShellState {
     #[must_use]
     pub(crate) const fn viewport(&self) -> ShellViewport {
         self.viewport
+    }
+
+    /// Where the drawer takes its rows from, for the content-size rules.
+    #[must_use]
+    pub(crate) fn terminal_space(&self) -> crate::shell::layout::TerminalSpace {
+        use crate::shell::layout::TerminalSpace;
+        match (self.terminal_open(), self.terminal.inside_file_view()) {
+            (false, _) => TerminalSpace::Closed,
+            (true, true) => TerminalSpace::InsideFileView,
+            (true, false) => TerminalSpace::WorkspaceDrawer,
+        }
     }
     /// Whether the preview pane is open.
     #[must_use]
@@ -92,7 +115,13 @@ impl ShellState {
         let ShellMode::Workspace { focus, terminal } = self.mode else {
             return Vec::new();
         };
-        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+        let layout = ShellLayout::calculate(
+            self.viewport,
+            self.sidebar_width(),
+            self.preview_open,
+            self.preview_width,
+            self.terminal.height(),
+        );
         let regions = [WorkspaceRegion::Sidebar, WorkspaceRegion::Files, WorkspaceRegion::Preview];
         let visible: Vec<_> = regions.into_iter().filter(|region| region_is_visible(*region, layout)).collect();
         let current = visible.iter().position(|region| *region == focus);
@@ -116,7 +145,13 @@ impl ShellState {
     }
 
     pub(super) fn focus_region(&mut self, region: WorkspaceRegion) -> Vec<ShellEffect> {
-        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+        let layout = ShellLayout::calculate(
+            self.viewport,
+            self.sidebar_width(),
+            self.preview_open,
+            self.preview_width,
+            self.terminal.height(),
+        );
         if !region_is_visible(region, layout) {
             return Vec::new();
         }
@@ -156,6 +191,33 @@ impl ShellState {
         if let ShellMode::Workspace { terminal: TerminalDrawer::Open { return_to }, .. } = self.mode {
             self.mode = ShellMode::Terminal { return_to };
             effects.push(ShellEffect::Focus(FocusTarget::Terminal));
+        }
+        effects
+    }
+
+    /// Close the drawer wherever its visibility is recorded, including behind
+    /// a suspended menu. A focused terminal restores the region it came from.
+    pub(super) fn close_terminal(&mut self) -> Vec<ShellEffect> {
+        if !self.terminal_open() {
+            return Vec::new();
+        }
+        let mut restore = None;
+        match &mut self.mode {
+            ShellMode::Workspace { terminal, .. } => *terminal = TerminalDrawer::Closed,
+            ShellMode::Terminal { return_to } => {
+                let region = *return_to;
+                self.mode = ShellMode::Workspace { focus: region, terminal: TerminalDrawer::Closed };
+                restore = Some(region);
+            }
+            ShellMode::Menu { return_to, .. }
+            | ShellMode::Toolbar { return_to, .. }
+            | ShellMode::ContextMenu { return_to, .. }
+            | ShellMode::Dialog { return_to, .. }
+            | ShellMode::InlineEdit { return_to, .. } => close_restore(return_to),
+        }
+        let mut effects = vec![ShellEffect::TerminalVisibility(false)];
+        if let Some(region) = restore {
+            effects.push(ShellEffect::Focus(FocusTarget::Workspace(region)));
         }
         effects
     }
@@ -270,7 +332,13 @@ impl ShellState {
         }
         self.viewport = viewport;
 
-        let layout = ShellLayout::calculate(viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+        let layout = ShellLayout::calculate(
+            viewport,
+            self.sidebar_width(),
+            self.preview_open,
+            self.preview_width,
+            self.terminal.height(),
+        );
         let mut effects = vec![ShellEffect::Layout];
         match &mut self.mode {
             ShellMode::Workspace { focus, terminal } => {
@@ -323,7 +391,13 @@ impl ShellState {
     /// Move a focused hidden workspace back to Files and repair every suspended
     /// restore target. Returns the focus effect for a reset visible focus.
     fn repair_hidden_regions(&mut self) -> Vec<ShellEffect> {
-        let layout = ShellLayout::calculate(self.viewport, self.sidebar_width(), self.preview_open, self.preview_width);
+        let layout = ShellLayout::calculate(
+            self.viewport,
+            self.sidebar_width(),
+            self.preview_open,
+            self.preview_width,
+            self.terminal.height(),
+        );
         let mut effects = Vec::new();
         match &mut self.mode {
             ShellMode::Workspace { focus, terminal } => {

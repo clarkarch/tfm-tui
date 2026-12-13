@@ -2,27 +2,31 @@
 
 mod pointer;
 
-use super::layout::{MAX_TERMINAL_HEIGHT, ShellLayout};
+use super::layout::ShellLayout;
 use super::runtime::RuntimeEvent;
 use super::sidebar_title::SidebarTitleView;
-use super::state::{FocusTarget, ShellNotice, WorkspaceRegion};
+use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
 use super::status::StatusTone;
 use crate::config::status_bar::{BarPosition, StatusBarSettings};
 use crate::config::{SidebarTitle, TransparentBg, UiStyle};
 use crate::icons::IconSettings;
+use crate::icons::catalog::CLOSE_ROLE;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::launch::Target;
 use crate::theme::{Color, ResolvedTheme};
+use opentui::native::EmbeddedTerminalOptions;
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, Length, MousePointer,
-    ScrollBox, Sides, Text, Theme, View, Widget, WrapMode,
+    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, MousePointer,
+    ScrollBox, Sides, TerminalView, Text, Theme, View, Widget, WrapMode,
 };
 use std::cell::Cell;
 use std::rc::Rc;
 
 /// The empty-state icon slot: the size the centered placeholder paints.
 const MESSAGE_ICON_SLOT: IconSlotSize = IconSlotSize::new(16, 8);
+/// The terminal header close-button slot.
+const TERMINAL_CLOSE_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 
 /// The widgets mounted in the places sidebar.
 struct SidebarWidgets {
@@ -135,8 +139,13 @@ pub(crate) struct ShellView {
     preview_title: Text,
     preview_empty: Text,
     terminal: View,
+    terminal_header: View,
     terminal_title: Text,
-    terminal_empty: Text,
+    terminal_close: View,
+    terminal_close_icon: IconView,
+    terminal_view: TerminalView,
+    /// Whether the drawer is mounted inside the file-area column.
+    terminal_inside: bool,
     theme: Theme,
     resolved: ResolvedTheme,
     ui_style: UiStyle,
@@ -151,6 +160,11 @@ pub(crate) struct ShellView {
 
 impl ShellView {
     /// Build the shell widget tree and attach it to the app root.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "one constructor mounts every shell region in order"
+    )]
     pub(crate) fn new(
         app: &App,
         target: &Target,
@@ -159,6 +173,7 @@ impl ShellView {
         transparent_bg: TransparentBg,
         resolved: ResolvedTheme,
         status: StatusBarSettings,
+        terminal: &crate::config::TerminalSettings,
     ) -> Self {
         let theme = app.theme();
         let root = app.root();
@@ -187,28 +202,47 @@ impl ShellView {
         let workspace =
             View::new(app).row().grow(1.0).bg(theme.background).child(&sidebar.root).child(&files.root).child(&preview);
 
-        let terminal_title = Text::new(app, "Terminal").fg(theme.muted).selectable(false);
-        let terminal_empty =
-            Text::new(app, "The embedded terminal is not available yet.").fg(theme.muted).selectable(false);
+        let terminal_title = Text::new(app, "Terminal").fg(theme.muted).selectable(false).grow(1.0);
+        let mut terminal_close_icon = IconView::new(app, TERMINAL_CLOSE_SLOT.width(), TERMINAL_CLOSE_SLOT.height());
+        terminal_close_icon.exempt_from_dim();
+        let terminal_close = View::new(app)
+            .row()
+            .width(TERMINAL_CLOSE_SLOT.width())
+            .height(TERMINAL_CLOSE_SLOT.height())
+            .justify(Justify::Center)
+            .mouse_pointer(MousePointer::POINTER)
+            .child(terminal_close_icon.slot());
+        let close_proxy = proxy.clone();
+        terminal_close.on_click(move |cx, _| {
+            cx.stop_propagation();
+            let _ = close_proxy.send(RuntimeEvent::State(ShellEvent::CloseTerminal));
+        });
+        let terminal_header = View::new(app).row().height(1).child(&terminal_title).child(&terminal_close);
+        let terminal_inside = terminal.inside_file_view();
+        let options = EmbeddedTerminalOptions {
+            max_scrollback: terminal.scrollback_bytes(),
+            ..EmbeddedTerminalOptions::default()
+        };
+        let terminal_view = TerminalView::with_options(app, options).grow(1.0);
         let terminal = View::new(app)
             .column()
             .height(8)
-            .basis(Length::percent(40.0))
             .min_height(1)
-            .max_height(MAX_TERMINAL_HEIGHT)
             .bg(theme.surface)
             .padding_x(1)
-            .gap(1)
-            .focusable(true)
             .visible(false)
-            .child(&terminal_title)
-            .child(&terminal_empty);
+            .child(&terminal_header)
+            .child(&terminal_view);
 
         let ghost = super::drag_ghost::DragGhost::new(app, &theme);
 
         root.add(&notice);
         root.add(&workspace);
-        root.add(&terminal);
+        if terminal_inside {
+            files.root.add(&terminal);
+        } else {
+            root.add(&terminal);
+        }
         root.add(ghost.widget());
 
         pointer::attach_click_handlers(&sidebar.root, &files.root, &preview, &terminal, proxy);
@@ -224,8 +258,12 @@ impl ShellView {
             preview_title,
             preview_empty,
             terminal,
+            terminal_header,
             terminal_title,
-            terminal_empty,
+            terminal_close,
+            terminal_close_icon,
+            terminal_view,
+            terminal_inside,
             theme,
             resolved,
             ui_style,
@@ -267,7 +305,6 @@ impl ShellView {
         self.preview_title.fg(theme.muted);
         self.preview_empty.fg(theme.muted);
         self.terminal_title.fg(theme.muted);
-        self.terminal_empty.fg(theme.muted);
         self.apply_status_style();
         self.apply_surface_style();
     }
@@ -335,6 +372,8 @@ impl ShellView {
             .border_color(self.theme.border)
             .border(BorderStyle::Rounded)
             .border_sides(border_sides);
+        self.terminal_header.bg(chrome);
+        self.terminal_close.bg(chrome);
     }
 
     /// Paint the sidebar title mode with the published palette.
@@ -352,6 +391,48 @@ impl ShellView {
     /// Show or hide the terminal drawer.
     pub(crate) fn set_terminal_visible(&self, visible: bool) {
         self.terminal.visible(visible);
+    }
+
+    /// Move the mounted drawer between the file column and the workspace row.
+    ///
+    /// A reparent keeps the same widget, so the live terminal session and its
+    /// PTY survive the change.
+    pub(crate) fn set_terminal_placement(&mut self, inside_file_view: bool) {
+        if self.terminal_inside == inside_file_view {
+            return;
+        }
+        self.terminal_inside = inside_file_view;
+        self.apply_status_order(self.status.position());
+        if !inside_file_view {
+            // Before the drag ghost, which must stay the topmost root child.
+            self.root.insert(2, &self.terminal);
+        }
+    }
+
+    /// Present the terminal header's semantic close icon.
+    pub(crate) fn sync_terminal_close(&mut self, icons: &mut IconRuntime, settings: IconSettings) {
+        let background = terminal_close_background(self.transparent_bg, self.ui_style, self.resolved.surface_raised);
+        let _ = icons.present_semantic(
+            &mut self.terminal_close_icon,
+            IconSemanticRequest::new(
+                CLOSE_ROLE,
+                TERMINAL_CLOSE_SLOT,
+                settings,
+                self.resolved.text_muted,
+                background,
+                false,
+            ),
+        );
+    }
+
+    /// The mounted terminal widget, for the runtime's terminal adapter.
+    pub(crate) fn terminal_view(&self) -> TerminalView {
+        self.terminal_view.clone()
+    }
+
+    /// Replace the drawer header text.
+    pub(crate) fn set_terminal_title(&self, title: &str) {
+        self.terminal_title.set_text(title.to_owned());
     }
 
     /// Mount the sidebar body in place of the placeholder region.
@@ -564,6 +645,11 @@ impl ShellView {
                 self.files.root.add(&self.files.body);
             }
         }
+        // The drawer is the last row of the file column, below the status bar,
+        // so it never splits the bars from the rows they describe.
+        if self.terminal_inside {
+            self.files.root.add(&self.terminal);
+        }
     }
 
     /// Show or clear the shell notice.
@@ -589,8 +675,8 @@ impl ShellView {
             FocusTarget::Workspace(WorkspaceRegion::Sidebar) => self.sidebar.root.focus(),
             FocusTarget::Workspace(WorkspaceRegion::Files) => self.files.root.focus(),
             FocusTarget::Workspace(WorkspaceRegion::Preview) => self.preview.focus(),
-            FocusTarget::Terminal => self.terminal.focus(),
-            FocusTarget::Menu
+            FocusTarget::Terminal
+            | FocusTarget::Menu
             | FocusTarget::Toolbar
             | FocusTarget::ContextMenu
             | FocusTarget::Dialog
@@ -697,13 +783,26 @@ fn build_message(app: &App, theme: &Theme) -> MessageWidgets {
     MessageWidgets { root, icon, caption, detail, mounted: None }
 }
 
+/// The fill behind the terminal header's close glyph.
+///
+/// The drawer is chrome, not a floating panel: under Force (or Outline, which
+/// has no rest fill) the glyph keeps straight alpha instead of painting an
+/// opaque square on the transparent bar.
+fn terminal_close_background(transparent_bg: TransparentBg, ui_style: UiStyle, surface: Color) -> Color {
+    if transparent_bg == TransparentBg::Force || ui_style == UiStyle::Outline {
+        Color::from_rgba(0, 0, 0, 0)
+    } else {
+        surface
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ShellView;
     use crate::config::status_bar::StatusBarSettings;
     use crate::config::{SidebarTitle, TransparentBg, UiStyle};
     use crate::launch::Target;
-    use crate::shell::layout::{MAX_TERMINAL_HEIGHT, ShellLayout, ShellViewport};
+    use crate::shell::layout::{ShellLayout, ShellViewport};
     use crate::theme::{Color, ResolvedTheme, TerminalThemeInput, ThemeSettings, resolve};
     use opentui::prelude::Widget;
     use opentui::testing::TestApp;
@@ -721,6 +820,7 @@ mod tests {
             TransparentBg::Off,
             *resolution.theme(),
             StatusBarSettings::default(),
+            &crate::config::TerminalSettings::default(),
         )
     }
 
@@ -745,13 +845,12 @@ mod tests {
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             false,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         )
     }
 
     fn expected_rows(height: u16) -> u16 {
-        // round(0.4 * height), capped: floor((4h + 5) / 10).
-        let rows = (u32::from(height) * 4 + 5) / 10;
-        u16::try_from(rows.clamp(1, u32::from(MAX_TERMINAL_HEIGHT))).unwrap_or(MAX_TERMINAL_HEIGHT)
+        crate::config::TERMINAL_HEIGHT_DEFAULT.min(height.saturating_sub(3)).max(1)
     }
 
     #[test]
@@ -765,8 +864,88 @@ mod tests {
 
             let rows = view.terminal.rect().height;
             assert_eq!(rows, f32::from(layout_for(height).terminal_height()), "viewport {height}");
-            assert_eq!(rows, f32::from(expected_rows(height)), "round forty percent of viewport {height}");
+            assert_eq!(rows, f32::from(expected_rows(height)), "the configured height, clamped, at viewport {height}");
         }
+    }
+
+    #[test]
+    fn the_terminal_body_starts_below_one_header_row() {
+        let app = TestApp::new(80, 24);
+        let view = build(&app);
+        view.set_terminal_visible(true);
+        view.apply_layout(layout_for(24));
+        let _ = app.render();
+
+        assert_eq!(view.terminal_header.rect().height, 1.0, "the header is exactly one row");
+        assert_eq!(
+            view.terminal_view.rect().screen_y,
+            view.terminal.rect().screen_y + 1.0,
+            "no gap sits between the header and the terminal body"
+        );
+        assert_eq!(
+            view.terminal_view.rect().height,
+            view.terminal.rect().height - 1.0,
+            "the body fills every row below the header"
+        );
+    }
+
+    #[test]
+    fn the_terminal_close_keeps_its_fill_only_on_an_opaque_solid_bar() {
+        let surface = Color::from_rgb(0x16, 0x16, 0x1e);
+        let clear = Color::from_rgba(0, 0, 0, 0);
+        assert_eq!(super::terminal_close_background(TransparentBg::Off, UiStyle::Solid, surface), surface);
+        assert_eq!(super::terminal_close_background(TransparentBg::Force, UiStyle::Solid, surface), clear);
+        assert_eq!(super::terminal_close_background(TransparentBg::Off, UiStyle::Outline, surface), clear);
+    }
+
+    #[test]
+    fn the_terminal_content_starts_on_the_first_body_row() {
+        let app = TestApp::new(80, 24);
+        let view = build(&app);
+        view.set_terminal_visible(true);
+        view.apply_layout(layout_for(24));
+        view.terminal_view.write("hello");
+        let frame = app.render();
+
+        let top = crate::shell::layout::screen_cell(view.terminal_view.rect().screen_y);
+        assert!(frame.row(u32::from(top)).contains("hello"), "no blank row sits above the shell content");
+    }
+
+    #[test]
+    fn the_drawer_mounts_inside_the_file_view_by_default() {
+        let app = TestApp::new(80, 24);
+        let view = build(&app);
+        view.set_terminal_visible(true);
+        view.apply_layout(layout_for(24));
+        let _ = app.render();
+
+        let drawer = view.terminal.rect();
+        let files = view.files.root.rect();
+        assert!(drawer.screen_x >= files.screen_x, "the drawer starts inside the file column");
+        assert_eq!(
+            drawer.screen_y + f64::from(drawer.height),
+            files.screen_y + f64::from(files.height),
+            "the drawer is the last row of the file column"
+        );
+    }
+
+    #[test]
+    fn the_drawer_can_return_to_the_workspace_row() {
+        let app = TestApp::new(80, 24);
+        let mut view = build(&app);
+        view.set_terminal_visible(true);
+        view.set_terminal_placement(false);
+        view.apply_layout(layout_for(24));
+        let _ = app.render();
+
+        let drawer = view.terminal.rect();
+        let workspace = view.workspace.rect();
+        assert_eq!(drawer.screen_x, workspace.screen_x, "the workspace drawer spans the whole row");
+        assert_eq!(
+            drawer.screen_y,
+            workspace.screen_y + f64::from(workspace.height),
+            "the drawer sits below the workspace"
+        );
     }
 
     #[test]
@@ -822,6 +1001,7 @@ mod tests {
             12,
             false,
             crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
         ));
         let frame = app.render();
 

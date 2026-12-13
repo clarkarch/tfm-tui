@@ -18,6 +18,7 @@ pub mod ops;
 pub mod places;
 pub mod shell;
 pub mod sys;
+pub mod terminal;
 pub mod theme;
 pub mod thumbs;
 pub mod work;

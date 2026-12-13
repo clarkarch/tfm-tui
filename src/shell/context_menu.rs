@@ -716,10 +716,14 @@ impl ContextMenu {
             BuiltinCommand::Customize => self.document.show_customize_row(),
             BuiltinCommand::OpenWithDefault => self.clicked.is_some(),
             BuiltinCommand::Properties => self.clicked.is_some() || self.background_directory(),
-            BuiltinCommand::OpenWithOther | BuiltinCommand::Preview | BuiltinCommand::OpenInTerminal => {
+            BuiltinCommand::OpenWithOther
+            | BuiltinCommand::Preview
+            | BuiltinCommand::OpenInTerminal
+            | BuiltinCommand::RunInTerminal => {
                 self.surface == MenuSurface::Files && self.clicked.is_some() && !self.clicked_dir
             }
-            BuiltinCommand::OpenInNewTab | BuiltinCommand::OpenInNewPane | BuiltinCommand::OpenTerminalHere => {
+            BuiltinCommand::OpenTerminalHere => self.terminal_directory().is_some(),
+            BuiltinCommand::OpenInNewTab | BuiltinCommand::OpenInNewPane => {
                 self.surface == MenuSurface::Files && self.clicked_dir
             }
             BuiltinCommand::Header | BuiltinCommand::NoActions => true,
@@ -737,9 +741,11 @@ impl ContextMenu {
             | BuiltinCommand::DeleteForever => !self.targets.is_empty(),
             BuiltinCommand::Rename => !self.targets.is_empty(),
             BuiltinCommand::Open | BuiltinCommand::OpenWithDefault => self.clicked.is_some() || self.place_open(),
-            BuiltinCommand::OpenWithOther | BuiltinCommand::Preview | BuiltinCommand::OpenInTerminal => {
-                self.clicked.is_some()
+            BuiltinCommand::OpenWithOther | BuiltinCommand::Preview => self.clicked.is_some(),
+            BuiltinCommand::OpenInTerminal | BuiltinCommand::RunInTerminal => {
+                self.surface == MenuSurface::Files && self.clicked.is_some() && !self.clicked_dir
             }
+            BuiltinCommand::OpenTerminalHere => self.terminal_directory().is_some(),
             BuiltinCommand::Properties => self.clicked.is_some() || self.background_directory(),
             BuiltinCommand::Paste => self.clipboard_len > 0 && self.paste_target(),
             BuiltinCommand::NewFile | BuiltinCommand::NewFolder => self.writable_background(),
@@ -776,6 +782,18 @@ impl ContextMenu {
 
     fn background_directory(&self) -> bool {
         matches!(&self.targets, MenuTargets::EmptyArea { directory: Some(_) })
+    }
+
+    /// The directory an Open in Terminal row would open, when the target names one.
+    ///
+    /// The clicked item must be a directory in the file area or Trash, while a
+    /// background or place target already carries its directory.
+    fn terminal_directory(&self) -> Option<&std::path::Path> {
+        match &self.targets {
+            MenuTargets::Items(_) => self.clicked.as_deref().filter(|_| self.clicked_dir),
+            MenuTargets::EmptyArea { directory } => directory.as_deref(),
+            MenuTargets::Place { destination, .. } => destination.as_deref(),
+        }
     }
 
     fn place_open(&self) -> bool {
@@ -974,6 +992,7 @@ fn action_for(command: BuiltinCommand) -> Option<Action> {
         BuiltinCommand::NewFile => Some(Action::NewFile),
         BuiltinCommand::NewFolder => Some(Action::NewFolder),
         BuiltinCommand::SelectAll => Some(Action::SelectAll),
+        BuiltinCommand::RunInTerminal => Some(Action::RunInTerminal),
         _ => None,
     }
 }
@@ -994,19 +1013,51 @@ mod tests {
         items: &[&str],
     ) -> ContextMenu {
         let paths: Vec<PathBuf> = items.iter().map(PathBuf::from).collect();
+        build_with(document, surface, MenuTargets::Items(paths), clicked, false)
+    }
+
+    fn build_with(
+        document: &ContextMenuSettings,
+        surface: MenuSurface,
+        targets: MenuTargets,
+        clicked: Option<&str>,
+        clicked_dir: bool,
+    ) -> ContextMenu {
         ContextMenu::build(Build {
             document,
             bindings: &KeyConfig::default(),
             surface,
-            targets: MenuTargets::Items(paths),
+            targets,
             clicked: clicked.map(PathBuf::from),
-            clicked_dir: false,
-            title: "2 items".to_owned(),
+            clicked_dir,
+            title: "target".to_owned(),
             anchor: (4, 4),
             viewport: (80, 24),
             clipboard_len: 0,
         })
         .menu
+    }
+
+    /// Every built-in row in the main panel and its open submenu.
+    fn builtin_rows(menu: &ContextMenu) -> Vec<BuiltinCommand> {
+        let mut commands = Vec::new();
+        let mut collect = |rows: &[super::MenuRow]| {
+            for row in rows {
+                if let super::MenuRow::Command { command: MenuCommand::Builtin(command), .. } = row {
+                    commands.push(*command);
+                }
+            }
+        };
+        collect(menu.rows());
+        if let Some(submenu) = menu.submenu() {
+            collect(submenu.rows());
+        }
+        commands
+    }
+
+    fn open_default_submenu(document: &ContextMenuSettings, menu: &mut ContextMenu) {
+        let id = document.submenus().first().expect("the built-in submenu").session;
+        menu.open_submenu(id);
     }
 
     #[test]
@@ -1038,6 +1089,119 @@ mod tests {
         assert!(labels.contains(&"Copy"));
         assert!(labels.contains(&"Cut"));
         assert!(!labels.contains(&"New File"));
+    }
+
+    #[test]
+    fn a_clicked_file_offers_open_in_and_run_in_terminal() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        open_default_submenu(&document, &mut menu);
+        let commands = builtin_rows(&menu);
+        for command in [BuiltinCommand::RunInTerminal, BuiltinCommand::OpenInTerminal] {
+            assert!(menu.relevant(command), "{command:?} should be offered for a file");
+            assert!(menu.enabled(command), "{command:?} should be enabled for a file");
+            assert!(commands.contains(&command), "{command:?} should be in the default layout");
+        }
+        assert!(!menu.relevant(BuiltinCommand::OpenTerminalHere), "a file is not a directory");
+    }
+
+    #[test]
+    fn a_clicked_directory_offers_terminal_here_only() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build_with(
+            &document,
+            MenuSurface::Files,
+            MenuTargets::Items(vec![PathBuf::from("/t/dir")]),
+            Some("/t/dir"),
+            true,
+        );
+        open_default_submenu(&document, &mut menu);
+        let commands = builtin_rows(&menu);
+        assert!(menu.relevant(BuiltinCommand::OpenTerminalHere));
+        assert!(menu.enabled(BuiltinCommand::OpenTerminalHere));
+        assert!(commands.contains(&BuiltinCommand::OpenTerminalHere), "the default flyout carries it");
+        assert!(!menu.relevant(BuiltinCommand::OpenInTerminal), "a directory opens here, not in its parent");
+        assert!(!menu.relevant(BuiltinCommand::RunInTerminal), "a directory is not run");
+    }
+
+    #[test]
+    fn a_real_background_directory_offers_terminal_here() {
+        let document = ContextMenuSettings::default();
+        let menu = build_with(
+            &document,
+            MenuSurface::Background,
+            MenuTargets::EmptyArea { directory: Some(PathBuf::from("/t")) },
+            None,
+            false,
+        );
+        assert!(menu.relevant(BuiltinCommand::OpenTerminalHere));
+        assert!(menu.enabled(BuiltinCommand::OpenTerminalHere));
+        assert!(builtin_rows(&menu).contains(&BuiltinCommand::OpenTerminalHere), "the background layout carries it");
+
+        let virtual_surface =
+            build_with(&document, MenuSurface::Background, MenuTargets::EmptyArea { directory: None }, None, false);
+        assert!(!virtual_surface.relevant(BuiltinCommand::OpenTerminalHere));
+        assert!(!virtual_surface.enabled(BuiltinCommand::OpenTerminalHere));
+        assert!(!builtin_rows(&virtual_surface).contains(&BuiltinCommand::OpenTerminalHere));
+    }
+
+    #[test]
+    fn a_sidebar_place_with_a_directory_offers_terminal_here() {
+        let document = ContextMenuSettings::default();
+        let menu = build_with(
+            &document,
+            MenuSurface::Sidebar,
+            MenuTargets::Place {
+                open: Some(crate::fs::location::Location::Directory(PathBuf::from("/t"))),
+                destination: Some(PathBuf::from("/t")),
+                trash: false,
+                device: None,
+            },
+            None,
+            false,
+        );
+        assert!(menu.relevant(BuiltinCommand::OpenTerminalHere));
+        assert!(menu.enabled(BuiltinCommand::OpenTerminalHere));
+        assert!(builtin_rows(&menu).contains(&BuiltinCommand::OpenTerminalHere), "the sidebar layout carries it");
+
+        let unmounted = build_with(
+            &document,
+            MenuSurface::Sidebar,
+            MenuTargets::Place { open: None, destination: None, trash: false, device: Some("/dev/sdb1".to_owned()) },
+            None,
+            false,
+        );
+        assert!(!unmounted.relevant(BuiltinCommand::OpenTerminalHere));
+        assert!(!unmounted.enabled(BuiltinCommand::OpenTerminalHere));
+        assert!(!builtin_rows(&unmounted).contains(&BuiltinCommand::OpenTerminalHere));
+    }
+
+    #[test]
+    fn a_trash_directory_offers_terminal_here_but_a_trashed_file_does_not() {
+        let document = ContextMenuSettings::default();
+        let directory = build_with(
+            &document,
+            MenuSurface::Trash,
+            MenuTargets::Items(vec![PathBuf::from("/t/trash/dir")]),
+            Some("/t/trash/dir"),
+            true,
+        );
+        assert!(directory.relevant(BuiltinCommand::OpenTerminalHere));
+        assert!(directory.enabled(BuiltinCommand::OpenTerminalHere));
+        assert!(builtin_rows(&directory).contains(&BuiltinCommand::OpenTerminalHere));
+
+        let file = build_with(
+            &document,
+            MenuSurface::Trash,
+            MenuTargets::Items(vec![PathBuf::from("/t/trash/a")]),
+            Some("/t/trash/a"),
+            false,
+        );
+        for command in [BuiltinCommand::OpenTerminalHere, BuiltinCommand::OpenInTerminal, BuiltinCommand::RunInTerminal]
+        {
+            assert!(!file.relevant(command), "{command:?} has no directory target in the Trash");
+            assert!(!builtin_rows(&file).contains(&command), "{command:?} paints no row");
+        }
     }
 
     #[test]

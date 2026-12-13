@@ -190,7 +190,7 @@ impl BuiltinCommand {
             Self::SelectAll => "Select All",
             Self::OpenInNewTab => "Open in New Tab",
             Self::OpenInNewPane => "Open in New Pane",
-            Self::OpenTerminalHere => "Terminal Here",
+            Self::OpenTerminalHere => "Open in Terminal",
             Self::Mount => "Mount",
             Self::OpenWithDefault => "Open With Default",
             Self::OpenWithOther => "Open With…",
@@ -282,6 +282,7 @@ impl BuiltinCommand {
                 | Self::OpenWithOther
                 | Self::Preview
                 | Self::OpenInTerminal
+                | Self::RunInTerminal
                 | Self::Properties
                 | Self::Header
                 | Self::NoActions
@@ -295,7 +296,6 @@ impl BuiltinCommand {
         match self {
             Self::OpenInNewTab => Some("No tabs yet"),
             Self::OpenInNewPane => Some("No panes yet"),
-            Self::OpenTerminalHere | Self::OpenInTerminal => Some("No terminal"),
             _ => None,
         }
     }
@@ -316,14 +316,16 @@ impl BuiltinCommand {
             }
             Self::OpenInNewTab
             | Self::OpenInNewPane
-            | Self::OpenTerminalHere
             | Self::OpenWithDefault
             | Self::OpenWithOther
             | Self::Preview
+            | Self::RunInTerminal
             | Self::OpenInTerminal => matches!(surface, MenuSurface::Files),
+            // Every surface can name a real directory: the file area, the
+            // background, a sidebar place, or a directory inside the Trash.
+            Self::OpenTerminalHere => true,
             Self::Properties => matches!(surface, MenuSurface::Files | MenuSurface::Background),
             Self::Run
-            | Self::RunInTerminal
             | Self::Bookmark
             | Self::Compress
             | Self::Extract

@@ -137,6 +137,7 @@ impl ShellRuntime {
             self.state.sidebar_width(),
             self.state.preview_open(),
             self.state.preview_width(),
+            self.state.terminal().height(),
         );
         shell_layout.file_content_size(
             viewport,
@@ -350,6 +351,7 @@ impl ShellRuntime {
             self.state.sidebar_width(),
             self.state.preview_open(),
             self.state.preview_width(),
+            self.state.terminal().height(),
         );
         self.sync_file_view(app);
 

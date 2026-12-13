@@ -72,13 +72,14 @@ overrides += [(f'ansi{i}', None) for i in range(16)]
 lines = []
 headers = {"appearance": "Palette and interface appearance settings.", "file-view": "File view settings.",
            "sidebar": "Places sidebar settings.", "preview": "Preview pane settings.",
+           "terminal": "Embedded terminal settings.",
            "status-bar": "Status bar settings.",
            "behavior": "Interaction threshold settings.",
            "performance": "Cache and rendering settings.",
            "notifications": "Notification settings.",
            "context-menu": "Right-click menu behavior, layout, and custom commands.",
            "advanced": "Diagnostics and maintenance settings.", "keys": "Keybinding settings."}
-for sec in ["appearance", "file-view", "sidebar", "preview", "status-bar", "behavior", "context-menu", "performance", "notifications", "advanced", "keys"]:
+for sec in ["appearance", "file-view", "sidebar", "preview", "terminal", "status-bar", "behavior", "context-menu", "performance", "notifications", "advanced", "keys"]:
     lines.append((f"[{sec}]", None))
     lines.append((None, headers[sec]))
     for sp in specs:

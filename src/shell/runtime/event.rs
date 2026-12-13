@@ -452,6 +452,15 @@ pub(crate) enum RuntimeEvent {
     },
     /// The terminal gained or lost focus.
     TerminalFocus(bool),
+    /// The embedded shell exited.
+    TerminalExited {
+        /// The session generation the exit belongs to.
+        id: u64,
+        /// How the shell ended.
+        status: crate::terminal::session::Exit,
+    },
+    /// The terminal widget gained focus.
+    TerminalPaneFocus,
     /// One operation emitted an event.
     Op(OpEvent),
     /// The progress-toast delay for one batch came due.

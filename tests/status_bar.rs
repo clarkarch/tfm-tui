@@ -143,7 +143,7 @@ fn disabling_reclaims_the_row_and_re_enabling_restores_it() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     app.press("enter");
@@ -434,7 +434,7 @@ fn a_failed_save_keeps_the_live_bar_setting() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     app.press("enter");
@@ -460,7 +460,7 @@ fn the_settings_category_lists_its_rows_and_uses_its_icon() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.press("down");
     }
     let text = app.render().text();
