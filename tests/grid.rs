@@ -1406,7 +1406,7 @@ fn cancelling_a_capture_keeps_every_binding() -> TestResult {
 }
 
 #[test]
-fn the_preset_row_switches_to_yazi_live() -> TestResult {
+fn the_preset_row_switches_keys_without_touching_the_view() -> TestResult {
     let tree = three_entries("preset")?;
     let (_cfg, config) = config_file("preset-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
@@ -1430,8 +1430,8 @@ fn the_preset_row_switches_to_yazi_live() -> TestResult {
     app.press("down");
     app.press("enter");
     let text = app.render().text();
-    assert!(text.contains("List row height"), "the preset switch swaps the gated rows:\n{text}");
-    assert!(!text.contains("Tile width"), "grid rows hide in list view:\n{text}");
+    assert!(text.contains("Tile width"), "a preset never rewrites the view:\n{text}");
+    assert!(!text.contains("List row height"), "grid rows stay mounted in grid view:\n{text}");
     Ok(())
 }
 

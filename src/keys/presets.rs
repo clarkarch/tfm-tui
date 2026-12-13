@@ -155,11 +155,10 @@ impl BindingTable {
             (Action::Cut, &["x"]),
             (Action::Paste, &["p"]),
             (Action::Rename, &["r"]),
-            (Action::ToggleSelection, &["s"]),
             (Action::Trash, &["d"]),
             (Action::MoveUp, &["k"]),
             (Action::MoveDown, &["j"]),
-            (Action::HistoryBack, &["h"]),
+            (Action::Parent, &["h", "backspace"]),
             (Action::Open, &["l"]),
             (Action::Search, &["s", "/", "f"]),
             (Action::ToggleSelection, &["space"]),
@@ -204,6 +203,34 @@ impl BindingTable {
             })
             .map(|(action, _)| *action)
     }
+
+    /// One entry per stroke that more than one action binds.
+    ///
+    /// Shortcuts expand the same way the layer expands them, so a comma list
+    /// conflicts with each of its keys. A stroke listed twice by one action
+    /// has one owner and is not a conflict. The layer does not fall through,
+    /// so the first binding in registration order wins.
+    #[must_use]
+    pub fn conflicts(&self) -> Vec<String> {
+        let mut counts: std::collections::BTreeMap<String, Vec<Action>> = std::collections::BTreeMap::new();
+        for (action, shortcuts) in self.entries() {
+            for shortcut in shortcuts {
+                for stroke in parse_shortcut(shortcut).unwrap_or_default() {
+                    counts.entry(stroke).or_default().push(action);
+                }
+            }
+        }
+        counts
+            .into_iter()
+            .filter_map(|(shortcut, mut actions)| {
+                actions.dedup();
+                (actions.len() > 1).then(|| {
+                    let names: Vec<&str> = actions.iter().map(|action| action.label()).collect();
+                    format!("{shortcut}: {}", names.join(", "))
+                })
+            })
+            .collect()
+    }
 }
 
 fn default_strings(action: Action) -> Vec<String> {
@@ -234,6 +261,77 @@ mod tests {
         assert_eq!(table.get(Action::MoveDown), ["j"]);
         assert_eq!(KeymapPreset::Yazi.browser_view(), BrowserView::List);
         assert!(KeymapPreset::Yazi.disables_type_to_search());
+        assert_eq!(table.get(Action::Search), ["s", "/", "f"]);
+        assert_eq!(table.get(Action::ToggleSelection), ["space"]);
+    }
+
+    #[test]
+    fn conflicts_name_each_shared_stroke_once() {
+        let mut table = BindingTable::defaults();
+        table.set(Action::MoveDown, vec!["x".to_owned()]);
+        table.set(Action::Copy, vec!["x".to_owned()]);
+        let conflicts = table.conflicts();
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert!(conflicts[0].starts_with("x: "), "{conflicts:?}");
+    }
+
+    #[test]
+    fn one_action_listing_a_stroke_twice_is_not_a_conflict() {
+        let mut table = BindingTable::defaults();
+        table.set(Action::Quit, vec!["ctrl+q".to_owned(), "ctrl+q".to_owned()]);
+        assert!(table.conflicts().is_empty(), "{:?}", table.conflicts());
+    }
+
+    #[test]
+    fn a_comma_list_conflicts_with_each_key_it_expands_to() {
+        let mut table = BindingTable::defaults();
+        table.set(Action::Quit, vec!["alt+shift+y,alt+shift+z".to_owned()]);
+        table.set(Action::Copy, vec!["alt+shift+z".to_owned()]);
+        let conflicts = table.conflicts();
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert!(conflicts[0].starts_with("shift+meta+z: "), "{conflicts:?}");
+    }
+
+    #[test]
+    fn no_preset_has_a_conflict() {
+        for preset in [KeymapPreset::Tfm, KeymapPreset::Yazi] {
+            assert!(preset.bindings().conflicts().is_empty(), "{preset:?}");
+        }
+    }
+
+    #[test]
+    fn no_preset_binds_one_canonical_shortcut_to_two_actions() {
+        for preset in [KeymapPreset::Tfm, KeymapPreset::Yazi] {
+            let mut owners: std::collections::BTreeMap<String, Vec<Action>> = std::collections::BTreeMap::new();
+            for (action, shortcuts) in preset.bindings().entries() {
+                for shortcut in shortcuts {
+                    for stroke in super::parse_shortcut(shortcut).expect("every preset shortcut parses") {
+                        let actions = owners.entry(stroke).or_default();
+                        if !actions.contains(&action) {
+                            actions.push(action);
+                        }
+                    }
+                }
+            }
+            let conflicts: Vec<_> = owners.iter().filter(|(_, actions)| actions.len() > 1).collect();
+            assert!(conflicts.is_empty(), "{preset:?} binds one key twice: {conflicts:?}");
+        }
+    }
+
+    #[test]
+    fn the_yazi_preset_table_is_exactly_the_expected_overrides() {
+        let table = KeymapPreset::Yazi.bindings();
+        assert_eq!(table.get(Action::Quit), ["q"]);
+        assert_eq!(table.get(Action::Copy), ["y"]);
+        assert_eq!(table.get(Action::Cut), ["x"]);
+        assert_eq!(table.get(Action::Paste), ["p"]);
+        assert_eq!(table.get(Action::Rename), ["r"]);
+        assert_eq!(table.get(Action::Trash), ["d"]);
+        assert_eq!(table.get(Action::MoveUp), ["k"]);
+        assert_eq!(table.get(Action::MoveDown), ["j"]);
+        assert_eq!(table.get(Action::Open), ["l"]);
+        assert_eq!(table.get(Action::Parent), ["h", "backspace"]);
+        assert_eq!(table.get(Action::HistoryBack), ["alt+left"], "no documented yazi key, so the TfM default stays");
         assert_eq!(table.get(Action::Search), ["s", "/", "f"]);
         assert_eq!(table.get(Action::ToggleSelection), ["space"]);
     }

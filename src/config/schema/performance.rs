@@ -68,20 +68,6 @@ pub(super) const THUMBNAILS_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-pub(super) const THUMBNAIL_CACHE_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Performance(PerformanceKey::ThumbnailCache),
-    section: "performance",
-    toml_key: "thumbnail-cache",
-    kind: SettingKind::CacheMode,
-    label: "Thumbnail cache",
-    category: SettingsCategory::Performance,
-    default_text: "disk",
-    help: "Keep decoded thumbnails off, in memory, or on disk across restarts.",
-    tradeoff: Some("Disk caching keeps restarts fast but uses up to 256 MiB; off re-decodes every visit."),
-    presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), equals: "true" }),
-};
-
 pub(super) const THUMBNAIL_FILE_CAP_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Performance(PerformanceKey::ThumbnailFileCap),
     section: "performance",
@@ -93,7 +79,21 @@ pub(super) const THUMBNAIL_FILE_CAP_SPEC: SettingSpec = SettingSpec {
     help: "Largest file in MiB that still gets a thumbnail, from 1 to 256.",
     tradeoff: Some("Files above it keep their icon."),
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), equals: "true" }),
+    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), allowed: &["true"] }),
+};
+
+pub(super) const THUMBNAIL_CACHE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::ThumbnailCache),
+    section: "performance",
+    toml_key: "thumbnail-cache",
+    kind: SettingKind::CacheMode,
+    label: "Thumbnail cache",
+    category: SettingsCategory::Performance,
+    default_text: "disk",
+    help: "Keep decoded thumbnails off, in memory, or on disk across restarts.",
+    tradeoff: Some("Disk caching keeps restarts fast but uses up to 256 MiB; off re-decodes every visit."),
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), allowed: &["true"] }),
 };
 
 pub(super) const ICON_CACHE_SPEC: SettingSpec = SettingSpec {
@@ -107,7 +107,7 @@ pub(super) const ICON_CACHE_SPEC: SettingSpec = SettingSpec {
     help: "Keep rasterized icon coverage off, in memory, or on disk across restarts.",
     tradeoff: Some("Disk keeps restarts fast but uses up to 8 MiB; off rasterizes every icon again."),
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::IconMode, equals: "raster-or-blocks" }),
+    gate: Some(SettingGate { key: ConfigKey::IconMode, allowed: &["raster", "blocks"] }),
 };
 
 pub(super) fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingValue, ValidationError> {

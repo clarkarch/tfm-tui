@@ -270,7 +270,6 @@ impl ShellState {
                 self.context_menu = document.clone();
             }
             ConfigChange::KeymapPreset(preset) => {
-                self.type_to_search = !preset.disables_type_to_search();
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
             }
             ConfigChange::Binding { action, shortcuts } => {

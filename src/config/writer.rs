@@ -503,11 +503,6 @@ impl ConfigWriter {
         normalize_legacy_sections(&mut table);
         for change in changes {
             patch_table(path, &mut table, change)?;
-            // A preset also sets the live type-to-search default, so a restart
-            // with the same preset keeps the same behavior.
-            if let ConfigChange::KeymapPreset(preset) = change {
-                patch_table(path, &mut table, &ConfigChange::TypeToSearch(!preset.disables_type_to_search()))?;
-            }
         }
         self.write_table(&table)
     }
@@ -927,11 +922,12 @@ fn normalize_legacy_sections(table: &mut Table) {
             let target = table.entry(section).or_insert_with(|| Value::Table(Table::new()));
             if let Some(target) = target.as_table_mut() {
                 // The surface section wins duplicates; never overwrite it.
-                if target.contains_key(current_key) {
-                    moved.push(toml_key.clone());
-                    continue;
+                if !target.contains_key(current_key) {
+                    // Old spellings such as "on" or `true` land canonically.
+                    let canonical = validate(config_key, value)
+                        .map_or_else(|_| value.clone(), |setting| render::setting_value_to_toml(&setting));
+                    target.insert(current_key.to_owned(), canonical);
                 }
-                target.insert(current_key.to_owned(), value.clone());
                 moved.push(toml_key.clone());
             }
         }
@@ -1264,7 +1260,9 @@ mod tests {
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["appearance"]["transparent-bg"].as_str(), Some("force"));
         assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
-        assert!(contents.contains("# Let the terminal background show through the workspace."));
+        assert!(
+            contents.contains("# Force the terminal background through the workspace; off keeps the configured fill.")
+        );
     }
 
     #[test]
@@ -1382,7 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn saving_the_search_flags_and_a_preset_writes_both_search_values() {
+    fn a_preset_save_leaves_explicit_search_preferences_untouched() {
         let directory = TestDirectory::new("search-flags");
         let path = directory.path().join("config.toml");
         fs::write(&path, "").expect("write");
@@ -1399,11 +1397,11 @@ mod tests {
         writer.save(&ConfigChange::KeymapPreset(crate::keys::presets::KeymapPreset::Yazi)).expect("the preset saves");
         let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
         assert_eq!(table["keys"]["preset"].as_str(), Some("yazi"));
-        assert_eq!(table["file-view"]["type-to-search"].as_bool(), Some(false), "the preset turns it off");
+        assert_eq!(table["file-view"]["type-to-search"].as_bool(), Some(false), "the explicit value survives");
 
         writer.save(&ConfigChange::KeymapPreset(crate::keys::presets::KeymapPreset::Tfm)).expect("the preset saves");
         let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
-        assert_eq!(table["file-view"]["type-to-search"].as_bool(), Some(true), "the tfm preset turns it on");
+        assert_eq!(table["file-view"]["type-to-search"].as_bool(), Some(false), "still the explicit value");
     }
 
     #[test]
@@ -1421,6 +1419,57 @@ mod tests {
         assert_eq!(table["sidebar"]["show-devices"].as_bool(), Some(false));
         assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(28));
         assert!(table.get("ui").is_none(), "the emptied legacy section is gone");
+    }
+
+    #[test]
+    fn an_unrelated_save_rewrites_legacy_spellings_canonically() {
+        let directory = TestDirectory::new("legacy-canonical");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[ui]\nsidebar-title = true\ntransparent-bg = \"on\"\nforced-glyphs = true\n")
+            .expect("the legacy config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("the unrelated save should succeed");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["sidebar"]["title"].as_str(), Some("tfm"), "the boolean title becomes its mode");
+        assert_eq!(table["appearance"]["transparent-bg"].as_str(), Some("force"), "\"on\" becomes force");
+        assert_eq!(table["appearance"]["icon-mode"].as_str(), Some("glyph"), "forced glyphs become glyph mode");
+        assert!(table.get("ui").is_none(), "the emptied legacy section is gone");
+    }
+
+    #[test]
+    fn every_written_section_and_key_carries_its_help_comment() {
+        use crate::config::schema::specs;
+
+        let directory = TestDirectory::new("comment-coverage");
+        let path = directory.path().join("config.toml");
+        writer(path.clone()).reset().expect("the default document should save");
+        let contents = fs::read_to_string(&path).expect("the config should exist");
+
+        let mut section = String::new();
+        let mut comments: Vec<String> = Vec::new();
+        let mut previous = String::from("# (start)");
+        for line in contents.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                assert!(previous.starts_with("# "), "section {trimmed} needs a header comment");
+                section = trimmed.trim_matches(['[', ']']).to_owned();
+                comments.clear();
+            } else if let Some(comment) = trimmed.strip_prefix("# ") {
+                comments.push(comment.to_owned());
+            } else if let Some((key, _)) = trimmed.split_once('=') {
+                let key = key.trim().trim_matches('"');
+                if let Some(spec) = specs().find(|spec| spec.section == section && spec.toml_key == key) {
+                    assert!(
+                        comments.iter().any(|comment| comment == spec.help),
+                        "{section}.{key} should carry its help comment"
+                    );
+                }
+                comments.clear();
+            }
+            previous = trimmed.to_owned();
+        }
     }
 
     #[test]
@@ -1504,6 +1553,22 @@ mod tests {
             writer.save(&ConfigChange::UiStyle(UiStyle::Outline)).expect_err("a non-table UI section should fail");
 
         assert!(matches!(error, super::ConfigSaveError::InvalidSection { .. }));
+    }
+
+    #[test]
+    fn every_integer_schema_default_parses() {
+        use crate::config::schema::{SettingKind, specs};
+
+        for spec in specs() {
+            if spec.kind == SettingKind::Integer {
+                assert!(
+                    spec.default_text.parse::<i64>().is_ok(),
+                    "{:?} default {:?} must parse, or the default table drops it",
+                    spec.key,
+                    spec.default_text
+                );
+            }
+        }
     }
 
     #[test]

@@ -403,7 +403,10 @@ fn the_menu_uses_plain_titles_a_blank_row_and_raster_icons() -> TestResult {
     assert_centered_switch(&settings_frame, "Theme", "Tokyo Night")?;
     assert_centered_switch(&settings_frame, "Theme mode", "Dark")?;
     assert_centered_switch(&settings_frame, "UI style", "Solid")?;
-    assert!(settings.contains("Choose a built-in theme."), "Settings should show the description footer:\n{settings}");
+    assert!(
+        settings.contains("Pick a built-in theme, or System to follow the shell."),
+        "Settings should show the description footer:\n{settings}"
+    );
     assert!(!settings.contains("Applies now."), "Settings should not show decorative notices:\n{settings}");
     Ok(())
 }
@@ -496,7 +499,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
             assert_text_inside(&settings, label, 20, 1, 99, 22)?;
         }
         assert_eq!(
-            settings.text().matches("Choose a built-in theme.").count(),
+            settings.text().matches("Pick a built-in theme, or System to follow the shell.").count(),
             1,
             "the active-row footer should stay on one line:\n{}",
             settings.text()
@@ -573,7 +576,7 @@ fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestRe
     let bottom_content_row = bottom_border
         .checked_sub(2)
         .ok_or_else(|| io::Error::other("the Settings panel should have a bottom border and padding"))?;
-    let (_, short_row) = find_text(&frame, "Choose a built-in")?;
+    let (_, short_row) = find_text(&frame, "Pick a built-in")?;
     assert_eq!(
         short_row,
         bottom_content_row,
@@ -581,7 +584,7 @@ fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestRe
         frame.text()
     );
     assert!(
-        !footer_marker_signature(&frame, "Choose a built-in")?.trim().is_empty(),
+        !footer_marker_signature(&frame, "Pick a built-in")?.trim().is_empty(),
         "the marker should share the description row:\n{}",
         frame.text()
     );
@@ -679,7 +682,7 @@ fn icon_style_and_mode_change_the_live_marker() -> TestResult {
     app.press("tab");
 
     settle_icons(&app, &shell);
-    let filled = footer_marker_signature(&app.render(), "Choose a built-in theme.")?;
+    let filled = footer_marker_signature(&app.render(), "Pick a built-in theme, or System to follow the shell.")?;
     assert!(!filled.trim().is_empty(), "the filled marker should be visible:\n{filled}");
 
     app.press("down");
@@ -1282,7 +1285,10 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     app.press("down");
     app.press("enter");
     app.press("tab");
-    app.press("tab");
+    // A collapsed field cycles only category and rows, so search opens by
+    // typing; the space then Backspace leaves an open, empty field.
+    app.press(" ");
+    app.press("backspace");
     let settings_panel = app.render();
     assert_eq!(text_foreground(&settings_panel, "Settings")?, OpenColor::rgb(0x58, 0xa6, 0xff));
     assert_eq!(text_foreground(&settings_panel, "Search")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
@@ -1293,7 +1299,7 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     assert_eq!(text_background(&settings_panel, "Theme")?, OpenColor::rgb(0x16, 0x1b, 0x22));
     assert_eq!(text_foreground(&settings_panel, "Theme mode")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
     assert_eq!(text_foreground(&settings_panel, "Dark")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
-    assert_eq!(text_foreground(&settings_panel, "Choose a built-in theme")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_foreground(&settings_panel, "Pick a built-in theme")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
 
     app.press("escape");
     app.press("escape");
@@ -1494,7 +1500,7 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
     });
     assert!(error_inside, "the panel error row stays inside the panel:\n{text}");
     assert_text_inside(&frame, "Theme mode", 20, 1, 99, 22)?;
-    assert_text_inside(&frame, "Choose a built-in theme.", 20, 1, 99, 22)?;
+    assert_text_inside(&frame, "Pick a built-in theme, or System to follow the shell.", 20, 1, 99, 22)?;
     let _ = fs::remove_file(&path);
     let _ = fs::remove_dir(&dir);
     Ok(())

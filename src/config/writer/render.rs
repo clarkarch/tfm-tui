@@ -1,8 +1,57 @@
 //! TOML rendering: section lookup, the default table, and setting comments.
 
 use super::ConfigSaveError;
-use crate::config::schema::{ConfigKey, SettingKind, SettingSpec, specs};
+use crate::config::schema::{ConfigKey, SettingKind, SettingSpec, SettingValue, specs};
 use toml::{Table, Value};
+
+/// Render one validated setting back to its canonical TOML form.
+///
+/// Legacy sections can hold old spellings such as `"on"` for a boolean-like
+/// enum or a bare `true` where a named mode now lives. Validating first and
+/// rendering the typed value rewrites those spellings canonically instead of
+/// carrying the old text into the current section.
+pub(super) fn setting_value_to_toml(value: &SettingValue) -> Value {
+    match value {
+        SettingValue::ThemeName(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::ThemeMode(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::UiStyle(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::TransparentBg(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::IconStyle(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::IconTransparency(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::ThumbnailFit(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::CacheMode(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::IconMode(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::Color(value) => Value::String(value.to_hex()),
+        SettingValue::View(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::ShowHidden(value)
+        | SettingValue::TypeToSearch(value)
+        | SettingValue::SearchArrowNavigation(value)
+        | SettingValue::RecursiveSearch(value)
+        | SettingValue::MatchHighlight(value)
+        | SettingValue::HiddenMuted(value)
+        | SettingValue::FolderIcons(value)
+        | SettingValue::Boolean(value) => Value::Boolean(*value),
+        SettingValue::Sort(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::SortDirection(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::Zoom(value) => Value::Integer(i64::from(*value)),
+        SettingValue::Wrap(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::TruncatePosition(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::TitlePosition(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::SidebarTitle(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::StatusAlign(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::StatusSurface(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::StatusSizeFormat(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::StatusClick(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::CountStyle(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::StatusPosition(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::DesktopNoticePolicy(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::OverlayCorner(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::Integer(value) => Value::Integer(*value),
+        SettingValue::KeymapPreset(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::ShortcutList(value) => Value::Array(value.iter().cloned().map(Value::String).collect()),
+        SettingValue::TerminalShell(value) => Value::String(value.clone()),
+    }
+}
 
 /// The TOML section name for one config key.
 pub(super) fn spec_section(key: ConfigKey) -> String {
@@ -25,7 +74,9 @@ pub(super) fn default_table() -> Table {
             spec.key,
             ConfigKey::ThemeOverride(_)
                 | ConfigKey::Binding(_)
-                | ConfigKey::FileView(crate::config::schema::FileViewKey::View)
+                | ConfigKey::FileView(
+                    crate::config::schema::FileViewKey::View | crate::config::schema::FileViewKey::TypeToSearch
+                )
         ) {
             continue;
         }
@@ -65,6 +116,7 @@ pub(super) fn add_setting_comments(rendered: &str) -> String {
                 "[sidebar]" => output.push_str("# Places sidebar settings.\n"),
                 "[behavior]" => output.push_str("# Interaction threshold settings.\n"),
                 "[preview]" => output.push_str("# Preview pane settings.\n"),
+                "[terminal]" => output.push_str("# Embedded terminal settings.\n"),
                 "[status-bar]" => output.push_str("# Status bar settings.\n"),
                 "[advanced]" => output.push_str("# Diagnostics and maintenance settings.\n"),
                 "[performance]" => output.push_str("# Cache and rendering settings.\n"),
@@ -82,6 +134,7 @@ pub(super) fn add_setting_comments(rendered: &str) -> String {
                 | "[sidebar]"
                 | "[behavior]"
                 | "[preview]"
+                | "[terminal]"
                 | "[status-bar]"
                 | "[advanced]"
                 | "[performance]"

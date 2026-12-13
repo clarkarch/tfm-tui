@@ -687,30 +687,24 @@ impl ContextMenu {
     }
 
     fn relevant(&self, command: BuiltinCommand) -> bool {
-        if !command.available() {
+        // The surface predicate is shared with the layout editor, so the two
+        // can never disagree about where a command may appear.
+        if !command.available() || !command.applies_to(self.surface) {
             return false;
         }
         match command {
             BuiltinCommand::Open => self.clicked.is_some() || self.place_open(),
             BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash => {
-                self.surface == MenuSurface::Files && self.clicked.is_some()
+                self.clicked.is_some()
             }
-            BuiltinCommand::Rename => self.surface == MenuSurface::Files && self.clicked.is_some(),
-            BuiltinCommand::Restore | BuiltinCommand::DeleteForever => {
-                self.surface == MenuSurface::Trash && !self.targets.is_empty()
-            }
-            BuiltinCommand::Paste => {
-                self.writable_background()
-                    || self.writable_place()
-                    || (self.surface == MenuSurface::Files && self.clicked_dir)
-            }
+            BuiltinCommand::Rename => self.clicked.is_some(),
+            BuiltinCommand::Restore | BuiltinCommand::DeleteForever => !self.targets.is_empty(),
+            BuiltinCommand::Paste => self.writable_background() || self.writable_place() || self.clicked_dir,
             BuiltinCommand::NewFile | BuiltinCommand::NewFolder => self.writable_background(),
-            BuiltinCommand::SelectAll => {
-                matches!(self.surface, MenuSurface::Files | MenuSurface::Background | MenuSurface::Trash)
-            }
+            BuiltinCommand::SelectAll => true,
             BuiltinCommand::EmptyTrash => match &self.targets {
                 MenuTargets::Place { trash, .. } => *trash,
-                _ => self.surface == MenuSurface::Trash && self.clicked.is_none(),
+                _ => self.clicked.is_none(),
             },
             BuiltinCommand::Mount => matches!(&self.targets, MenuTargets::Place { device: Some(_), .. }),
             BuiltinCommand::Customize => self.document.show_customize_row(),
@@ -719,13 +713,9 @@ impl ContextMenu {
             BuiltinCommand::OpenWithOther
             | BuiltinCommand::Preview
             | BuiltinCommand::OpenInTerminal
-            | BuiltinCommand::RunInTerminal => {
-                self.surface == MenuSurface::Files && self.clicked.is_some() && !self.clicked_dir
-            }
+            | BuiltinCommand::RunInTerminal => self.clicked.is_some() && !self.clicked_dir,
             BuiltinCommand::OpenTerminalHere => self.terminal_directory().is_some(),
-            BuiltinCommand::OpenInNewTab | BuiltinCommand::OpenInNewPane => {
-                self.surface == MenuSurface::Files && self.clicked_dir
-            }
+            BuiltinCommand::OpenInNewTab | BuiltinCommand::OpenInNewPane => self.clicked_dir,
             BuiltinCommand::Header | BuiltinCommand::NoActions => true,
             _ => false,
         }
@@ -1078,6 +1068,39 @@ mod tests {
         let second = menu.selected().expect("the cursor should move");
         assert!(second > first);
         assert!(menu.rows()[second].actionable());
+    }
+
+    #[test]
+    fn the_live_menu_never_offers_a_command_the_editor_rejects() {
+        let document = ContextMenuSettings::default();
+        let shapes = [
+            (MenuTargets::Items(vec![PathBuf::from("/t/a")]), Some("/t/a"), false),
+            (MenuTargets::Items(vec![PathBuf::from("/t/dir")]), Some("/t/dir"), true),
+            (MenuTargets::EmptyArea { directory: Some(PathBuf::from("/t")) }, None, false),
+            (
+                MenuTargets::Place { open: None, destination: Some(PathBuf::from("/t")), trash: true, device: None },
+                Some("/t"),
+                false,
+            ),
+            (
+                MenuTargets::Place { open: None, destination: None, trash: false, device: Some("dev".to_owned()) },
+                None,
+                false,
+            ),
+        ];
+        for surface in MenuSurface::ALL {
+            for (targets, clicked, clicked_dir) in &shapes {
+                let menu = build_with(&document, surface, targets.clone(), *clicked, *clicked_dir);
+                for command in BuiltinCommand::ALL {
+                    if menu.relevant(command) {
+                        assert!(
+                            command.applies_to(surface),
+                            "{command:?} is relevant on {surface:?} but the editor rejects it"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

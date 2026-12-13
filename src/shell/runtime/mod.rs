@@ -1497,6 +1497,11 @@ mod tests {
         let runtime = thumbnail_runtime(&app, &tree);
         let mut runtime = runtime.borrow_mut();
         runtime.apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
+        assert_eq!(
+            runtime.state.settings_context().view(),
+            ViewMode::List,
+            "the Settings mirror follows the browser view after a runtime change"
+        );
         let path = tree.root.join("one.txt");
 
         assert!(runtime.stat_candidates().0.contains(&path), "an unfetched visible path is a candidate");

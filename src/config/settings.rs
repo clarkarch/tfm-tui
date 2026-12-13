@@ -24,6 +24,7 @@ use crate::keys::config::KeyConfig;
 use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 
+mod gate;
 mod labels;
 mod performance;
 
@@ -1348,31 +1349,7 @@ impl SettingsModel {
 
 /// Whether a schema-declared gate is open for the live context.
 fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
-    let Some(gate) = spec.gate else {
-        return true;
-    };
-    match gate.key {
-        ConfigKey::Sidebar(SidebarKey::SectionTitles) => context.sidebar().section_titles() == (gate.equals == "true"),
-        ConfigKey::FileView(FileViewKey::Wrap) => context.layout().wrap().as_str() == gate.equals,
-        ConfigKey::FileView(FileViewKey::View) => context.view().as_str() == gate.equals,
-        ConfigKey::FileView(FileViewKey::TypeToSearch) => context.type_to_search() == (gate.equals == "true"),
-        ConfigKey::StatusBar(StatusBarKey::Count) => context.status_bar().count().shows(),
-        ConfigKey::StatusBar(StatusBarKey::ShowSize) => context.status_bar().show_size() == (gate.equals == "true"),
-        ConfigKey::StatusBar(StatusBarKey::Transient) => context.status_bar().transient() == (gate.equals == "true"),
-        ConfigKey::Advanced(AdvancedKey::DebugOverlay) => context.overlay_visible() == (gate.equals == "true"),
-        ConfigKey::IconMode => match gate.equals {
-            // `raster-or-blocks` names the two modes that mount rasters.
-            "raster-or-blocks" => !context.icons.uses_glyphs(),
-            mode => context.icons.mode().as_str() == mode,
-        },
-        ConfigKey::Performance(key) => performance::gate_open(key, context),
-        ConfigKey::Behavior(BehaviorKey::SmoothScrolling) => context.smooth_scrolling() == (gate.equals == "true"),
-        ConfigKey::ContextMenu(super::schema::ContextMenuKey::AnimateReorder) => {
-            context.context_menu().animate_reorder() == (gate.equals == "true")
-        }
-        // An unknown gate key stays closed so a new gate cannot be forgotten.
-        _ => false,
-    }
+    spec.gate.is_none_or(|gate| gate::is_open(&gate, context))
 }
 
 /// Cycle one choice setting through its ordered choices, wrapping at the ends.

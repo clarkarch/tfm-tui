@@ -181,24 +181,9 @@ impl ShellRuntime {
             })
             .collect();
         self.menu.set_app_keys(app_keys);
-        let mut counts: std::collections::BTreeMap<String, Vec<Action>> = std::collections::BTreeMap::new();
-        for (action, shortcuts) in table.entries() {
-            for shortcut in shortcuts {
-                if let Some(shortcut) = canonical_shortcut(shortcut) {
-                    counts.entry(shortcut).or_default().push(action);
-                }
-            }
-        }
-        let duplicates: Vec<String> = counts
-            .into_iter()
-            .filter(|(_, actions)| actions.len() > 1)
-            .map(|(shortcut, actions)| {
-                let names: Vec<&str> = actions.iter().map(|action| action.label()).collect();
-                format!("{shortcut}: {}", names.join(", "))
-            })
-            .collect();
+        let duplicates = table.conflicts();
         if !duplicates.is_empty() {
-            self.push_info(app, "Duplicate keys", &format!("Both fire for {}", duplicates.join("; ")));
+            self.push_info(app, "Duplicate keys", &format!("The first binding wins for {}", duplicates.join("; ")));
         }
     }
 

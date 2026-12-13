@@ -106,7 +106,9 @@ fn register_layer(keymap: &Keymap<()>, proxy: &AppProxy, table: &BindingTable) -
             match keymap.parse_binding(shortcut.as_str()) {
                 Err(message) => errors.push(BindingError { action, message }),
                 Ok(expanded) if !expanded.is_empty() => {
-                    bindings.push(Binding::new(shortcut.as_str()).cmd(name.clone()).fallthrough(true));
+                    // One key runs one command: the first matching binding in
+                    // registration order wins, so a duplicate never runs twice.
+                    bindings.push(Binding::new(shortcut.as_str()).cmd(name.clone()).fallthrough(false));
                 }
                 Ok(_) => {}
             }
@@ -156,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn two_actions_on_one_stroke_both_fire() {
+    fn only_the_first_action_on_one_stroke_fires() {
         use crate::shell::runtime::RuntimeEvent;
         use std::sync::{Arc, Mutex};
 
@@ -173,16 +175,21 @@ mod tests {
         let mut table = BindingTable::defaults();
         table.set(Action::MoveDown, vec!["x".to_owned()]);
         table.set(Action::Copy, vec!["x".to_owned()]);
+        let expected = table
+            .entries()
+            .find(|(_, shortcuts)| shortcuts.iter().any(|shortcut| shortcut == "x"))
+            .map(|(action, _)| action)
+            .expect("one action owns the shared key");
         let (bindings, errors) = KeyBindings::new(&app.proxy(), &table);
         assert_eq!(errors.len(), 0);
 
         assert!(bindings.keymap().handle_key(&press("x")).prevent_default);
         assert!(
-            app.wait_until(std::time::Duration::from_secs(1), || { seen.lock().is_ok_and(|seen| seen.len() == 2) }),
-            "both duplicate bindings run"
+            app.wait_until(std::time::Duration::from_secs(1), || { seen.lock().is_ok_and(|seen| seen.len() == 1) }),
+            "only the first duplicate binding runs"
         );
         let actions = seen.lock().expect("seen").clone();
-        assert!(actions.contains(&Action::MoveDown) && actions.contains(&Action::Copy), "{actions:?}");
+        assert_eq!(actions, [expected], "the registration order decides the winner");
     }
 
     #[test]

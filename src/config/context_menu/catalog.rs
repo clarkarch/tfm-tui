@@ -300,30 +300,32 @@ impl BuiltinCommand {
         }
     }
 
-    /// Whether a fresh default surface can apply this command.
+    /// Whether a menu on this surface may offer this command.
+    ///
+    /// The layout editor and the live menu both read this one predicate; the
+    /// live menu adds target-dependent checks on top. A command whose target
+    /// check fails is hidden, but a command this predicate rejects can never
+    /// appear however suitable the target is.
     #[must_use]
     pub const fn applies_to(self, surface: MenuSurface) -> bool {
         match self {
-            Self::Open | Self::Copy | Self::Cut | Self::Duplicate | Self::Rename | Self::Trash => {
-                matches!(surface, MenuSurface::Files | MenuSurface::Trash)
-            }
-            Self::Paste => matches!(surface, MenuSurface::Background | MenuSurface::Sidebar),
-            Self::Restore | Self::DeleteForever | Self::EmptyTrash => {
-                matches!(surface, MenuSurface::Trash | MenuSurface::Sidebar)
-            }
-            Self::NewFile | Self::NewFolder | Self::SelectAll => {
-                matches!(surface, MenuSurface::Background | MenuSurface::Trash)
-            }
-            Self::OpenInNewTab
-            | Self::OpenInNewPane
+            Self::Copy
+            | Self::Cut
+            | Self::Duplicate
+            | Self::Trash
+            | Self::Rename
             | Self::OpenWithDefault
             | Self::OpenWithOther
             | Self::Preview
+            | Self::OpenInTerminal
             | Self::RunInTerminal
-            | Self::OpenInTerminal => matches!(surface, MenuSurface::Files),
-            // Every surface can name a real directory: the file area, the
-            // background, a sidebar place, or a directory inside the Trash.
-            Self::OpenTerminalHere => true,
+            | Self::OpenInNewTab
+            | Self::OpenInNewPane => matches!(surface, MenuSurface::Files),
+            Self::Restore | Self::DeleteForever => matches!(surface, MenuSurface::Trash),
+            Self::Paste => matches!(surface, MenuSurface::Files | MenuSurface::Background | MenuSurface::Sidebar),
+            Self::NewFile | Self::NewFolder => matches!(surface, MenuSurface::Background),
+            Self::SelectAll => matches!(surface, MenuSurface::Files | MenuSurface::Background | MenuSurface::Trash),
+            Self::EmptyTrash => matches!(surface, MenuSurface::Trash | MenuSurface::Sidebar),
             Self::Properties => matches!(surface, MenuSurface::Files | MenuSurface::Background),
             Self::Run
             | Self::Bookmark
@@ -332,7 +334,9 @@ impl BuiltinCommand {
             | Self::Eject
             | Self::Disconnect
             | Self::CopyPath => matches!(surface, MenuSurface::Files | MenuSurface::Sidebar),
-            Self::Mount | Self::Header | Self::NoActions | Self::Customize => true,
+            Self::Open | Self::OpenTerminalHere | Self::Mount | Self::Customize | Self::Header | Self::NoActions => {
+                true
+            }
         }
     }
 }

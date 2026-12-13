@@ -1764,6 +1764,31 @@ mod tests {
     }
 
     #[test]
+    fn every_default_layout_row_is_applicable_on_its_surface() {
+        let document = ContextMenuSettings::default();
+        for surface in MenuSurface::ALL {
+            for entry in document.layout().surface(surface) {
+                match entry {
+                    MenuEntry::Action(MenuCommand::Builtin(command)) => assert!(
+                        command.applies_to(surface),
+                        "{command:?} sits in the default {surface:?} layout but is not applicable there"
+                    ),
+                    MenuEntry::Submenu(id) => {
+                        let submenu = document.submenu(*id).expect("the default submenu exists");
+                        assert!(
+                            submenu.surfaces.contains(&surface),
+                            "the submenu in the {surface:?} layout offers itself on {:?}",
+                            submenu.surfaces
+                        );
+                    }
+                    MenuEntry::Action(MenuCommand::Custom(_)) | MenuEntry::Divider { .. } | MenuEntry::Blank { .. } => {
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn planned_rows_name_their_missing_subsystem() {
         assert_eq!(BuiltinCommand::OpenInNewTab.planned_reason(), Some("No tabs yet"));
         assert_eq!(BuiltinCommand::OpenInNewPane.planned_reason(), Some("No panes yet"));

@@ -33,11 +33,6 @@ impl ConfigEnvironment {
 /// Explain why tfm cannot determine a config path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigPathError {
-    /// `XDG_CONFIG_HOME` was relative.
-    RelativeXdgConfigHome {
-        /// The rejected base directory.
-        path: PathBuf,
-    },
     /// Neither `XDG_CONFIG_HOME` nor `HOME` is available.
     DefaultLocationUnavailable,
 }
@@ -45,9 +40,6 @@ pub enum ConfigPathError {
 impl fmt::Display for ConfigPathError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::RelativeXdgConfigHome { path } => {
-                write!(formatter, "XDG_CONFIG_HOME must be an absolute path, got {}", quoted_path(path))
-            }
             Self::DefaultLocationUnavailable => {
                 formatter.write_str("cannot determine the default config location without XDG_CONFIG_HOME or HOME")
             }
@@ -104,8 +96,8 @@ pub struct ConfigLocation {
 ///
 /// # Errors
 ///
-/// Return [`ConfigPathError`] when `XDG_CONFIG_HOME` is relative or no
-/// default config location can be determined.
+/// Return [`ConfigPathError::DefaultLocationUnavailable`] when neither an
+/// absolute `XDG_CONFIG_HOME` nor a home directory is available.
 pub fn resolve_config_path(
     command_line: Option<&Path>,
     environment: &ConfigEnvironment,

@@ -79,14 +79,19 @@ headers = {"appearance": "Palette and interface appearance settings.", "file-vie
            "notifications": "Notification settings.",
            "context-menu": "Right-click menu behavior, layout, and custom commands.",
            "advanced": "Diagnostics and maintenance settings.", "keys": "Keybinding settings."}
-for sec in ["appearance", "file-view", "sidebar", "preview", "terminal", "status-bar", "behavior", "context-menu", "performance", "notifications", "advanced", "keys"]:
+for sec in ["appearance", "file-view", "sidebar", "preview", "terminal", "status-bar", "behavior", "notifications", "keys", "context-menu", "performance", "advanced"]:
     lines.append((f"[{sec}]", None))
     lines.append((None, headers[sec]))
     for sp in specs:
         if sp['section'] != sec:
             continue
         val = sp['default'] if sp['kind'] in ('Integer', 'Boolean') else '"' + sp['default'] + '"'
-        lines.append((f"{sp['toml']} = {val}", sp['help']))
+        # A preset owns the view and type-to-search defaults, so showing them
+        # active would make changing `preset` in a copied example do nothing.
+        if sec == "file-view" and sp['toml'] in ("view", "type-to-search"):
+            lines.append((f"# {sp['toml']} = {val}", sp['help']))
+        else:
+            lines.append((f"{sp['toml']} = {val}", sp['help']))
     if sec == "appearance":
         lines.append((None, "Flat color overrides, applied after the preset and mode resolve."))
         lines.append((None, "Colors accept #rgb, #rgba, #rrggbb, or #rrggbbaa; the last byte is alpha."))
@@ -113,7 +118,7 @@ for sec in ["appearance", "file-view", "sidebar", "preview", "terminal", "status
                 lines.append((None, f"{group} actions"))
                 prefix = group
             rendered = ", ".join(f'"{s}"' for s in shorts)
-            lines.append((f'"{command}" = [{rendered}]', help_text))
+            lines.append((f'# "{command}" = [{rendered}]', help_text))
     lines.append((None, ""))
 
 column = max(len(code) for code, _ in lines if code and not code.startswith('#')) + 1
@@ -121,7 +126,9 @@ out = ["# tfm example configuration.",
        "#",
        "# Every supported setting with its default. Copy it to your config path",
        "# (tfm prints the selected path at startup, or pass --config) and edit.",
-       "# Uncomment a line to change it; commented lines are the defaults.",
+       "# Active lines are the defaults. Commented entries are preset-owned keys",
+       "# and the color block: leave them out to follow the preset or palette, or",
+       "# uncomment one to pin it.",
        "# This file is kept in sync with the schema by a test: any config change",
        "# must update it in the same commit. Regenerate with",
        "# python3 scripts/gen-config-example.py",

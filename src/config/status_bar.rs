@@ -237,6 +237,9 @@ pub enum CountStyle {
 }
 
 impl CountStyle {
+    /// The styles that print a count, for gates that follow the count.
+    pub const SHOWN: &[&str] = &["selected", "selected-of-total"];
+
     /// Parse a stable count style name.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {

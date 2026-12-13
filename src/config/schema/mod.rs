@@ -441,8 +441,8 @@ pub struct SettingSpec {
 pub struct SettingGate {
     /// The setting the row depends on.
     pub key: ConfigKey,
-    /// The config name of the required value.
-    pub equals: &'static str,
+    /// The config names of the accepted values.
+    pub allowed: &'static [&'static str],
 }
 
 const THEME_NAME_SPEC: SettingSpec = SettingSpec {
@@ -453,7 +453,7 @@ const THEME_NAME_SPEC: SettingSpec = SettingSpec {
     label: "Theme",
     category: SettingsCategory::Appearance,
     default_text: "tokyonight",
-    help: "Choose a built-in theme.",
+    help: "Pick a built-in theme, or System to follow the shell.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -495,7 +495,7 @@ const TRANSPARENT_BG_SPEC: SettingSpec = SettingSpec {
     label: "Transparent background",
     category: SettingsCategory::Appearance,
     default_text: "off",
-    help: "Let the terminal background show through the workspace.",
+    help: "Force the terminal background through the workspace; off keeps the configured fill.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -558,7 +558,7 @@ const FILE_VIEW_VIEW_SPEC: SettingSpec = SettingSpec {
     toml_key: "view",
     kind: SettingKind::BrowserView,
     label: "View",
-    category: SettingsCategory::Appearance,
+    category: SettingsCategory::FileView,
     default_text: "grid",
     help: "Choose the startup file view.",
     tradeoff: None,
@@ -572,7 +572,7 @@ const FILE_VIEW_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
     toml_key: "show-hidden",
     kind: SettingKind::Boolean,
     label: "Show hidden",
-    category: SettingsCategory::Appearance,
+    category: SettingsCategory::FileView,
     default_text: "false",
     help: "Show dotfiles in the file area.",
     tradeoff: None,
@@ -586,7 +586,7 @@ const FILE_VIEW_SORT_SPEC: SettingSpec = SettingSpec {
     toml_key: "sort",
     kind: SettingKind::SortMode,
     label: "Sort",
-    category: SettingsCategory::Appearance,
+    category: SettingsCategory::FileView,
     default_text: "name",
     help: "Choose the file sort mode.",
     tradeoff: None,
@@ -600,7 +600,7 @@ const FILE_VIEW_SORT_DIRECTION_SPEC: SettingSpec = SettingSpec {
     toml_key: "sort-direction",
     kind: SettingKind::SortDirection,
     label: "Sort direction",
-    category: SettingsCategory::Appearance,
+    category: SettingsCategory::FileView,
     default_text: "ascending",
     help: "Reverse the natural direction of the sort mode.",
     tradeoff: None,
@@ -614,7 +614,7 @@ const FILE_VIEW_ZOOM_SPEC: SettingSpec = SettingSpec {
     toml_key: "zoom",
     kind: SettingKind::Integer,
     label: "Zoom",
-    category: SettingsCategory::Appearance,
+    category: SettingsCategory::FileView,
     default_text: "0",
     help: "Scale grid tiles from -2 to 4.",
     tradeoff: None,
@@ -647,7 +647,7 @@ const FILE_VIEW_TRUNCATE_SPEC: SettingSpec = SettingSpec {
     help: "Where the ellipsis sits when a name is cut: left, middle, or right.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }),
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), allowed: &["none"] }),
 };
 
 const FILE_VIEW_TILE_WIDTH_SPEC: SettingSpec = SettingSpec {
@@ -661,7 +661,7 @@ const FILE_VIEW_TILE_WIDTH_SPEC: SettingSpec = SettingSpec {
     help: "Grid tile width in cells, from 8 to 32. Zoom scales it.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), equals: "grid" }),
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), allowed: &["grid"] }),
 };
 
 const FILE_VIEW_TILE_HEIGHT_SPEC: SettingSpec = SettingSpec {
@@ -675,7 +675,7 @@ const FILE_VIEW_TILE_HEIGHT_SPEC: SettingSpec = SettingSpec {
     help: "Grid tile height in cells, from 3 to 16. Zoom scales it.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), equals: "grid" }),
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), allowed: &["grid"] }),
 };
 
 const FILE_VIEW_GAP_SPEC: SettingSpec = SettingSpec {
@@ -689,7 +689,7 @@ const FILE_VIEW_GAP_SPEC: SettingSpec = SettingSpec {
     help: "Space between grid tiles in cells, from 0 to 4.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), equals: "grid" }),
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), allowed: &["grid"] }),
 };
 
 const FILE_VIEW_ICON_SIZE_SPEC: SettingSpec = SettingSpec {
@@ -703,7 +703,7 @@ const FILE_VIEW_ICON_SIZE_SPEC: SettingSpec = SettingSpec {
     help: "Grid icon height in cells, from 1 to 8. The slot is twice as wide.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), equals: "grid" }),
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), allowed: &["grid"] }),
 };
 
 const FILE_VIEW_LIST_ROW_HEIGHT_SPEC: SettingSpec = SettingSpec {
@@ -717,7 +717,7 @@ const FILE_VIEW_LIST_ROW_HEIGHT_SPEC: SettingSpec = SettingSpec {
     help: "List row height in cells, from 1 to 4.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), equals: "list" }),
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), allowed: &["list"] }),
 };
 
 const FILE_TYPE_TO_SEARCH_SPEC: SettingSpec = SettingSpec {
@@ -745,7 +745,7 @@ const FILE_SEARCH_ARROW_NAVIGATION_SPEC: SettingSpec = SettingSpec {
     help: "The arrow keys move the highlight through the file view while the search box is open, instead of moving the query caret.",
     tradeoff: Some("Off keeps the arrows in the query."),
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::TypeToSearch), equals: "true" }),
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::TypeToSearch), allowed: &["true"] }),
 };
 
 const FILE_RECURSIVE_SEARCH_SPEC: SettingSpec = SettingSpec {
@@ -871,7 +871,7 @@ const SIDEBAR_TITLE_POSITION_SPEC: SettingSpec = SettingSpec {
     help: "Place section titles left, middle, or right.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::SectionTitles), equals: "true" }),
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::SectionTitles), allowed: &["true"] }),
 };
 
 const SIDEBAR_SHOW_RECENT_SPEC: SettingSpec = SettingSpec {
@@ -1193,7 +1193,7 @@ const STATUS_BAR_SIZE_FORMAT_SPEC: SettingSpec = SettingSpec {
     help: "Print compact units or the exact byte count.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::ShowSize), equals: "true" }),
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::ShowSize), allowed: &["true"] }),
 };
 
 const STATUS_BAR_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
@@ -1221,7 +1221,7 @@ const STATUS_BAR_SHOW_BREAKDOWN_SPEC: SettingSpec = SettingSpec {
     help: "Split the count into folders and files.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Count), equals: "any" }),
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Count), allowed: CountStyle::SHOWN }),
 };
 
 const STATUS_BAR_SHOW_SORT_SPEC: SettingSpec = SettingSpec {
@@ -1305,7 +1305,7 @@ const STATUS_BAR_TRANSIENT_MS_SPEC: SettingSpec = SettingSpec {
     help: "Milliseconds a transient message stays, from 500 to 10000.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Transient), equals: "true" }),
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Transient), allowed: &["true"] }),
 };
 
 const STATUS_BAR_TRANSIENT_NAVIGATION_SPEC: SettingSpec = SettingSpec {
@@ -1319,7 +1319,7 @@ const STATUS_BAR_TRANSIENT_NAVIGATION_SPEC: SettingSpec = SettingSpec {
     help: "Name the target folder after navigation.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Transient), equals: "true" }),
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Transient), allowed: &["true"] }),
 };
 
 const DOUBLE_CLICK_MS_SPEC: SettingSpec = SettingSpec {
@@ -1403,7 +1403,7 @@ const SMOOTH_SCROLL_MS_SPEC: SettingSpec = SettingSpec {
     help: "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.",
     tradeoff: Some("A longer drain spreads the same burst thinner and feels softer."),
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::Behavior(BehaviorKey::SmoothScrolling), equals: "true" }),
+    gate: Some(SettingGate { key: ConfigKey::Behavior(BehaviorKey::SmoothScrolling), allowed: &["true"] }),
 };
 
 const NOTIFICATION_DURATION_SPEC: SettingSpec = SettingSpec {
@@ -1487,7 +1487,7 @@ const DEBUG_OVERLAY_CORNER_SPEC: SettingSpec = SettingSpec {
     help: "Choose where the panel sits.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::Advanced(AdvancedKey::DebugOverlay), equals: "true" }),
+    gate: Some(SettingGate { key: ConfigKey::Advanced(AdvancedKey::DebugOverlay), allowed: &["true"] }),
 };
 
 const CONTEXT_ENABLED_SPEC: SettingSpec = SettingSpec {
@@ -1613,7 +1613,7 @@ const CONTEXT_REORDER_MS_SPEC: SettingSpec = SettingSpec {
     help: "Reorder animation in milliseconds, from 0 to 400.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::ContextMenu(ContextMenuKey::AnimateReorder), equals: "true" }),
+    gate: Some(SettingGate { key: ConfigKey::ContextMenu(ContextMenuKey::AnimateReorder), allowed: &["true"] }),
 };
 
 fn binding_spec(action: Action) -> SettingSpec {
@@ -2229,7 +2229,7 @@ fn validate_context_menu(key: ContextMenuKey, value: &Value) -> Result<SettingVa
         | ContextMenuKey::TypeAhead
         | ContextMenuKey::AnimateReorder => {
             let Some(enabled) = value.as_bool() else {
-                return Err(ValidationError::context_flag());
+                return Err(ValidationError::context_flag(key.default_text()));
             };
             Ok(SettingValue::Boolean(enabled))
         }
@@ -2381,8 +2381,8 @@ impl ValidationError {
         Self { expected: "one of raster, blocks, glyph", fallback: "'raster'" }
     }
 
-    fn context_flag() -> Self {
-        Self { expected: "true or false", fallback: "the context menu default" }
+    fn context_flag(fallback: &'static str) -> Self {
+        Self { expected: "true or false", fallback }
     }
 
     fn context_reorder_ms() -> Self {
@@ -2406,7 +2406,7 @@ impl ValidationError {
     }
 
     fn terminal_keep_on_exit() -> Self {
-        Self { expected: "true or false", fallback: "true" }
+        Self { expected: "true or false", fallback: "false" }
     }
 
     fn terminal_paste_on_drop() -> Self {
@@ -2454,11 +2454,11 @@ impl ValidationError {
     }
 
     fn browser_tile_width() -> Self {
-        Self { expected: "an integer from 8 to 32", fallback: "16" }
+        Self { expected: "an integer from 8 to 32", fallback: "20" }
     }
 
     fn browser_tile_height() -> Self {
-        Self { expected: "an integer from 3 to 16", fallback: "4" }
+        Self { expected: "an integer from 3 to 16", fallback: "5" }
     }
 
     fn browser_gap() -> Self {
@@ -2466,7 +2466,7 @@ impl ValidationError {
     }
 
     fn browser_icon_size() -> Self {
-        Self { expected: "an integer from 1 to 8", fallback: "2" }
+        Self { expected: "an integer from 1 to 8", fallback: "3" }
     }
 
     fn preview_width() -> Self {
@@ -2478,7 +2478,7 @@ impl ValidationError {
     }
 
     fn wheel_step() -> Self {
-        Self { expected: "an integer from 1 to 5", fallback: "1" }
+        Self { expected: "an integer from 1 to 20", fallback: "1" }
     }
 
     fn browser_list_row_height() -> Self {
@@ -2570,7 +2570,7 @@ impl ValidationError {
     }
 
     fn status_count() -> Self {
-        Self { expected: "one of none, selected, selected-of-total", fallback: "'selected-of-total'" }
+        Self { expected: "one of none, selected, selected-of-total", fallback: "'selected'" }
     }
 
     fn status_show_size() -> Self {
@@ -2610,11 +2610,11 @@ impl ValidationError {
     }
 
     fn status_align() -> Self {
-        Self { expected: "one of left, center, right", fallback: "'left'" }
+        Self { expected: "one of left, center, right", fallback: "'right'" }
     }
 
     fn status_surface() -> Self {
-        Self { expected: "one of file, raised, transparent", fallback: "'file'" }
+        Self { expected: "one of file, raised, transparent", fallback: "'transparent'" }
     }
 
     fn status_size_format() -> Self {
@@ -2650,7 +2650,7 @@ impl ValidationError {
     }
 
     fn behavior_smooth_scrolling() -> Self {
-        Self { expected: "true or false", fallback: "true" }
+        Self { expected: "true or false", fallback: "false" }
     }
 
     fn behavior_smooth_scroll_ms() -> Self {
@@ -2837,10 +2837,10 @@ mod tests {
             6,
             "the performance category carries windowing, streaming, three thumbnail keys, and the icon cache"
         );
-        assert_eq!(rows[0].help, "Choose a built-in theme.");
+        assert_eq!(rows[0].help, "Pick a built-in theme, or System to follow the shell.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
-        assert_eq!(rows[3].help, "Let the terminal background show through the workspace.");
+        assert_eq!(rows[3].help, "Force the terminal background through the workspace; off keeps the configured fill.");
         assert_eq!(rows[4].help, "Choose filled or outline icon artwork.");
         assert_eq!(rows[5].help, "Choose raster images, half blocks, or terminal glyphs.");
         assert_eq!(rows[6].help, "Fit letterboxes, crop fills the slot, and stretch distorts.");
@@ -2887,67 +2887,120 @@ mod tests {
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());
         assert!(rows[15].tradeoff.is_some());
-        assert_eq!(rows[8].gate, Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), equals: "none" }));
+        let gate = |key: ConfigKey| rows.iter().find(|row| row.key == key).expect("the key has a visible row").gate;
         assert_eq!(
-            rows[15].gate,
-            Some(SettingGate { key: ConfigKey::FileView(FileViewKey::TypeToSearch), equals: "true" })
-        );
-        assert_eq!(rows[19].gate, None);
-        assert_eq!(
-            rows[24].gate,
-            Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::SectionTitles), equals: "true" })
-        );
-        assert_eq!(rows[23].gate, None);
-        assert_eq!(
-            rows[46].gate,
-            Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::ShowSize), equals: "true" })
+            gate(ConfigKey::FileView(FileViewKey::TruncatePosition)),
+            Some(SettingGate { key: ConfigKey::FileView(FileViewKey::Wrap), allowed: &["none"] })
         );
         assert_eq!(
-            rows[48].gate,
-            Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Count), equals: "any" })
+            gate(ConfigKey::FileView(FileViewKey::SearchArrowNavigation)),
+            Some(SettingGate { key: ConfigKey::FileView(FileViewKey::TypeToSearch), allowed: &["true"] })
+        );
+        assert_eq!(gate(ConfigKey::FileView(FileViewKey::FolderIcons)), None);
+        assert_eq!(
+            gate(ConfigKey::Sidebar(SidebarKey::TitlePosition)),
+            Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::SectionTitles), allowed: &["true"] })
+        );
+        assert_eq!(gate(ConfigKey::Sidebar(SidebarKey::FolderIcons)), None);
+        assert_eq!(
+            gate(ConfigKey::StatusBar(super::StatusBarKey::SizeFormat)),
+            Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::ShowSize), allowed: &["true"] })
         );
         assert_eq!(
-            rows[54].gate,
-            Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Transient), equals: "true" })
-        );
-        assert_eq!(rows[59].gate, None);
-        assert_eq!(rows[60].gate, None);
-        assert_eq!(
-            rows[61].gate,
-            Some(SettingGate { key: ConfigKey::Behavior(super::BehaviorKey::SmoothScrolling), equals: "true" })
-        );
-        assert_eq!(rows[62].gate, None);
-        assert_eq!(rows[63].gate, None);
-        assert_eq!(rows[64].gate, None);
-        assert_eq!(rows[65].gate, None);
-        assert_eq!(rows[66].gate, None);
-        assert_eq!(rows[68].gate, None);
-        assert_eq!(rows[69].gate, None);
-        assert_eq!(rows[70].gate, None);
-        assert_eq!(rows[71].gate, None);
-        assert_eq!(rows[72].gate, None);
-        assert_eq!(rows[73].gate, None);
-        assert_eq!(
-            rows[74].gate,
-            Some(SettingGate { key: ConfigKey::ContextMenu(super::ContextMenuKey::AnimateReorder), equals: "true" })
-        );
-        assert_eq!(rows[75].gate, None);
-        assert_eq!(rows[76].gate, None);
-        assert_eq!(rows[77].gate, None);
-        assert_eq!(
-            rows[78].gate,
-            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+            gate(ConfigKey::StatusBar(super::StatusBarKey::ShowBreakdown)),
+            Some(SettingGate {
+                key: ConfigKey::StatusBar(super::StatusBarKey::Count),
+                allowed: &["selected", "selected-of-total"]
+            })
         );
         assert_eq!(
-            rows[79].gate,
-            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), equals: "true" })
+            gate(ConfigKey::StatusBar(super::StatusBarKey::TransientMs)),
+            Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Transient), allowed: &["true"] })
         );
-        assert_eq!(rows[80].gate, Some(SettingGate { key: ConfigKey::IconMode, equals: "raster-or-blocks" }));
-        assert_eq!(rows[81].gate, None);
+        assert_eq!(gate(ConfigKey::Behavior(super::BehaviorKey::WheelStep)), None);
+        assert_eq!(gate(ConfigKey::Behavior(super::BehaviorKey::SmoothScrolling)), None);
         assert_eq!(
-            rows[82].gate,
-            Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), equals: "true" })
+            gate(ConfigKey::Behavior(super::BehaviorKey::SmoothScrollMs)),
+            Some(SettingGate { key: ConfigKey::Behavior(super::BehaviorKey::SmoothScrolling), allowed: &["true"] })
         );
+        assert_eq!(gate(ConfigKey::Notification(super::NotificationKey::DurationMs)), None);
+        assert_eq!(gate(ConfigKey::Notification(super::NotificationKey::Desktop)), None);
+        assert_eq!(gate(ConfigKey::Notification(super::NotificationKey::Animation)), None);
+        assert_eq!(gate(ConfigKey::KeymapPreset), None);
+        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::Enabled)), None);
+        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::ShowShortcuts)), None);
+        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::LabelCounts)), None);
+        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::ShowHeader)), None);
+        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::ShowCustomizeRow)), None);
+        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::TypeAhead)), None);
+        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::AnimateReorder)), None);
+        assert_eq!(
+            gate(ConfigKey::ContextMenu(super::ContextMenuKey::ReorderMs)),
+            Some(SettingGate {
+                key: ConfigKey::ContextMenu(super::ContextMenuKey::AnimateReorder),
+                allowed: &["true"]
+            })
+        );
+        assert_eq!(gate(ConfigKey::Performance(super::PerformanceKey::WindowedRendering)), None);
+        assert_eq!(gate(ConfigKey::Performance(super::PerformanceKey::StreamedLoading)), None);
+        assert_eq!(gate(ConfigKey::Performance(super::PerformanceKey::Thumbnails)), None);
+        assert_eq!(
+            gate(ConfigKey::Performance(super::PerformanceKey::ThumbnailFileCap)),
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), allowed: &["true"] })
+        );
+        assert_eq!(
+            gate(ConfigKey::Performance(super::PerformanceKey::ThumbnailCache)),
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), allowed: &["true"] })
+        );
+        assert_eq!(
+            gate(ConfigKey::Performance(super::PerformanceKey::IconCache)),
+            Some(SettingGate { key: ConfigKey::IconMode, allowed: &["raster", "blocks"] })
+        );
+        assert_eq!(gate(ConfigKey::Advanced(super::AdvancedKey::DebugOverlay)), None);
+        assert_eq!(
+            gate(ConfigKey::Advanced(super::AdvancedKey::DebugOverlayCorner)),
+            Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), allowed: &["true"] })
+        );
+    }
+
+    #[test]
+    fn every_validation_fallback_names_the_real_default() {
+        let invalid = Value::Datetime("1979-05-27T07:32:00Z".parse().expect("a TOML datetime"));
+        for spec in specs() {
+            match spec.key {
+                // These describe a whole document or a preset-owned list.
+                ConfigKey::Binding(_) | ConfigKey::Terminal(super::TerminalKey::Shell) => {
+                    continue;
+                }
+                _ => {}
+            }
+            let error = validate(spec.key, &invalid).expect_err("a datetime is never a setting value");
+            let fallback = error.fallback.trim_matches('\'');
+            let default = spec.default_text.trim_matches('\'');
+            assert!(
+                fallback == default,
+                "{:?}: fallback {:?} disagrees with the schema default {:?}",
+                spec.key,
+                error.fallback,
+                spec.default_text
+            );
+        }
+    }
+
+    #[test]
+    fn every_range_text_matches_its_range_constant() {
+        fn range_text(range: (u16, u16)) -> String {
+            format!("an integer from {} to {}", range.0, range.1)
+        }
+
+        use super::ValidationError;
+        use crate::browser::geometry::{ICON_SIZE_RANGE, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE};
+        use crate::config::WHEEL_STEP_RANGE;
+
+        assert_eq!(ValidationError::wheel_step().expected, range_text(WHEEL_STEP_RANGE));
+        assert_eq!(ValidationError::browser_tile_width().expected, range_text(TILE_WIDTH_RANGE));
+        assert_eq!(ValidationError::browser_tile_height().expected, range_text(TILE_HEIGHT_RANGE));
+        assert_eq!(ValidationError::browser_icon_size().expected, range_text(ICON_SIZE_RANGE));
     }
 
     #[test]
@@ -3091,7 +3144,7 @@ mod tests {
             validate(ConfigKey::Behavior(BehaviorKey::SmoothScrolling), &Value::String("yes".to_owned())),
             Err(super::ValidationError::behavior_smooth_scrolling())
         );
-        assert_eq!(super::ValidationError::behavior_smooth_scrolling().fallback, "true");
+        assert_eq!(super::ValidationError::behavior_smooth_scrolling().fallback, "false");
         assert_eq!(
             validate(ConfigKey::Behavior(BehaviorKey::SmoothScrolling), &Value::Boolean(false)),
             Ok(SettingValue::Boolean(false))
@@ -3265,6 +3318,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one test walks every schema spec through the example")]
     fn the_example_config_documents_every_default() {
         let example = include_str!("../../../config.example.toml");
         let table: toml::Table = toml::from_str(example).expect("the example is valid TOML");
@@ -3272,7 +3326,19 @@ mod tests {
         for spec in specs() {
             match spec.key {
                 ConfigKey::ThemeOverride(key) => {
-                    assert!(example.contains(&format!("# {key} = ")), "override {key} is documented");
+                    let preset = crate::theme::BUILT_INS
+                        .iter()
+                        .find(|preset| preset.slug == "tokyonight")
+                        .expect("the Tokyo Night preset should exist");
+                    let overrides = crate::theme::ThemeOverrides::from_resolved_theme(&preset.dark);
+                    let expected = overrides.get(key).expect("the override has a Tokyo Night value").to_hex();
+                    let prefix = format!("# {key} = ");
+                    let line = example
+                        .lines()
+                        .map(str::trim_start)
+                        .find(|line| line.starts_with(&prefix))
+                        .unwrap_or_else(|| panic!("override {key} is documented"));
+                    assert!(line.contains(&expected), "override {key} documents {expected}: {line}");
                 }
                 ConfigKey::Binding(action) => {
                     let expected: Vec<String> = keys
@@ -3283,22 +3349,46 @@ mod tests {
                             crate::keys::presets::canonical_shortcut(shortcut).expect("default shortcut parses")
                         })
                         .collect();
-                    let actual: Vec<String> = table
-                        .get("keys")
-                        .and_then(Value::as_table)
-                        .and_then(|section| section.get(action.command_name()))
-                        .and_then(Value::as_array)
-                        .map(|values| {
-                            values
-                                .iter()
-                                .map(|value| {
-                                    crate::keys::presets::canonical_shortcut(value.as_str().expect("shortcut text"))
-                                        .expect("example shortcut parses")
-                                })
-                                .collect()
+                    let prefix = format!("# \"{}\" = [", action.command_name());
+                    let line = example
+                        .lines()
+                        .map(str::trim_start)
+                        .find(|line| line.starts_with(&prefix))
+                        .unwrap_or_else(|| panic!("binding {} is documented", action.command_name()));
+                    let list =
+                        line.split_once('[').and_then(|(_, rest)| rest.split_once(']')).map_or("", |(list, _)| list);
+                    let actual: Vec<String> = list
+                        .trim_end_matches(']')
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|part| !part.is_empty())
+                        .map(|part| {
+                            crate::keys::presets::canonical_shortcut(part.trim_matches('"'))
+                                .expect("example shortcut parses")
                         })
-                        .unwrap_or_default();
+                        .collect();
                     assert_eq!(actual, expected, "binding {} matches the preset", action.command_name());
+                }
+                ConfigKey::FileView(FileViewKey::View | FileViewKey::TypeToSearch) => {
+                    let commented = format!("# {} = ", spec.toml_key);
+                    let line =
+                        example.lines().map(str::trim_start).find(|line| line.starts_with(&commented)).unwrap_or_else(
+                            || panic!("{}.{} is documented as a preset default", spec.section, spec.toml_key),
+                        );
+                    let value_text = line.split_once('=').map_or("", |(_, value)| value.trim());
+                    let value: Value = format!("{} = {value_text}", spec.toml_key)
+                        .parse::<toml::Table>()
+                        .expect("the commented value is TOML")
+                        .remove(spec.toml_key)
+                        .expect("the commented key is present");
+                    let default = match spec.kind {
+                        SettingKind::Integer => Value::Integer(spec.default_text.parse().expect("integer default")),
+                        SettingKind::Boolean => Value::Boolean(spec.default_text.parse().expect("boolean default")),
+                        _ => Value::String(spec.default_text.to_owned()),
+                    };
+                    assert_eq!(value, default, "{}.{} shows its preset default", spec.section, spec.toml_key);
+                    validate(spec.key, &value)
+                        .unwrap_or_else(|_| panic!("{}.{} is valid", spec.section, spec.toml_key));
                 }
                 _ => {
                     let value = table
@@ -3321,6 +3411,46 @@ mod tests {
                 assert!(key(section, name).is_some(), "{section}.{name} is a supported setting");
             }
         }
+
+        let mut expected_sections: Vec<&str> = Vec::new();
+        for section in specs().map(|spec| spec.section) {
+            if !expected_sections.contains(&section) {
+                expected_sections.push(section);
+            }
+        }
+        let actual_sections: Vec<&str> = example
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('[').and_then(|line| line.strip_suffix(']')))
+            .collect();
+        assert_eq!(actual_sections, expected_sections, "sections follow schema definition order");
+
+        let mut actual_keys: Vec<(&str, String)> = Vec::new();
+        let mut section = "";
+        for line in example.lines() {
+            let trimmed = line.trim();
+            if let Some(name) = trimmed.strip_prefix('[').and_then(|line| line.strip_suffix(']')) {
+                section = name;
+                continue;
+            }
+            let content = trimmed.strip_prefix('#').map_or(trimmed, str::trim);
+            let Some((key, _)) = content.split_once('=') else {
+                continue;
+            };
+            let key = key.trim().trim_matches('"');
+            if !key.is_empty() && !key.contains(' ') {
+                actual_keys.push((section, key.to_owned()));
+            }
+        }
+        let expected_keys: Vec<(&str, String)> = expected_sections
+            .iter()
+            .flat_map(|section| {
+                specs()
+                    .filter(move |spec| spec.section == *section)
+                    .filter(|spec| actual_keys.iter().any(|(seen, key)| *seen == spec.section && key == spec.toml_key))
+                    .map(|spec| (spec.section, spec.toml_key.to_owned()))
+            })
+            .collect();
+        assert_eq!(actual_keys, expected_keys, "keys follow schema order inside each section");
     }
 
     /// A temp file that cleans itself up even if the test panics.

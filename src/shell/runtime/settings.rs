@@ -254,9 +254,8 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
-            ConfigChange::KeymapPreset(preset) => {
+            ConfigChange::KeymapPreset(_) => {
                 self.reload_bindings(cx.app());
-                self.apply_browser_event(cx.app(), BrowserEvent::SetView(preset.browser_view()));
                 self.sync_menu();
             }
             ConfigChange::Binding { .. } => self.reload_bindings(cx.app()),

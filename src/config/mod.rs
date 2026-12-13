@@ -21,7 +21,7 @@
 //! - Unknown settings and unsupported sections produce non-fatal warnings.
 //! - Warnings are sorted by their exact setting path.
 //!
-//! The theme section supports the theme name, theme mode, and all 32 existing
+//! The theme section supports the theme name, theme mode, and all 35 existing
 //! flat color overrides. The UI section supports the solid or outline
 //! interface style, the off or force transparent background, filled or outline
 //! icons, three icon transparency modes, and explicit forced terminal glyphs.

@@ -693,7 +693,7 @@ fn unchanged(document: &ContextMenuSettings) -> PageChange {
 #[cfg(test)]
 mod tests {
     use super::{ContextPage, ContextRow, ContextTab, InsertChoice};
-    use crate::config::context_menu::{BuiltinCommand, ContextMenuSettings, MenuEntry, MenuSurface};
+    use crate::config::context_menu::{BuiltinCommand, ContextMenuSettings, MenuCommand, MenuEntry, MenuSurface};
 
     #[test]
     fn the_page_starts_on_layout_and_none_focused() {
@@ -780,6 +780,36 @@ mod tests {
         let before = document.layout().surface(MenuSurface::Files).len();
         let change = page.toggle(&mut document, 0);
         assert_eq!(change.document.layout().surface(MenuSurface::Files).len(), before - 1);
+    }
+
+    #[test]
+    fn paste_can_be_removed_and_re_added_on_the_files_surface() {
+        let mut page = ContextPage::new();
+        let mut document = ContextMenuSettings::default();
+        let paste = MenuCommand::Builtin(BuiltinCommand::Paste);
+        let index = document
+            .layout()
+            .surface(MenuSurface::Files)
+            .iter()
+            .position(|entry| entry.command() == Some(paste))
+            .expect("the default files layout offers paste");
+
+        page.toggle(&mut document, index);
+        assert!(
+            !document.layout().surface(MenuSurface::Files).iter().any(|entry| entry.command() == Some(paste)),
+            "paste is removed"
+        );
+        assert!(
+            page.available(&document).contains(&InsertChoice::Builtin(BuiltinCommand::Paste)),
+            "a removed command stays available to re-add on this surface"
+        );
+
+        page.insert(&mut document, index, InsertChoice::Builtin(BuiltinCommand::Paste));
+        assert_eq!(
+            document.layout().surface(MenuSurface::Files)[index].command(),
+            Some(paste),
+            "paste is back at its slot"
+        );
     }
 
     #[test]

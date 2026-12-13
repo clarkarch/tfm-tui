@@ -76,20 +76,6 @@ pub(super) fn row_value(id: SettingsRowId, context: &SettingsContext) -> String 
     }
 }
 
-/// Whether the thumbnail gate is open.
-///
-/// The cap and cache rows gate on `thumbnails` too, so the same key also
-/// answers for them.
-pub(super) fn gate_open(key: PerformanceKey, context: &SettingsContext) -> bool {
-    match key {
-        PerformanceKey::Thumbnails | PerformanceKey::ThumbnailFileCap | PerformanceKey::ThumbnailCache => {
-            context.thumbnails()
-        }
-        PerformanceKey::IconCache => !context.icons.uses_glyphs(),
-        PerformanceKey::WindowedRendering | PerformanceKey::StreamedLoading => true,
-    }
-}
-
 /// Cycle one cache mode through off, memory, and disk.
 fn next_cache_mode(current: crate::thumbs::CacheMode, direction: SettingDirection) -> Option<crate::thumbs::CacheMode> {
     let choices = [crate::thumbs::CacheMode::Off, crate::thumbs::CacheMode::Memory, crate::thumbs::CacheMode::Disk];

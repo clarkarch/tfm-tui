@@ -149,7 +149,7 @@ impl ShellRuntime {
                 | super::MenuKey::BackTab
                 | super::MenuKey::Char(_) => None,
             },
-            MenuState::Settings { pane, category, .. } => match (pane, key) {
+            MenuState::Settings { pane, category, search, .. } => match (pane, key) {
                 (_, super::MenuKey::Char(character)) => Some(ShellEvent::TypeSettingsSearch(character)),
                 (_, super::MenuKey::Backspace) if *category == crate::config::schema::SettingsCategory::ContextMenu => {
                     Some(ShellEvent::BackspaceContextFilter)
@@ -166,27 +166,20 @@ impl ShellRuntime {
                 }
                 // Tab cycling must stay reachable from every pane, including
                 // Category, so it is matched before the Category catch-all.
-                // The Right-click page has no search pane, so both directions
-                // only swap between its category column and rows.
-                (_, super::MenuKey::Tab) if *category == crate::config::schema::SettingsCategory::ContextMenu => {
-                    Some(if matches!(pane, SettingsPane::Category { .. }) {
-                        ShellEvent::FocusRow
-                    } else {
-                        ShellEvent::FocusCategory
+                // With the search field open the cycle is
+                // Search -> Category -> Row -> Search, and BackTab reverses
+                // it. A collapsed field has no search pane to reach, so Tab
+                // only swaps Category and Row. The Right-click page has no
+                // visible search pane, so it uses that collapsed cycle too.
+                (_, super::MenuKey::Tab | super::MenuKey::BackTab) => {
+                    let direction =
+                        if key == super::MenuKey::BackTab { TabDirection::Reverse } else { TabDirection::Forward };
+                    Some(match settings_tab_target(*pane, search.is_open(), direction) {
+                        SettingsTabTarget::Search => ShellEvent::FocusSearch,
+                        SettingsTabTarget::Category => ShellEvent::FocusCategory,
+                        SettingsTabTarget::Row => ShellEvent::FocusRow,
                     })
                 }
-                (_, super::MenuKey::BackTab) if *category == crate::config::schema::SettingsCategory::ContextMenu => {
-                    Some(ShellEvent::FocusRow)
-                }
-                (_, super::MenuKey::Tab) => Some(match pane {
-                    SettingsPane::Search { .. } => ShellEvent::FocusCategory,
-                    SettingsPane::Category { .. } => ShellEvent::FocusRow,
-                    SettingsPane::Row { .. } | SettingsPane::NoResults => ShellEvent::FocusSearch,
-                }),
-                (_, super::MenuKey::BackTab) => Some(match pane {
-                    SettingsPane::Row { .. } => ShellEvent::FocusCategory,
-                    _ => ShellEvent::FocusSearch,
-                }),
                 (SettingsPane::Category { .. }, _) => None,
                 (_, super::MenuKey::ShiftUp | super::MenuKey::Home | super::MenuKey::Up) => {
                     Some(ShellEvent::MoveSettingsRow(SettingDirection::Previous))
@@ -361,5 +354,83 @@ impl ShellRuntime {
             HeaderButtonState::Resting => (self.published_theme.text_muted, self.published_theme.surface_raised),
             HeaderButtonState::Hovered => (self.published_theme.text_base, self.published_theme.surface_high),
         }
+    }
+}
+
+/// The pane a Settings `Tab` or `BackTab` moves to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsTabTarget {
+    Search,
+    Category,
+    Row,
+}
+
+/// Which direction a Settings pane cycle runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabDirection {
+    Forward,
+    Reverse,
+}
+
+/// Resolve one Settings `Tab` or `BackTab`.
+///
+/// With the search field open the cycle is `Search` -> `Category` -> `Row` ->
+/// `Search`, and a reverse step walks it backwards. A collapsed field has no
+/// search pane, so the cycle is `Category` -> `Row` -> `Category`. The
+/// Right-click page has no search pane either, and it always swaps its
+/// category column and rows.
+fn settings_tab_target(pane: SettingsPane, search_open: bool, direction: TabDirection) -> SettingsTabTarget {
+    use SettingsPane::{Category, NoResults, Row, Search};
+    use SettingsTabTarget as Target;
+    use TabDirection::{Forward, Reverse};
+
+    match (pane, search_open, direction) {
+        (Search { .. }, _, Forward)
+        | (Row { .. } | NoResults, false, Forward)
+        | (Row { .. } | NoResults, _, Reverse) => Target::Category,
+        (Category { .. }, _, Forward) | (Search { .. }, _, Reverse) | (Category { .. }, false, Reverse) => Target::Row,
+        (Row { .. } | NoResults, true, Forward) | (Category { .. }, true, Reverse) => Target::Search,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SettingsPane, SettingsTabTarget, TabDirection, settings_tab_target};
+
+    fn panes() -> [SettingsPane; 3] {
+        let selected = crate::config::settings::SettingsRowId::ThemeMode;
+        [SettingsPane::Search { selected }, SettingsPane::Category { selected }, SettingsPane::Row { selected }]
+    }
+
+    fn target(pane: SettingsPane, search_open: bool, direction: TabDirection) -> SettingsTabTarget {
+        settings_tab_target(pane, search_open, direction)
+    }
+
+    #[test]
+    fn an_open_search_cycles_search_category_row_and_backtab_reverses_it() {
+        use SettingsTabTarget::{Category, Row, Search};
+        use TabDirection::{Forward, Reverse};
+        let [search, category, row] = panes();
+        assert_eq!(target(search, true, Forward), Category);
+        assert_eq!(target(category, true, Forward), Row);
+        assert_eq!(target(row, true, Forward), Search);
+        assert_eq!(target(search, true, Reverse), Row);
+        assert_eq!(target(row, true, Reverse), Category);
+        assert_eq!(target(category, true, Reverse), Search);
+    }
+
+    #[test]
+    fn a_collapsed_search_only_swaps_category_and_row() {
+        use SettingsTabTarget::{Category, Row};
+        use TabDirection::{Forward, Reverse};
+        let [search, category, row] = panes();
+        assert_eq!(target(category, false, Forward), Row);
+        assert_eq!(target(row, false, Forward), Category);
+        assert_eq!(target(row, false, Reverse), Category);
+        assert_eq!(target(category, false, Reverse), Row);
+        // The search pane cannot be focused while collapsed; asking anyway
+        // still leaves it instead of opening the field.
+        assert_eq!(target(search, false, Forward), Category);
+        assert_eq!(target(search, false, Reverse), Row);
     }
 }
