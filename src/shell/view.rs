@@ -715,8 +715,10 @@ fn build_files(app: &App, _target: &Target, theme: &Theme, resolved: &ResolvedTh
     let title = Text::new(app, "Files").fg(theme.muted).selectable(false);
     let empty = Text::new(app, "File browsing is not available yet.").fg(theme.muted).selectable(false);
     let message = build_message(app, theme);
-    // A border and no fill: a translucent fill over a thumbnail unreserves the
-    // covered rect, so only the accent border paints.
+    // A border and no fill: any box fill, even a fully transparent one,
+    // unreserves the image cells it covers, so a filled marquee blanks every
+    // icon and thumbnail inside it. Turning the fill off leaves only the
+    // accent border painting.
     let band = View::new(app)
         .absolute()
         .position(Edge::Left, 0u32)
@@ -724,7 +726,7 @@ fn build_files(app: &App, _target: &Target, theme: &Theme, resolved: &ResolvedTh
         .size(1u32, 1u32)
         .border(BorderStyle::Rounded)
         .border_color(super::theme_adapter::to_open_color(resolved.accent))
-        .fill_dims_images(false)
+        .fill(false)
         .z_index(10)
         .visible(false);
     let body = View::new(app)
