@@ -674,6 +674,7 @@ fn advanced_reset_removes_right_click_changes() -> TestResult {
     app.press("down");
     app.press("enter");
     app.press("end");
+    app.press("end");
     app.press("enter");
     app.advance(Duration::from_millis(200));
     // Back to the category column, then back to Right-click.
@@ -702,6 +703,7 @@ fn reset_settings_turns_right_click_back_on() -> TestResult {
     app.press("down");
     app.press("down");
     app.press("enter");
+    app.press("end");
     app.press("end");
     app.press("enter");
     assert!(wait_for_config(&tree, "enabled = true"), "Reset defaults turns the layer back on");

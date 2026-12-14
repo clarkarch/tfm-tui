@@ -16,8 +16,8 @@
 //! - The hot path index only names a key whose pixel entry is still cached, and
 //!   it drops that record on eviction or on a turn-off.
 
-use super::{CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
-use crate::cache::disk::{DiskError, DiskStore, HashFold};
+use super::{CacheMode, Live, SlotToken, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
+use crate::cache::disk::{ClearReport, DiskError, DiskStore, HashFold};
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -94,6 +94,21 @@ impl DiskTier {
     /// Return the I/O failure when the directory, the temporary file, or the
     /// rename fails.
     pub fn write(&self, key: &ThumbnailKey, pixels: &ThumbnailPixels) -> io::Result<()> {
+        self.write_guarded(key, pixels, || true)
+    }
+
+    /// Write one key atomically unless `keep` says the write is stale.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure when the directory, the temporary file, or the
+    /// rename fails.
+    pub fn write_guarded(
+        &self,
+        key: &ThumbnailKey,
+        pixels: &ThumbnailPixels,
+        keep: impl FnOnce() -> bool,
+    ) -> io::Result<()> {
         let mut bytes = Vec::with_capacity(HEADER.saturating_add(pixels.bytes().len()));
         let (ratio_width, ratio_height) = reduced_ratio(pixels.width(), pixels.height());
         bytes.extend_from_slice(MAGIC);
@@ -102,7 +117,16 @@ impl DiskTier {
         bytes.extend_from_slice(&ratio_width.to_le_bytes());
         bytes.extend_from_slice(&ratio_height.to_le_bytes());
         bytes.extend_from_slice(pixels.bytes());
-        self.store.write(hash_key(key), &bytes)
+        self.store.write_guarded(hash_key(key), &bytes, keep)
+    }
+
+    /// Remove every thumbnail entry and abandoned temp file.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure of an unreadable directory or a failed unlink.
+    pub fn clear(&self) -> io::Result<ClearReport> {
+        self.store.clear()
     }
 
     /// Delete the oldest entries until the directory is under `budget`.
@@ -191,6 +215,9 @@ pub struct ThumbnailCache {
     failure_cap: usize,
     hot: BTreeMap<PathBuf, ThumbnailKey>,
     disk: Option<DiskTier>,
+    /// Cancelled by every clear and replaced with a fresh token, so a queued
+    /// persist can tell whether a clear happened after it was enqueued.
+    clear: Arc<SlotToken>,
 }
 
 impl std::fmt::Debug for ThumbnailCache {
@@ -206,6 +233,7 @@ impl std::fmt::Debug for ThumbnailCache {
             .field("failure_cap", &self.failure_cap)
             .field("hot", &self.hot.len())
             .field("disk", &self.disk.is_some())
+            .field("clear_cancelled", &self.clear.is_cancelled())
             .finish()
     }
 }
@@ -224,6 +252,7 @@ impl ThumbnailCache {
             failure_cap: FAILURE_CAP,
             hot: BTreeMap::new(),
             disk,
+            clear: SlotToken::new(),
         }
     }
 
@@ -354,6 +383,16 @@ impl ThumbnailCache {
         self.disk.as_ref()
     }
 
+    /// A guard that a queued persist re-checks under the disk gate.
+    ///
+    /// It is tied to the cache's clear cycle, not to the slot that produced the
+    /// pixels: the slot token is cancelled when the owner becomes ready, while
+    /// the persist still has valid work to write.
+    #[must_use]
+    pub fn persist_guard(&self) -> Live {
+        Live::new(Arc::clone(&self.clear))
+    }
+
     /// Read one key from the disk tier. `Ok(None)` means absent.
     ///
     /// # Errors
@@ -376,6 +415,31 @@ impl ThumbnailCache {
         }
         if let Some(disk) = self.disk.as_ref() {
             let _ = disk.write(key, pixels);
+        }
+    }
+
+    /// Drop every in-memory raster, hot record, and failure sentinel, then
+    /// clear the disk tier. The mode and the disk handle are kept.
+    ///
+    /// Memory is gone even when the disk reports an error, so the caller can
+    /// show the failure without leaving stale pixels behind.
+    ///
+    /// # Errors
+    ///
+    /// Return the disk clear failure; the in-memory state is already empty.
+    pub fn clear(&mut self) -> io::Result<ClearReport> {
+        self.entries.clear();
+        self.bytes = 0;
+        self.hot.clear();
+        self.failures.clear();
+        // A persist enqueued before this point re-checks the old token under
+        // the gate; a persist enqueued later gets the fresh one, and no stale
+        // CPU insert can enqueue after the clear.
+        self.clear.cancel();
+        self.clear = SlotToken::new();
+        match self.disk.as_ref() {
+            Some(disk) => disk.clear(),
+            None => Ok(ClearReport::default()),
         }
     }
 }
@@ -652,5 +716,60 @@ mod tests {
         cache.set_mode(CacheMode::Off);
         assert_eq!(cache.hot_len(), 0);
         assert_eq!(cache.hot(key.path(), ThumbnailKind::Image, key.pixels()), None);
+    }
+
+    #[test]
+    fn clear_empties_memory_and_disk_but_keeps_the_mode_and_tier() {
+        let root = temp_root("clear");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let mut cache = ThumbnailCache::new(1 << 20, 8, Some(tier));
+        let key = key("a.png");
+        cache.insert(key.clone(), pixels(1));
+        cache.mark_failed(key.clone());
+        cache.write_disk(&key, &pixels(1));
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.failures_len(), 1);
+        assert_eq!(cache.hot_len(), 1);
+        let stale = cache.persist_guard();
+
+        let report = cache.clear().expect("the clear runs");
+
+        assert_eq!(report.entries, 1, "one disk entry was removed");
+        assert!(stale.is_cancelled(), "a persist enqueued before the clear is stale");
+        assert!(!cache.persist_guard().is_cancelled(), "the next persist gets a fresh guard");
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.bytes(), 0);
+        assert_eq!(cache.failures_len(), 0);
+        assert_eq!(cache.hot_len(), 0);
+        assert_eq!(cache.mode(), CacheMode::Disk, "the mode is untouched");
+        assert_eq!(std::fs::read_dir(&root).expect("the dir reads").flatten().count(), 0);
+
+        cache
+            .disk()
+            .expect("the tier stays")
+            .write_guarded(&key, &pixels(2), || !stale.is_cancelled())
+            .expect("the stale write returns");
+        assert_eq!(
+            std::fs::read_dir(&root).expect("the dir reads").flatten().count(),
+            0,
+            "the stale persist is dropped"
+        );
+
+        cache.write_disk(&key, &pixels(2));
+        assert_eq!(std::fs::read_dir(&root).expect("the dir reads").flatten().count(), 1, "the tier still writes");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stale_persist_writes_no_file() {
+        let root = temp_root("stale-persist");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+
+        tier.write_guarded(&key("a.png"), &pixels(1), || false).expect("the guarded write returns");
+
+        assert_eq!(std::fs::read_dir(&root).expect("the dir reads").flatten().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

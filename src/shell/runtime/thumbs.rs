@@ -49,6 +49,7 @@
 
 use super::{RuntimeEvent, ShellRuntime};
 use crate::browser::ViewMode;
+use crate::cache::disk::ClearReport;
 use crate::config::ThumbnailFit;
 use crate::fs::listing::Entry;
 use crate::thumbs::cache::{DISK_BUDGET, DiskTier, ThumbnailCache};
@@ -63,6 +64,7 @@ use crate::work::gate::Gate;
 use opentui::native::ImageFit;
 use opentui::prelude::{App, AppProxy};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -408,6 +410,23 @@ impl ThumbnailState {
     /// Drop every owner. In-flight results become stale.
     pub(super) fn clear_slots(&mut self) {
         self.owners.clear();
+    }
+
+    /// Cancel live requests, drop queued jobs, and empty the memory and disk
+    /// thumbnail caches. Owners are gone before the caches clear, so every
+    /// late result sees a cancelled token under the cache lock.
+    ///
+    /// # Errors
+    ///
+    /// Return the disk clear failure; the in-memory state is already empty.
+    pub(super) fn clear_cache(&mut self) -> io::Result<ClearReport> {
+        self.clear_slots();
+        self.pool.clear();
+        let mut cache = match self.cache.lock() {
+            Ok(cache) => cache,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        cache.clear()
     }
 
     /// Stop the workers and join them.
@@ -1097,6 +1116,26 @@ mod tests {
         let late = result(&state, token, &entry, ThumbnailPlan::Shape, ready(&entry));
         assert!(state.settle(&late).is_none());
         assert_eq!(state.owner_count(), 0);
+    }
+
+    #[test]
+    fn clear_cache_drops_owners_and_queued_jobs_and_empties_the_cache() {
+        let app = TestApp::new(20, 5);
+        let gate = Arc::new(crate::work::gate::Gate::new(1));
+        let held = gate.acquire();
+        let mut state = ThumbnailState::for_test_with(&app.proxy(), gate);
+        let entry = make_entry("a.png");
+        let _ = state.decide(ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        assert_eq!(state.owner_count(), 1);
+        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"));
+        state.cache_for_test(key(&entry), pixels);
+
+        let report = state.clear_cache().expect("the clear runs");
+
+        assert_eq!(report.entries, 0, "this test opens no disk tier");
+        assert_eq!(state.owner_count(), 0, "every owner is dropped");
+        drop(held);
+        assert!(state.cache.lock().is_ok_and(|cache| cache.is_empty() && cache.hot_len() == 0));
     }
 
     #[test]

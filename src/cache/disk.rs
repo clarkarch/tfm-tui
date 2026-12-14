@@ -7,6 +7,9 @@
 //! - A read is capped, and a truncated read is a corrupt entry.
 //! - The budget prune deletes oldest files first and always removes stale
 //!   `.tmp` files, even when the budget is already satisfied.
+//! - A write and a clear never interleave: one gate serializes them.
+//! - A clear removes this store's entries and abandoned temp files, leaves
+//!   every foreign file, and reports only what is no longer on disk.
 //! - The key hash folds every key field, a version, and the entry extension,
 //!   so the same bytes under a new version never read as the old entry.
 
@@ -18,6 +21,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 /// Distinguishes concurrent temporary names for the same key.
@@ -79,11 +83,22 @@ impl Default for HashFold {
     }
 }
 
+/// What one clear removed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ClearReport {
+    /// How many files were unlinked.
+    pub entries: u64,
+    /// Their total length in bytes.
+    pub bytes: u64,
+}
+
 /// A bounded directory of content-keyed entry files.
 #[derive(Debug, Clone)]
 pub struct DiskStore {
     root: PathBuf,
     extension: &'static str,
+    /// Serializes writes against a clear. Every clone shares it.
+    gate: Arc<Mutex<()>>,
 }
 
 impl DiskStore {
@@ -93,10 +108,15 @@ impl DiskStore {
     ///
     /// Return the directory failure when it cannot be created.
     pub fn open(root: PathBuf, budget: u64, extension: &'static str) -> io::Result<Self> {
-        let store = Self { root, extension };
+        let store = Self { root, extension, gate: Arc::new(Mutex::new(())) };
         drop(store.open_root()?);
         store.prune(budget);
         Ok(store)
+    }
+
+    /// The gate, recovering from a poison left by a panicking holder.
+    fn lock_gate(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The directory root.
@@ -156,12 +176,83 @@ impl DiskStore {
     /// Return the I/O failure when the directory, the temporary file, or the
     /// rename fails.
     pub fn write(&self, hash: u64, bytes: &[u8]) -> io::Result<()> {
+        self.write_guarded(hash, bytes, || true)
+    }
+
+    /// Write one entry atomically unless `keep` says the write is stale.
+    ///
+    /// The gate is held while `keep` runs and until the write finishes, so a
+    /// concurrent clear either removes this entry or makes `keep` observe its
+    /// cancellation, never both interleaved.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure when the directory, the temporary file, or the
+    /// rename fails.
+    pub fn write_guarded(&self, hash: u64, bytes: &[u8], keep: impl FnOnce() -> bool) -> io::Result<()> {
+        let _guard = self.lock_gate();
+        if !keep() {
+            return Ok(());
+        }
         let directory = self.open_root()?;
         let file_name = Self::file_name(hash, self.extension);
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temp_name = format!("{file_name}.{}.{sequence}.tmp", std::process::id());
         sys::file::write_atomic(&directory, Path::new(&temp_name), Path::new(&file_name), bytes)
             .map_err(io::Error::from)
+    }
+
+    /// Remove every entry of this store and every abandoned temp file.
+    ///
+    /// A missing root is a successful no-op: a clear never creates a directory.
+    /// The first failed unlink stops the clear and is returned; the next clear
+    /// removes what is left. The report counts only files this call unlinked.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure of an unreadable directory or a failed unlink.
+    pub fn clear(&self) -> io::Result<ClearReport> {
+        let _guard = self.lock_gate();
+        let directory = match sys::dir::open_dir(&self.root) {
+            Ok(directory) => directory,
+            Err(Errno::NOENT) => return Ok(ClearReport::default()),
+            Err(error) => return Err(io::Error::from(error)),
+        };
+        let mut buffer = Vec::new();
+        let mut names = Vec::new();
+        sys::dir::read_names(&directory, &mut buffer, &mut names).map_err(io::Error::from)?;
+        let mut report = ClearReport::default();
+        for entry in &names {
+            if entry.file_type().is_dir() {
+                continue;
+            }
+            let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
+            let extension = name.extension();
+            let ours = extension == Some(OsStr::new(self.extension));
+            let temp = extension == Some(OsStr::new("tmp"));
+            if !ours && !temp {
+                continue;
+            }
+            let len =
+                sys::stat::stat_at(&directory, name).map_or(0, |metadata| u64::try_from(metadata.st_size).unwrap_or(0));
+            sys::dir::remove_file_at(&directory, name).map_err(io::Error::from)?;
+            report.entries = report.entries.saturating_add(1);
+            report.bytes = report.bytes.saturating_add(len);
+        }
+        Ok(report)
+    }
+
+    /// Clear one directory that has no open store, without pruning it.
+    ///
+    /// A tier that was never opened still has entries on disk, and a throwaway
+    /// store is enough to remove them: there are no writers to serialize with
+    /// when no tier exists. A missing root is a successful no-op.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure of an unreadable directory or a failed unlink.
+    pub fn clear_at(root: PathBuf, extension: &'static str) -> io::Result<ClearReport> {
+        Self { root, extension, gate: Arc::new(Mutex::new(())) }.clear()
     }
 
     /// Delete the oldest entries until the directory is under `budget`.
@@ -287,5 +378,59 @@ mod tests {
         let remaining = std::fs::read_dir(store.root()).expect("the directory reads").flatten().count();
         assert_eq!(remaining, 1, "only the newest entry stays");
         assert!(store.read(2, 1024).expect("the newest reads").is_some());
+    }
+
+    #[test]
+    fn clear_removes_entries_and_temps_but_keeps_foreign_files() {
+        let root = TempRoot::new("clear");
+        let store = store(&root);
+        store.write(1, b"payload").expect("the entry writes");
+        let stale = store.root().join("dead.1.2.tmp");
+        std::fs::write(&stale, b"half").expect("the temp writes");
+        let foreign = store.root().join("notes.txt");
+        std::fs::write(&foreign, b"keep me").expect("the foreign file writes");
+
+        let report = store.clear().expect("the clear runs");
+
+        assert_eq!(report.entries, 2, "the entry and the temp were ours");
+        assert_eq!(report.bytes, 11);
+        assert!(!stale.exists(), "the abandoned temp is gone");
+        assert!(foreign.exists(), "a foreign file survives");
+        assert!(store.read(1, 1024).expect("the miss reads").is_none());
+    }
+
+    #[test]
+    fn clear_on_a_missing_root_is_a_no_op() {
+        let root = TempRoot::new("clear-missing");
+        let report = DiskStore::clear_at(root.path.clone(), "tst").expect("the clear runs");
+        assert_eq!((report.entries, report.bytes), (0, 0));
+        assert!(!root.path.exists(), "a clear never creates the root");
+    }
+
+    #[test]
+    fn a_guarded_write_with_a_false_guard_writes_nothing() {
+        let root = TempRoot::new("guard");
+        let store = store(&root);
+        store.write_guarded(7, b"payload", || false).expect("the guarded write returns");
+        assert!(store.read(7, 1024).expect("the miss reads").is_none());
+        assert_eq!(std::fs::read_dir(store.root()).expect("the directory reads").flatten().count(), 0);
+    }
+
+    #[test]
+    fn a_clear_report_names_only_removed_entries_and_is_idempotent() {
+        let root = TempRoot::new("report");
+        let store = store(&root);
+        store.write(1, b"one").expect("the first entry writes");
+        store.write(2, b"two!").expect("the second entry writes");
+
+        let report = store.clear().expect("the first clear runs");
+        assert_eq!(report.entries, 2);
+        assert_eq!(report.bytes, 7);
+        let again = store.clear().expect("the second clear runs");
+        assert_eq!((again.entries, again.bytes), (0, 0), "nothing is left to remove");
+
+        store.write(3, b"three").expect("a write after the clear");
+        let after = store.clear().expect("the third clear runs");
+        assert_eq!(after.entries, 1, "the tier is usable after a clear");
     }
 }

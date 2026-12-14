@@ -36,8 +36,8 @@
 //! - A probe hit never rasterizes.
 //! - A miss falls through to the raster path, never to a placeholder.
 //! - `Off` and `Memory` enqueue no disk work.
-//! - A cancelled request still persists its computed coverage, because the
-//!   entry is content-keyed.
+//! - A cancelled request still persists its computed coverage, unless a clear
+//!   cancelled the clear-cycle token first, so a cleared tier stays empty.
 //! - A persist job re-reads the live mode and skips the write when it is no
 //!   longer `Disk`.
 //! - A tier that fails to open degrades to `Memory`; it never fails a present.
@@ -76,6 +76,7 @@ use super::state::{ColorChange, IconDiagnostics, IconEngine, LookupOutcome};
 use super::view::{IconView, MountOutcome};
 use super::{IconMode, IconRecipe, IconSettings, IconStyle, IconTransparency};
 use crate::cache::CacheMode;
+use crate::cache::disk::ClearReport;
 use crate::config::TransparentBg;
 use crate::theme::Color;
 use crate::work::cpu::CpuPool;
@@ -85,6 +86,7 @@ use opentui::native::{Capabilities, CapabilityFlags, ImageProtocol};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -466,7 +468,7 @@ enum RuntimeBackend {
 
 /// One request cancellation token. The worker reads it; the event thread cancels.
 #[derive(Clone, Debug)]
-struct RasterToken(Arc<AtomicBool>);
+pub(crate) struct RasterToken(Arc<AtomicBool>);
 
 impl RasterToken {
     fn new() -> Self {
@@ -493,6 +495,7 @@ pub(crate) struct RasterSpec {
     background: Color,
     transparency: super::RasterTransparency,
     generation: u64,
+    /// The request guard that cancels this raster.
     live: RasterToken,
 }
 
@@ -507,6 +510,8 @@ pub(crate) struct RasterJob {
     tier: Option<Arc<IconDiskTier>>,
     /// The live mode snapshot, so a late write still respects `Off`/`Memory`.
     live_mode: Arc<AtomicU8>,
+    /// The clear-cycle guard the persist re-checks under the disk gate.
+    clear: RasterToken,
 }
 
 /// One settled raster handed to the event thread.
@@ -522,6 +527,8 @@ pub(crate) struct RasterResult {
     pub(crate) outcome: Result<(Coverage, RgbaPixels), RasterError>,
     /// The failure text, kept for diagnostics.
     pub(crate) _fallback_used: bool,
+    /// The clear-cycle guard the persist re-checks under the disk gate.
+    pub(crate) clear: RasterToken,
 }
 
 /// A result sink. It runs on a CPU worker.
@@ -535,8 +542,17 @@ struct RasterWorkers {
 
 /// One probe or persist job for the single disk worker.
 enum DiskJob {
-    Probe { spec: RasterSpec, tier: Arc<IconDiskTier> },
-    Persist { key: super::state::RasterKey, coverage: Coverage, tier: Arc<IconDiskTier>, live_mode: Arc<AtomicU8> },
+    Probe {
+        spec: RasterSpec,
+        tier: Arc<IconDiskTier>,
+    },
+    Persist {
+        key: super::state::RasterKey,
+        coverage: Coverage,
+        tier: Arc<IconDiskTier>,
+        live_mode: Arc<AtomicU8>,
+        clear: RasterToken,
+    },
 }
 
 /// One disk job result handed to the event thread.
@@ -622,6 +638,9 @@ pub struct IconRuntime {
     policy: DiskPolicy,
     pending: BTreeMap<u64, PendingRaster>,
     pending_counter: Arc<std::sync::atomic::AtomicUsize>,
+    /// Cancelled and replaced by every clear, so a persist knows whether a
+    /// clear happened after its raster request.
+    clear: RasterToken,
 }
 
 impl fmt::Debug for IconRuntime {
@@ -639,6 +658,7 @@ impl fmt::Debug for IconRuntime {
             .field("disk", &self.disk.is_some())
             .field("policy", &self.policy.mode)
             .field("pending_counter", &self.pending_counter)
+            .field("clear_cancelled", &self.clear.is_cancelled())
             .finish()
     }
 }
@@ -669,6 +689,7 @@ impl IconRuntime {
             policy: DiskPolicy::new(),
             pending: BTreeMap::new(),
             pending_counter: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            clear: RasterToken::new(),
         }
     }
 
@@ -749,7 +770,7 @@ impl IconRuntime {
         // A cancelled or stale request still computed coverage, and the entry
         // is content-keyed, so persist it before the match checks.
         if let Ok((coverage, _)) = &result.outcome {
-            self.persist_coverage(result.key.coverage(), coverage);
+            self.persist_coverage(result.key.coverage(), coverage, &result.clear);
         }
         let Some(pending) = self.pending.remove(&result.request_id) else {
             return false;
@@ -901,12 +922,13 @@ impl IconRuntime {
             sink: Arc::clone(&workers.sink),
             tier: if self.policy.mode == CacheMode::Disk { self.policy.tier.clone() } else { None },
             live_mode: Arc::clone(&self.policy.live_mode),
+            clear: self.clear.clone(),
         };
         workers.cpu.spawn(move || run_raster(job));
     }
 
     /// Enqueue one coverage write when the live mode is still `Disk`.
-    fn persist_coverage(&self, key: &super::state::RasterKey, coverage: &Coverage) {
+    fn persist_coverage(&self, key: &super::state::RasterKey, coverage: &Coverage, clear: &RasterToken) {
         if self.policy.mode != CacheMode::Disk {
             return;
         }
@@ -925,7 +947,7 @@ impl IconRuntime {
         let Some(disk) = self.disk.as_ref() else {
             // The no-worker path persists inline so tests keep exercising the
             // tier without a pool.
-            let _ = tier.write_coverage(key, coverage);
+            let _ = tier.write_coverage_guarded(key, coverage, || !clear.is_cancelled());
             return;
         };
         let job = DiskJob::Persist {
@@ -933,6 +955,7 @@ impl IconRuntime {
             coverage: coverage.clone(),
             tier: Arc::clone(tier),
             live_mode: Arc::clone(&self.policy.live_mode),
+            clear: clear.clone(),
         };
         disk.enqueue(job, Priority::Backlog, std::time::Duration::ZERO);
     }
@@ -975,6 +998,36 @@ impl IconRuntime {
     #[must_use]
     pub const fn graphics_support(&self) -> GraphicsSupport {
         self.graphics
+    }
+
+    /// Cancel live requests and empty the icon caches on disk and in memory.
+    ///
+    /// Pending tokens are cancelled before the tier clears, so a late raster
+    /// result cannot repopulate it. The in-memory engine runs the existing
+    /// `Off` transition, which empties records, coverage, and final pixels and
+    /// advances the generation, then restores the live mode.
+    ///
+    /// # Errors
+    ///
+    /// Return the disk clear failure; the in-memory state is already empty.
+    pub(crate) fn clear_cache(&mut self) -> io::Result<ClearReport> {
+        self.cancel_pending();
+        // A persist queued before this point re-checks the old token under the
+        // disk gate; one queued later gets the fresh token.
+        self.clear.cancel();
+        self.clear = RasterToken::new();
+        let live_mode = self.policy.mode;
+        if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
+            engine.set_cache_mode(CacheMode::Off);
+            engine.set_cache_mode(live_mode);
+        }
+        match self.policy.tier.as_ref() {
+            Some(tier) => tier.clear(),
+            None => match self.policy.root.as_ref() {
+                Some(root) => IconDiskTier::clear_root(root.clone()),
+                None => Ok(ClearReport::default()),
+            },
+        }
     }
 
     /// Whether the terminal has answered the image capability query.
@@ -1626,7 +1679,7 @@ fn run_raster(job: RasterJob) {
         && job.live_mode.load(Ordering::Relaxed) == mode_byte(CacheMode::Disk)
         && let Ok((coverage, _)) = &outcome
     {
-        let _ = tier.write_coverage(job.spec.key.coverage(), coverage);
+        let _ = tier.write_coverage_guarded(job.spec.key.coverage(), coverage, || !job.clear.is_cancelled());
     }
     // The sink still gets the result so a live event thread can mount it.
     (job.sink)(RasterResult {
@@ -1635,6 +1688,7 @@ fn run_raster(job: RasterJob) {
         generation: job.spec.generation,
         outcome,
         _fallback_used: fallback_used,
+        clear: job.clear,
     });
 }
 
@@ -1660,11 +1714,12 @@ fn run_disk_job(job: DiskJob, sink: &DiskSink) {
             }
             (sink)(DiskResult::Probe { spec, outcome });
         }
-        DiskJob::Persist { key, coverage, tier, live_mode } => {
+        DiskJob::Persist { key, coverage, tier, live_mode, clear } => {
             if live_mode.load(Ordering::Relaxed) != mode_byte(CacheMode::Disk) {
                 return;
             }
-            (sink)(DiskResult::Persist { wrote: tier.write_coverage(&key, &coverage).is_ok() });
+            let wrote = tier.write_coverage_guarded(&key, &coverage, || !clear.is_cancelled()).is_ok();
+            (sink)(DiskResult::Persist { wrote });
         }
     }
 }
@@ -2607,6 +2662,7 @@ mod tests {
                 crate::icons::raster::RgbaPixels::test_fixture(20, 32),
             )),
             _fallback_used: false,
+            clear: super::RasterToken::new(),
         };
         assert!(!runtime.settle_raster(result), "a stale generation is rejected");
         assert!(!view.has_image());
@@ -2620,6 +2676,7 @@ mod tests {
                 crate::icons::raster::RgbaPixels::test_fixture(20, 32),
             )),
             _fallback_used: false,
+            clear: super::RasterToken::new(),
         };
         assert!(!runtime.settle_raster(result), "a wrong request id is rejected");
         assert!(!view.has_image());
@@ -2910,6 +2967,7 @@ mod tests {
             super::super::state::RENDERER_VERSION,
         );
         let token = super::RasterToken::new();
+        let clear = super::RasterToken::new();
         let spec = super::RasterSpec {
             request_id: 7,
             key: final_key.clone(),
@@ -2942,9 +3000,69 @@ mod tests {
             generation: runtime.generation(),
             outcome: Ok((coverage, pixels)),
             _fallback_used: false,
+            clear: clear.clone(),
         });
         assert!(!settled, "the cancelled mount is dropped");
         assert_eq!(entries(&root).len(), 1, "the computed coverage still persisted");
+    }
+
+    #[test]
+    fn clear_empties_the_tier_and_advances_the_generation() {
+        let root = TempRoot::new("clear");
+        let mut runtime = disk_runtime(&root);
+        let tier = runtime.policy.tier.clone().expect("the tier is open");
+        let pixel_box = PixelBox::new(8, 8).expect("the box is valid");
+        let key = super::super::state::RasterKey::new(
+            &recipe(),
+            pixel_box,
+            crate::icons::glyph::BUNDLED_FONT_CACHE_SALT,
+            super::super::state::RENDERER_VERSION,
+        );
+        tier.write_coverage(&key, &crate::icons::raster::Coverage::test_fixture(8, 8)).expect("the entry writes");
+        assert_ne!(entries(&root).len(), 0);
+        let before = runtime.generation();
+
+        let report = runtime.clear_cache().expect("the clear runs");
+
+        assert_eq!(report.entries, 1);
+        assert!(runtime.generation() > before, "the clear advances the generation");
+        assert_eq!(entries(&root).len(), 0);
+    }
+
+    #[test]
+    fn a_raster_settled_after_a_clear_does_not_repopulate_the_tier() {
+        let root = TempRoot::new("clear-late");
+        let app = TestApp::new(20, 5);
+        let mut runtime = disk_runtime(&root);
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let _results = wire(&mut runtime, Arc::clone(&gate));
+        let mut view = IconView::new(&app, 2, 2);
+        runtime.present(&mut view, worker_request(&recipe())).expect("the miss queues");
+        let spec = runtime.pending.values().next().expect("the request is pending").spec.clone();
+        let clear = runtime.clear.clone();
+        let before = runtime.generation();
+        runtime.clear_cache().expect("the clear runs");
+        assert!(runtime.generation() > before);
+        drop(held);
+
+        let width = spec.pixel_box.width();
+        let height = spec.pixel_box.height();
+        let result = super::RasterResult {
+            request_id: spec.request_id,
+            key: spec.key.clone(),
+            generation: spec.generation,
+            outcome: Ok((
+                crate::icons::raster::Coverage::test_fixture(width, height),
+                crate::icons::raster::RgbaPixels::test_fixture(width, height),
+            )),
+            _fallback_used: false,
+            clear: clear.clone(),
+        };
+
+        assert!(!runtime.settle_raster(result), "the old request no longer matches");
+        assert_eq!(runtime.coverage_count(), 0, "the cleared cache keeps nothing");
+        assert!(entries(&root).is_empty(), "the late write is dropped");
     }
 
     #[test]

@@ -102,6 +102,8 @@ pub enum ThumbJob {
         key: ThumbnailKey,
         /// The decoded pixels.
         pixels: Arc<ThumbnailPixels>,
+        /// The slot guard the write re-checks under the disk gate.
+        live: Live,
     },
 }
 
@@ -186,17 +188,19 @@ fn process(
 ) {
     match job {
         ThumbJob::Decode(request) => process_decode(request, cache, ffmpeg, cpu, gate, sink, pool),
-        ThumbJob::Persist { key, pixels } => persist(&key, &pixels, cache),
+        ThumbJob::Persist { key, pixels, live } => persist(&key, &pixels, &live, cache),
     }
 }
 
-/// Stage C: write one raster to the disk tier.
-fn persist(key: &ThumbnailKey, pixels: &ThumbnailPixels, cache: &Arc<Mutex<ThumbnailCache>>) {
+/// Stage C: write one raster to the disk tier unless its slot went stale.
+fn persist(key: &ThumbnailKey, pixels: &ThumbnailPixels, live: &Live, cache: &Arc<Mutex<ThumbnailCache>>) {
+    // The cache lock is released before the disk gate is taken, so a clear
+    // holding the gate can never wait on a worker that holds the cache.
     let (disk, mode) = cache.lock().map_or((None, CacheMode::Off), |cache| (cache.disk().cloned(), cache.mode()));
     if mode == CacheMode::Disk
         && let Some(disk) = disk.as_ref()
     {
-        let _ = disk.write(key, pixels);
+        let _ = disk.write_guarded(key, pixels, || !live.is_cancelled());
     }
 }
 
@@ -263,8 +267,19 @@ fn process_decode(
         && let Ok(Some(pixels)) = disk.read(&key)
     {
         let pixels = Arc::new(pixels);
-        if let Ok(mut cache) = cache.lock() {
-            cache.insert(key.clone(), Arc::clone(&pixels));
+        let cached = match cache.lock() {
+            Ok(mut cache) => {
+                if request.live.is_cancelled() {
+                    false
+                } else {
+                    cache.insert(key.clone(), Arc::clone(&pixels));
+                    true
+                }
+            }
+            Err(_) => false,
+        };
+        if !cached {
+            return;
         }
         settle_ready(&request, key, pixels, sink);
         return;
@@ -317,14 +332,25 @@ fn process_decode(
                     return;
                 }
                 let pixels = Arc::new(pixels);
-                if let Ok(mut cache) = cache.lock() {
-                    cache.insert(key.clone(), Arc::clone(&pixels));
-                }
+                let persist = match cache.lock() {
+                    Ok(mut cache) => {
+                        if request.live.is_cancelled() {
+                            None
+                        } else {
+                            cache.insert(key.clone(), Arc::clone(&pixels));
+                            Some((mode == CacheMode::Disk).then(|| cache.persist_guard()))
+                        }
+                    }
+                    Err(_) => None,
+                };
+                let Some(persist) = persist else {
+                    return;
+                };
                 settle_ready(&request, key.clone(), Arc::clone(&pixels), &sink);
-                if mode == CacheMode::Disk
+                if let Some(live) = persist
                     && let Some(pool) = pool.upgrade()
                 {
-                    pool.enqueue(ThumbJob::Persist { key, pixels }, Priority::Backlog, Duration::ZERO);
+                    pool.enqueue(ThumbJob::Persist { key, pixels, live }, Priority::Backlog, Duration::ZERO);
                 }
             }
             Err(_) => {

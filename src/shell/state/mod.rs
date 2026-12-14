@@ -44,10 +44,8 @@ use super::layout::ShellViewport;
 use super::overlay::OverlayState;
 use crate::browser::SortMode;
 use crate::config::AdvancedSettings;
-use crate::config::OverlayCorner;
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsModel, SettingsRowId};
-use crate::config::writer::ConfigChange;
 use crate::config::{StatusBarSettings, TransparentBg, UiStyle};
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
@@ -56,6 +54,7 @@ use crate::theme::ThemeSettings;
 mod capture;
 mod context_menu;
 mod dialog;
+mod effect;
 mod inline_edit;
 mod menu;
 pub(crate) mod menu_settings;
@@ -63,6 +62,7 @@ mod settings;
 mod toolbar;
 mod workspace;
 
+pub(crate) use effect::ShellEffect;
 pub(crate) use menu::{
     HeaderButtonState, MenuDirection, MenuOpenSource, MenuView, RootMenuItem, SettingsPane, SettingsSearch,
 };
@@ -529,78 +529,6 @@ pub(crate) enum ShellEvent {
     SubmitInline,
     /// Cancel inline editing.
     CancelInline,
-}
-
-/// An effect that the `OpenTUI` runtime applies after a transition.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ShellEffect {
-    /// Focus moved to a new target.
-    Focus(FocusTarget),
-    /// The responsive layout changed.
-    Layout,
-    /// The terminal drawer became visible or hidden.
-    TerminalVisibility(bool),
-    /// The debug overlay visibility or corner changed.
-    DebugOverlay {
-        /// Whether the overlay should be visible.
-        visible: bool,
-        /// The corner it should sit in.
-        corner: OverlayCorner,
-    },
-    /// The shell notice changed.
-    Notice(Option<ShellNotice>),
-    /// The floating menu content or selection changed.
-    MenuChanged,
-    /// The top-bar toolbar mode or draft changed.
-    ToolbarChanged,
-    /// The sort popup chose a mode; the runtime applies the browser transition.
-    SortChosen(SortMode),
-    /// A validated path-editor commit; the runtime navigates through its helper.
-    NavigatePath(Location),
-    /// Apply and save one validated Settings change.
-    SettingChanged {
-        /// The next validated theme settings.
-        settings: ThemeSettings,
-        /// The exact config change to persist.
-        change: ConfigChange,
-    },
-    /// Reset every setting to its default and save. The payload lists one
-    /// change per restored setting so the runtime replays every live surface.
-    ResetSettings(Vec<ConfigChange>),
-    /// Persist one config change without theme settings attached.
-    ConfigChanged(ConfigChange),
-    /// Close the context menu.
-    ContextMenuClosed,
-    /// The context-menu rows or cursor changed.
-    ContextMenuChanged,
-    /// The Settings context page changed.
-    ContextPageChanged,
-    /// The dialog changed.
-    DialogChanged,
-    /// The dialog closed.
-    DialogClosed,
-    /// Open the command editor.
-    OpenCommandEditor(Option<crate::config::CustomCommandId>),
-    /// Open a dialog.
-    OpenDialog(crate::shell::dialog::Dialog),
-    /// The inline editor changed.
-    InlineEditChanged,
-    /// The inline editor closed.
-    InlineEditClosed,
-    /// The inline editor was cancelled and owns a placeholder to remove.
-    InlineCancelled {
-        /// The placeholder path.
-        placeholder: std::path::PathBuf,
-    },
-    /// The inline editor submitted.
-    InlineSubmitted {
-        /// The edit that produced it.
-        edit: crate::shell::inline_edit::InlineEdit,
-        /// The target, or `None` for an unchanged rename.
-        target: Option<std::path::PathBuf>,
-    },
-    /// Quit the application.
-    Quit,
 }
 
 /// The complete mutable shell state.
@@ -1873,6 +1801,21 @@ mod tests {
             .find(|row| row.id == SettingsRowId::TransparentBg)
             .expect("the background mode row should exist");
         assert_eq!(row.value, "Force");
+    }
+
+    #[test]
+    fn clear_cache_emits_its_effect_only_while_the_menu_is_open() {
+        let mut state = state(120, 24);
+        assert!(
+            state.transition(ShellEvent::ActivateRow(SettingsRowId::ClearCache)).is_empty(),
+            "a queued click after the menu closes does nothing"
+        );
+
+        open_settings(&mut state);
+        let _ = state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Advanced));
+        let effects = state.transition(ShellEvent::ActivateRow(SettingsRowId::ClearCache));
+
+        assert_eq!(effects, vec![ShellEffect::ClearCache], "the row is a one-shot action");
     }
 
     #[test]

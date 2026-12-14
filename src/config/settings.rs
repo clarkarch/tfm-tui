@@ -24,6 +24,7 @@ use crate::keys::config::KeyConfig;
 use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 
+mod actions;
 mod gate;
 mod labels;
 mod performance;
@@ -211,10 +212,25 @@ pub(crate) enum SettingsRowId {
     ContextReorderMs,
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
+    /// The one-shot cache clear row.
+    ClearCache,
     /// The keymap preset row.
     KeymapPreset,
     /// One action's binding row.
     Binding(Action),
+}
+
+impl SettingsRowId {
+    /// Whether the row is a single action, so it shows no chevrons.
+    pub(crate) const fn is_action(self) -> bool {
+        matches!(self, Self::Binding(_) | Self::ResetDefaults | Self::ClearCache)
+    }
+
+    /// Whether the whole row is one button, so it shows no value cell and a
+    /// click activates it instead of selecting it.
+    pub(crate) const fn is_button(self) -> bool {
+        matches!(self, Self::ResetDefaults | Self::ClearCache)
+    }
 }
 
 /// One visible Settings row and its current value.
@@ -562,17 +578,7 @@ impl SettingsModel {
             }
         }
         if category.is_none_or(|wanted| wanted == SettingsCategory::Advanced) {
-            let reset = SettingsRow {
-                id: SettingsRowId::ResetDefaults,
-                category: SettingsCategory::Advanced,
-                label: "Reset settings",
-                help: "Restore every setting to its default and save the config.",
-                tradeoff: Some("Your current settings are overwritten."),
-                value: String::new(),
-            };
-            if row_matches(&reset, &query) {
-                rows.push(reset);
-            }
+            rows.extend(actions::rows(&query));
         }
         rows
     }
@@ -800,9 +806,9 @@ impl SettingsModel {
                 let preset = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::KeymapPreset(preset) })
             }
-            // Reset runs through activation; binding rows are remapped
+            // Reset and clear run through activation; binding rows are remapped
             // through key capture, not cycled.
-            SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => None,
+            SettingsRowId::ResetDefaults | SettingsRowId::ClearCache | SettingsRowId::Binding(_) => None,
         }
     }
 
@@ -1336,9 +1342,9 @@ impl SettingsModel {
             SettingsRowId::ContextTypeAhead => on_off(context.context_menu().type_ahead()),
             SettingsRowId::ContextAnimateReorder => on_off(context.context_menu().animate_reorder()),
             SettingsRowId::ContextReorderMs => format!("{} ms", context.context_menu().reorder_ms()),
-            // Reset and binding rows are built inline in rows(); this arm
-            // only keeps the match exhaustive over every row id.
-            SettingsRowId::ResetDefaults | SettingsRowId::Binding(_) => String::new(),
+            // Reset, clear, and binding rows are built by their own modules;
+            // this arm only keeps the match exhaustive over every row id.
+            SettingsRowId::ResetDefaults | SettingsRowId::ClearCache | SettingsRowId::Binding(_) => String::new(),
             SettingsRowId::KeymapPreset => match context.keys().preset() {
                 KeymapPreset::Tfm => "Tfm".to_owned(),
                 KeymapPreset::Yazi => "Yazi".to_owned(),
@@ -1499,7 +1505,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 151);
+        assert_eq!(rows.len(), 152);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1581,11 +1587,36 @@ mod tests {
         assert_eq!(rows[78].id, SettingsRowId::IconCache);
         assert_eq!(rows[79].id, SettingsRowId::DebugOverlay);
         assert!(matches!(rows[80].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[150].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[150].id, SettingsRowId::ClearCache);
+        assert_eq!(rows[151].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 71);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
+    }
+
+    #[test]
+    fn clear_cache_is_a_button_before_reset_in_advanced() {
+        let context = context(UiStyle::Solid);
+        let rows = model().rows("", &context, Some(super::SettingsCategory::Advanced));
+        let clear = rows.iter().position(|row| row.id == SettingsRowId::ClearCache).expect("the clear row exists");
+        let reset = rows.iter().position(|row| row.id == SettingsRowId::ResetDefaults).expect("the reset row exists");
+        assert_eq!(reset, clear + 1, "Reset stays the last action");
+        assert_eq!(rows[clear].value, "", "an action has no value cell");
+
+        assert!(SettingsRowId::ClearCache.is_action());
+        assert!(SettingsRowId::ClearCache.is_button());
+        assert!(SettingsRowId::ResetDefaults.is_action());
+        assert!(SettingsRowId::ResetDefaults.is_button());
+        assert!(SettingsRowId::Binding(crate::keys::action::Action::Quit).is_action());
+        assert!(!SettingsRowId::Binding(crate::keys::action::Action::Quit).is_button());
+        assert!(!SettingsRowId::ThemeName.is_action());
+        assert!(!SettingsRowId::ThemeName.is_button());
+
+        assert!(
+            model().adjust(SettingsRowId::ClearCache, SettingDirection::Next, &context).is_none(),
+            "a button is activated, never cycled"
+        );
     }
 
     #[test]

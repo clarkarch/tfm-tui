@@ -433,6 +433,9 @@ impl ShellState {
             }
             return vec![ShellEffect::MenuChanged];
         }
+        if row == SettingsRowId::ClearCache {
+            return vec![ShellEffect::ClearCache];
+        }
         if row == SettingsRowId::ResetDefaults {
             let changes = self.reset_to_defaults();
             let mut effects = vec![ShellEffect::Layout, ShellEffect::MenuChanged];

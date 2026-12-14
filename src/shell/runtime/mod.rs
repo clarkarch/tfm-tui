@@ -651,9 +651,7 @@ impl ShellRuntime {
     fn apply_shell_effects(&mut self, cx: &mut Cx<'_>, effects: Vec<ShellEffect>) {
         for effect in effects {
             match effect {
-                ShellEffect::Quit => {
-                    effects::quit::quit(self, cx);
-                }
+                ShellEffect::Quit => effects::quit::quit(self, cx),
                 ShellEffect::SettingChanged { settings, change } => {
                     self.apply_setting_change(cx, settings, &change, true);
                 }
@@ -695,6 +693,7 @@ impl ShellRuntime {
             ShellEffect::ToolbarChanged => effects::toolbar::changed(self, app),
             ShellEffect::SortChosen(mode) => effects::files::sort_chosen(self, app, mode),
             ShellEffect::NavigatePath(location) => effects::navigation::navigate(self, app, location),
+            ShellEffect::ClearCache => effects::settings::clear_cache(self, app),
             // ResetSettings and ConfigChanged are handled where the Cx is
             // available; they never reach this widget-only path.
             ShellEffect::ResetSettings(changes) => effects::settings::reset(self, app, changes),

@@ -1229,6 +1229,21 @@ fn build_chevron(app: &App, glyph: &Text) -> View {
         .child(glyph)
 }
 
+/// Whether a Settings row paints the previous and next chevrons.
+fn row_shows_chevrons(id: SettingsRowId) -> bool {
+    !id.is_action()
+}
+
+/// Whether a Settings row paints its value cell.
+fn row_shows_value(id: SettingsRowId) -> bool {
+    !id.is_button()
+}
+
+/// The shell event a click anywhere on a Settings row sends.
+fn row_click_event(id: SettingsRowId) -> super::state::ShellEvent {
+    if id.is_button() { super::state::ShellEvent::ActivateRow(id) } else { super::state::ShellEvent::SelectRow(id) }
+}
+
 fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: SettingsRowId) -> SettingsRowWidgets {
     let label = Text::new(app, "").fg(theme.foreground).selectable(false);
     let previous_chevron = Text::new(app, "‹").fg(theme.muted).selectable(false);
@@ -1261,8 +1276,7 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
         .justify(Justify::Center)
         .child(&value)
         .mouse_pointer(MousePointer::POINTER);
-    if matches!(id, SettingsRowId::ResetDefaults | SettingsRowId::Binding(_)) {
-        // These rows are single actions, not cycled values.
+    if !row_shows_chevrons(id) {
         previous_root.visible(false);
         next_root.visible(false);
     }
@@ -1276,7 +1290,7 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
         .child(&previous_root)
         .child(&value_area)
         .child(&next_root);
-    if id == SettingsRowId::ResetDefaults {
+    if !row_shows_value(id) {
         // The whole row is the button; a value cell would just be noise.
         value_root.visible(false);
     }
@@ -1293,11 +1307,7 @@ fn build_settings_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, id: Settin
     let row_proxy = proxy.clone();
     root.on_click(move |cx, _| {
         cx.stop_propagation();
-        let event = if id == SettingsRowId::ResetDefaults {
-            super::state::ShellEvent::ActivateRow(id)
-        } else {
-            super::state::ShellEvent::SelectRow(id)
-        };
+        let event = row_click_event(id);
         let _ = row_proxy.send(RuntimeEvent::State(event));
     });
     let hover_proxy = proxy.clone();
@@ -1486,6 +1496,22 @@ mod tests {
     use crate::shell::layout::{FloatingPanelKind, ShellViewport, floating_panel_layout};
     use opentui::prelude::Theme;
     use opentui::testing::TestApp;
+
+    #[test]
+    fn a_one_shot_row_hides_its_chevrons_and_value_and_activates() {
+        use super::{row_click_event, row_shows_chevrons, row_shows_value};
+        use crate::config::settings::SettingsRowId;
+        use crate::shell::state::ShellEvent;
+
+        for id in [SettingsRowId::ClearCache, SettingsRowId::ResetDefaults] {
+            assert!(!row_shows_chevrons(id), "an action shows no chevrons");
+            assert!(!row_shows_value(id), "a button shows no value cell");
+            assert_eq!(row_click_event(id), ShellEvent::ActivateRow(id));
+        }
+        assert!(row_shows_chevrons(SettingsRowId::ThemeName));
+        assert!(row_shows_value(SettingsRowId::ThemeName));
+        assert_eq!(row_click_event(SettingsRowId::ThemeName), ShellEvent::SelectRow(SettingsRowId::ThemeName));
+    }
 
     #[test]
     fn an_outline_menu_keeps_its_raised_fill_inside_the_border() {

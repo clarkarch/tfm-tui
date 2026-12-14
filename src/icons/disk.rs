@@ -15,7 +15,7 @@
 
 use super::raster::Coverage;
 use super::state::RasterKey;
-use crate::cache::disk::{DiskError, DiskStore};
+use crate::cache::disk::{ClearReport, DiskError, DiskStore};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -94,13 +94,46 @@ impl IconDiskTier {
     /// Return the I/O failure when the directory, the temporary file, or the
     /// rename fails.
     pub fn write_coverage(&self, key: &RasterKey, coverage: &Coverage) -> io::Result<()> {
+        self.write_coverage_guarded(key, coverage, || true)
+    }
+
+    /// Write one coverage entry atomically unless `keep` says it is stale.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure when the directory, the temporary file, or the
+    /// rename fails.
+    pub fn write_coverage_guarded(
+        &self,
+        key: &RasterKey,
+        coverage: &Coverage,
+        keep: impl FnOnce() -> bool,
+    ) -> io::Result<()> {
         let mut bytes = Vec::with_capacity(HEADER.saturating_add(coverage.alpha().len()));
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&DISK_VERSION.to_le_bytes());
         bytes.extend_from_slice(&coverage.width().to_le_bytes());
         bytes.extend_from_slice(&coverage.height().to_le_bytes());
         bytes.extend_from_slice(coverage.alpha());
-        self.store.write(key.disk_hash(), &bytes)
+        self.store.write_guarded(key.disk_hash(), &bytes, keep)
+    }
+
+    /// Remove every icon entry and abandoned temp file from the open tier.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure of an unreadable directory or a failed unlink.
+    pub fn clear(&self) -> io::Result<ClearReport> {
+        self.store.clear()
+    }
+
+    /// Clear one icon root that has no open tier, without pruning it.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure of an unreadable directory or a failed unlink.
+    pub fn clear_root(root: PathBuf) -> io::Result<ClearReport> {
+        DiskStore::clear_at(root, "tfi")
     }
 
     /// Delete the oldest entries until the directory is under the budget.
@@ -251,5 +284,44 @@ mod tests {
         assert_eq!(remaining, 1, "only the newest entry stays");
         let (newest, _) = entries.get(2).expect("the newest entry exists");
         assert!(tier.read_coverage(newest).expect("the newest reads").is_some());
+    }
+
+    #[test]
+    fn clear_removes_every_entry_and_reports_them() {
+        let root = TempRoot::new("clear");
+        let tier = tier(&root);
+        tier.write_coverage(&key("rs", 8, 8), &coverage(8, 8)).expect("the first entry writes");
+        tier.write_coverage(&key("go", 8, 8), &coverage(8, 8)).expect("the second entry writes");
+
+        let report = tier.clear().expect("the clear runs");
+
+        assert_eq!(report.entries, 2);
+        assert!(report.bytes > 0);
+        assert_eq!(std::fs::read_dir(tier.root()).expect("the directory reads").flatten().count(), 0);
+        assert_eq!(tier.clear().expect("the second clear runs").entries, 0);
+    }
+
+    #[test]
+    fn clear_root_removes_entries_without_an_open_tier() {
+        let root = TempRoot::new("clear-root");
+        {
+            let tier = tier(&root);
+            tier.write_coverage(&key("rs", 8, 8), &coverage(8, 8)).expect("the entry writes");
+        }
+
+        let report = IconDiskTier::clear_root(root.path.clone()).expect("the clear runs");
+
+        assert_eq!(report.entries, 1);
+        assert_eq!(std::fs::read_dir(&root.path).expect("the directory reads").flatten().count(), 0);
+    }
+
+    #[test]
+    fn a_stale_persist_writes_no_file() {
+        let root = TempRoot::new("stale");
+        let tier = tier(&root);
+
+        tier.write_coverage_guarded(&key("rs", 8, 8), &coverage(8, 8), || false).expect("the guarded write returns");
+
+        assert_eq!(std::fs::read_dir(tier.root()).expect("the directory reads").flatten().count(), 0);
     }
 }
