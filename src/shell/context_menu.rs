@@ -708,9 +708,9 @@ impl ContextMenu {
             },
             BuiltinCommand::Mount => matches!(&self.targets, MenuTargets::Place { device: Some(_), .. }),
             BuiltinCommand::Customize => self.document.show_customize_row(),
-            BuiltinCommand::OpenWithDefault => self.clicked.is_some(),
             BuiltinCommand::Properties => self.clicked.is_some() || self.background_directory(),
-            BuiltinCommand::OpenWithOther
+            BuiltinCommand::OpenWithDefault
+            | BuiltinCommand::OpenWithOther
             | BuiltinCommand::Preview
             | BuiltinCommand::OpenInTerminal
             | BuiltinCommand::RunInTerminal => self.clicked.is_some() && !self.clicked_dir,
@@ -730,7 +730,8 @@ impl ContextMenu {
             | BuiltinCommand::Restore
             | BuiltinCommand::DeleteForever => !self.targets.is_empty(),
             BuiltinCommand::Rename => !self.targets.is_empty(),
-            BuiltinCommand::Open | BuiltinCommand::OpenWithDefault => self.clicked.is_some() || self.place_open(),
+            BuiltinCommand::Open => self.clicked.is_some() || self.place_open(),
+            BuiltinCommand::OpenWithDefault => self.clicked.is_some() && !self.clicked_dir,
             BuiltinCommand::OpenWithOther | BuiltinCommand::Preview => self.clicked.is_some(),
             BuiltinCommand::OpenInTerminal | BuiltinCommand::RunInTerminal => {
                 self.surface == MenuSurface::Files && self.clicked.is_some() && !self.clicked_dir
@@ -967,7 +968,7 @@ fn refilter_list(rows: &mut Vec<MenuRow>, all_rows: &[MenuRow], filter: &str) {
 
 fn action_for(command: BuiltinCommand) -> Option<Action> {
     match command {
-        BuiltinCommand::Open | BuiltinCommand::OpenWithDefault => Some(Action::Open),
+        BuiltinCommand::Open => Some(Action::Open),
         BuiltinCommand::Preview => Some(Action::TogglePreview),
         BuiltinCommand::OpenWithOther => Some(Action::OpenWith),
         BuiltinCommand::Properties => Some(Action::Properties),
@@ -1126,6 +1127,26 @@ mod tests {
             assert!(commands.contains(&command), "{command:?} should be in the default layout");
         }
         assert!(!menu.relevant(BuiltinCommand::OpenTerminalHere), "a file is not a directory");
+    }
+
+    #[test]
+    fn the_default_open_flyout_offers_the_system_handler() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        open_default_submenu(&document, &mut menu);
+        let commands = builtin_rows(&menu);
+        assert!(commands.contains(&BuiltinCommand::OpenWithDefault), "the flyout carries the default handler");
+        assert!(menu.relevant(BuiltinCommand::OpenWithDefault));
+        assert!(menu.enabled(BuiltinCommand::OpenWithDefault));
+
+        let directory = build_with(
+            &document,
+            MenuSurface::Files,
+            MenuTargets::Items(vec![PathBuf::from("/t/dir")]),
+            Some("/t/dir"),
+            true,
+        );
+        assert!(!directory.relevant(BuiltinCommand::OpenWithDefault), "a folder is not opened with an app");
     }
 
     #[test]

@@ -2,7 +2,7 @@
   "default": 600,
   "files": {
     "src/browser/mod.rs": 1113,
-    "src/config/context_menu/mod.rs": 1157,
+    "src/config/context_menu/mod.rs": 984,
     "src/config/loader.rs": 1189,
     "src/config/schema/mod.rs": 2241,
     "src/config/settings.rs": 1188,
@@ -16,7 +16,6 @@
     "src/shell/runtime/mod.rs": 607,
     "src/shell/runtime/settings.rs": 612,
     "src/shell/top_bar.rs": 744,
-    "src/shell/view.rs": 654,
     "src/theme/assets.rs": 3648
   }
 }

@@ -192,7 +192,7 @@ impl BuiltinCommand {
             Self::OpenInNewPane => "Open in New Pane",
             Self::OpenTerminalHere => "Open in Terminal",
             Self::Mount => "Mount",
-            Self::OpenWithDefault => "Open With Default",
+            Self::OpenWithDefault => "Open With Default App",
             Self::OpenWithOther => "Open With…",
             Self::Run => "Run",
             Self::RunInTerminal => "Run in Terminal",

@@ -315,6 +315,53 @@ fn a_right_click_on_a_menu_row_runs_it() -> TestResult {
     Ok(())
 }
 
+/// Opens the Open flyout for one right-clicked entry.
+fn open_flyout(app: &TestApp, needle: &str) {
+    let (column, row) = cell_of(app, needle);
+    app.mouse(MouseEventKind::Down(MouseButton::Right), column + 2, row);
+    // A held right button captures the pointer, so hover updates need the Up.
+    app.mouse(MouseEventKind::Up(MouseButton::Right), column + 2, row);
+    assert!(wait(app, "Open"), "the menu opens");
+    let (open_column, open_row) = cell_of(app, "Open");
+    app.hover(open_column + 2, open_row);
+}
+
+#[test]
+fn the_open_flyout_hides_open_with_default_app_on_a_folder() -> TestResult {
+    let tree = Tree::new("open-default-dir")?;
+    fs::create_dir(tree.root.join("folder"))?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "folder"), "the listing settles");
+
+    open_flyout(&app, "folder");
+    assert!(wait(&app, "Open in New Tab"), "the flyout opens:\n{}", app.render().text());
+    assert!(
+        !app.render().text().contains("Open With Default App"),
+        "a folder is not opened with an app:\n{}",
+        app.render().text()
+    );
+    Ok(())
+}
+
+#[test]
+fn open_with_default_app_on_a_file_closes_the_menu() -> TestResult {
+    let tree = Tree::new("open-default-file")?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+
+    open_flyout(&app, "alpha.txt");
+    assert!(wait(&app, "Open With Default App"), "the flyout opens:\n{}", app.render().text());
+    click_text(&app, "Open With Default App");
+    app.advance(Duration::from_millis(80));
+
+    let text = app.render().text();
+    assert!(!text.contains("Open With Default App"), "the menu closes:\n{text}");
+    assert!(text.contains("beta.txt"), "the listing stays:\n{text}");
+    Ok(())
+}
+
 /// The first painted divider cell inside the menu.
 fn divider_cell(app: &TestApp) -> (u16, u16) {
     let text = app.render().text();

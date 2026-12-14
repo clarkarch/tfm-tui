@@ -328,17 +328,29 @@ impl ShellRuntime {
         }
     }
 
+    /// Opens one menu target.
+    ///
+    /// `Open With Default App` always hands the target to the desktop handler.
+    /// Plain Open stays tfm-first: a place navigates, and a clicked entry runs
+    /// the browser open, which navigates a directory and lets a tfm-owned
+    /// viewer claim a file before the desktop handler.
+    fn open_target(&mut self, app: &App, command: BuiltinCommand, targets: &MenuTargets) {
+        if command == BuiltinCommand::OpenWithDefault {
+            if let Some(path) = click_target(targets) {
+                self.open_in_default_app(app, &path);
+            }
+        } else if let MenuTargets::Place { open: Some(location), .. } = targets {
+            self.navigate_fresh(app, location.clone(), None);
+        } else if let Some(path) = click_target(targets) {
+            self.apply_browser_event(app, crate::browser::Event::Click { path });
+            self.apply_browser_event(app, crate::browser::Event::OpenFocused);
+        }
+    }
+
     fn run_builtin(&mut self, cx: &mut Cx<'_>, command: BuiltinCommand, targets: &MenuTargets) {
         let app = cx.app();
         match command {
-            BuiltinCommand::Open | BuiltinCommand::OpenWithDefault => {
-                if let MenuTargets::Place { open: Some(location), .. } = targets {
-                    self.navigate_fresh(app, location.clone(), None);
-                } else if let Some(path) = click_target(targets) {
-                    self.apply_browser_event(app, crate::browser::Event::Click { path });
-                    self.apply_browser_event(app, crate::browser::Event::OpenFocused);
-                }
-            }
+            BuiltinCommand::Open | BuiltinCommand::OpenWithDefault => self.open_target(app, command, targets),
             BuiltinCommand::Preview => {
                 if !self.state.preview_open() {
                     for effect in self.state.transition(ShellEvent::TogglePreview) {

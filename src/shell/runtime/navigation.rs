@@ -3,6 +3,12 @@
 //! Every navigation source funnels through [`ShellRuntime::navigate_fresh`], so
 //! history recording, scroll resets, and the browser load happen exactly once.
 //! History replay never records a new visit.
+//!
+//! Open is tfm-first: the browser opens a directory in process and only a file
+//! reaches the desktop. A tfm-owned viewer claims a file by emitting its own
+//! effect before `OpenFile`, so archive preview and the other in-process views
+//! override the system handler. [`ShellRuntime::open_in_default_app`] is the
+//! one system hand-off, also used by the `Open With Default App` menu row.
 
 use super::ShellRuntime;
 use crate::browser::history::{History, HistoryEffect, HistoryEvent};
@@ -15,7 +21,7 @@ use crate::shell::state::ShellEvent;
 use crate::shell::status::ProgressStage;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::App;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -48,6 +54,34 @@ pub(super) fn launch_detached(program: &str, args: &[std::ffi::OsString]) -> std
 }
 
 impl ShellRuntime {
+    /// Opens one path with the desktop default application.
+    ///
+    /// This is the one system hand-off for Open, so a tfm-owned viewer can
+    /// claim a file before it runs. The `Open With Default App` menu row calls it
+    /// directly, which keeps the system handler reachable for a file tfm opens
+    /// itself.
+    pub(super) fn open_in_default_app(&mut self, app: &App, path: &Path) {
+        match launch_detached("xdg-open", &[path.as_os_str().to_owned()]) {
+            Ok(OpenOutcome::Spawned(child)) => {
+                // The desktop handler is the visible outcome. One shared reaper
+                // worker waits children out so none becomes a zombie.
+                let reaper = self.child_reaper();
+                reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
+                let name = path_display::encode_path(path);
+                self.push_success(app, "Opening", &name);
+            }
+            // A gated open still settles successfully, so no toast appears.
+            Ok(OpenOutcome::Suppressed) => {}
+            Err(error) => {
+                self.push_error(
+                    app,
+                    "Open failed",
+                    &format!("Could not open {}: {error}", path_display::encode_path(path)),
+                );
+            }
+        }
+    }
+
     /// The one shared worker that reaps detached children.
     pub(super) fn child_reaper(&mut self) -> Arc<WorkPool<std::process::Child>> {
         self.reaper
@@ -491,31 +525,7 @@ impl ShellRuntime {
                 None => self.push_info(app, "Home unavailable", "The home directory is not set."),
             },
             BrowserEffect::Navigate { location, selected } => self.navigate_fresh(app, location, selected),
-            BrowserEffect::OpenFile { path } => {
-                match launch_detached("xdg-open", &[path.as_os_str().to_owned()]) {
-                    Ok(OpenOutcome::Spawned(child)) => {
-                        // The desktop handler is the visible outcome. One shared
-                        // reaper worker waits children out so none becomes a zombie.
-                        let reaper = self.reaper.get_or_insert_with(|| {
-                            let processor: Arc<dyn Fn(std::process::Child) + Send + Sync> =
-                                Arc::new(|mut child: std::process::Child| {
-                                    let _ = child.wait();
-                                });
-                            Arc::new(WorkPool::new(1, processor))
-                        });
-                        reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
-                    }
-                    // A gated open still settles successfully, so no toast appears.
-                    Ok(OpenOutcome::Suppressed) => {}
-                    Err(error) => {
-                        self.push_error(
-                            app,
-                            "Open failed",
-                            &format!("Could not open {}: {error}", path_display::encode_path(&path)),
-                        );
-                    }
-                }
-            }
+            BrowserEffect::OpenFile { path } => self.open_in_default_app(app, &path),
             BrowserEffect::CannotOpen { path } => {
                 self.push_error(
                     app,
