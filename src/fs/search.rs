@@ -587,6 +587,7 @@ fn stat_entry(dir: &OwnedFd, name: &[u8], absolute: PathBuf, relative: OsString)
         access,
         size: stat_size(&stat),
         modified: sys::stat::modified_time(&stat),
+        executable: false,
     })
 }
 
@@ -853,6 +854,7 @@ mod tests {
                         access: EntryAccess::Unknown,
                         size: None,
                         modified: None,
+                        executable: false,
                     },
                     rank: Rank { class: RankClass::Substring, start: 4, gaps: 0, ranges: Vec::new() },
                 },
@@ -869,6 +871,7 @@ mod tests {
                     access: EntryAccess::Unknown,
                     size: None,
                     modified: None,
+                    executable: false,
                 },
                 rank: Rank { class: RankClass::Prefix, start: 0, gaps: 0, ranges: Vec::new() },
             },
@@ -883,6 +886,7 @@ mod tests {
                 access: EntryAccess::Unknown,
                 size: None,
                 modified: None,
+                executable: false,
             },
             rank: Rank { class: RankClass::Prefix, start: 0, gaps: 0, ranges: Vec::new() },
         };
@@ -894,6 +898,7 @@ mod tests {
                 access: EntryAccess::Unknown,
                 size: None,
                 modified: None,
+                executable: false,
             },
             rank: Rank { class: RankClass::Substring, start: 4, gaps: 0, ranges: Vec::new() },
         };

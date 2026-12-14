@@ -88,6 +88,7 @@ fn measure_rank() -> Duration {
             name: format!("file-{index:06}-report.txt").into(),
             kind: EntryKind::File,
             access: EntryAccess::Unknown,
+            executable: false,
             size: None,
             modified: None,
         })

@@ -1,7 +1,6 @@
 //! The semantic icon manifest and its validation.
 
-use super::{FolderKind, IconStyle, folder_role};
-use crate::fs::listing::{Entry, EntryKind, SymlinkKind};
+use super::IconStyle;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
@@ -350,32 +349,6 @@ impl Catalog {
         self.filenames.get(filename)
     }
 
-    /// The semantic role ID for one directory entry.
-    ///
-    /// Directories and symlinks to directories resolve from their access, link
-    /// state, optional XDG identity hint, and the folder-icon toggle, then fall
-    /// back to `folder`. Other entries resolve by exact filename, then
-    /// extension, then the generic document role.
-    #[must_use]
-    pub fn role_id_for_entry(&self, entry: &Entry, hint: Option<FolderKind>, folder_icons: bool) -> String {
-        if entry.is_directory() {
-            let linked = matches!(entry.kind, EntryKind::Symlink(SymlinkKind::Directory));
-            let role = folder_role(hint.unwrap_or(FolderKind::Plain), entry.access, linked, folder_icons);
-            return if self.role(role).is_ok() { role.to_owned() } else { "folder".to_owned() };
-        }
-        if let Some(name) = entry.name.to_str()
-            && let Some(role) = self.role_for_filename(name)
-        {
-            return role.as_str().to_owned();
-        }
-        if let Some(extension) = entry.path.extension().and_then(|value| value.to_str())
-            && let Some(role) = self.role_for_extension(extension)
-        {
-            return role.as_str().to_owned();
-        }
-        "generic-file".to_owned()
-    }
-
     /// Resolve one role's codepoints.
     ///
     /// # Errors
@@ -401,6 +374,13 @@ impl Catalog {
     /// Visit every filename override in stable order.
     pub fn filenames(&self) -> impl Iterator<Item = (&str, &SemanticIcon)> {
         self.filenames.iter().map(|(filename, role)| (filename.as_str(), role))
+    }
+
+    /// Drop one role and its glyph, for tests that exercise a missing-role fallback.
+    #[cfg(test)]
+    pub(crate) fn remove_role(&mut self, id: &str) {
+        self.roles.remove(id);
+        self.glyphs.remove(id);
     }
 }
 
@@ -847,170 +827,5 @@ mod tests {
 
         assert_eq!(definition.filled(), '\u{e6b2}');
         assert_eq!(definition.outline(), None);
-    }
-
-    #[test]
-    #[allow(clippy::too_many_lines, reason = "one assertion per role outcome")]
-    fn entry_roles_follow_kind_access_hint_filename_and_extension() {
-        use crate::fs::listing::{Entry, EntryAccess, EntryKind, SymlinkKind};
-        use crate::icons::FolderKind;
-        use std::ffi::OsString;
-        use std::path::PathBuf;
-
-        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
-        let entry = |name: &str, kind: EntryKind, access: EntryAccess| Entry {
-            path: PathBuf::from(name),
-            name: OsString::from(name),
-            kind,
-            access,
-            size: None,
-            modified: None,
-        };
-
-        assert_eq!(
-            catalog.role_id_for_entry(&entry("docs", EntryKind::Directory, EntryAccess::Writable), None, true),
-            "folder"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("Desktop", EntryKind::Directory, EntryAccess::Writable),
-                Some(FolderKind::Desktop),
-                true
-            ),
-            "folder-desktop"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("Downloads", EntryKind::Directory, EntryAccess::Writable),
-                Some(FolderKind::Downloads),
-                true
-            ),
-            "folder-downloads"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("link", EntryKind::Symlink(SymlinkKind::Directory), EntryAccess::Writable),
-                Some(FolderKind::Downloads),
-                true
-            ),
-            "folder-link",
-            "a link beats the identity"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("Desktop", EntryKind::Directory, EntryAccess::ReadOnly),
-                Some(FolderKind::Desktop),
-                true
-            ),
-            "folder-lock",
-            "a lock beats the identity"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("link", EntryKind::Symlink(SymlinkKind::Directory), EntryAccess::ReadOnly),
-                Some(FolderKind::Videos),
-                true
-            ),
-            "folder-link",
-            "a link beats the lock"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(&entry("main.rs", EntryKind::File, EntryAccess::Writable), None, true),
-            "language-rust"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("link", EntryKind::Symlink(SymlinkKind::File), EntryAccess::Writable),
-                None,
-                true
-            ),
-            "generic-file"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(&entry("notes.unknownext", EntryKind::File, EntryAccess::Writable), None, true),
-            "generic-file"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("Docs", EntryKind::Directory, EntryAccess::Writable),
-                Some(FolderKind::Documents),
-                true
-            ),
-            "folder-documents"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("Pics", EntryKind::Directory, EntryAccess::Writable),
-                Some(FolderKind::Pictures),
-                true
-            ),
-            "folder-pictures"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("Clips", EntryKind::Directory, EntryAccess::Writable),
-                Some(FolderKind::Videos),
-                true
-            ),
-            "folder-videos"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("Songs", EntryKind::Directory, EntryAccess::Writable),
-                Some(FolderKind::Music),
-                true
-            ),
-            "folder-music"
-        );
-        assert_eq!(
-            catalog.role_id_for_entry(
-                &entry("me", EntryKind::Directory, EntryAccess::Writable),
-                Some(FolderKind::User),
-                true
-            ),
-            "folder-account"
-        );
-    }
-
-    #[test]
-    fn a_disabled_toggle_returns_the_plain_folder() {
-        use crate::fs::listing::{Entry, EntryAccess, EntryKind};
-        use crate::icons::FolderKind;
-        use std::ffi::OsString;
-        use std::path::PathBuf;
-
-        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
-        let entry = Entry {
-            path: PathBuf::from("Desktop"),
-            name: OsString::from("Desktop"),
-            kind: EntryKind::Directory,
-            access: EntryAccess::ReadOnly,
-            size: None,
-            modified: None,
-        };
-
-        assert_eq!(catalog.role_id_for_entry(&entry, Some(FolderKind::Desktop), false), "folder");
-    }
-
-    #[test]
-    fn a_missing_hint_role_falls_back_to_the_plain_folder() {
-        use crate::fs::listing::{Entry, EntryAccess, EntryKind};
-        use crate::icons::FolderKind;
-        use std::ffi::OsString;
-        use std::path::PathBuf;
-
-        let mut catalog = Catalog::embedded().expect("the embedded manifest should parse");
-        catalog.roles.remove("folder-desktop");
-        catalog.glyphs.remove("folder-desktop");
-        let entry = Entry {
-            path: PathBuf::from("Desktop"),
-            name: OsString::from("Desktop"),
-            kind: EntryKind::Directory,
-            access: EntryAccess::Writable,
-            size: None,
-            modified: None,
-        };
-
-        assert_eq!(catalog.role_id_for_entry(&entry, Some(FolderKind::Desktop), true), "folder");
     }
 }

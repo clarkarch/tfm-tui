@@ -57,6 +57,8 @@ pub struct Entry {
     pub kind: EntryKind,
     /// The access the entry's target grants, once known.
     pub access: EntryAccess,
+    /// Whether the entry's target has any execute bit, from the stat pass.
+    pub executable: bool,
     /// The size in bytes, when the stat succeeded.
     pub size: Option<u64>,
     /// The modification time, when the stat succeeded.
@@ -181,6 +183,8 @@ pub struct StatUpdate {
     pub path: PathBuf,
     /// The access observed for the entry's target.
     pub access: EntryAccess,
+    /// Whether the entry's target has any execute bit.
+    pub executable: bool,
     /// The size in bytes, when the stat succeeded.
     pub size: Option<u64>,
     /// The modification time, when the stat succeeded.
@@ -456,6 +460,7 @@ fn build_name_entry(directory: &OwnedFd, path: &Path, entry: &dir::DirEntryName)
         name: OsString::from_vec(name_bytes.to_vec()),
         kind,
         access: EntryAccess::Unknown,
+        executable: false,
         size: None,
         modified: None,
     }
@@ -501,6 +506,7 @@ pub fn stat_entries(directory: &OwnedFd, names: &[OsString]) -> Vec<StatUpdate> 
                     StatUpdate {
                         path: PathBuf::from(name),
                         access,
+                        executable: metadata.st_mode & 0o111 != 0,
                         size: size_of(&metadata),
                         modified: stat::modified_time(&metadata),
                         kind,
@@ -509,6 +515,7 @@ pub fn stat_entries(directory: &OwnedFd, names: &[OsString]) -> Vec<StatUpdate> 
                 Err(_) => StatUpdate {
                     path: PathBuf::from(name),
                     access: EntryAccess::from_probe(stat::writable_at(directory, name_path)),
+                    executable: false,
                     size: None,
                     modified: None,
                     kind: None,
@@ -528,6 +535,7 @@ pub fn stat_paths(dir: &Path, names: &[OsString]) -> Vec<StatUpdate> {
             .map(|name| StatUpdate {
                 path: PathBuf::from(name),
                 access: EntryAccess::Unknown,
+                executable: false,
                 size: None,
                 modified: None,
                 kind: None,
@@ -542,18 +550,19 @@ pub fn stat_paths(dir: &Path, names: &[OsString]) -> Vec<StatUpdate> {
 /// A resolved symlink kind in the update replaces the unresolved `Other`
 /// placeholder, so this pass is the only link resolver.
 fn apply_updates(entries: &mut [Entry], updates: &[StatUpdate]) {
-    type Patch = (usize, EntryAccess, Option<u64>, Option<SystemTime>, Option<EntryKind>);
+    type Patch = (usize, EntryAccess, bool, Option<u64>, Option<SystemTime>, Option<EntryKind>);
     let index: std::collections::HashMap<&OsStr, usize> =
         entries.iter().enumerate().map(|(index, entry)| (entry.name.as_os_str(), index)).collect();
     let mut found: Vec<Patch> = Vec::new();
     for update in updates {
         let Some(at) = index.get(update.path.as_os_str()).copied() else { continue };
-        found.push((at, update.access, update.size, update.modified, update.kind));
+        found.push((at, update.access, update.executable, update.size, update.modified, update.kind));
     }
-    for (at, access, size, modified, kind) in found {
+    for (at, access, executable, size, modified, kind) in found {
         let Some(entry) = entries.get_mut(at) else { continue };
         entry.size = size;
         entry.modified = modified;
+        entry.executable = executable;
         // The probe follows a link, so this pass and the symlink phase write the
         // same target answer.
         entry.access = access;
@@ -629,6 +638,7 @@ pub fn virtual_entry(path: &Path, modified: Option<SystemTime>) -> Option<Entry>
         access,
         size: size_of(&metadata),
         modified: modified.or_else(|| stat::modified_time(&metadata)),
+        executable: false,
     })
 }
 
@@ -807,6 +817,31 @@ mod tests {
         let entries = super::scan_names(&tree.root).expect("the directory should list");
 
         assert!(entries.iter().all(|entry| entry.access == EntryAccess::Unknown));
+    }
+
+    #[test]
+    fn a_stat_pass_carries_the_execute_bit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let program = tree.path("program");
+        let plain = tree.path("plain");
+        fs::write(&program, b"x").expect("the program should be written");
+        fs::write(&plain, b"x").expect("the plain file should be written");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the mode should be set");
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).expect("the mode should be set");
+        let mut entries = super::scan_names(&tree.root).expect("the directory should list");
+        let names: Vec<_> = entries.iter().map(|entry| entry.name.clone()).collect();
+        let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
+
+        let updates = super::stat_entries(&directory, &names);
+        super::apply_updates(&mut entries, &updates);
+        let executable = |name: &str| {
+            entries.iter().find(|entry| entry.name.to_str() == Some(name)).expect("the entry is kept").executable
+        };
+
+        assert!(executable("program"));
+        assert!(!executable("plain"));
     }
 
     #[test]

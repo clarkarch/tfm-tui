@@ -11,6 +11,7 @@ use super::{CellPlan, Rows, SlotLabels};
 use crate::browser::Browser;
 use crate::browser::geometry::BrowserLayout;
 use crate::fs::listing::Entry;
+use crate::icons::IconSettings;
 use opentui::prelude::Color as OpenColor;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -41,6 +42,7 @@ impl Rows {
         hovered: Option<u32>,
         now: SystemTime,
         hidden_muted: bool,
+        settings: IconSettings,
     ) {
         self.labels.clear();
         let Some(rows) = self.window.rows() else { return };
@@ -77,6 +79,7 @@ impl Rows {
                 &self.folder_hints,
                 self.catalog.as_ref(),
                 self.folder_icons,
+                settings,
             );
             let cell_plan = self.plan_cells(entry, label, paint.text_fg, &paint, &[], muted, now);
             self.labels.insert(

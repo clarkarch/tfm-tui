@@ -759,6 +759,7 @@ mod tests {
             access: EntryAccess::Unknown,
             size,
             modified: None,
+            executable: false,
         }
     }
 
@@ -1252,6 +1253,7 @@ mod tests {
             access: EntryAccess::Unknown,
             size: Some(metadata.len()),
             modified: Some(modified),
+            executable: false,
         };
         let cache_root = root.join("cache");
         let box_pixels = ThumbnailBox::from_cells(4, 2, 8, 16);

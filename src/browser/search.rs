@@ -173,6 +173,7 @@ mod tests {
             access: EntryAccess::Unknown,
             size: None,
             modified: None,
+            executable: false,
         }
     }
 

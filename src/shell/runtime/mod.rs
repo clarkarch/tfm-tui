@@ -5551,6 +5551,7 @@ mod tests {
             access: crate::fs::listing::EntryAccess::Unknown,
             size: None,
             modified: None,
+            executable: false,
         }
     }
 

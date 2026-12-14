@@ -443,7 +443,15 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     fn entry(name: &str, kind: EntryKind, size: Option<u64>) -> Entry {
-        Entry { path: PathBuf::from(name), name: name.into(), kind, access: EntryAccess::Unknown, size, modified: None }
+        Entry {
+            path: PathBuf::from(name),
+            name: name.into(),
+            kind,
+            access: EntryAccess::Unknown,
+            size,
+            modified: None,
+            executable: false,
+        }
     }
 
     fn policy() -> ThumbnailPolicy {

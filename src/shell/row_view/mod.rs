@@ -67,10 +67,10 @@ use crate::browser::geometry::{BrowserLayout, TileMetrics, WrapMode};
 use crate::browser::{Browser, Focus};
 use crate::config::ThumbnailFit;
 use crate::dnd::Target;
-use crate::icons::IconSettings;
 use crate::icons::catalog::Catalog;
 use crate::icons::runtime::{IconRuntime, IconSlotSize};
 use crate::icons::view::{IconView, MountOutcome};
+use crate::icons::{IconRecipe, IconSettings};
 use crate::places::FolderHints;
 use crate::shell::inline_edit::InlineEdit;
 use crate::shell::runtime::ThumbnailState;
@@ -205,7 +205,7 @@ struct RowContext<'a> {
 /// What one row was last mounted with.
 struct Mounted {
     path: PathBuf,
-    role: String,
+    recipe: IconRecipe,
     cells: Vec<String>,
     ranges: Vec<(usize, usize)>,
     fgs: Vec<OpenColor>,
@@ -609,12 +609,12 @@ impl RowView {
         Some((x, y))
     }
 
-    /// The mounted role for one index, for tests.
+    /// The mounted semantic role for one index, for tests.
     #[cfg(test)]
     pub(crate) fn role_for_index(&self, index: u32) -> Option<String> {
         let rows = self.rows.borrow();
         let slot = rows.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
-        Some(slot.mounted.as_ref()?.role.clone())
+        Some(slot.mounted.as_ref()?.recipe.role_id().to_owned())
     }
 
     /// The mounted thumbnail descriptor for one index, for tests.
@@ -809,7 +809,7 @@ impl RowView {
             rows.cache.clear();
         }
 
-        rows.build_labels(browser, &entries, layout, focused.as_ref(), hovered, now, paint.hidden_muted);
+        rows.build_labels(browser, &entries, layout, focused.as_ref(), hovered, now, paint.hidden_muted, paint.icons);
 
         let selection = browser.selection();
         let mut context = RowContext {
@@ -991,6 +991,7 @@ mod tests {
             access: EntryAccess::Unknown,
             size: Some(2_048),
             modified: Some(SystemTime::UNIX_EPOCH),
+            executable: false,
         }
     }
 

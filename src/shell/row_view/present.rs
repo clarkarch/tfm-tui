@@ -12,7 +12,7 @@ use super::{Mounted, RowContext, Rows};
 use crate::browser::Browser;
 use crate::config::ThumbnailFit;
 use crate::fs::listing::Entry;
-use crate::icons::runtime::IconSemanticRequest;
+use crate::icons::runtime::IconRenderRequest;
 use crate::shell::inline_edit::InlineEdit;
 use crate::thumbs::ThumbnailKey;
 use crate::thumbs::ThumbnailPlan;
@@ -66,7 +66,7 @@ impl Rows {
             Emphasis::Resting
         };
         let ranges = if context.match_highlight { browser.match_ranges(entry).unwrap_or_default() } else { Vec::new() };
-        let (role, label) = self.cache.get(
+        let (recipe, label) = self.cache.get(
             context.app,
             entry,
             self.geometry.label_width(),
@@ -74,6 +74,7 @@ impl Rows {
             &self.folder_hints,
             self.catalog.as_ref(),
             context.folder_icons,
+            context.icons,
         );
         let paint = surfaces::surfaces(
             emphasis,
@@ -209,7 +210,7 @@ impl Rows {
                      thumb_key: Option<ThumbnailKey>,
                      thumb_fit: ThumbnailFit| Mounted {
             path: entry.path.clone(),
-            role: role.clone(),
+            recipe: recipe.clone(),
             cells: cell_plan.cells.clone(),
             ranges: signature.clone(),
             fgs: cell_plan.fgs.clone(),
@@ -264,7 +265,7 @@ impl Rows {
                         thumb_changed
                             || slot.icon.is_pending()
                             || mounted.is_none_or(|m| {
-                                m.role != role
+                                m.recipe != recipe
                                     || m.tint != tint
                                     || m.flatten != paint.flatten
                                     || m.generation != context.generation
@@ -273,7 +274,7 @@ impl Rows {
                     super::RowStyle::List => {
                         slot.icon.is_pending()
                             || mounted.is_none_or(|m| {
-                                m.role != role
+                                m.recipe != recipe
                                     || m.tint != tint
                                     || m.flatten != paint.flatten
                                     || m.generation != context.generation
@@ -282,15 +283,15 @@ impl Rows {
                     }
                 };
                 if icon_stale {
-                    let request = IconSemanticRequest::new(
-                        &role,
+                    let request = IconRenderRequest::new(
+                        &recipe,
                         self.geometry.icon_slot(),
                         context.icons,
                         tint,
                         paint.flatten,
                         false,
                     );
-                    if context.icon_runtime.present_semantic(&mut slot.icon, request).is_ok() {
+                    if context.icon_runtime.present(&mut slot.icon, request).is_ok() {
                         if self.style == super::RowStyle::List && context.thumbs.active() {
                             slot.icon.reserve_thumbnail_slot(thumb_cells.0, thumb_cells.1);
                         }

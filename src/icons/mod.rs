@@ -333,6 +333,18 @@ pub enum IconRecipe {
 }
 
 impl IconRecipe {
+    /// The semantic role that names this recipe, for mounted-row bookkeeping.
+    ///
+    /// A procedural file has no catalog role, so it reports the reserved
+    /// `procedural-file` identity instead.
+    #[must_use]
+    pub fn role_id(&self) -> &str {
+        match self {
+            Self::Glyph { role, .. } => role.as_str(),
+            Self::ProceduralFile { .. } => "procedural-file",
+        }
+    }
+
     /// The stable identity used by the coverage cache.
     #[must_use]
     pub fn identity(&self) -> RecipeIdentity {
@@ -392,7 +404,20 @@ impl fmt::Display for RecipeIdentity {
 
 #[cfg(test)]
 mod tests {
-    use super::{IconMode, IconSettings, IconStyle, IconTransparency, RasterTransparency};
+    use super::{FileCategory, IconMode, IconRecipe, IconSettings, IconStyle, IconTransparency, RasterTransparency};
+    use crate::icons::catalog::Catalog;
+
+    #[test]
+    fn a_recipe_reports_its_semantic_role() {
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+        let role = catalog.role("language-rust").expect("the Rust role should exist").clone();
+        let glyph = IconRecipe::Glyph { role, codepoint: '\u{e7a8}', style: IconStyle::Filled };
+        assert_eq!(glyph.role_id(), "language-rust");
+
+        let procedural =
+            IconRecipe::ProceduralFile { extension: "weirdext".to_owned(), category: FileCategory::Generic };
+        assert_eq!(procedural.role_id(), "procedural-file");
+    }
 
     #[test]
     fn alpha_except_floating_flattens_only_inside_floating_layers() {

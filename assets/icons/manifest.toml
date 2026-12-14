@@ -1,7 +1,7 @@
 [font]
 name = "Meslo LGS Nerd Font Mono Regular"
 version = "Nerd Fonts v3.5.1, Meslo LG 1.21"
-sha256 = "6a0d5120668cfaf4741b4f9062587feb2c53e68b00e6a115509b40352940ccce" # the bundled subset digest
+sha256 = "4e436277f2e735ba6eb7882eab9ac67110fe17f4425530be447f3fca4e0a7e85" # the bundled subset digest
 source_sha256 = "d14fdc035e41392917b9d665f91af5570b717191b63875532b5bb1b5d5aafcf8" # the full source font digest
 
 [glyphs.generic-file]
@@ -387,7 +387,7 @@ filled = "F05C0" # md-xml
 filled = "E691" # seti-shell
 
 [glyphs.language-powershell]
-filled = "E86C" # dev-powershell
+filled = "F0A0A" # dev-powershell
 
 [glyphs.language-batch]
 filled = "E837" # dev-msdos
@@ -399,7 +399,7 @@ filled = "E706" # dev-database
 filled = "E7B0" # dev-docker
 
 [glyphs.language-git]
-filled = "E702" # dev-git
+filled = "F02A2" # dev-git
 
 [glyphs.language-github]
 filled = "EA84" # cod-github
@@ -485,182 +485,524 @@ filled = "E704" # dev-mysql
 [glyphs.language-sqlite]
 filled = "E7C4" # dev-sqlite
 
-[extensions.rs]
-glyph = "language-rust"
+[glyphs.language-scala]
+filled = "E737" # dev-scala
 
-[extensions.py]
-glyph = "language-python"
+[glyphs.language-fortran]
+filled = "F121A" # md-language_fortran
 
-[extensions.pyw]
-glyph = "language-python"
+[glyphs.language-solidity]
+filled = "E8A6" # dev-solidity
 
-[extensions.pyi]
-glyph = "language-python"
+[glyphs.language-cmake]
+filled = "E794" # dev-cmake
 
-[extensions.ipynb]
-glyph = "language-python"
+[glyphs.language-wasm]
+filled = "E8E0" # dev-wasm
 
-[extensions.js]
-glyph = "language-javascript"
+[glyphs.language-objective-c]
+filled = "E84D" # dev-objectivec
 
-[extensions.jsx]
-glyph = "language-javascript"
+[glyphs.language-crystal]
+filled = "E7AC" # dev-crystal
 
-[extensions.mjs]
-glyph = "language-javascript"
+[glyphs.language-vala]
+filled = "E8D1" # dev-vala
 
-[extensions.cjs]
-glyph = "language-javascript"
+[glyphs.language-groovy]
+filled = "E775" # dev-groovy
 
-[extensions.ts]
-glyph = "language-typescript"
+[glyphs.language-terraform]
+filled = "F1062" # md-terraform
 
-[extensions.tsx]
-glyph = "language-typescript"
+[glyphs.language-ada]
+filled = "E6B5" # custom-ada
 
-[extensions.mts]
-glyph = "language-typescript"
+[glyphs.language-cobol]
+filled = "E900" # dev-cobol
 
-[extensions.cts]
-glyph = "language-typescript"
+[glyphs.language-lisp]
+filled = "E6B0" # custom-common_lisp
 
-[extensions.go]
-glyph = "language-go"
+[glyphs.language-nix]
+filled = "E843" # dev-nixos
 
-[extensions.java]
-glyph = "language-java"
+[glyphs.language-makefile]
+filled = "E673" # seti-makefile
 
-[extensions.c]
-glyph = "language-c"
+[glyphs.language-ejs]
+filled = "E618"
 
-[extensions.h]
-glyph = "language-c"
+[glyphs.language-scheme]
+filled = "E6B1"
 
-[extensions.cpp]
-glyph = "language-cpp"
+[glyphs.language-arduino]
+filled = "E733"
 
-[extensions.cc]
-glyph = "language-cpp"
+[glyphs.language-coffeescript]
+filled = "E751"
 
-[extensions.cxx]
-glyph = "language-cpp"
+[glyphs.language-matlab]
+filled = "E82A"
 
-[extensions.hpp]
-glyph = "language-cpp"
+[glyphs.language-purescript]
+filled = "E875"
 
-[extensions.hxx]
-glyph = "language-cpp"
+[glyphs.language-qt]
+filled = "E87D"
 
-[extensions.cs]
+[glyphs.account-file]
+filled = "F0004"
+
+[glyphs.apple-file]
+filled = "F0035"
+
+[glyphs.calendar-file]
+filled = "F00ED"
+
+[glyphs.delimited-file]
+filled = "F0218"
+
+[glyphs.excel-file]
+filled = "F021B"
+
+[glyphs.jpg-file]
+filled = "F0225"
+
+[glyphs.powerpoint-file]
+filled = "F0227"
+
+[glyphs.word-file]
+filled = "F022C"
+
+[glyphs.firefox-extension]
+filled = "F0239"
+
+[glyphs.key-file]
+filled = "F0306"
+
+[glyphs.link-file]
+filled = "F0337"
+
+[glyphs.linux-binary]
+filled = "F033D"
+
+[glyphs.lock-file]
+filled = "F033E"
+
+[glyphs.gcode-file]
+filled = "F042B"
+
+[glyphs.network-file]
+filled = "F048D"
+
+[glyphs.web-config]
+filled = "F059F"
+
+[glyphs.windows-file]
+filled = "F05B3"
+
+[glyphs.backup-file]
+filled = "F0670"
+
+[glyphs.language-xaml]
+filled = "F0673"
+
+[glyphs.svg-file]
+filled = "F0721"
+
+[glyphs.ninja-build]
+filled = "F0774"
+
+[glyphs.language-graphql]
+filled = "F0877"
+
+[glyphs.diff-file]
+filled = "F08AA"
+
+[glyphs.debian-package]
+filled = "F08DA"
+
+[glyphs.original-file]
+filled = "F08DC"
+
+[glyphs.subtitle-file]
+filled = "F0A16"
+
+[glyphs.vscode-extension]
+filled = "F0A1E"
+
+[glyphs.script-file]
+filled = "F0BC1"
+
+[glyphs.shield-key-file]
+filled = "F0BC4"
+
+[glyphs.table-file]
+filled = "F0C7E"
+
+[glyphs.music-playlist]
+filled = "F0CB8"
+
+[glyphs.blender-file]
+filled = "F00AB"
+
+[glyphs.outlook-file]
+filled = "F0D22"
+
+[glyphs.gif-file]
+filled = "F0D78"
+
+[glyphs.png-file]
+filled = "F0E2D"
+
+[glyphs.mailbox-file]
+filled = "F0EE7"
+
+[glyphs.cad-file]
+filled = "F0EEB"
+
+[glyphs.http-file]
+filled = "F109B"
+
+[glyphs.redhat-package]
+filled = "F111B"
+
+[glyphs.access-database]
+filled = "F138E"
+
+[glyphs.mustache-file]
+filled = "F15DE"
+
+[glyphs.signed-file]
+filled = "F19C3"
+
+[extensions.aab]
+glyph = "android-package"
+
+[extensions.abw]
+glyph = "word-file"
+
+[extensions.accdb]
+glyph = "access-database"
+
+[extensions.ada]
+glyph = "language-ada"
+
+[extensions.adb]
+glyph = "language-ada"
+
+[extensions.ads]
+glyph = "language-ada"
+
+[extensions.apk]
+glyph = "android-package"
+
+[extensions.apks]
+glyph = "android-package"
+
+[extensions.appimage]
+glyph = "linux-binary"
+
+[extensions.appx]
+glyph = "windows-file"
+
+[extensions.aria2]
+glyph = "place-downloads"
+
+[extensions.arrow]
+glyph = "table-file"
+
+[extensions.asc]
+glyph = "shield-key-file"
+
+[extensions.ash]
+glyph = "language-shell"
+
+[extensions.asp]
+glyph = "script-file"
+
+[extensions.aspx]
 glyph = "language-csharp"
 
-[extensions.php]
-glyph = "language-php"
-
-[extensions.rb]
-glyph = "language-ruby"
-
-[extensions.swift]
-glyph = "language-swift"
-
-[extensions.kt]
-glyph = "language-kotlin"
-
-[extensions.kts]
-glyph = "language-kotlin"
-
-[extensions.lua]
-glyph = "language-lua"
-
-[extensions.html]
-glyph = "language-html"
-
-[extensions.htm]
-glyph = "language-html"
-
-[extensions.css]
-glyph = "language-css"
-
-[extensions.scss]
-glyph = "language-sass"
-
-[extensions.sass]
-glyph = "language-sass"
-
-[extensions.less]
-glyph = "language-less"
-
-[extensions.md]
-glyph = "language-markdown"
-
-[extensions.markdown]
-glyph = "language-markdown"
-
-[extensions.json]
-glyph = "language-json"
-
-[extensions.jsonc]
-glyph = "language-json"
-
-[extensions.yaml]
-glyph = "language-yaml"
-
-[extensions.yml]
-glyph = "language-yaml"
-
-[extensions.toml]
-glyph = "language-toml"
-
-[extensions.xml]
-glyph = "language-xml"
-
-[extensions.sh]
-glyph = "language-shell"
-
-[extensions.bash]
-glyph = "language-shell"
-
-[extensions.zsh]
-glyph = "language-shell"
-
-[extensions.fish]
-glyph = "language-shell"
-
-[extensions.ps1]
-glyph = "language-powershell"
-
-[extensions.bat]
-glyph = "language-batch"
-
-[extensions.cmd]
-glyph = "language-batch"
-
-[extensions.sql]
-glyph = "language-sql"
-
-[extensions.psql]
-glyph = "language-postgresql"
-
-[extensions.vue]
-glyph = "language-vue"
-
-[extensions.svelte]
-glyph = "language-svelte"
+[extensions.ass]
+glyph = "subtitle-file"
 
 [extensions.astro]
 glyph = "language-vue"
 
+[extensions.avro]
+glyph = "table-file"
+
+[extensions.awk]
+glyph = "script-file"
+
+[extensions.bak]
+glyph = "backup-file"
+
+[extensions.bash]
+glyph = "language-shell"
+
+[extensions.bat]
+glyph = "language-batch"
+
+[extensions.bazel]
+glyph = "language-bazel"
+
+[extensions.blend]
+glyph = "blender-file"
+
+[extensions.bzl]
+glyph = "language-bazel"
+
+[extensions.c]
+glyph = "language-c"
+
+[extensions.cbl]
+glyph = "language-cobol"
+
+[extensions.cc]
+glyph = "language-cpp"
+
+[extensions.cgi]
+glyph = "script-file"
+
+[extensions.cjs]
+glyph = "language-javascript"
+
+[extensions.class]
+glyph = "language-java"
+
+[extensions.clj]
+glyph = "language-clojure"
+
+[extensions.cljc]
+glyph = "language-clojure"
+
+[extensions.cljs]
+glyph = "language-clojure"
+
+[extensions.cmake]
+glyph = "language-cmake"
+
+[extensions.cmd]
+glyph = "language-batch"
+
+[extensions.cob]
+glyph = "language-cobol"
+
+[extensions.coffee]
+glyph = "language-coffeescript"
+
+[extensions.command]
+glyph = "terminal"
+
+[extensions.cpl]
+glyph = "executable-file"
+
+[extensions.cpp]
+glyph = "language-cpp"
+
+[extensions.cr]
+glyph = "language-crystal"
+
+[extensions.cr3]
+glyph = "image-file"
+
+[extensions.crate]
+glyph = "language-rust"
+
+[extensions.crdownload]
+glyph = "place-downloads"
+
+[extensions.crl]
+glyph = "certificate-file"
+
+[extensions.cs]
+glyph = "language-csharp"
+
+[extensions.csh]
+glyph = "language-shell"
+
+[extensions.cshtml]
+glyph = "language-csharp"
+
+[extensions.css]
+glyph = "language-css"
+
+[extensions.csv]
+glyph = "delimited-file"
+
+[extensions.cts]
+glyph = "language-typescript"
+
+[extensions.cxx]
+glyph = "language-cpp"
+
 [extensions.dart]
 glyph = "language-dart"
+
+[extensions.dash]
+glyph = "language-shell"
+
+[extensions.dbf]
+glyph = "table-file"
+
+[extensions.deb]
+glyph = "debian-package"
+
+[extensions.desktop]
+glyph = "executable-file"
+
+[extensions.dex]
+glyph = "android-package"
+
+[extensions.diff]
+glyph = "diff-file"
+
+[extensions.dmg]
+glyph = "apple-file"
+
+[extensions.doc]
+glyph = "word-file"
+
+[extensions.docx]
+glyph = "word-file"
+
+[extensions.download]
+glyph = "place-downloads"
+
+[extensions.drv]
+glyph = "executable-file"
+
+[extensions.dta]
+glyph = "database-file"
+
+[extensions.dtd]
+glyph = "language-xml"
+
+[extensions.dump]
+glyph = "database-file"
+
+[extensions.dwg]
+glyph = "cad-file"
+
+[extensions.dxf]
+glyph = "cad-file"
+
+[extensions.e01]
+glyph = "disk-file"
+
+[extensions.ear]
+glyph = "language-java"
+
+[extensions.ebuild]
+glyph = "package-file"
+
+[extensions.edn]
+glyph = "language-clojure"
+
+[extensions.efi]
+glyph = "executable-file"
+
+[extensions.egg]
+glyph = "language-python"
+
+[extensions.ejs]
+glyph = "language-ejs"
+
+[extensions.el]
+glyph = "language-lisp"
+
+[extensions.erl]
+glyph = "language-erlang"
+
+[extensions.esd]
+glyph = "windows-file"
+
+[extensions.ewf]
+glyph = "disk-file"
 
 [extensions.ex]
 glyph = "language-elixir"
 
+[extensions.exe]
+glyph = "windows-file"
+
 [extensions.exs]
 glyph = "language-elixir"
 
-[extensions.erl]
-glyph = "language-erlang"
+[extensions.f]
+glyph = "language-fortran"
+
+[extensions.f03]
+glyph = "language-fortran"
+
+[extensions.f3d]
+glyph = "model-file"
+
+[extensions.f77]
+glyph = "language-fortran"
+
+[extensions.f90]
+glyph = "language-fortran"
+
+[extensions.f95]
+glyph = "language-fortran"
+
+[extensions.feather]
+glyph = "table-file"
+
+[extensions.fish]
+glyph = "language-shell"
+
+[extensions.for]
+glyph = "language-fortran"
+
+[extensions.gcode]
+glyph = "gcode-file"
+
+[extensions.gem]
+glyph = "language-ruby"
+
+[extensions.gif]
+glyph = "gif-file"
+
+[extensions.go]
+glyph = "language-go"
+
+[extensions.gpg]
+glyph = "shield-key-file"
+
+[extensions.gql]
+glyph = "language-graphql"
+
+[extensions.gradle]
+glyph = "language-gradle"
+
+[extensions.graphql]
+glyph = "language-graphql"
+
+[extensions.groovy]
+glyph = "language-groovy"
+
+[extensions.gvy]
+glyph = "language-groovy"
+
+[extensions.h]
+glyph = "language-c"
+
+[extensions.hbs]
+glyph = "mustache-file"
+
+[extensions.hcl]
+glyph = "language-terraform"
+
+[extensions.hjson]
+glyph = "language-json"
+
+[extensions.hpp]
+glyph = "language-cpp"
 
 [extensions.hrl]
 glyph = "language-erlang"
@@ -668,59 +1010,398 @@ glyph = "language-erlang"
 [extensions.hs]
 glyph = "language-haskell"
 
-[extensions.lhs]
-glyph = "language-haskell"
+[extensions.htm]
+glyph = "language-html"
 
-[extensions.ml]
-glyph = "language-ocaml"
+[extensions.html]
+glyph = "language-html"
 
-[extensions.r]
-glyph = "language-r"
+[extensions.http]
+glyph = "http-file"
+
+[extensions.hxx]
+glyph = "language-cpp"
+
+[extensions.ics]
+glyph = "calendar-file"
+
+[extensions.inf]
+glyph = "windows-file"
+
+[extensions.ino]
+glyph = "language-arduino"
+
+[extensions.ipa]
+glyph = "apple-file"
+
+[extensions.ipynb]
+glyph = "language-python"
+
+[extensions.jar]
+glyph = "language-java"
+
+[extensions.java]
+glyph = "language-java"
+
+[extensions.jfif]
+glyph = "jpg-file"
+
+[extensions.jks]
+glyph = "key-file"
 
 [extensions.jl]
 glyph = "language-julia"
 
-[extensions.clj]
-glyph = "language-clojure"
+[extensions.jpe]
+glyph = "jpg-file"
 
-[extensions.cljs]
-glyph = "language-clojure"
+[extensions.jpeg]
+glyph = "jpg-file"
 
-[extensions.cljc]
-glyph = "language-clojure"
+[extensions.jpg]
+glyph = "jpg-file"
+
+[extensions.js]
+glyph = "language-javascript"
+
+[extensions.json]
+glyph = "language-json"
+
+[extensions.jsonc]
+glyph = "language-json"
+
+[extensions.jsonl]
+glyph = "language-json"
+
+[extensions.jsp]
+glyph = "language-java"
+
+[extensions.jsx]
+glyph = "language-javascript"
+
+[extensions.kdbx]
+glyph = "key-file"
+
+[extensions.key]
+glyph = "key-file"
+
+[extensions.keystore]
+glyph = "key-file"
+
+[extensions.kfx]
+glyph = "ebook-file"
+
+[extensions.ksh]
+glyph = "language-shell"
+
+[extensions.kt]
+glyph = "language-kotlin"
+
+[extensions.kts]
+glyph = "language-kotlin"
+
+[extensions.less]
+glyph = "language-less"
+
+[extensions.lhs]
+glyph = "language-haskell"
+
+[extensions.lisp]
+glyph = "language-lisp"
+
+[extensions.lnk]
+glyph = "link-file"
+
+[extensions.lsp]
+glyph = "language-lisp"
+
+[extensions.lua]
+glyph = "language-lua"
+
+[extensions.m]
+glyph = "language-objective-c"
+
+[extensions.m3u]
+glyph = "music-playlist"
+
+[extensions.m3u8]
+glyph = "music-playlist"
+
+[extensions.markdown]
+glyph = "language-markdown"
+
+[extensions.mat]
+glyph = "language-matlab"
+
+[extensions.mbox]
+glyph = "mailbox-file"
+
+[extensions.md]
+glyph = "language-markdown"
+
+[extensions.mdb]
+glyph = "access-database"
+
+[extensions.mjs]
+glyph = "language-javascript"
+
+[extensions.mk]
+glyph = "language-makefile"
+
+[extensions.ml]
+glyph = "language-ocaml"
+
+[extensions.mm]
+glyph = "language-objective-c"
+
+[extensions.mpkg]
+glyph = "package-file"
+
+[extensions.msg]
+glyph = "outlook-file"
+
+[extensions.msi]
+glyph = "windows-file"
+
+[extensions.msix]
+glyph = "windows-file"
+
+[extensions.mts]
+glyph = "language-typescript"
+
+[extensions.mustache]
+glyph = "mustache-file"
+
+[extensions.mysql]
+glyph = "language-mysql"
+
+[extensions.ndjson]
+glyph = "language-json"
 
 [extensions.nim]
 glyph = "language-nim"
 
-[extensions.zig]
-glyph = "language-zig"
+[extensions.ninja]
+glyph = "ninja-build"
+
+[extensions.nix]
+glyph = "language-nix"
+
+[extensions.npy]
+glyph = "language-python"
+
+[extensions.npz]
+glyph = "language-python"
+
+[extensions.nupkg]
+glyph = "language-csharp"
+
+[extensions.ocx]
+glyph = "executable-file"
+
+[extensions.odf]
+glyph = "word-file"
+
+[extensions.odg]
+glyph = "image-file"
+
+[extensions.odp]
+glyph = "powerpoint-file"
+
+[extensions.ods]
+glyph = "excel-file"
+
+[extensions.odt]
+glyph = "word-file"
+
+[extensions.oft]
+glyph = "outlook-file"
+
+[extensions.old]
+glyph = "backup-file"
+
+[extensions.orc]
+glyph = "table-file"
+
+[extensions.orig]
+glyph = "original-file"
+
+[extensions.ott]
+glyph = "word-file"
+
+[extensions.oxps]
+glyph = "document-file"
+
+[extensions.p10]
+glyph = "certificate-file"
+
+[extensions.p12]
+glyph = "key-file"
+
+[extensions.p7b]
+glyph = "certificate-file"
+
+[extensions.p7c]
+glyph = "certificate-file"
+
+[extensions.pages]
+glyph = "word-file"
+
+[extensions.parquet]
+glyph = "table-file"
+
+[extensions.part]
+glyph = "place-downloads"
+
+[extensions.patch]
+glyph = "diff-file"
 
 [extensions.perl]
 glyph = "language-perl"
 
+[extensions.pfx]
+glyph = "key-file"
+
+[extensions.pgdump]
+glyph = "database-file"
+
+[extensions.pgp]
+glyph = "shield-key-file"
+
+[extensions.php]
+glyph = "language-php"
+
+[extensions.pkl]
+glyph = "language-python"
+
 [extensions.pl]
 glyph = "language-perl"
 
-[extensions.tex]
-glyph = "language-tex"
+[extensions.pm]
+glyph = "language-perl"
 
-[extensions.sty]
-glyph = "language-tex"
+[extensions.png]
+glyph = "png-file"
 
-[extensions.vim]
-glyph = "language-vim"
+[extensions.ppt]
+glyph = "powerpoint-file"
 
-[extensions.vimrc]
-glyph = "language-vim"
+[extensions.pptx]
+glyph = "powerpoint-file"
 
-[extensions.gradle]
-glyph = "language-gradle"
+[extensions.ps1]
+glyph = "language-powershell"
 
-[extensions.bzl]
-glyph = "language-bazel"
+[extensions.psql]
+glyph = "language-postgresql"
 
-[extensions.mysql]
-glyph = "language-mysql"
+[extensions.pub]
+glyph = "key-file"
+
+[extensions.purs]
+glyph = "language-purescript"
+
+[extensions.pwsh]
+glyph = "language-powershell"
+
+[extensions.py]
+glyph = "language-python"
+
+[extensions.pyi]
+glyph = "language-python"
+
+[extensions.pyw]
+glyph = "language-python"
+
+[extensions.qcow2]
+glyph = "harddisk"
+
+[extensions.qmd]
+glyph = "language-markdown"
+
+[extensions.qml]
+glyph = "language-qt"
+
+[extensions.r]
+glyph = "language-r"
+
+[extensions.razor]
+glyph = "language-csharp"
+
+[extensions.rb]
+glyph = "language-ruby"
+
+[extensions.rdata]
+glyph = "language-r"
+
+[extensions.rds]
+glyph = "language-r"
+
+[extensions.reg]
+glyph = "windows-file"
+
+[extensions.rest]
+glyph = "http-file"
+
+[extensions.rkt]
+glyph = "language-scheme"
+
+[extensions.rmd]
+glyph = "language-r"
+
+[extensions.rpm]
+glyph = "redhat-package"
+
+[extensions.rs]
+glyph = "language-rust"
+
+[extensions.rtf]
+glyph = "word-file"
+
+[extensions.sas7bdat]
+glyph = "database-file"
+
+[extensions.sass]
+glyph = "language-sass"
+
+[extensions.sav]
+glyph = "database-file"
+
+[extensions.sbt]
+glyph = "language-scala"
+
+[extensions.sc]
+glyph = "language-scala"
+
+[extensions.scad]
+glyph = "model-file"
+
+[extensions.scala]
+glyph = "language-scala"
+
+[extensions.scm]
+glyph = "language-scheme"
+
+[extensions.scr]
+glyph = "executable-file"
+
+[extensions.scss]
+glyph = "language-sass"
+
+[extensions.sed]
+glyph = "script-file"
+
+[extensions.sh]
+glyph = "language-shell"
+
+[extensions.sig]
+glyph = "signed-file"
+
+[extensions.sol]
+glyph = "language-solidity"
+
+[extensions.sql]
+glyph = "language-sql"
 
 [extensions.sqlite]
 glyph = "language-sqlite"
@@ -728,91 +1409,217 @@ glyph = "language-sqlite"
 [extensions.sqlite3]
 glyph = "language-sqlite"
 
-[filenames.Dockerfile]
-glyph = "language-docker"
+[extensions.srt]
+glyph = "subtitle-file"
 
-[filenames.Containerfile]
-glyph = "language-docker"
+[extensions.ss]
+glyph = "language-scheme"
 
-[filenames."Cargo.toml"]
+[extensions.ssa]
+glyph = "subtitle-file"
+
+[extensions.star]
+glyph = "language-bazel"
+
+[extensions.sty]
+glyph = "language-tex"
+
+[extensions.sub]
+glyph = "subtitle-file"
+
+[extensions.svelte]
+glyph = "language-svelte"
+
+[extensions.svg]
+glyph = "svg-file"
+
+[extensions.swift]
+glyph = "language-swift"
+
+[extensions.swo]
+glyph = "language-vim"
+
+[extensions.swp]
+glyph = "language-vim"
+
+[extensions.tcsh]
+glyph = "language-shell"
+
+[extensions.tex]
+glyph = "language-tex"
+
+[extensions.tf]
+glyph = "language-terraform"
+
+[extensions.tfvars]
+glyph = "language-terraform"
+
+[extensions.toml]
 glyph = "language-toml"
 
-[filenames."go.mod"]
-glyph = "language-go"
+[extensions.ts]
+glyph = "language-typescript"
 
-[filenames."go.sum"]
-glyph = "language-go"
+[extensions.tsv]
+glyph = "delimited-file"
 
-[filenames."pyproject.toml"]
-glyph = "language-toml"
+[extensions.tsx]
+glyph = "language-typescript"
 
-[filenames."requirements.txt"]
-glyph = "document-file"
+[extensions.ui]
+glyph = "language-qt"
 
-[filenames.Gemfile]
-glyph = "language-ruby"
+[extensions.url]
+glyph = "link-file"
 
-[filenames."composer.json"]
-glyph = "language-json"
+[extensions.vala]
+glyph = "language-vala"
 
-[filenames."pom.xml"]
+[extensions.vapi]
+glyph = "language-vala"
+
+[extensions.vcd]
+glyph = "disk-file"
+
+[extensions.vcf]
+glyph = "about"
+
+[extensions.vdi]
+glyph = "harddisk"
+
+[extensions.vhd]
+glyph = "harddisk"
+
+[extensions.vhdx]
+glyph = "harddisk"
+
+[extensions.vim]
+glyph = "language-vim"
+
+[extensions.vimrc]
+glyph = "language-vim"
+
+[extensions.vmdk]
+glyph = "harddisk"
+
+[extensions.vsix]
+glyph = "vscode-extension"
+
+[extensions.vtt]
+glyph = "subtitle-file"
+
+[extensions.vue]
+glyph = "language-vue"
+
+[extensions.war]
+glyph = "language-java"
+
+[extensions.wasm]
+glyph = "language-wasm"
+
+[extensions.wat]
+glyph = "language-wasm"
+
+[extensions.webloc]
+glyph = "link-file"
+
+[extensions.whl]
+glyph = "language-python"
+
+[extensions.wim]
+glyph = "windows-file"
+
+[extensions.wpd]
+glyph = "word-file"
+
+[extensions.xaml]
+glyph = "language-xaml"
+
+[extensions.xapk]
+glyph = "android-package"
+
+[extensions.xls]
+glyph = "excel-file"
+
+[extensions.xlsx]
+glyph = "excel-file"
+
+[extensions.xml]
 glyph = "language-xml"
 
-[filenames."build.gradle"]
-glyph = "language-gradle"
+[extensions.xpi]
+glyph = "firefox-extension"
 
-[filenames."build.gradle.kts"]
-glyph = "language-kotlin"
+[extensions.xps]
+glyph = "document-file"
 
-[filenames.BUILD]
-glyph = "language-bazel"
+[extensions.xpt]
+glyph = "database-file"
 
-[filenames.WORKSPACE]
-glyph = "language-bazel"
+[extensions.xsd]
+glyph = "language-xml"
 
-[filenames."package.json"]
-glyph = "language-json"
+[extensions.xsl]
+glyph = "language-xml"
 
-[filenames."package-lock.json"]
-glyph = "language-json"
+[extensions.xslt]
+glyph = "language-xml"
 
-[filenames."yarn.lock"]
-glyph = "language-npm"
-
-[filenames."pnpm-lock.yaml"]
+[extensions.yaml]
 glyph = "language-yaml"
 
-[filenames."bun.lockb"]
-glyph = "language-bun"
+[extensions.yml]
+glyph = "language-yaml"
 
-[filenames."CMakeLists.txt"]
-glyph = "code-file"
+[extensions.zig]
+glyph = "language-zig"
 
-[filenames.Makefile]
-glyph = "code-file"
+[extensions.zpaq]
+glyph = "archive-file"
 
-[filenames.".env"]
+[extensions.zsh]
+glyph = "language-shell"
+
+[extensions.zstd]
+glyph = "archive-file"
+
+[filenames.".Xdefaults"]
 glyph = "config-file"
 
-[filenames.".env.local"]
+[filenames.".Xresources"]
 glyph = "config-file"
 
-[filenames.".env.development"]
+[filenames.".babelrc"]
 glyph = "config-file"
 
-[filenames.".env.production"]
+[filenames.".bash_history"]
 glyph = "config-file"
 
-[filenames.".gitignore"]
+[filenames.".bash_logout"]
 glyph = "config-file"
 
-[filenames.".gitattributes"]
+[filenames.".bash_profile"]
 glyph = "config-file"
 
-[filenames.".gitmodules"]
+[filenames.".bashrc"]
 glyph = "config-file"
 
-[filenames.".gitconfig"]
+[filenames.".bzrignore"]
+glyph = "config-file"
+
+[filenames.".cargo"]
+glyph = "config-file"
+
+[filenames.".clang-format"]
+glyph = "config-file"
+
+[filenames.".clang-tidy"]
+glyph = "config-file"
+
+[filenames.".condarc"]
+glyph = "config-file"
+
+[filenames.".curlrc"]
 glyph = "config-file"
 
 [filenames.".dockerignore"]
@@ -821,50 +1628,461 @@ glyph = "config-file"
 [filenames.".editorconfig"]
 glyph = "config-file"
 
-[filenames.".npmrc"]
+[filenames.".env"]
 glyph = "config-file"
 
-[filenames.".prettierrc"]
+[filenames.".env.development"]
 glyph = "config-file"
 
-[filenames.".prettierignore"]
+[filenames.".env.local"]
 glyph = "config-file"
 
-[filenames.".eslintrc"]
+[filenames.".env.production"]
+glyph = "config-file"
+
+[filenames.".envrc"]
 glyph = "config-file"
 
 [filenames.".eslintignore"]
 glyph = "config-file"
 
-[filenames.".bashrc"]
+[filenames.".eslintrc"]
 glyph = "config-file"
 
-[filenames.".bash_profile"]
+[filenames.".fdignore"]
 glyph = "config-file"
 
-[filenames.".zshrc"]
+[filenames.".flake8"]
+glyph = "config-file"
+
+[filenames.".gemrc"]
+glyph = "config-file"
+
+[filenames.".git-credentials"]
+glyph = "config-file"
+
+[filenames.".gitattributes"]
+glyph = "language-git"
+
+[filenames.".gitconfig"]
+glyph = "language-git"
+
+[filenames.".gitignore"]
+glyph = "language-git"
+
+[filenames.".gitignore_global"]
+glyph = "language-git"
+
+[filenames.".gitkeep"]
+glyph = "config-file"
+
+[filenames.".gitmodules"]
+glyph = "language-git"
+
+[filenames.".gvimrc"]
+glyph = "language-vim"
+
+[filenames.".hgignore"]
+glyph = "config-file"
+
+[filenames.".htoprc"]
+glyph = "config-file"
+
+[filenames.".ignore"]
+glyph = "config-file"
+
+[filenames.".init.vim"]
+glyph = "language-neovim"
+
+[filenames.".inputrc"]
+glyph = "config-file"
+
+[filenames.".irbrc"]
+glyph = "config-file"
+
+[filenames.".jrubyrc"]
+glyph = "config-file"
+
+[filenames.".keep"]
+glyph = "config-file"
+
+[filenames.".kshrc"]
+glyph = "config-file"
+
+[filenames.".lesshst"]
+glyph = "config-file"
+
+[filenames.".login"]
+glyph = "config-file"
+
+[filenames.".logout"]
+glyph = "config-file"
+
+[filenames.".mailmap"]
+glyph = "config-file"
+
+[filenames.".markdownlintrc"]
+glyph = "config-file"
+
+[filenames.".nanorc"]
+glyph = "config-file"
+
+[filenames.".netrc"]
+glyph = "config-file"
+
+[filenames.".node-version"]
+glyph = "config-file"
+
+[filenames.".npmignore"]
+glyph = "config-file"
+
+[filenames.".npmrc"]
+glyph = "config-file"
+
+[filenames.".nvimrc"]
+glyph = "language-neovim"
+
+[filenames.".nvmrc"]
+glyph = "config-file"
+
+[filenames.".prettierignore"]
+glyph = "config-file"
+
+[filenames.".prettierrc"]
 glyph = "config-file"
 
 [filenames.".profile"]
 glyph = "config-file"
 
-[filenames.".vimrc"]
+[filenames.".pryrc"]
 glyph = "config-file"
 
-[filenames.".inputrc"]
+[filenames.".pylintrc"]
+glyph = "config-file"
+
+[filenames.".python-version"]
+glyph = "config-file"
+
+[filenames.".rgignore"]
+glyph = "config-file"
+
+[filenames.".rspec"]
+glyph = "config-file"
+
+[filenames.".ruby-version"]
+glyph = "config-file"
+
+[filenames.".rust-version"]
+glyph = "config-file"
+
+[filenames.".sbtopts"]
+glyph = "config-file"
+
+[filenames.".screenrc"]
+glyph = "config-file"
+
+[filenames.".stylelintrc"]
+glyph = "config-file"
+
+[filenames.".swcrc"]
 glyph = "config-file"
 
 [filenames.".tmux.conf"]
 glyph = "config-file"
 
-[filenames.justfile]
+[filenames.".tool-versions"]
+glyph = "config-file"
+
+[filenames.".viminfo"]
+glyph = "language-vim"
+
+[filenames.".vimrc"]
+glyph = "language-vim"
+
+[filenames.".wgetrc"]
+glyph = "config-file"
+
+[filenames.".xinitrc"]
+glyph = "config-file"
+
+[filenames.".xprofile"]
+glyph = "config-file"
+
+[filenames.".yardopts"]
+glyph = "config-file"
+
+[filenames.".yarnrc"]
+glyph = "config-file"
+
+[filenames.".zprofile"]
+glyph = "config-file"
+
+[filenames.".zsh_history"]
+glyph = "config-file"
+
+[filenames.".zshenv"]
+glyph = "config-file"
+
+[filenames.".zshrc"]
+glyph = "config-file"
+
+[filenames.AUTHORS]
+glyph = "document-file"
+
+[filenames.Appfile]
 glyph = "code-file"
 
+[filenames.BUILD]
+glyph = "language-bazel"
+
+[filenames.Berksfile]
+glyph = "code-file"
+
+[filenames.Brewfile]
+glyph = "code-file"
+
+[filenames.CHANGELOG]
+glyph = "document-file"
+
+[filenames."CMakeLists.txt"]
+glyph = "language-cmake"
+
+[filenames.CONTRIBUTORS]
+glyph = "document-file"
+
+[filenames.COPYING]
+glyph = "document-file"
+
+[filenames."COPYING.LESSER"]
+glyph = "document-file"
+
+[filenames.Caddyfile]
+glyph = "web-config"
+
+[filenames.Capfile]
+glyph = "code-file"
+
+[filenames."Cargo.lock"]
+glyph = "language-rust"
+
+[filenames."Cargo.toml"]
+glyph = "language-toml"
+
+[filenames.Containerfile]
+glyph = "language-docker"
+
+[filenames.Dangerfile]
+glyph = "code-file"
+
+[filenames.Dockerfile]
+glyph = "language-docker"
+
+[filenames.Earthfile]
+glyph = "code-file"
+
+[filenames.Fastfile]
+glyph = "code-file"
+
+[filenames.GNUmakefile]
+glyph = "language-makefile"
+
+[filenames.Gemfile]
+glyph = "language-ruby"
+
+[filenames."Gemfile.lock"]
+glyph = "language-ruby"
+
+[filenames.Guardfile]
+glyph = "code-file"
+
+[filenames.HISTORY]
+glyph = "document-file"
+
+[filenames.INSTALL]
+glyph = "document-file"
+
+[filenames.Jenkinsfile]
+glyph = "code-file"
+
+[filenames.Justfile]
+glyph = "code-file"
+
+[filenames.Kbuild]
+glyph = "code-file"
+
+[filenames.Kconfig]
+glyph = "code-file"
+
+[filenames.LICENSE]
+glyph = "document-file"
+
+[filenames.MANIFEST]
+glyph = "document-file"
+
+[filenames.Makefile]
+glyph = "language-makefile"
+
+[filenames.Matchfile]
+glyph = "code-file"
+
+[filenames.NEWS]
+glyph = "document-file"
+
+[filenames.NOTICE]
+glyph = "document-file"
+
+[filenames.Pipfile]
+glyph = "language-python"
+
+[filenames."Pipfile.lock"]
+glyph = "language-python"
+
+[filenames.Podfile]
+glyph = "language-ruby"
+
 [filenames.Procfile]
+glyph = "code-file"
+
+[filenames.README]
+glyph = "document-file"
+
+[filenames.Rakefile]
+glyph = "language-ruby"
+
+[filenames.SConscript]
+glyph = "language-python"
+
+[filenames.SConstruct]
+glyph = "language-python"
+
+[filenames.Scanfile]
+glyph = "code-file"
+
+[filenames.Snakefile]
+glyph = "language-python"
+
+[filenames.TODO]
+glyph = "document-file"
+
+[filenames.Taskfile]
+glyph = "code-file"
+
+[filenames.Thorfile]
+glyph = "code-file"
+
+[filenames.Tiltfile]
+glyph = "code-file"
+
+[filenames.VERSION]
+glyph = "document-file"
+
+[filenames.Vagrantfile]
+glyph = "code-file"
+
+[filenames.WORKSPACE]
+glyph = "language-bazel"
+
+[filenames.authorized_keys]
+glyph = "key-file"
+
+[filenames."build.gradle"]
+glyph = "language-gradle"
+
+[filenames."build.gradle.kts"]
+glyph = "language-kotlin"
+
+[filenames."bun.lockb"]
+glyph = "language-bun"
+
+[filenames."composer.json"]
+glyph = "language-json"
+
+[filenames."composer.lock"]
+glyph = "language-php"
+
+[filenames.config]
+glyph = "config-file"
+
+[filenames.configure]
+glyph = "script-file"
+
+[filenames.crontab]
+glyph = "clock"
+
+[filenames."flake.lock"]
 glyph = "code-file"
 
 [filenames."flake.nix"]
 glyph = "code-file"
 
-[filenames."flake.lock"]
+[filenames.fstab]
+glyph = "harddisk"
+
+[filenames."go.mod"]
+glyph = "language-go"
+
+[filenames."go.sum"]
+glyph = "language-go"
+
+[filenames.gradlew]
+glyph = "language-gradle"
+
+[filenames.group]
+glyph = "account-file"
+
+[filenames.hosts]
+glyph = "network-file"
+
+[filenames.id_ed25519]
+glyph = "key-file"
+
+[filenames.id_rsa]
+glyph = "key-file"
+
+[filenames.justfile]
 glyph = "code-file"
+
+[filenames.known_hosts]
+glyph = "key-file"
+
+[filenames.makefile]
+glyph = "language-makefile"
+
+[filenames.mvnw]
+glyph = "language-maven"
+
+[filenames."package-lock.json"]
+glyph = "language-json"
+
+[filenames."package.json"]
+glyph = "language-json"
+
+[filenames.passwd]
+glyph = "account-file"
+
+[filenames."pnpm-lock.yaml"]
+glyph = "language-yaml"
+
+[filenames."poetry.lock"]
+glyph = "language-python"
+
+[filenames."pom.xml"]
+glyph = "language-maven"
+
+[filenames."pyproject.toml"]
+glyph = "language-toml"
+
+[filenames."requirements.txt"]
+glyph = "language-python"
+
+[filenames.shadow]
+glyph = "lock-file"
+
+[filenames.sudoers]
+glyph = "shield-key-file"
+
+[filenames."uv.lock"]
+glyph = "language-python"
+
+[filenames."yarn.lock"]
+glyph = "language-npm"

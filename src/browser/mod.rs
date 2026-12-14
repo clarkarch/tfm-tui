@@ -1566,6 +1566,7 @@ mod tests {
             access: EntryAccess::Unknown,
             size,
             modified: None,
+            executable: false,
         }
     }
 

@@ -330,6 +330,7 @@ mod tests {
             access: EntryAccess::Unknown,
             size,
             modified: None,
+            executable: false,
         }
     }
 
@@ -419,6 +420,7 @@ mod tests {
             size: Some(size),
             modified: None,
             kind: None,
+            executable: false,
         };
 
         browser.transition(Event::StatsLoaded {
@@ -450,6 +452,7 @@ mod tests {
                 size: None,
                 modified: None,
                 kind: Some(EntryKind::Symlink(SymlinkKind::Directory)),
+                executable: false,
             }],
             resort: false,
         });
@@ -473,6 +476,7 @@ mod tests {
             size: None,
             modified: None,
             kind: None,
+            executable: false,
         };
 
         browser.transition(Event::StatsLoaded {
@@ -496,6 +500,7 @@ mod tests {
             size: Some(size),
             modified: None,
             kind: None,
+            executable: false,
         };
 
         browser.transition(Event::StatsLoaded {
@@ -517,6 +522,7 @@ mod tests {
             size: Some(3),
             modified: None,
             kind: None,
+            executable: false,
         };
 
         browser.transition(Event::StatsLoaded { generation: generation - 1, updates: vec![update], resort: false });
@@ -1130,6 +1136,7 @@ mod tests {
             size: Some(5),
             modified: None,
             kind: None,
+            executable: false,
         };
 
         browser.transition(Event::StatsLoaded { generation, updates: vec![update], resort: false });
