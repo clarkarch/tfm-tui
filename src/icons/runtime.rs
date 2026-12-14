@@ -724,6 +724,15 @@ impl IconRuntime {
         self.disk = Some(WorkPool::new(1, processor));
     }
 
+    /// Whether a raster or disk probe is still queued or rendering.
+    ///
+    /// Settles that arrive while this is true are still cached, so the caller
+    /// can wait for the last one and repaint every mounted slot once.
+    #[must_use]
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// The number of queued or rendering rasters, for tests.
     #[cfg(test)]
     #[must_use]
@@ -1238,7 +1247,8 @@ impl IconRuntime {
     /// returned without mounting, so the first visible frame never paints the
     /// half-block fallback. Before the terminal reports a physical resolution
     /// nothing is submitted, because the nominal cell would key the caches to
-    /// a box the report is about to replace.
+    /// a box the report is about to replace. `Off` rasterizes in this pass,
+    /// because it keeps no handoff for a later one to mount.
     ///
     /// # Errors
     ///
@@ -1319,7 +1329,10 @@ impl IconRuntime {
                 request.in_floating_layer(),
                 false,
             );
-            let async_workers = self.workers.is_some();
+            // `Off` keeps no pixels between visits, so its settled handoff can
+            // never be read back by a later present: run it synchronously and
+            // mount in the same pass instead of losing the icon forever.
+            let async_workers = self.workers.is_some() && self.policy.mode != CacheMode::Off;
             // A cancelled request can leave its cache record queued with no job
             // behind it, so a join against a dead request id is retried as new.
             if async_workers
@@ -2703,6 +2716,23 @@ mod tests {
     }
 
     #[test]
+    fn off_mode_mounts_in_the_present_pass() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let results = wire(&mut runtime, Arc::new(Gate::new(1)));
+        runtime.set_cache_mode(CacheMode::Off);
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+
+        let presentation = runtime.present(&mut view, worker_request(&file_recipe)).expect("off presents");
+
+        assert!(matches!(presentation, IconPresentation::Raster { .. }), "off still mounts an icon");
+        assert!(view.has_image());
+        assert!(results.try_recv().is_err(), "off queues no worker raster to lose");
+    }
+
+    #[test]
     fn a_cache_hit_never_reaches_the_pool() {
         let app = TestApp::new(20, 5);
         let mut runtime = IconRuntime::new();
@@ -2817,6 +2847,61 @@ mod tests {
             }
             super::IconRuntimeDiagnostics::Unavailable(_) => (0, 0, 0),
         }
+    }
+
+    fn wire_disk(runtime: &mut IconRuntime) -> Receiver<super::DiskResult> {
+        let (sender, receiver) = channel();
+        let sink: super::DiskSink = Arc::new(move |result| {
+            let _ = sender.send(result);
+        });
+        let processor: Arc<dyn Fn(super::DiskJob) + Send + Sync> = Arc::new(move |job| super::run_disk_job(job, &sink));
+        runtime.disk = Some(crate::work::WorkPool::new(1, processor));
+        receiver
+    }
+
+    fn booted_disk_runtime(root: &TempRoot) -> IconRuntime {
+        let mut runtime = IconRuntime::new();
+        runtime.set_cache_root(Some(root.path.clone()));
+        runtime.set_cache_mode(CacheMode::Disk);
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        runtime.settle();
+        runtime
+    }
+
+    #[test]
+    fn a_cold_boot_probe_hit_mounts_from_the_tier() {
+        let root = TempRoot::new("probe-boot");
+        let app = TestApp::new(40, 12);
+        let file_recipe = recipe();
+
+        // First boot: the probe misses, the raster runs, and its coverage persists.
+        let mut first = booted_disk_runtime(&root);
+        let rasters = wire(&mut first, Arc::new(Gate::new(1)));
+        let disks = wire_disk(&mut first);
+        let mut first_view = IconView::new(&app, 2, 2);
+        first.present(&mut first_view, worker_request(&file_recipe)).expect("the first present queues a probe");
+        let probe = disks.recv_timeout(Duration::from_secs(5)).expect("the probe settles");
+        assert!(!first.settle_disk(probe), "a miss mounts nothing");
+        let raster = rasters.recv_timeout(Duration::from_secs(5)).expect("the raster settles");
+        assert!(first.settle_raster(raster), "the raster settles");
+        let persist = disks.recv_timeout(Duration::from_secs(5)).expect("the persist settles");
+        first.settle_disk(persist);
+        assert_eq!(entries(&root).len(), 1, "the raster persisted one entry");
+        first.shutdown();
+
+        // Second boot: the probe hits and the next present mounts without a raster.
+        let mut second = booted_disk_runtime(&root);
+        let rasters = wire(&mut second, Arc::new(Gate::new(1)));
+        let disks = wire_disk(&mut second);
+        let mut view = IconView::new(&app, 2, 2);
+        second.present(&mut view, worker_request(&file_recipe)).expect("the second present queues a probe");
+        let probe = disks.recv_timeout(Duration::from_secs(5)).expect("the probe settles");
+        assert!(second.settle_disk(probe), "the probe hit mounts");
+        let presentation = second.present(&mut view, worker_request(&file_recipe)).expect("the mounted icon presents");
+        assert!(matches!(presentation, IconPresentation::Raster { .. }), "the tier answers the cold boot");
+        assert_eq!(disk_counts(&second).0, 1, "the hit is counted");
+        assert!(rasters.try_recv().is_err(), "the hit never rasterizes");
+        second.shutdown();
     }
 
     #[test]

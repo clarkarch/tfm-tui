@@ -14,17 +14,27 @@ pub(crate) fn thumbnail_settled(runtime: &mut ShellRuntime, app: &App, result: &
 }
 
 pub(crate) fn raster_settled(runtime: &mut ShellRuntime, app: &App, result: &crate::icons::runtime::RasterResult) {
-    // Repaint even when the settle is dropped: a stale or cancelled
-    // request leaves its slot pending, and nothing else re-presents
-    // it, so the slot would sit empty until an unrelated sync.
+    // Settle even when the result is dropped: a stale or cancelled request
+    // leaves its slot pending, and the pixels it did compute are cached.
     let _ = runtime.icon_runtime.settle_raster(result.clone());
-    runtime.repaint_icon_surfaces(app);
+    repaint_icons_once(runtime, app);
 }
 
 pub(crate) fn disk_settled(runtime: &mut ShellRuntime, app: &App, result: &crate::icons::runtime::DiskResult) {
-    // A raster settle already repaints; only a probe that mounted new
-    // coverage needs a second walk.
-    if runtime.icon_runtime.settle_disk(result.clone()) {
+    let _ = runtime.icon_runtime.settle_disk(result.clone());
+    repaint_icons_once(runtime, app);
+}
+
+/// Repaint the icon surfaces once per settled burst.
+///
+/// Every settle used to walk every icon surface, so loading a folder
+/// repainted once per icon and the visits grew with the square of the visible
+/// set. A settle caches its pixels before this runs, so waiting for the last
+/// outstanding raster still mounts all of them in the single repaint that
+/// follows. A request that never settles delays only that repaint; the next
+/// unrelated sync presents the cached icons anyway.
+fn repaint_icons_once(runtime: &mut ShellRuntime, app: &App) {
+    if !runtime.icon_runtime.has_pending() {
         runtime.repaint_icon_surfaces(app);
     }
 }

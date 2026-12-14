@@ -34,13 +34,13 @@ def build():
     files = os.path.join(OUT, "files")
     config = os.path.join(OUT, "config")
     cache = os.path.join(OUT, "cache")
-    for path in (files, config, cache):
+    for path in (files, os.path.join(config, "tfm"), cache):
         os.makedirs(path)
     for index in range(FILES):
         extension = EXTENSIONS[index % len(EXTENSIONS)]
         with open(os.path.join(files, f"file{index:03d}.{extension}"), "wb") as handle:
             handle.write(b"x")
-    with open(os.path.join(config, "config.toml"), "w") as handle:
+    with open(os.path.join(config, "tfm", "config.toml"), "w") as handle:
         handle.write('[appearance]\nicon-mode = "raster"\n[performance]\nicon-cache = "disk"\n')
     return files, config, cache
 
