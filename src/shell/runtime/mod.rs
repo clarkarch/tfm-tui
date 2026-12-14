@@ -2335,6 +2335,36 @@ mod tests {
     }
 
     #[test]
+    fn the_empty_folder_icon_mounts_after_settlement() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = unsettled_runtime(&app, &tree);
+        runtime.borrow_mut().refresh_graphics_support(&app);
+        wait_icons_rc(&app, &runtime);
+        let generation = {
+            let runtime = runtime.borrow();
+            assert_eq!(
+                runtime.view.message_icon_presentation(),
+                IconSlotPresentation::Pending,
+                "the empty-state icon waits for the protocol"
+            );
+            runtime.icon_runtime.generation()
+        };
+
+        app.proxy().send(super::RuntimeEvent::ProtocolSettled).expect("the settle sends");
+        app.advance(Duration::from_millis(1));
+        wait_icons_rc(&app, &runtime);
+
+        let runtime = runtime.borrow();
+        assert_eq!(runtime.icon_runtime.generation(), generation, "settlement does not advance the generation");
+        assert_eq!(
+            runtime.view.message_icon_presentation(),
+            IconSlotPresentation::Raster,
+            "a pending empty-state icon re-presents after settlement"
+        );
+    }
+
+    #[test]
     fn one_settlement_mounts_every_pending_icon_in_one_repaint() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();

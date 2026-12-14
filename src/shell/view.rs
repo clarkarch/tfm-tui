@@ -525,12 +525,13 @@ impl ShellView {
         let tint = caption_color;
         let flatten = paint.resting_base;
         let generation = paint.icon_runtime.generation();
-        let needs_present = self.files.message.mounted.as_ref().is_none_or(|mounted| {
-            mounted.role != state.role
-                || mounted.tint != tint
-                || mounted.flatten != flatten
-                || mounted.generation != generation
-        });
+        let needs_present = self.files.message.icon.is_pending()
+            || self.files.message.mounted.as_ref().is_none_or(|mounted| {
+                mounted.role != state.role
+                    || mounted.tint != tint
+                    || mounted.flatten != flatten
+                    || mounted.generation != generation
+            });
         if needs_present {
             let request = IconSemanticRequest::new(state.role, MESSAGE_ICON_SLOT, paint.icons, tint, flatten, false);
             if paint.icon_runtime.present_semantic(&mut self.files.message.icon, request).is_ok() {
@@ -539,6 +540,12 @@ impl ShellView {
                 self.files.message.mounted = None;
             }
         }
+    }
+
+    /// The centered-state icon presentation, for tests.
+    #[cfg(test)]
+    pub(crate) fn message_icon_presentation(&self) -> crate::icons::view::IconSlotPresentation {
+        self.files.message.icon.presentation()
     }
 
     /// Mount the top-bar widgets inside the directory bar.
