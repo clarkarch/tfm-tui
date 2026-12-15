@@ -7,8 +7,8 @@ use crate::shell::dialog::EditorField;
 use crate::shell::state::ShellEvent;
 use opentui::prelude::Cx;
 
-pub(crate) fn move_cursor(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, down: bool) {
-    runtime.dialog_state(cx, ShellEvent::MoveDialog(down));
+pub(crate) fn move_cursor(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, direction: crate::shell::dialog::Move) {
+    runtime.dialog_state(cx, ShellEvent::MoveDialog(direction));
 }
 
 pub(crate) fn focus(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, down: bool) {
@@ -17,10 +17,6 @@ pub(crate) fn focus(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, down: bool) {
 
 pub(crate) fn text(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, field: EditorField, value: &str) {
     runtime.dialog_state(cx, ShellEvent::SetDialogText { field, value: value.to_owned() });
-}
-
-pub(crate) fn toggle(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, forward: bool) {
-    runtime.dialog_state(cx, ShellEvent::DialogToggle(forward));
 }
 
 pub(crate) fn type_char(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, character: char) {
@@ -35,11 +31,11 @@ pub(crate) fn activate(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, index: usize
     runtime.activate_dialog(cx, index);
 }
 
-pub(crate) fn picker_query(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, value: &str) {
+pub(crate) fn choice_query(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, value: &str) {
     runtime.picker_query(cx, value);
 }
 
-pub(crate) fn picker_retry(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
+pub(crate) fn choice_retry(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
     runtime.picker_retry(cx);
 }
 

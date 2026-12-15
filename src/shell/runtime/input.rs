@@ -181,6 +181,19 @@ impl ShellRuntime {
             })
             .collect();
         self.menu.set_app_keys(app_keys);
+        let nav = table
+            .entries()
+            .filter(|(action, _)| {
+                matches!(
+                    action,
+                    Action::MoveUp | Action::MoveDown | Action::MoveLeft | Action::MoveRight | Action::Open
+                )
+            })
+            .flat_map(|(action, shortcuts)| {
+                shortcuts.iter().filter_map(move |shortcut| canonical_shortcut(shortcut).map(|s| (s, action)))
+            })
+            .collect();
+        self.dialog_gate.set_nav(nav);
         let duplicates = table.conflicts();
         if !duplicates.is_empty() {
             self.push_info(app, "Duplicate keys", &format!("The first binding wins for {}", duplicates.join("; ")));
@@ -595,6 +608,7 @@ pub(super) fn install_input_handlers(
             return;
         }
         if key_dialog.open() {
+            let stroke = opentui::keymap::Stroke::from_event(key).to_string();
             if key_dialog.text() {
                 let bulk = key_dialog.bulk();
                 let handled = if key.matches("escape") {
@@ -606,11 +620,14 @@ pub(super) fn install_input_handlers(
                 } else if bulk && key.matches("backtab") {
                     let _ = key_proxy.send(RuntimeEvent::DialogCycleStyle(true));
                     true
-                } else if key.matches("up") {
-                    let _ = key_proxy.send(RuntimeEvent::DialogMove(false));
-                    true
-                } else if key.matches("down") {
-                    let _ = key_proxy.send(RuntimeEvent::DialogMove(true));
+                } else if !is_plain_char(key)
+                    && let Some(direction) = match key_dialog.action(&stroke) {
+                        Some(Action::MoveUp) => Some(crate::shell::dialog::Move::Up),
+                        Some(Action::MoveDown) => Some(crate::shell::dialog::Move::Down),
+                        _ => None,
+                    }
+                {
+                    let _ = key_proxy.send(RuntimeEvent::DialogMove(direction));
                     true
                 } else if key.matches("tab") {
                     let _ = key_proxy.send(RuntimeEvent::DialogFocus(true));
@@ -636,22 +653,31 @@ pub(super) fn install_input_handlers(
             cx.prevent_default();
             if key.matches("escape") {
                 let _ = key_proxy.send(RuntimeEvent::DialogEscape);
-            } else if key.matches("up") {
-                let _ = key_proxy.send(RuntimeEvent::DialogMove(false));
-            } else if key.matches("down") {
-                let _ = key_proxy.send(RuntimeEvent::DialogMove(true));
+            } else if let Some(action) = key_dialog.action(&stroke) {
+                match action {
+                    Action::MoveUp => {
+                        let _ = key_proxy.send(RuntimeEvent::DialogMove(crate::shell::dialog::Move::Up));
+                    }
+                    Action::MoveDown => {
+                        let _ = key_proxy.send(RuntimeEvent::DialogMove(crate::shell::dialog::Move::Down));
+                    }
+                    Action::MoveLeft => {
+                        let _ = key_proxy.send(RuntimeEvent::DialogMove(crate::shell::dialog::Move::Left));
+                    }
+                    Action::MoveRight => {
+                        let _ = key_proxy.send(RuntimeEvent::DialogMove(crate::shell::dialog::Move::Right));
+                    }
+                    Action::Open => {
+                        let _ = key_proxy.send(RuntimeEvent::DialogActivate(usize::MAX));
+                    }
+                    _ => {}
+                }
             } else if key.matches("tab") {
                 let _ = key_proxy.send(RuntimeEvent::DialogFocus(true));
             } else if key.matches("backtab") {
                 let _ = key_proxy.send(RuntimeEvent::DialogFocus(false));
-            } else if key.matches("enter") {
-                let _ = key_proxy.send(RuntimeEvent::DialogActivate(usize::MAX));
             } else if key.matches("backspace") {
                 let _ = key_proxy.send(RuntimeEvent::DialogBackspace);
-            } else if key.matches("left") {
-                let _ = key_proxy.send(RuntimeEvent::DialogToggle(false));
-            } else if key.matches("space") || key.matches("right") {
-                let _ = key_proxy.send(RuntimeEvent::DialogToggle(true));
             } else if !key.modifiers.contains(Modifiers::CTRL)
                 && !key.modifiers.contains(Modifiers::ALT)
                 && let KeyCode::Char(character) = key.code

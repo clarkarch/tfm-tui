@@ -28,12 +28,16 @@ use crate::shell::properties::{Properties, PropsOutcome};
 /// The dialog kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogKind {
-    /// A destructive confirmation.
+    /// A confirmation.
     Confirm {
         /// The title.
         title: String,
         /// The body.
         body: String,
+        /// What the action does.
+        consequence: Consequence,
+        /// The action verb.
+        verb: &'static str,
     },
     /// A destination conflict.
     Conflict {
@@ -50,6 +54,10 @@ pub enum DialogKind {
         style: NumberStyle,
         /// The selected paths.
         paths: Vec<std::path::PathBuf>,
+        /// The last preview, valid or not.
+        preview: Option<Result<BulkPlan, BulkError>>,
+        /// Whether an invalid stem was submitted.
+        attempted: bool,
     },
     /// The custom command editor.
     Command(CommandEditor),
@@ -61,6 +69,26 @@ pub enum DialogKind {
     ArchiveFormat(FormatPicker),
 }
 
+/// What a confirm's action does, which decides its warning and urgency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consequence {
+    /// The action can be undone or repeated safely.
+    Reversible,
+    /// The action loses data.
+    Destructive,
+}
+
+impl Consequence {
+    /// The warning row, when there is one.
+    #[must_use]
+    pub const fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Reversible => None,
+            Self::Destructive => Some("! This cannot be undone."),
+        }
+    }
+}
+
 /// What Escape did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EscapeOutcome {
@@ -68,6 +96,19 @@ pub enum EscapeOutcome {
     PopupClosed,
     /// The dialog closed.
     Closed,
+}
+
+/// A dialog cursor move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// Up.
+    Up,
+    /// Down.
+    Down,
+    /// Left.
+    Left,
+    /// Right.
+    Right,
 }
 
 /// The conflict answer.
@@ -87,46 +128,105 @@ pub enum ConflictChoice {
     SkipAll,
 }
 
+/// The identity of one action. Display text is never the identity, because the
+/// two conflict rows show the same verbs for different answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionId {
+    /// Close without acting.
+    Cancel,
+    /// Run the confirm's action.
+    Confirm,
+    /// Replace this item.
+    Replace,
+    /// Keep both for this item.
+    KeepBoth,
+    /// Skip this item.
+    Skip,
+    /// Replace every remaining item.
+    ReplaceAll,
+    /// Keep both for every remaining item.
+    KeepBothAll,
+    /// Skip every remaining item.
+    SkipAll,
+    /// Run the command test.
+    Test,
+    /// Save the command.
+    Save,
+    /// Delete the command.
+    Delete,
+    /// Apply the bulk rename.
+    Rename,
+}
+
+/// One action in a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionItem {
+    /// The painted label.
+    pub label: &'static str,
+    /// The stable identity.
+    pub identity: ActionId,
+}
+
+impl ActionItem {
+    /// One action.
+    #[must_use]
+    pub const fn new(label: &'static str, identity: ActionId) -> Self {
+        Self { label, identity }
+    }
+}
+
+/// One logical action row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionRow {
+    /// The muted leading label, when the row is labeled.
+    pub label: Option<&'static str>,
+    /// The actions in the row.
+    pub items: Vec<ActionItem>,
+}
+
+impl ActionRow {
+    /// An unlabeled row.
+    #[must_use]
+    pub fn plain(items: Vec<ActionItem>) -> Self {
+        Self { label: None, items }
+    }
+}
+
 /// One dialog and its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dialog {
     kind: DialogKind,
     selected: usize,
-    preview: Option<Result<BulkPlan, BulkError>>,
-    bulk_attempted: bool,
 }
 
 impl Dialog {
-    /// A destructive confirmation.
+    /// A confirmation.
     #[must_use]
-    pub fn confirm(title: &str, body: &str) -> Self {
+    pub fn confirm(title: &str, body: &str, consequence: Consequence, verb: &'static str) -> Self {
         Self {
-            kind: DialogKind::Confirm { title: title.to_owned(), body: body.to_owned() },
+            kind: DialogKind::Confirm { title: title.to_owned(), body: body.to_owned(), consequence, verb },
             selected: 0,
-            preview: None,
-            bulk_attempted: false,
         }
     }
 
     /// A conflict.
     #[must_use]
     pub fn conflict(name: &str, more: bool) -> Self {
-        Self {
-            kind: DialogKind::Conflict { name: name.to_owned(), more },
-            selected: 1,
-            preview: None,
-            bulk_attempted: false,
-        }
+        Self { kind: DialogKind::Conflict { name: name.to_owned(), more }, selected: 1 }
     }
 
     /// A bulk rename.
     #[must_use]
     pub fn bulk(paths: Vec<std::path::PathBuf>) -> Self {
         let mut dialog = Self {
-            kind: DialogKind::BulkRename { stem: String::new(), style: NumberStyle::Plain, paths },
+            kind: DialogKind::BulkRename {
+                stem: String::new(),
+                style: NumberStyle::Plain,
+                paths,
+                preview: None,
+                attempted: false,
+            },
             selected: 1,
-            preview: None,
-            bulk_attempted: false,
         };
         dialog.refresh_preview();
         dialog
@@ -136,19 +236,19 @@ impl Dialog {
     #[must_use]
     pub fn command(editor: CommandEditor) -> Self {
         // Save is the Enter default; Test stays first in the action row.
-        Self { kind: DialogKind::Command(editor), selected: 0, preview: None, bulk_attempted: false }
+        Self { kind: DialogKind::Command(editor), selected: 0 }
     }
 
     /// The Open With picker.
     #[must_use]
     pub fn with_picker(picker: Picker) -> Self {
-        Self { kind: DialogKind::Picker(picker), selected: 0, preview: None, bulk_attempted: false }
+        Self { kind: DialogKind::Picker(picker), selected: 0 }
     }
 
     /// A properties dialog.
     #[must_use]
     pub fn with_properties(properties: Properties) -> Self {
-        Self { kind: DialogKind::Properties(properties), selected: 0, preview: None, bulk_attempted: false }
+        Self { kind: DialogKind::Properties(properties), selected: 0 }
     }
 
     /// The archive format picker.
@@ -157,12 +257,7 @@ impl Dialog {
         sources: Vec<std::path::PathBuf>,
         default: crate::fs::archive::write::CompressChoice,
     ) -> Self {
-        Self {
-            kind: DialogKind::ArchiveFormat(FormatPicker::new(sources, default)),
-            selected: 1,
-            preview: None,
-            bulk_attempted: false,
-        }
+        Self { kind: DialogKind::ArchiveFormat(FormatPicker::new(sources, default)), selected: 0 }
     }
 
     /// The kind.
@@ -193,29 +288,99 @@ impl Dialog {
     pub const fn selected(&self) -> usize {
         match &self.kind {
             DialogKind::Properties(properties) => properties.selected(),
+            DialogKind::Command(editor) => match editor.action_index() {
+                Some(index) => index,
+                None => usize::MAX,
+            },
             _ => self.selected,
         }
     }
 
-    /// Moves the action cursor, or the picker and properties cursor.
-    pub fn move_selection(&mut self, down: bool) {
-        if let DialogKind::Picker(picker) = &mut self.kind {
-            picker.move_cursor(down);
+    /// Moves the cursor according to the focused body.
+    ///
+    /// A choice list ignores left and right. A one-row action bar treats up and
+    /// down as aliases of left and right. A wrapped action bar keeps the
+    /// nearest column across rows. The command editor moves field focus with
+    /// up and down and adjusts the focused field with left and right.
+    pub fn move_selection(&mut self, direction: Move) {
+        match &mut self.kind {
+            DialogKind::Picker(picker) => {
+                match direction {
+                    Move::Down => picker.move_cursor(true),
+                    Move::Up => picker.move_cursor(false),
+                    Move::Left | Move::Right => {}
+                }
+                return;
+            }
+            DialogKind::Properties(properties) => {
+                match direction {
+                    Move::Down => properties.move_selection(true),
+                    Move::Up => properties.move_selection(false),
+                    Move::Left | Move::Right => {}
+                }
+                return;
+            }
+            DialogKind::ArchiveFormat(picker) => {
+                match direction {
+                    Move::Down => picker.move_cursor(true),
+                    Move::Up => picker.move_cursor(false),
+                    Move::Left | Move::Right => {}
+                }
+                return;
+            }
+            DialogKind::Command(editor) => {
+                match direction {
+                    Move::Up | Move::Down => editor.move_focus(direction == Move::Down),
+                    Move::Left | Move::Right => {
+                        if editor.focus.is_action() {
+                            editor.move_action(direction == Move::Right);
+                        } else {
+                            editor.adjust(direction == Move::Right);
+                        }
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.move_action(direction);
+    }
+
+    /// Moves the cursor over the logical action rows.
+    fn move_action(&mut self, direction: Move) {
+        let lengths: Vec<usize> = self.action_rows().iter().map(|row| row.items.len()).collect();
+        let total = self.actions().len();
+        if total == 0 {
             return;
         }
-        if let DialogKind::Properties(properties) = &mut self.kind {
-            properties.move_selection(down);
-            return;
+        let selected = self.selected.min(total - 1);
+        let mut base = 0;
+        let mut row = 0;
+        let mut column = 0;
+        for (index, len) in lengths.iter().enumerate() {
+            if selected < base + len {
+                row = index;
+                column = selected - base;
+                break;
+            }
+            base += len;
         }
-        if let DialogKind::ArchiveFormat(picker) = &mut self.kind {
-            picker.move_cursor(down);
-            return;
-        }
-        let len = self.actions().len();
-        if len == 0 {
-            return;
-        }
-        self.selected = if down { (self.selected + 1).min(len - 1) } else { self.selected.saturating_sub(1) };
+        let last = lengths.get(row).copied().unwrap_or(1).saturating_sub(1);
+        let (row, column) = match direction {
+            Move::Left => (row, column.saturating_sub(1)),
+            Move::Right => (row, (column + 1).min(last)),
+            Move::Up if lengths.len() == 1 => (row, column.saturating_sub(1)),
+            Move::Down if lengths.len() == 1 => (row, (column + 1).min(last)),
+            Move::Up => {
+                let target = row.saturating_sub(1);
+                (target, column.min(lengths.get(target).copied().unwrap_or(1).saturating_sub(1)))
+            }
+            Move::Down => {
+                let target = (row + 1).min(lengths.len().saturating_sub(1));
+                (target, column.min(lengths.get(target).copied().unwrap_or(1).saturating_sub(1)))
+            }
+        };
+        self.selected = lengths.iter().take(row).sum::<usize>() + column;
     }
 
     /// Escape order: a class popup first, then close.
@@ -228,45 +393,78 @@ impl Dialog {
         EscapeOutcome::Closed
     }
 
-    /// The actions.
+    /// The action rows the bar paints.
+    ///
+    /// A labeled row leads with a muted label. The conflict dialog has two
+    /// labeled rows when more collisions remain; every other dialog has one
+    /// unlabeled row. The picker, properties, and archive bodies paint their
+    /// own rows and return none.
+    #[must_use]
+    pub fn action_rows(&self) -> Vec<ActionRow> {
+        match &self.kind {
+            DialogKind::Confirm { verb, .. } => {
+                vec![ActionRow::plain(vec![
+                    ActionItem::new("Cancel", ActionId::Cancel),
+                    ActionItem::new(verb, ActionId::Confirm),
+                ])]
+            }
+            DialogKind::Conflict { more, .. } => {
+                let mut rows = vec![ActionRow {
+                    label: more.then_some("this one"),
+                    items: vec![
+                        ActionItem::new("Replace", ActionId::Replace),
+                        ActionItem::new("Keep both", ActionId::KeepBoth),
+                        ActionItem::new("Skip", ActionId::Skip),
+                    ],
+                }];
+                if *more {
+                    rows.push(ActionRow {
+                        label: Some("all remaining"),
+                        items: vec![
+                            ActionItem::new("Replace", ActionId::ReplaceAll),
+                            ActionItem::new("Keep both", ActionId::KeepBothAll),
+                            ActionItem::new("Skip", ActionId::SkipAll),
+                        ],
+                    });
+                }
+                rows
+            }
+            DialogKind::BulkRename { .. } => {
+                vec![ActionRow::plain(vec![
+                    ActionItem::new("Cancel", ActionId::Cancel),
+                    ActionItem::new("Rename", ActionId::Rename),
+                ])]
+            }
+            DialogKind::Command(editor) => {
+                let mut items = vec![ActionItem::new("Test", ActionId::Test), ActionItem::new("Save", ActionId::Save)];
+                if editor.existing {
+                    items.push(ActionItem::new("Delete", ActionId::Delete));
+                }
+                items.push(ActionItem::new("Cancel", ActionId::Cancel));
+                vec![ActionRow::plain(items)]
+            }
+            DialogKind::Picker(_) | DialogKind::Properties(_) | DialogKind::ArchiveFormat(_) => Vec::new(),
+        }
+    }
+
+    /// The flat action labels, in activation order.
     #[must_use]
     pub fn actions(&self) -> Vec<&'static str> {
-        match &self.kind {
-            DialogKind::Confirm { .. } => vec!["Cancel", "Confirm"],
-            DialogKind::Conflict { more, .. } => {
-                let mut actions = vec!["Replace", "Keep both", "Skip"];
-                if *more {
-                    actions.push("Replace all");
-                    actions.push("Keep both all");
-                    actions.push("Skip all");
-                }
-                actions
-            }
-            DialogKind::BulkRename { .. } => vec!["Cancel", "Rename"],
-            DialogKind::Command(editor) => {
-                if editor.existing {
-                    vec!["Test", "Save", "Delete", "Cancel"]
-                } else {
-                    vec!["Test", "Save", "Cancel"]
-                }
-            }
-            // Both pickers paint their own rows and skip the button row. The
-            // action list still supplies the cursor bound.
-            DialogKind::Picker(picker) => vec!["Pick"; picker.choices().len()],
-            DialogKind::Properties(properties) => vec!["Toggle"; properties.actions().len()],
-            DialogKind::ArchiveFormat(_) => vec!["Cancel", "Compress"],
-        }
+        self.action_rows().iter().flat_map(|row| row.items.iter().map(|item| item.label)).collect()
     }
 
     /// The bulk preview.
     #[must_use]
     pub fn preview(&self) -> Option<&Result<BulkPlan, BulkError>> {
-        self.preview.as_ref()
+        match &self.kind {
+            DialogKind::BulkRename { preview, .. } => preview.as_ref(),
+            _ => None,
+        }
     }
 
     fn refresh_preview(&mut self) {
-        if let DialogKind::BulkRename { stem, style, paths } = &self.kind {
-            self.preview = Some(plan(stem.trim(), *style, paths));
+        if let DialogKind::BulkRename { stem, style, paths, preview, .. } = &mut self.kind {
+            *preview = Some(plan(stem.trim(), *style, paths));
         }
     }
 
@@ -315,12 +513,17 @@ impl Dialog {
     /// Whether the invalid bulk stem was submitted.
     #[must_use]
     pub fn bulk_attempted(&self) -> bool {
-        self.bulk_attempted
+        match &self.kind {
+            DialogKind::BulkRename { attempted, .. } => *attempted,
+            _ => false,
+        }
     }
 
     /// Marks that the user tried to apply the bulk plan.
     pub fn mark_bulk_attempted(&mut self) {
-        self.bulk_attempted = true;
+        if let DialogKind::BulkRename { attempted, .. } = &mut self.kind {
+            *attempted = true;
+        }
     }
 
     /// Replaces the bulk stem from its input.
@@ -366,8 +569,8 @@ impl Dialog {
     /// The bulk plan, when valid.
     #[must_use]
     pub fn bulk_plan(&self) -> Option<&BulkPlan> {
-        match &self.preview {
-            Some(Ok(plan)) => Some(plan),
+        match &self.kind {
+            DialogKind::BulkRename { preview: Some(Ok(plan)), .. } => Some(plan),
             _ => None,
         }
     }
@@ -409,19 +612,25 @@ impl Dialog {
         self.picker().and_then(Picker::selected).cloned()
     }
 
-    /// Replaces the picker filter.
-    pub fn picker_filter(&mut self, value: String) {
-        if let Some(picker) = self.picker_mut() {
-            picker.set_filter(value);
+    /// Replaces the open chooser's filter.
+    pub fn choice_filter(&mut self, value: String) {
+        match &mut self.kind {
+            DialogKind::Picker(picker) => picker.set_filter(value),
+            DialogKind::ArchiveFormat(picker) => picker.set_filter(value),
+            _ => {}
         }
     }
 
-    /// Moves the picker cursor to one visible row.
-    pub fn picker_hover(&mut self, index: usize) {
-        if let Some(picker) = self.picker_mut()
-            && picker.selected_visible() != Some(index)
-        {
-            picker.select(index);
+    /// Moves the open chooser's cursor to one visible row.
+    pub fn choice_hover(&mut self, index: usize) {
+        match &mut self.kind {
+            DialogKind::Picker(picker) if picker.selected_visible() != Some(index) => {
+                picker.select(index);
+            }
+            DialogKind::ArchiveFormat(picker) if picker.selected_visible() != Some(index) => {
+                picker.select(index);
+            }
+            _ => {}
         }
     }
 
@@ -472,16 +681,27 @@ impl Dialog {
     /// The conflict answer for one selected action.
     #[must_use]
     pub fn conflict_choice(&self) -> Option<ConflictChoice> {
-        let DialogKind::Conflict { more, .. } = &self.kind else {
-            return None;
-        };
-        Some(match (self.selected, *more) {
-            (0, _) => ConflictChoice::Replace,
-            (1, _) => ConflictChoice::KeepBoth,
-            (2, _) => ConflictChoice::Skip,
-            (3, true) => ConflictChoice::ReplaceAll,
-            (4, true) => ConflictChoice::KeepBothAll,
-            _ => ConflictChoice::SkipAll,
+        self.conflict_choice_at(self.selected)
+    }
+
+    /// The conflict answer for one flat action index.
+    #[must_use]
+    pub fn conflict_choice_at(&self, index: usize) -> Option<ConflictChoice> {
+        let rows = self.action_rows();
+        let item = rows.iter().flat_map(|row| row.items.iter()).nth(index)?;
+        Some(match item.identity {
+            ActionId::Replace => ConflictChoice::Replace,
+            ActionId::KeepBoth => ConflictChoice::KeepBoth,
+            ActionId::Skip => ConflictChoice::Skip,
+            ActionId::ReplaceAll => ConflictChoice::ReplaceAll,
+            ActionId::KeepBothAll => ConflictChoice::KeepBothAll,
+            ActionId::SkipAll => ConflictChoice::SkipAll,
+            ActionId::Cancel
+            | ActionId::Confirm
+            | ActionId::Test
+            | ActionId::Save
+            | ActionId::Delete
+            | ActionId::Rename => return None,
         })
     }
 
@@ -503,7 +723,7 @@ mod tests {
 
     #[test]
     fn a_destructive_confirm_starts_on_cancel() {
-        let dialog = Dialog::confirm("Delete", "Permanent?");
+        let dialog = Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Destructive, "Delete");
         assert_eq!(dialog.selected(), 0);
         assert_eq!(dialog.actions()[dialog.selected()], "Cancel");
     }
@@ -620,12 +840,12 @@ mod tests {
             ]),
         );
         let mut dialog = Dialog::with_picker(picker);
-        assert_eq!(dialog.actions().len(), 2);
+        assert!(dialog.actions().is_empty(), "the picker paints its own rows");
         assert!(dialog.apply_enabled(), "the first choice is selected on open");
         assert_eq!(dialog.picker_choice().map(|choice| choice.name), Some("A".to_owned()));
-        dialog.move_selection(true);
+        dialog.move_selection(crate::shell::dialog::Move::Down);
         assert_eq!(dialog.picker_choice().map(|choice| choice.name), Some("B".to_owned()));
-        dialog.picker_hover(0);
+        dialog.choice_hover(0);
         assert_eq!(dialog.picker_choice().map(|choice| choice.name), Some("A".to_owned()));
     }
 
@@ -657,5 +877,147 @@ mod tests {
         assert!(editor.command.surfaces.is_empty());
         editor.toggle();
         assert_eq!(editor.command.surfaces.len(), 1);
+    }
+
+    #[test]
+    fn a_clicked_conflict_action_uses_its_own_index() {
+        use crate::shell::dialog::ConflictChoice;
+        let dialog = Dialog::conflict("a.txt", true);
+        assert_eq!(dialog.selected(), 1);
+        assert_eq!(dialog.conflict_choice(), Some(ConflictChoice::KeepBoth));
+        assert_eq!(dialog.conflict_choice_at(5), Some(ConflictChoice::SkipAll));
+        assert_eq!(dialog.conflict_choice_at(3), Some(ConflictChoice::ReplaceAll));
+        assert_eq!(dialog.conflict_choice_at(9), None, "an index past the rows answers nothing");
+    }
+
+    #[test]
+    fn a_one_row_action_bar_aliases_up_and_down_to_left_and_right() {
+        let mut dialog =
+            Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Destructive, "Delete");
+        assert_eq!(dialog.selected(), 0);
+        dialog.move_selection(crate::shell::dialog::Move::Up);
+        assert_eq!(dialog.selected(), 0, "up at the first action stays");
+        dialog.move_selection(crate::shell::dialog::Move::Right);
+        assert_eq!(dialog.selected(), 1);
+        dialog.move_selection(crate::shell::dialog::Move::Down);
+        assert_eq!(dialog.selected(), 1, "down at the last action stays");
+        dialog.move_selection(crate::shell::dialog::Move::Left);
+        assert_eq!(dialog.selected(), 0);
+    }
+
+    #[test]
+    fn a_two_row_action_bar_keeps_left_right_in_the_row_and_up_down_in_column() {
+        use crate::shell::dialog::Move;
+        let mut dialog = Dialog::conflict("a.txt", true);
+        assert_eq!(dialog.selected(), 1, "the conflict starts on Keep both");
+        dialog.move_selection(Move::Right);
+        assert_eq!(dialog.selected(), 2, "right stays in the first row");
+        dialog.move_selection(Move::Right);
+        assert_eq!(dialog.selected(), 2, "right clamps at the row end");
+        dialog.move_selection(Move::Down);
+        assert_eq!(dialog.selected(), 5, "down keeps the nearest column in the all row");
+        dialog.move_selection(Move::Left);
+        assert_eq!(dialog.selected(), 4);
+        dialog.move_selection(Move::Up);
+        assert_eq!(dialog.selected(), 1, "up returns to the same column");
+    }
+
+    #[test]
+    fn a_vertical_choice_list_ignores_left_and_right() {
+        use crate::shell::dialog::Move;
+        let mut dialog =
+            Dialog::archive_format(Vec::new(), crate::fs::archive::write::CompressChoice::default_choice());
+        let before = match dialog.kind() {
+            super::DialogKind::ArchiveFormat(picker) => picker.selected_choice(),
+            _ => None,
+        };
+        dialog.move_selection(Move::Right);
+        dialog.move_selection(Move::Left);
+        let after = match dialog.kind() {
+            super::DialogKind::ArchiveFormat(picker) => picker.selected_choice(),
+            _ => None,
+        };
+        assert_eq!(before, after);
+        dialog.move_selection(Move::Down);
+        let moved = match dialog.kind() {
+            super::DialogKind::ArchiveFormat(picker) => picker.selected_choice(),
+            _ => None,
+        };
+        assert_ne!(before, moved, "down moves the list cursor");
+    }
+
+    #[test]
+    fn the_command_editor_walks_fields_in_reading_order() {
+        use crate::shell::dialog::Move;
+        let mut dialog = Dialog::command(CommandEditor::new());
+        assert_eq!(dialog.editor().map(|editor| editor.focus), Some(EditorField::Label));
+        dialog.move_selection(Move::Down);
+        assert_eq!(dialog.editor().map(|editor| editor.focus), Some(EditorField::Command));
+        dialog.move_selection(Move::Up);
+        assert_eq!(dialog.editor().map(|editor| editor.focus), Some(EditorField::Label));
+    }
+
+    #[test]
+    fn left_and_right_adjust_the_focused_command_field() {
+        use crate::shell::dialog::Move;
+        let mut dialog = Dialog::command(CommandEditor::new());
+        dialog.editor_mut().expect("editor").focus = EditorField::Shell;
+        dialog.move_selection(Move::Right);
+        assert!(dialog.editor().expect("editor").command.shell);
+        dialog.move_selection(Move::Left);
+        assert!(!dialog.editor().expect("editor").command.shell);
+
+        dialog.editor_mut().expect("editor").focus = EditorField::Timeout;
+        let before = dialog.editor().expect("editor").command.timeout_ms;
+        dialog.move_selection(Move::Right);
+        assert_eq!(dialog.editor().expect("editor").command.timeout_ms, before + 5000);
+        dialog.move_selection(Move::Left);
+        assert_eq!(dialog.editor().expect("editor").command.timeout_ms, before);
+
+        dialog.editor_mut().expect("editor").focus = EditorField::Files;
+        let surfaces = dialog.editor().expect("editor").command.surfaces.len();
+        dialog.move_selection(Move::Right);
+        assert_ne!(dialog.editor().expect("editor").command.surfaces.len(), surfaces);
+    }
+
+    #[test]
+    fn left_and_right_move_between_the_action_buttons() {
+        use crate::shell::dialog::Move;
+        let mut dialog = Dialog::command(CommandEditor::new());
+        dialog.editor_mut().expect("editor").focus = EditorField::Test;
+        assert_eq!(dialog.selected(), 0);
+        dialog.move_selection(Move::Right);
+        assert_eq!(dialog.editor().map(|editor| editor.focus), Some(EditorField::Save));
+        assert_eq!(dialog.selected(), 1);
+        dialog.move_selection(Move::Right);
+        assert_eq!(dialog.editor().map(|editor| editor.focus), Some(EditorField::Cancel));
+        assert_eq!(dialog.selected(), 2);
+        dialog.move_selection(Move::Right);
+        assert_eq!(dialog.editor().map(|editor| editor.focus), Some(EditorField::Cancel), "clamps");
+    }
+
+    #[test]
+    fn an_existing_command_has_a_delete_action_between_save_and_cancel() {
+        use crate::shell::dialog::Move;
+        let mut command = crate::config::CustomCommand::new("x".to_owned(), "X".to_owned(), "true".to_owned());
+        command.label = "X".to_owned();
+        let mut dialog = Dialog::command(CommandEditor::edit(command));
+        dialog.editor_mut().expect("editor").focus = EditorField::Save;
+        dialog.move_selection(Move::Right);
+        assert_eq!(dialog.editor().map(|editor| editor.focus), Some(EditorField::Delete));
+        assert_eq!(dialog.selected(), 2);
+        dialog.move_selection(Move::Right);
+        assert_eq!(dialog.editor().map(|editor| editor.focus), Some(EditorField::Cancel));
+        assert_eq!(dialog.selected(), 3);
+    }
+
+    #[test]
+    fn the_editor_help_follows_the_focused_field() {
+        let mut dialog = Dialog::command(CommandEditor::new());
+        let label_help = dialog.editor().expect("editor").focus.description();
+        dialog.editor_mut().expect("editor").focus = EditorField::Timeout;
+        let timeout_help = dialog.editor().expect("editor").focus.description();
+        assert_ne!(label_help, timeout_help);
+        assert!(timeout_help.starts_with("Timeout"));
     }
 }

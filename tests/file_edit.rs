@@ -721,7 +721,7 @@ fn a_skipped_conflict_keeps_the_victim() -> TestResult {
     let app = TestApp::new(120, 30);
     let mut shell = None;
     start_conflict(&app, &tree, &mut shell);
-    app.press("down");
+    app.press("right");
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep both")));
     app.press("escape");
@@ -773,7 +773,7 @@ fn replace_all_answers_every_remaining_conflict() -> TestResult {
     let app = TestApp::new(120, 30);
     let mut shell = None;
     start_conflict(&app, &tree, &mut shell);
-    app.press("down");
+    app.press("left");
     app.press("down");
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || {
@@ -796,9 +796,7 @@ fn keep_both_all_copies_every_remaining_conflict() -> TestResult {
     let app = TestApp::new(120, 30);
     let mut shell = None;
     start_conflict(&app, &tree, &mut shell);
-    for _ in 0..3 {
-        app.press("down");
-    }
+    app.press("down");
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || {
         tree.0.join("dst/alpha (copy).txt").exists() && tree.0.join("dst/src_a (copy).txt").exists()
@@ -813,9 +811,8 @@ fn skip_all_keeps_every_victim() -> TestResult {
     let app = TestApp::new(120, 30);
     let mut shell = None;
     start_conflict(&app, &tree, &mut shell);
-    for _ in 0..4 {
-        app.press("down");
-    }
+    app.press("right");
+    app.press("down");
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || !app.render().text().contains("Keep both")));
     app.advance(Duration::from_millis(200));
@@ -1201,5 +1198,26 @@ fn zz_an_inline_editor_does_not_survive_navigation() -> TestResult {
     );
     let names: Vec<_> = fs::read_dir(&tree.0)?.filter_map(Result::ok).map(|e| e.file_name()).collect();
     assert!(!tree.0.join("alpha.txt").exists(), "the old name is gone; names {names:?}");
+    Ok(())
+}
+
+#[test]
+fn a_conflict_click_answers_the_clicked_action() -> TestResult {
+    let tree = Tree::new("conflict-click")?;
+    stage_two_conflicts(&tree)?;
+    let app = TestApp::new(120, 30);
+    let mut shell = None;
+    start_conflict(&app, &tree, &mut shell);
+    app.advance(Duration::from_millis(120));
+    let text = app.render().text();
+    let line = text.lines().position(|line| line.contains("all remaining")).expect("the all-remaining row");
+    let source = text.lines().nth(line).expect("the row");
+    let column = source[..source.find("Skip").expect("the Skip button")].chars().count();
+    app.click(u16::try_from(column).expect("column"), u16::try_from(line).expect("row"));
+    app.advance(Duration::from_millis(300));
+    // Keep both is highlighted, but the click on the all row's Skip wins.
+    assert_eq!(fs::read(tree.0.join("dst/alpha.txt"))?, b"victim a");
+    assert_eq!(fs::read(tree.0.join("dst/src_a.txt"))?, b"victim b");
+    assert!(!tree.0.join("dst/alpha (copy).txt").exists());
     Ok(())
 }

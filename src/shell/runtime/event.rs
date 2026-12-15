@@ -177,8 +177,8 @@ pub(crate) enum RuntimeEvent {
         /// The click modifiers.
         modifiers: Modifiers,
     },
-    /// Move the dialog action cursor.
-    DialogMove(bool),
+    /// Move the dialog cursor.
+    DialogMove(crate::shell::dialog::Move),
     /// Move the focused command editor field.
     DialogFocus(bool),
     /// Replace one command editor text field.
@@ -188,8 +188,6 @@ pub(crate) enum RuntimeEvent {
         /// The new value.
         value: String,
     },
-    /// Toggle or cycle the focused dialog field.
-    DialogToggle(bool),
     /// Type into a dialog text field.
     DialogType(char),
     /// Remove one dialog character.
@@ -207,10 +205,10 @@ pub(crate) enum RuntimeEvent {
     },
     /// Escape the dialog.
     DialogEscape,
-    /// Replace the picker filter from its input.
-    PickerQuery(String),
+    /// Replace the open chooser's filter from its input.
+    ChoiceQuery(String),
     /// Retry the picker discovery.
-    PickerRetry,
+    ChoiceRetry,
     /// One picker discovery settled.
     PickerApps {
         /// The stamped generation.

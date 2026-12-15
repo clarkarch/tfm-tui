@@ -464,8 +464,8 @@ pub(crate) enum ShellEvent {
     OpenDialog(crate::shell::dialog::Dialog),
     /// Close the dialog.
     CloseDialog,
-    /// Move the dialog action cursor.
-    MoveDialog(bool),
+    /// Move the dialog cursor.
+    MoveDialog(crate::shell::dialog::Move),
     /// Move the command editor field focus: true moves down. Other dialogs
     /// treat it as an action move.
     FocusDialogField(bool),
@@ -486,16 +486,14 @@ pub(crate) enum ShellEvent {
     CycleBulkStyle(bool),
     /// Mark that an invalid bulk plan was submitted.
     BulkAttempt,
-    /// Adjust the focused command field, forward or back.
-    DialogToggle(bool),
     /// Type into the focused dialog text field.
     DialogType(char),
     /// Remove one dialog text character.
     DialogBackspace,
-    /// Replace the picker filter.
-    SetPickerQuery(String),
-    /// Move the picker cursor to one visible row.
-    PickerHover(usize),
+    /// Replace the open chooser's filter.
+    SetChoiceQuery(String),
+    /// Move a chooser cursor to one visible row.
+    ChoiceHover(usize),
     /// Settle one properties job into the dialog.
     PropsSettle {
         /// The stamped generation.
@@ -774,12 +772,16 @@ impl ShellState {
             ShellEvent::LeaveContextSubmenu => self.context_page_action(|page, _| page.leave_submenu()),
             ShellEvent::OpenDialog(dialog) => self.open_dialog(dialog),
             ShellEvent::CloseDialog => self.close_dialog(),
-            ShellEvent::MoveDialog(down) => self.dialog_action(|dialog| dialog.move_selection(down)),
+            ShellEvent::MoveDialog(direction) => self.dialog_action(|dialog| dialog.move_selection(direction)),
             ShellEvent::FocusDialogField(down) => self.dialog_action(|dialog| {
                 if let Some(editor) = dialog.editor_mut() {
                     editor.move_focus(down);
                 } else {
-                    dialog.move_selection(down);
+                    dialog.move_selection(if down {
+                        crate::shell::dialog::Move::Down
+                    } else {
+                        crate::shell::dialog::Move::Up
+                    });
                 }
             }),
             ShellEvent::FocusDialogEditor(field) => self.dialog_action(|dialog| {
@@ -790,11 +792,6 @@ impl ShellState {
             ShellEvent::SetDialogText { field, value } => self.dialog_action(|dialog| {
                 if let Some(editor) = dialog.editor_mut() {
                     editor.set_text(field, value);
-                }
-            }),
-            ShellEvent::DialogToggle(forward) => self.dialog_action(|dialog| {
-                if let Some(editor) = dialog.editor_mut() {
-                    editor.adjust(forward);
                 }
             }),
             ShellEvent::SetBulkStem(stem) => self.dialog_action(|dialog| dialog.set_bulk_stem(stem)),
@@ -828,8 +825,8 @@ impl ShellState {
             ShellEvent::PropsSettle { generation, outcome } => self.dialog_action(|dialog| {
                 dialog.settle_properties(generation, outcome.clone());
             }),
-            ShellEvent::SetPickerQuery(value) => self.dialog_action(|dialog| dialog.picker_filter(value)),
-            ShellEvent::PickerHover(index) => self.dialog_action(|dialog| dialog.picker_hover(index)),
+            ShellEvent::SetChoiceQuery(value) => self.dialog_action(|dialog| dialog.choice_filter(value)),
+            ShellEvent::ChoiceHover(index) => self.dialog_action(|dialog| dialog.choice_hover(index)),
             ShellEvent::PickerSettle { generation, outcome } => self.dialog_action(move |dialog| {
                 let _ = dialog.settle_picker(generation, outcome);
             }),
@@ -2159,7 +2156,12 @@ mod tests {
         state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
         state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
-        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b")));
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
+            "q",
+            "b",
+            crate::shell::dialog::Consequence::Reversible,
+            "Confirm",
+        )));
         state.transition(ShellEvent::ViewportResized { width: 80, height: 30 });
         state.transition(ShellEvent::CloseDialog);
         state.transition(ShellEvent::CloseMenu);
@@ -2175,7 +2177,12 @@ mod tests {
         let mut state = state(140, 30);
         state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
         state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
-        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b")));
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
+            "q",
+            "b",
+            crate::shell::dialog::Consequence::Reversible,
+            "Confirm",
+        )));
         // Simulate a viewport that landed without the normal resize path, so
         // only the config change can repair the captured sidebar.
         state.viewport = ShellViewport { width: 40, height: 30 };
@@ -2244,7 +2251,12 @@ mod tests {
     fn a_dialog_opens_and_closes_back_to_files() {
         let mut state = state(120, 24);
 
-        let effects = state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b")));
+        let effects = state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
+            "q",
+            "b",
+            crate::shell::dialog::Consequence::Reversible,
+            "Confirm",
+        )));
         assert_eq!(state.focus_target(), FocusTarget::Dialog);
         assert!(effects.contains(&ShellEffect::DialogChanged));
 

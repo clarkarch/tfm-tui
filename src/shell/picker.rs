@@ -1,7 +1,11 @@
-//! The Open With picker state.
+//! The Open With picker and the archive format picker.
 //!
-//! Owned by the dialog layer through [`crate::shell::dialog::DialogKind::Picker`]
-//! and settled by the runtime's one picker worker.
+//! Both are a [`ChoiceList`] plus their own domain: the picker adds the target,
+//! the discovery generation, the phase, and retry; the format picker adds the
+//! source paths.
+//!
+//! Owned by the dialog layer through [`crate::shell::dialog::DialogKind`] and
+//! settled by the runtime's one picker worker.
 //!
 //! ## States
 //!
@@ -11,14 +15,14 @@
 //! ## Invariants
 //!
 //! - `Ready` implies a non-empty choice list.
-//! - `visible` only names choice indices.
-//! - `selected` is an index into `visible`, or `None`.
-//! - A filter change drops the cursor.
+//! - The shared list keeps its own invariants: the cursor is a visible index,
+//!   and a filter change drops it.
 //! - `Empty` and `Failed` carry no choices and no cursor.
 
 #![allow(unreachable_pub, reason = "the dialog and runtime reach these through the shell tree")]
 
 use crate::desktop::apps::AppChoice;
+use crate::shell::choice::{ChoiceItem, ChoiceList};
 use std::path::PathBuf;
 
 /// What a generation's discovery produced.
@@ -43,31 +47,26 @@ pub enum PickerPhase {
     Failed(String),
 }
 
+impl ChoiceItem for AppChoice {
+    fn matches(&self, needle: &str) -> bool {
+        self.id.as_str().to_lowercase().contains(needle) || self.name.to_lowercase().contains(needle)
+    }
+}
+
 /// One picker for one target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picker {
     target: PathBuf,
     generation: u64,
     phase: PickerPhase,
-    choices: Vec<AppChoice>,
-    filter: String,
-    visible: Vec<usize>,
-    selected: Option<usize>,
+    list: ChoiceList<AppChoice>,
 }
 
 impl Picker {
     /// Opens a picker in the searching phase.
     #[must_use]
     pub fn new(target: PathBuf, generation: u64) -> Self {
-        Self {
-            target,
-            generation,
-            phase: PickerPhase::Searching,
-            choices: Vec::new(),
-            filter: String::new(),
-            visible: Vec::new(),
-            selected: None,
-        }
+        Self { target, generation, phase: PickerPhase::Searching, list: ChoiceList::new(Vec::new()) }
     }
 
     /// The target path.
@@ -85,35 +84,31 @@ impl Picker {
     /// The filter text.
     #[must_use]
     pub fn filter(&self) -> &str {
-        &self.filter
+        self.list.filter()
     }
 
     /// The visible choices.
     #[must_use]
     pub fn choices(&self) -> Vec<&AppChoice> {
-        self.visible.iter().filter_map(|index| self.choices.get(*index)).collect()
+        self.list.visible().collect()
     }
 
     /// The selected choice.
     #[must_use]
     pub fn selected(&self) -> Option<&AppChoice> {
-        self.choice(self.selected?)
+        self.list.selected()
     }
 
     /// The selected visible index.
     #[must_use]
     pub const fn selected_visible(&self) -> Option<usize> {
-        self.selected
+        self.list.selected_visible()
     }
 
     /// Whether a row is selected.
     #[must_use]
     pub const fn has_selection(&self) -> bool {
-        self.selected.is_some()
-    }
-
-    fn choice(&self, visible: usize) -> Option<&AppChoice> {
-        self.choices.get(*self.visible.get(visible)?)
+        self.list.has_selection()
     }
 
     /// Settles one generation. Returns whether it applied.
@@ -124,23 +119,22 @@ impl Picker {
         match outcome {
             PickerOutcome::Apps(choices) if choices.is_empty() => {
                 self.phase = PickerPhase::Empty;
-                self.choices.clear();
-                self.visible.clear();
+                self.list.clear();
             }
             PickerOutcome::Apps(choices) => {
                 self.phase = PickerPhase::Ready;
-                self.choices = choices;
-                self.refill();
+                self.list.replace(choices);
+                // The first match takes the cursor so Enter and the highlight
+                // work immediately.
+                if self.list.visible_len() > 0 {
+                    self.list.select(0);
+                }
             }
             PickerOutcome::Failed(reason) => {
                 self.phase = PickerPhase::Failed(reason);
-                self.choices.clear();
-                self.visible.clear();
+                self.list.clear();
             }
         }
-        // The first match takes the cursor so Enter and the highlight work
-        // immediately; an empty list keeps no cursor.
-        self.selected = (!self.visible.is_empty()).then_some(0);
         true
     }
 
@@ -149,53 +143,29 @@ impl Picker {
     pub fn retry(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.phase = PickerPhase::Searching;
-        self.choices.clear();
-        self.visible.clear();
-        self.selected = None;
+        self.list.clear();
         self.generation
     }
 
     /// Replaces the filter and drops the cursor.
     pub fn set_filter(&mut self, filter: String) {
-        self.filter = filter;
-        self.refill();
-        self.selected = None;
-    }
-
-    fn refill(&mut self) {
-        let needle = self.filter.to_lowercase();
-        self.visible = self
-            .choices
-            .iter()
-            .enumerate()
-            .filter(|(_, choice)| {
-                needle.is_empty()
-                    || choice.id.as_str().to_lowercase().contains(&needle)
-                    || choice.name.to_lowercase().contains(&needle)
-            })
-            .map(|(index, _)| index)
-            .collect();
+        self.list.set_filter(filter);
     }
 
     /// Moves the cursor over the visible rows.
     pub fn move_cursor(&mut self, down: bool) {
-        let len = self.visible.len();
-        if len == 0 {
-            self.selected = None;
-            return;
-        }
-        self.selected = match self.selected {
-            None => Some(if down { 0 } else { len - 1 }),
-            Some(current) if down => Some((current + 1).min(len - 1)),
-            Some(current) => Some(current.saturating_sub(1)),
-        };
+        self.list.move_cursor(down);
     }
 
     /// Selects one visible row by click.
     pub fn select(&mut self, visible: usize) {
-        if visible < self.visible.len() {
-            self.selected = Some(visible);
-        }
+        self.list.select(visible);
+    }
+}
+
+impl ChoiceItem for crate::fs::archive::write::CompressChoice {
+    fn matches(&self, needle: &str) -> bool {
+        self.label().to_lowercase().contains(needle) || self.extension().to_lowercase().contains(needle)
     }
 }
 
@@ -203,8 +173,7 @@ impl Picker {
 /// waiting to be compressed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatPicker {
-    choices: Vec<crate::fs::archive::write::CompressChoice>,
-    selected: usize,
+    list: ChoiceList<crate::fs::archive::write::CompressChoice>,
     sources: Vec<PathBuf>,
 }
 
@@ -213,20 +182,34 @@ impl FormatPicker {
     #[must_use]
     pub fn new(sources: Vec<PathBuf>, default: crate::fs::archive::write::CompressChoice) -> Self {
         let choices = crate::fs::archive::write::picker_choices();
-        let selected = choices.iter().position(|choice| *choice == default).unwrap_or(0);
-        Self { choices, selected, sources }
+        let mut list = ChoiceList::new(choices);
+        if let Some(index) = list.items().iter().position(|choice| *choice == default) {
+            list.select_item(index);
+        }
+        Self { list, sources }
     }
 
-    /// The formats on offer.
+    /// The filter text.
     #[must_use]
-    pub fn choices(&self) -> &[crate::fs::archive::write::CompressChoice] {
-        &self.choices
+    pub fn filter(&self) -> &str {
+        self.list.filter()
+    }
+
+    /// The visible formats.
+    pub fn choices(&self) -> impl Iterator<Item = &crate::fs::archive::write::CompressChoice> {
+        self.list.visible()
     }
 
     /// The highlighted format.
     #[must_use]
     pub fn selected_choice(&self) -> Option<crate::fs::archive::write::CompressChoice> {
-        self.choices.get(self.selected).copied()
+        self.list.selected().copied()
+    }
+
+    /// The highlighted visible index.
+    #[must_use]
+    pub const fn selected_visible(&self) -> Option<usize> {
+        self.list.selected_visible()
     }
 
     /// The paths waiting to be compressed.
@@ -235,13 +218,19 @@ impl FormatPicker {
         &self.sources
     }
 
+    /// Replaces the filter and drops the cursor.
+    pub fn set_filter(&mut self, filter: String) {
+        self.list.set_filter(filter);
+    }
+
     /// Move the format cursor, clamped to the list.
     pub fn move_cursor(&mut self, down: bool) {
-        if self.choices.is_empty() {
-            return;
-        }
-        self.selected =
-            if down { (self.selected + 1).min(self.choices.len() - 1) } else { self.selected.saturating_sub(1) };
+        self.list.move_cursor(down);
+    }
+
+    /// Selects one visible row by click.
+    pub fn select(&mut self, visible: usize) {
+        self.list.select(visible);
     }
 }
 
@@ -325,7 +314,7 @@ mod tests {
         use crate::fs::archive::ArchiveFormat;
         use crate::fs::archive::write::CompressChoice;
         let picker = FormatPicker::new(Vec::new(), CompressChoice::default_choice());
-        assert!(picker.choices().contains(&CompressChoice::InProcess(ArchiveFormat::TarGz)));
+        assert!(picker.choices().any(|choice| *choice == CompressChoice::InProcess(ArchiveFormat::TarGz)));
         assert_eq!(picker.selected_choice(), Some(CompressChoice::InProcess(ArchiveFormat::TarGz)));
         let picker = FormatPicker::new(Vec::new(), CompressChoice::InProcess(ArchiveFormat::Zip));
         assert_eq!(picker.selected_choice(), Some(CompressChoice::InProcess(ArchiveFormat::Zip)));
@@ -334,6 +323,17 @@ mod tests {
         assert_eq!(picker.selected_choice(), Some(CompressChoice::default_choice()), "the cursor clamps");
         picker.move_cursor(true);
         assert_eq!(picker.selected_choice(), Some(CompressChoice::InProcess(ArchiveFormat::Tar)));
+    }
+
+    #[test]
+    fn the_format_filter_matches_label_and_extension() {
+        let mut picker = FormatPicker::new(Vec::new(), crate::fs::archive::write::CompressChoice::default_choice());
+        picker.set_filter("zip".to_owned());
+        let labels: Vec<&str> = picker.choices().map(|choice| choice.label()).collect();
+        assert!(labels.iter().any(|label| label.eq_ignore_ascii_case("Zip")), "{labels:?}");
+        picker.set_filter("tar.gz".to_owned());
+        let extensions: Vec<&str> = picker.choices().map(|choice| choice.extension()).collect();
+        assert!(extensions.contains(&"tar.gz"), "{extensions:?}");
     }
 
     #[test]

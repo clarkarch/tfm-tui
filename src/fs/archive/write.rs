@@ -72,14 +72,29 @@ pub const fn write_extension(format: ArchiveFormat) -> &'static str {
 #[must_use]
 pub const fn write_label(format: ArchiveFormat) -> &'static str {
     match format {
-        ArchiveFormat::Zip => "zip · universal, per-file compression",
-        ArchiveFormat::Tar => "tar · uncompressed tape archive",
-        ArchiveFormat::TarGz => "tar.gz · gzip, the usual choice",
-        ArchiveFormat::TarBz2 => "tar.bz2 · bzip2, slower and smaller",
-        ArchiveFormat::TarXz => "tar.xz · xz, smallest of the tar family",
-        ArchiveFormat::TarZst => "tar.zst · zstd, fast and small",
-        ArchiveFormat::SevenZ => "7z · solid container, best ratio",
-        ArchiveFormat::Rar => "rar · cannot be created",
+        ArchiveFormat::Zip => "Zip",
+        ArchiveFormat::Tar => "Tar",
+        ArchiveFormat::TarGz => "Tar.gz",
+        ArchiveFormat::TarBz2 => "Tar.bz2",
+        ArchiveFormat::TarXz => "Tar.xz",
+        ArchiveFormat::TarZst => "Tar.zst",
+        ArchiveFormat::SevenZ => "7z",
+        ArchiveFormat::Rar => "Rar",
+    }
+}
+
+/// The one-line tradeoff for the format picker footer.
+#[must_use]
+pub const fn write_tradeoff(format: ArchiveFormat) -> &'static str {
+    match format {
+        ArchiveFormat::Zip => "Per-file compression, universally readable.",
+        ArchiveFormat::Tar => "No compression: fastest, largest.",
+        ArchiveFormat::TarGz => "gzip: fast and balanced.",
+        ArchiveFormat::TarBz2 => "bzip2: compact, slow.",
+        ArchiveFormat::TarXz => "xz: the smallest, slower.",
+        ArchiveFormat::TarZst => "zstd: fast and small.",
+        ArchiveFormat::SevenZ => "Solid container: the best ratio.",
+        ArchiveFormat::Rar => "This build cannot create it.",
     }
 }
 
@@ -696,6 +711,21 @@ mod tests {
         assert!(matches!(result, Err(crate::fs::archive::ArchiveError::Cancelled)));
         assert!(!tree.root.join(temp).exists(), "no temp survives a cancel");
     }
+
+    #[test]
+    fn format_labels_are_short_and_tradeoffs_do_not_repeat_them() {
+        use super::{CompressChoice, write_tradeoff};
+        use crate::fs::archive::external::EXTERNAL_FILTERS;
+        for filter in EXTERNAL_FILTERS {
+            let choice = CompressChoice::External(filter);
+            assert!(!choice.label().contains(choice.extension()), "label {:?}", choice.label());
+            assert!(!choice.tradeoff().contains(choice.extension()), "note {:?}", choice.tradeoff());
+        }
+        let xz = write_tradeoff(ArchiveFormat::TarXz);
+        let bz2 = write_tradeoff(ArchiveFormat::TarBz2);
+        assert!(xz.contains("smallest"), "{xz}");
+        assert!(!bz2.contains("smallest"), "only one format claims the smallest: {bz2}");
+    }
 }
 
 /// One row the compress picker offers.
@@ -728,7 +758,16 @@ impl CompressChoice {
     pub const fn label(self) -> &'static str {
         match self {
             Self::InProcess(format) => write_label(format),
-            Self::External(filter) => filter.label(),
+            Self::External(filter) => filter.short_label(),
+        }
+    }
+
+    /// The tradeoff note shown under the list.
+    #[must_use]
+    pub const fn tradeoff(self) -> &'static str {
+        match self {
+            Self::InProcess(format) => write_tradeoff(format),
+            Self::External(filter) => filter.needs_note(),
         }
     }
 

@@ -541,7 +541,14 @@ impl ShellRuntime {
                 }
             });
             self.pending_commands = Some(specs);
-            self.open_confirm(cx, "Run this command?", &text, super::dialogs::DialogFollowup::Command);
+            self.open_confirm(
+                cx,
+                "Run this command?",
+                &text,
+                crate::shell::dialog::Consequence::Reversible,
+                "Run",
+                super::dialogs::DialogFollowup::Command,
+            );
             return;
         }
         self.submit_command_specs(cx.app(), specs, &command.label);

@@ -276,9 +276,8 @@ impl PropertiesBody {
                     words,
                     index,
                     properties.selected() == index,
-                    base,
-                    muted,
-                    selected_bg,
+                    resolved,
+                    surface,
                     proxy,
                 );
                 if let Some(popup) = properties.popup()
@@ -386,7 +385,7 @@ impl PropertiesBody {
         self.rows.add(&row);
     }
 
-    /// One centered clickable row, using the same selection surface as a row.
+    /// One centered clickable row, using the shared option palette.
     #[allow(clippy::too_many_arguments, reason = "one clickable field carries its palette")]
     #[allow(clippy::unused_self, reason = "the field pushes its row into the body")]
     fn field_clickable(
@@ -396,28 +395,33 @@ impl PropertiesBody {
         value: &str,
         index: usize,
         focused: bool,
-        label_fg: OpenColor,
-        value_fg: OpenColor,
-        selected_bg: OpenColor,
+        resolved: &ResolvedTheme,
+        surface: OpenColor,
         proxy: &AppProxy,
     ) {
+        let paint = super::option::paint(
+            if focused { super::option::OptionState::Selected } else { super::option::OptionState::Resting },
+            resolved,
+            surface,
+        );
         let row = View::new(app).row().height(1).width(Length::Percent(100.0)).justify(Justify::Center);
-        let inner = View::new(app).row().height(1).width(FIELD_WIDTH).mouse_pointer(MousePointer::POINTER);
+        let inner = View::new(app).row().height(1).width(FIELD_WIDTH).bg(paint.background).mouse_pointer(paint.pointer);
         let name = Text::new(app, truncate(label, usize::from(LABEL_WIDTH)))
             .height(1)
             .width(LABEL_WIDTH)
             .selectable(false)
-            .fg(label_fg);
+            .bg(paint.background)
+            .fg(paint.foreground);
         let value = Text::new(app, truncate(value, usize::from(VALUE_WIDTH)))
             .height(1)
             .grow(1.0)
             .truncate(true)
             .selectable(false)
-            .fg(value_fg);
-        if focused {
-            inner.bg(selected_bg);
-            name.bg(selected_bg);
-            value.bg(selected_bg);
+            .bg(paint.background)
+            .fg(paint.foreground);
+        if paint.dim {
+            name.dim();
+            value.dim();
         }
         let click = proxy.clone();
         inner.on_click(move |cx, _| {

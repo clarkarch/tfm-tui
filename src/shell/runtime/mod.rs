@@ -371,16 +371,15 @@ impl ShellRuntime {
             }
             RuntimeEvent::ContextMenuOpenSelected => dispatch::context::menu_open_selected(self, cx),
             RuntimeEvent::ContextMenuCloseSubmenu => dispatch::context::menu_close_submenu(self, cx),
-            RuntimeEvent::DialogMove(down) => dispatch::dialog::move_cursor(self, cx, *down),
+            RuntimeEvent::DialogMove(direction) => dispatch::dialog::move_cursor(self, cx, *direction),
             RuntimeEvent::DialogFocus(down) => dispatch::dialog::focus(self, cx, *down),
             RuntimeEvent::DialogText { field, value } => dispatch::dialog::text(self, cx, *field, value),
-            RuntimeEvent::DialogToggle(forward) => dispatch::dialog::toggle(self, cx, *forward),
             RuntimeEvent::DialogType(character) => dispatch::dialog::type_char(self, cx, *character),
             RuntimeEvent::DialogBackspace => dispatch::dialog::backspace(self, cx),
             RuntimeEvent::DialogActivate(index) => dispatch::dialog::activate(self, cx, *index),
             RuntimeEvent::DialogEscape => dispatch::dialog::escape(self, cx),
-            RuntimeEvent::PickerQuery(value) => dispatch::dialog::picker_query(self, cx, value),
-            RuntimeEvent::PickerRetry => dispatch::dialog::picker_retry(self, cx),
+            RuntimeEvent::ChoiceQuery(value) => dispatch::dialog::choice_query(self, cx, value),
+            RuntimeEvent::ChoiceRetry => dispatch::dialog::choice_retry(self, cx),
             RuntimeEvent::PickerApps { generation, outcome } => {
                 dispatch::dialog::picker_apps(self, cx, *generation, outcome.clone());
             }
@@ -1986,7 +1985,12 @@ mod tests {
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
         let mut held = runtime.borrow_mut();
-        held.state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("Reset", "All menus?")));
+        held.state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
+            "Reset",
+            "All menus?",
+            crate::shell::dialog::Consequence::Destructive,
+            "Reset",
+        )));
         held.sync_dialog(&app);
         drop(held);
 
@@ -6099,7 +6103,7 @@ mod tests {
             "the conflict prompt opens for a taken name"
         );
         // The conflict starts on Keep both; move up to Replace and confirm.
-        let _ = app.proxy().send(RuntimeEvent::DialogMove(false));
+        let _ = app.proxy().send(RuntimeEvent::DialogMove(crate::shell::dialog::Move::Up));
         let _ = app.proxy().send(RuntimeEvent::DialogActivate(usize::MAX));
         assert!(
             app.wait_until(Duration::from_secs(10), || { std::fs::read(&victim).is_ok_and(|bytes| bytes == b"hello") }),
@@ -6150,7 +6154,7 @@ mod tests {
         let _ = app.proxy().send(super::RuntimeEvent::Action(Action::CompressTo));
         app.advance(Duration::from_millis(120));
         assert!(runtime.borrow().state.dialog().is_some(), "the format picker opens");
-        let _ = app.proxy().send(super::RuntimeEvent::DialogActivate(1));
+        let _ = app.proxy().send(super::RuntimeEvent::DialogActivate(usize::MAX));
         let output = tree.root.join("notes.txt.tar.gz");
         assert!(app.wait_until(Duration::from_secs(10), || output.is_file()), "the archive appears");
         assert!(

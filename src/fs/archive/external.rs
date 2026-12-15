@@ -168,6 +168,32 @@ impl ExternalFilter {
         }
     }
 
+    /// The short picker label, without the repeated suffix.
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Compress => "Compress",
+            Self::Lz => "Lzip",
+            Self::Lz4 => "Lz4",
+            Self::Lzma => "Lzma",
+            Self::Lzo => "Lzop",
+            Self::Br => "Brotli",
+        }
+    }
+
+    /// The footer note for the picker.
+    #[must_use]
+    pub const fn needs_note(self) -> &'static str {
+        match self {
+            Self::Compress => "Needs the compress tool.",
+            Self::Lz => "Needs the lzip tool.",
+            Self::Lz4 => "Needs the lz4 tool.",
+            Self::Lzma => "Needs the lzma tool.",
+            Self::Lzo => "Needs the lzop tool.",
+            Self::Br => "Needs the brotli tool.",
+        }
+    }
+
     /// The compressor program the filter needs.
     #[must_use]
     pub const fn program(self) -> &'static str {

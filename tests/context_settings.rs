@@ -851,7 +851,6 @@ fn a_new_command_joins_the_layout_and_keeps_the_page() -> TestResult {
     app.type_text("Test");
     app.press("tab");
     app.type_text("true");
-    app.press("down");
     app.press("enter");
     assert!(wait_for_config(&tree, "label = \"Test\""), "the command saves:\n{}", app.render().text());
     app.advance(Duration::from_millis(200));
@@ -878,7 +877,6 @@ fn the_command_editor_uses_the_native_input_cursor() -> TestResult {
     app.type_text("e");
     app.press("tab");
     app.type_text("true");
-    app.press("down");
     app.press("enter");
     assert!(
         wait_for_config(&tree, "label = \"Test\""),
@@ -942,7 +940,6 @@ fn an_available_command_edits_from_its_edit_cell() -> TestResult {
     app.type_text("Test");
     app.press("tab");
     app.type_text("true");
-    app.press("down");
     app.press("enter");
     assert!(wait_for_config(&tree, "label = \"Test\""), "the command saves");
     app.advance(Duration::from_millis(200));
@@ -1173,5 +1170,31 @@ fn the_active_tab_and_surface_are_lit_and_the_surfaces_sit_on_their_own_row() ->
     let frame = app.render();
     assert_eq!(frame.cell(background, u32::try_from(surface_row)?).expect("the selected surface").fg, files_fg);
     assert_eq!(frame.cell(files, u32::try_from(surface_row)?).expect("the resting surface").fg, background_fg);
+    Ok(())
+}
+
+#[test]
+fn a_remapped_nav_key_still_types_in_a_text_field() -> TestResult {
+    use tfm::keys::action::Action;
+    let tree = Tree::new("remap-text")?;
+    let app = TestApp::new(120, 30);
+    let shell = open_page(&app, &tree);
+    app.advance(Duration::from_millis(200));
+    show_new_command(&app);
+    app.advance(Duration::from_millis(320));
+    // The Label field is focused and is a text Input.
+    shell.set_binding(Action::MoveDown, vec!["j".to_owned()])?;
+    app.event(opentui::input::Event::Wake);
+    app.type_text("j");
+    app.advance(Duration::from_millis(120));
+    let text = app.render().text();
+    assert!(
+        text.lines().any(|line| line.contains("Label") && line.contains('j')),
+        "the letter reaches the focused input:\n{text}"
+    );
+    assert!(
+        text.contains("Label: the name shown in the menu."),
+        "navigation did not steal the letter, so focus stays on Label:\n{text}"
+    );
     Ok(())
 }

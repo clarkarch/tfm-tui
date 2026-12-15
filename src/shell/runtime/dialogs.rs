@@ -112,9 +112,19 @@ impl ShellRuntime {
         let index = if index == usize::MAX { dialog.selected() } else { index };
         match dialog.kind().clone() {
             DialogKind::Command(editor) => {
-                // Enter in a text field is a Save shortcut. The action row
-                // keeps its own cursor for Down then Enter.
-                let index = if requested == usize::MAX && editor.focus.is_text() { 1 } else { index };
+                // Enter in a text field is a Save shortcut. On an action it
+                // activates that action; on any other field it does nothing.
+                let index = if requested == usize::MAX {
+                    if editor.focus.is_text() {
+                        1
+                    } else if editor.focus.is_action() {
+                        editor.action_index().unwrap_or(0)
+                    } else {
+                        return;
+                    }
+                } else {
+                    index
+                };
                 self.activate_editor(cx, index, dialog);
             }
             DialogKind::BulkRename { .. } => {
@@ -161,7 +171,9 @@ impl ShellRuntime {
                 }
             }
             DialogKind::Conflict { .. } => {
-                self.conflict_answer(cx, dialog.conflict_choice());
+                let answer =
+                    if requested == usize::MAX { dialog.conflict_choice() } else { dialog.conflict_choice_at(index) };
+                self.conflict_answer(cx, answer);
             }
             DialogKind::Confirm { .. } => {
                 if index == 1
@@ -176,11 +188,15 @@ impl ShellRuntime {
                 self.launch_picker_choice(cx, picked);
             }
             DialogKind::Properties(_) => self.activate_property(cx, (requested != usize::MAX).then_some(index)),
-            DialogKind::ArchiveFormat(picker) => {
-                let compress = requested == usize::MAX || index == 1;
+            DialogKind::ArchiveFormat(mut picker) => {
+                if requested != usize::MAX {
+                    picker.select(index);
+                }
+                let format = picker.selected_choice();
+                let sources = picker.sources().to_vec();
                 self.close_dialog(cx);
-                if compress && let Some(format) = picker.selected_choice() {
-                    self.start_compression(cx.app(), picker.sources().to_vec(), format);
+                if let Some(format) = format {
+                    self.start_compression(cx.app(), sources, format);
                 }
             }
         }
@@ -265,6 +281,8 @@ impl ShellRuntime {
                 for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::confirm(
                     "Delete command?",
                     &format!("'{label}' is removed from every menu."),
+                    crate::shell::dialog::Consequence::Destructive,
+                    "Delete",
                 ))) {
                     self.apply_effect(cx.app(), effect);
                 }
@@ -336,10 +354,18 @@ impl ShellRuntime {
         }
     }
 
-    /// Opens a destructive confirm.
-    pub(super) fn open_confirm(&mut self, cx: &mut Cx<'_>, title: &str, body: &str, followup: DialogFollowup) {
+    /// Opens a confirm with its consequence named.
+    pub(super) fn open_confirm(
+        &mut self,
+        cx: &mut Cx<'_>,
+        title: &str,
+        body: &str,
+        consequence: crate::shell::dialog::Consequence,
+        verb: &'static str,
+        followup: DialogFollowup,
+    ) {
         self.pending_dialog = Some(followup);
-        for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::confirm(title, body))) {
+        for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::confirm(title, body, consequence, verb))) {
             self.apply_effect(cx.app(), effect);
         }
     }

@@ -1776,7 +1776,14 @@ impl ShellRuntime {
             return;
         }
         let body = if paths.len() == 1 { paths[0].display().to_string() } else { format!("{} items", paths.len()) };
-        self.open_confirm(cx, "Delete permanently?", &body, super::dialogs::DialogFollowup::DeleteForever(paths));
+        self.open_confirm(
+            cx,
+            "Delete permanently?",
+            &body,
+            crate::shell::dialog::Consequence::Destructive,
+            "Delete",
+            super::dialogs::DialogFollowup::DeleteForever(paths),
+        );
     }
 
     /// Confirm and empty the Trash.
@@ -1786,7 +1793,14 @@ impl ShellRuntime {
             let roots = crate::fs::trash::all_roots(environment.home(), environment.data_home(), &table);
             format!("{} items in every trash root are removed.", crate::fs::trash::count_entries(&roots))
         });
-        self.open_confirm(cx, "Empty Trash?", &body, super::dialogs::DialogFollowup::EmptyTrash);
+        self.open_confirm(
+            cx,
+            "Empty Trash?",
+            &body,
+            crate::shell::dialog::Consequence::Destructive,
+            "Empty",
+            super::dialogs::DialogFollowup::EmptyTrash,
+        );
     }
 
     /// Restore the trashed selection.

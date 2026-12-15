@@ -66,6 +66,7 @@
 //! Solid regions use filled surfaces without panel borders. Outline regions use
 //! rounded borders and transparent resting surfaces.
 
+pub(crate) mod choice;
 pub(crate) mod command_editor;
 pub(crate) mod context_menu;
 pub(crate) mod context_menu_view;

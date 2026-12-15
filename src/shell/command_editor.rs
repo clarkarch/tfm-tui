@@ -45,13 +45,15 @@ pub enum EditorField {
     Test,
     /// The Save button.
     Save,
+    /// The Delete button.
+    Delete,
     /// The Cancel button.
     Cancel,
 }
 
 impl EditorField {
-    /// Every field in tab order.
-    pub const ALL: [Self; 17] = [
+    /// Every field in reading order.
+    pub const ALL: [Self; 18] = [
         Self::Label,
         Self::Command,
         Self::Shell,
@@ -68,13 +70,64 @@ impl EditorField {
         Self::Timeout,
         Self::Test,
         Self::Save,
+        Self::Delete,
         Self::Cancel,
     ];
+
+    /// The fields that exist for one editor, in reading order. Delete only
+    /// exists for an existing command.
+    #[must_use]
+    pub fn fields(existing: bool) -> Vec<Self> {
+        Self::ALL.iter().copied().filter(|field| existing || *field != Self::Delete).collect()
+    }
 
     /// Whether the field is a text input.
     #[must_use]
     pub const fn is_text(self) -> bool {
         matches!(self, Self::Label | Self::Command | Self::Icon)
+    }
+
+    /// Whether the field is one of the action buttons.
+    #[must_use]
+    pub const fn is_action(self) -> bool {
+        matches!(self, Self::Test | Self::Save | Self::Delete | Self::Cancel)
+    }
+
+    /// The flat action index of an action field.
+    #[must_use]
+    pub const fn action_index(self, existing: bool) -> Option<usize> {
+        match self {
+            Self::Test => Some(0),
+            Self::Save => Some(1),
+            Self::Delete if existing => Some(2),
+            Self::Cancel => Some(if existing { 3 } else { 2 }),
+            _ => None,
+        }
+    }
+
+    /// The one-line help for the focused field.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Label => "Label: the name shown in the menu.",
+            Self::Command => "Command: argv by default; shell mode runs it through sh -c.",
+            Self::Shell => "Shell: run the command through a shell.",
+            Self::Files => "Files: show it in the file area.",
+            Self::Background => "Background: show it in the background menu.",
+            Self::Trash => "Trash: show it in the trash menu.",
+            Self::Sidebar => "Sidebar: show it in the sidebar menu.",
+            Self::Targets => "Targets: run once for each selected item.",
+            Self::Folder => "Folder: the working directory.",
+            Self::Mode => "Mode: background, capture, or detached.",
+            Self::Confirm => "Confirm: ask before running.",
+            Self::Refresh => "Refresh: reload the listing afterwards.",
+            Self::Icon => "Icon: the catalog role shown in the menu.",
+            Self::Timeout => "Timeout: the test deadline in milliseconds.",
+            Self::Test => "Test: run it against one sample path.",
+            Self::Save => "Save: validate and store it.",
+            Self::Delete => "Delete: remove it from every menu.",
+            Self::Cancel => "Cancel: close without saving.",
+        }
     }
 }
 
@@ -112,11 +165,29 @@ impl CommandEditor {
         Self { command, existing: true, focus: EditorField::Label, error: None, test: None }
     }
 
-    /// Moves field focus.
+    /// Moves field focus in reading order.
     pub fn move_focus(&mut self, down: bool) {
-        let index = EditorField::ALL.iter().position(|field| *field == self.focus).unwrap_or(0);
-        let next = if down { (index + 1).min(EditorField::ALL.len() - 1) } else { index.saturating_sub(1) };
-        if let Some(field) = EditorField::ALL.get(next) {
+        let fields = EditorField::fields(self.existing);
+        let index = fields.iter().position(|field| *field == self.focus).unwrap_or(0);
+        let next = if down { (index + 1).min(fields.len().saturating_sub(1)) } else { index.saturating_sub(1) };
+        if let Some(field) = fields.get(next) {
+            self.focus = *field;
+        }
+    }
+
+    /// The flat action index of the focused field.
+    #[must_use]
+    pub const fn action_index(&self) -> Option<usize> {
+        self.focus.action_index(self.existing)
+    }
+
+    /// Moves between the action buttons while one is focused.
+    pub fn move_action(&mut self, forward: bool) {
+        let actions: Vec<EditorField> =
+            EditorField::fields(self.existing).into_iter().filter(|field| field.is_action()).collect();
+        let index = actions.iter().position(|field| *field == self.focus).unwrap_or(0);
+        let next = if forward { (index + 1).min(actions.len().saturating_sub(1)) } else { index.saturating_sub(1) };
+        if let Some(field) = actions.get(next) {
             self.focus = *field;
         }
     }

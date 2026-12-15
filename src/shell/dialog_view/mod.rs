@@ -3,7 +3,10 @@
 //! A full-screen scrim and one centered panel. Destructive rows carry the error
 //! tint; the command editor mounts native `Input` fields and a live preview.
 
-mod picker;
+mod action_bar;
+mod choice;
+mod layout;
+mod option;
 mod properties;
 mod props_toggles;
 
@@ -13,15 +16,16 @@ use super::state::ShellEvent;
 use crate::config::UiStyle;
 use crate::fs::bulk_rename::{NumberStyle, preview_names};
 use crate::icons::IconSettings;
-use crate::icons::catalog::CLOSE_ROLE;
+use crate::icons::catalog::{CHECK_ROLE, CLOSE_ROLE};
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::ResolvedTheme;
+use action_bar::ActionBarView;
+use choice::{ChoiceBody, ChoiceModel, ChoiceRow, ChoiceStatus};
 use opentui::prelude::{
-    Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Input, Justify, Length, MouseButton,
-    MouseEventKind, MousePointer, Sides, Text, Theme, View, Widget,
+    App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Input, Justify, Length, MouseButton,
+    MouseEventKind, MousePointer, Sides, Text, Theme, View, Widget, WrapMode,
 };
-use picker::PickerBody;
 use properties::PropertiesBody;
 use props_toggles::PropsToggles;
 
@@ -33,6 +37,8 @@ const BULK_WIDTH: u16 = 76;
 const PICKER_WIDTH: u16 = 60;
 /// The properties panel width.
 const PROPS_WIDTH: u16 = 46;
+/// The command editor panel width.
+const EDITOR_WIDTH: u16 = 76;
 /// The header close slot.
 const CLOSE_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// The bulk name column label width.
@@ -49,17 +55,39 @@ pub(crate) struct DialogView {
     close_icon: IconView,
     editor: CommandEditorView,
     bulk: BulkView,
-    picker: PickerBody,
+    choice: ChoiceBody,
     properties: PropertiesBody,
     props_toggles: PropsToggles,
     rows: View,
     action_gap: View,
-    buttons: View,
+    action_bar: ActionBarView,
     signature: Vec<String>,
     ui_style: UiStyle,
+    surface: OpenColor,
     close_hover_surface: std::rc::Rc<std::cell::Cell<OpenColor>>,
     close_resting_surface: std::rc::Rc<std::cell::Cell<OpenColor>>,
     close_registered: bool,
+    panel_rect: (u16, u16, u16, u16),
+}
+
+/// The checkbox slot for a surface toggle.
+const CHECK_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
+
+/// One behavior field painted as a label and a value.
+struct FieldCell {
+    field: EditorField,
+    root: View,
+    label: Text,
+    value: Text,
+}
+
+/// One surface checkbox.
+struct SurfaceToggle {
+    field: EditorField,
+    surface: crate::config::context_menu::MenuSurface,
+    root: View,
+    icon: IconView,
+    label: Text,
 }
 
 /// The persistent command editor fields.
@@ -67,16 +95,17 @@ struct CommandEditorView {
     root: View,
     label: Input,
     command: Input,
-    meta: Text,
-    surfaces: Text,
     icon: Input,
-    timeout: Text,
+    fields: Vec<FieldCell>,
+    surfaces: Vec<SurfaceToggle>,
     preview: Text,
     error: Text,
     test: Text,
+    help: Text,
 }
 
 impl CommandEditorView {
+    #[allow(clippy::too_many_lines, reason = "one mount builds the whole approved editor")]
     fn new(app: &App, proxy: &AppProxy) -> Self {
         let root = View::new(app).column().width(Length::Percent(100.0)).grow(1.0).gap(0);
         let inputs = |field: EditorField, longest: usize| {
@@ -100,43 +129,212 @@ impl CommandEditorView {
         let label = inputs(EditorField::Label, 48);
         let command = inputs(EditorField::Command, 1_000);
         let icon = inputs(EditorField::Icon, 32);
-        let meta = Text::new(app, "").height(1).padding_x(1).selectable(false);
-        let surfaces = Text::new(app, "").height(1).padding_x(1).selectable(false);
-        let timeout = Text::new(app, "").height(1).selectable(false);
+
+        let mut fields = Vec::new();
+        let mut field = |kind: EditorField, name: &str| {
+            let root = View::new(app).row().height(1).padding_x(1).gap(1).grow(1.0);
+            let label = Text::new(app, name).width(8).selectable(false);
+            root.add(&label);
+            let value = Text::new(app, "").height(1).grow(1.0).truncate(true).selectable(false);
+            root.add(&value);
+            let click = proxy.clone();
+            root.on_click(move |cx, _| {
+                cx.stop_propagation();
+                let _ = click.send(RuntimeEvent::State(ShellEvent::FocusDialogEditor(kind)));
+            });
+            fields.push(FieldCell { field: kind, root: root.clone(), label, value });
+            root
+        };
+        let shell = field(EditorField::Shell, "Shell");
+        let targets = field(EditorField::Targets, "Targets");
+        let folder = field(EditorField::Folder, "Folder");
+        let confirm = field(EditorField::Confirm, "Confirm");
+        let refresh = field(EditorField::Refresh, "Refresh");
+        let mode = field(EditorField::Mode, "Mode");
+        let timeout = field(EditorField::Timeout, "Timeout");
+
+        let mut surfaces = Vec::new();
+        let surface_row = View::new(app).row().height(1).padding_x(1).gap(1);
+        surface_row.add(&Text::new(app, "Surfaces").width(8).selectable(false));
+        for (kind, surface, name) in [
+            (EditorField::Files, crate::config::context_menu::MenuSurface::Files, "Files"),
+            (EditorField::Background, crate::config::context_menu::MenuSurface::Background, "Background"),
+            (EditorField::Trash, crate::config::context_menu::MenuSurface::Trash, "Trash"),
+            (EditorField::Sidebar, crate::config::context_menu::MenuSurface::Sidebar, "Sidebar"),
+        ] {
+            let root = View::new(app).row().height(1).gap(1);
+            let mut checkbox = IconView::new(app, CHECK_SLOT.width(), CHECK_SLOT.height());
+            checkbox.exempt_from_dim();
+            let slot = View::new(app).width(CHECK_SLOT.width()).height(CHECK_SLOT.height()).child(checkbox.slot());
+            let label = Text::new(app, name).height(1).selectable(false);
+            root.add(&slot);
+            root.add(&label);
+            let click = proxy.clone();
+            root.on_click(move |cx, _| {
+                cx.stop_propagation();
+                let _ = click.send(RuntimeEvent::State(ShellEvent::FocusDialogEditor(kind)));
+            });
+            surface_row.add(&root);
+            surfaces.push(SurfaceToggle { field: kind, surface, root, icon: checkbox, label });
+        }
+
         let preview = Text::new(app, "").height(1).padding_x(1).truncate(true).selectable(false);
         let error = Text::new(app, "").height(1).padding_x(1).truncate(true).selectable(false);
         let test = Text::new(app, "").height(1).padding_x(1).truncate(true).selectable(false);
+        let help = Text::new(app, "").height(1).padding_x(1).truncate(true).selectable(false);
+
         root.add(&field_row(app, "Label", &label));
         root.add(&field_row(app, "Command", &command));
-        root.add(&meta);
-        root.add(&surfaces);
+        let behavior = View::new(app).row().height(1);
+        behavior.add(&shell);
+        behavior.add(&targets);
+        behavior.add(&folder);
+        root.add(&behavior);
+        let options = View::new(app).row().height(1);
+        options.add(&confirm);
+        options.add(&refresh);
+        options.add(&mode);
+        root.add(&options);
+        root.add(&timeout);
+        root.add(&surface_row);
         let icon_row = View::new(app).row().height(1).padding_x(1).gap(1);
         icon_row.add(&Text::new(app, "Icon").width(8).selectable(false));
         icon_row.add(&icon);
-        icon_row.add(&timeout);
         root.add(&icon_row);
         root.add(&preview);
         root.add(&error);
         root.add(&test);
-        Self { root, label, command, meta, surfaces, icon, timeout, preview, error, test }
+        root.add(&help);
+        Self { root, label, command, icon, fields, surfaces, preview, error, test, help }
     }
 
     fn set_visible(&self, visible: bool) {
         self.root.visible(visible);
     }
 
-    fn color(&self, resolved: &ResolvedTheme, surface: OpenColor) {
-        let text = super::theme_adapter::to_open_color(resolved.text_base);
+    /// The surface checkbox roles, slots, and mounted presentations.
+    #[cfg(test)]
+    fn surface_checks(
+        &self,
+    ) -> Vec<(EditorField, &'static str, IconSlotSize, crate::icons::view::IconSlotPresentation)> {
+        self.surfaces.iter().map(|toggle| (toggle.field, CHECK_ROLE, CHECK_SLOT, toggle.icon.presentation())).collect()
+    }
+
+    /// Whether the label Input currently owns the keyboard.
+    #[cfg(test)]
+    fn label_focused(&self) -> bool {
+        self.label.is_focused()
+    }
+
+    /// The rows this editor mounts for one state.
+    fn rows(editor: &super::dialog::CommandEditor) -> u16 {
+        let mut rows: u16 = 9;
+        if editor.error.is_some() {
+            rows = rows.saturating_add(1);
+        }
+        if editor.test.is_some() {
+            rows = rows.saturating_add(1);
+        }
+        rows
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one paint carries the editor state, theme, and icon sink")]
+    fn sync(
+        &mut self,
+        editor: &super::dialog::CommandEditor,
+        resolved: &ResolvedTheme,
+        surface: OpenColor,
+        icons: &mut IconRuntime,
+        icon_settings: IconSettings,
+    ) -> bool {
+        load_input(&self.label, &editor.command.label);
+        load_input(&self.command, &editor.command.run);
+        load_input(&self.icon, &editor.command.icon);
+
+        let base = super::theme_adapter::to_open_color(resolved.text_base);
+        let muted = super::theme_adapter::to_open_color(resolved.text_muted);
         let selected = super::theme_adapter::to_open_color(resolved.surface_selected);
         let text_selection = super::theme_adapter::text_selection_colors(resolved);
         for input in [&self.label, &self.command, &self.icon] {
-            input.colors(text, surface).focused_colors(text, selected).selection_colors(text_selection);
+            input.colors(muted, surface).focused_colors(base, selected).selection_colors(text_selection);
         }
-        let muted = super::theme_adapter::to_open_color(resolved.text_muted);
-        for text_widget in [&self.meta, &self.surfaces, &self.timeout, &self.preview, &self.test] {
-            text_widget.fg(muted);
+
+        for cell in &self.fields {
+            let focused = editor.focus == cell.field;
+            let paint = option::paint(
+                if focused { option::OptionState::Selected } else { option::OptionState::Resting },
+                resolved,
+                surface,
+            );
+            cell.root.bg(paint.background);
+            cell.label.fg(paint.foreground).bg(paint.background);
+            cell.value.fg(paint.foreground).bg(paint.background);
+            let text = match cell.field {
+                EditorField::Shell => on_off(editor.command.shell).to_owned(),
+                EditorField::Targets => format!("‹ {} ›", editor.command.targets.as_str()),
+                EditorField::Folder => format!("‹ {} ›", editor.command.folder.as_str()),
+                EditorField::Mode => format!("‹ {} ›", editor.command.mode.as_str()),
+                EditorField::Confirm => on_off(editor.command.confirm).to_owned(),
+                EditorField::Refresh => on_off(editor.command.refresh).to_owned(),
+                EditorField::Timeout => format!("{} ms", editor.command.timeout_ms),
+                _ => String::new(),
+            };
+            cell.value.set_text(text);
         }
+
+        for toggle in &mut self.surfaces {
+            let focused = editor.focus == toggle.field;
+            let checked = editor.command.surfaces.contains(&toggle.surface);
+            let paint = option::paint(
+                if focused { option::OptionState::Selected } else { option::OptionState::Resting },
+                resolved,
+                surface,
+            );
+            toggle.root.bg(paint.background);
+            toggle.label.fg(paint.foreground).bg(paint.background);
+            let _ = icons.present_semantic(
+                &mut toggle.icon,
+                IconSemanticRequest::new(
+                    CHECK_ROLE,
+                    CHECK_SLOT,
+                    icon_settings,
+                    if checked {
+                        super::theme_adapter::from_open_color(paint.foreground)
+                    } else {
+                        super::theme_adapter::from_open_color(muted)
+                    },
+                    crate::shell::theme_adapter::from_open_color(surface),
+                    true,
+                ),
+            );
+        }
+
+        self.preview.set_text(format!("Preview   {}", editor.preview()));
+        self.preview.fg(muted);
+        self.error.set_text(editor.error.clone().unwrap_or_default());
         self.error.fg(super::theme_adapter::to_open_color(resolved.feedback_error));
+        self.error.visible(editor.error.is_some());
+        self.test.set_text(editor.test.clone().unwrap_or_default());
+        self.test.fg(muted);
+        self.test.visible(editor.test.is_some());
+        self.help.set_text(editor.focus.description());
+        self.help.fg(muted);
+
+        match editor.focus {
+            EditorField::Label => {
+                self.label.focus();
+                true
+            }
+            EditorField::Command => {
+                self.command.focus();
+                true
+            }
+            EditorField::Icon => {
+                self.icon.focus();
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -218,8 +416,15 @@ impl BulkView {
         }
         for chip in &self.chips {
             let active = chip.text() == style.label();
-            chip.fg(super::theme_adapter::to_open_color(if active { resolved.accent } else { resolved.text_muted }))
-                .bg(if active { selected } else { surface });
+            let paint = option::paint(
+                if active { option::OptionState::Selected } else { option::OptionState::Resting },
+                resolved,
+                surface,
+            );
+            // The active numbering chip keeps the accent as its text color.
+            chip.fg(if active { super::theme_adapter::to_open_color(resolved.accent) } else { paint.foreground })
+                .bg(paint.background)
+                .mouse_pointer(paint.pointer);
         }
         self.error.fg(super::theme_adapter::to_open_color(resolved.feedback_error));
     }
@@ -282,7 +487,8 @@ impl DialogView {
             .gap(1)
             .padding_edge(Edge::Right, 1)
             .bg(theme.surface);
-        let title = Text::new(app, "").height(1).selectable(false).bold();
+        let title =
+            Text::new(app, "").height(1).grow(1.0).truncate(true).padding_edge(Edge::Left, 1).selectable(false).bold();
         let mut close_icon = IconView::new(app, CLOSE_SLOT.width(), CLOSE_SLOT.height());
         close_icon.exempt_from_dim();
         let close_root = View::new(app)
@@ -295,12 +501,11 @@ impl DialogView {
         let props_toggles = PropsToggles::new(app, proxy);
         header.add(&title);
         header.add(props_toggles.root());
-        header.add(&View::new(app).grow(1.0));
         header.add(&close_root);
         let header_gap = View::new(app).width(Length::Percent(100.0)).height(1);
         let rows = View::new(app).column().width(Length::Percent(100.0)).grow(1.0);
         let action_gap = View::new(app).width(Length::Percent(100.0)).height(1);
-        let buttons = View::new(app).row().width(Length::Percent(100.0)).justify(Justify::End).gap(2).padding_x(1);
+        let action_bar = ActionBarView::new(app);
         panel.add(&header);
         panel.add(&header_gap);
         let editor = CommandEditorView::new(app, proxy);
@@ -309,7 +514,7 @@ impl DialogView {
         bulk.set_visible(false);
         panel.add(&editor.root);
         panel.add(&bulk.root);
-        let picker = PickerBody::new(app, proxy);
+        let picker = ChoiceBody::new(app, proxy, "Filter…");
         picker.set_visible(false);
         panel.add(picker.root());
         let properties = PropertiesBody::new(app);
@@ -317,7 +522,7 @@ impl DialogView {
         panel.add(properties.root());
         panel.add(&rows);
         panel.add(&action_gap);
-        panel.add(&buttons);
+        panel.add(action_bar.root());
         app.root().add(&scrim);
         app.root().add(&panel);
         let mut view = Self {
@@ -330,17 +535,19 @@ impl DialogView {
             close_icon,
             editor,
             bulk,
-            picker,
+            choice: picker,
             properties,
             props_toggles,
             rows,
             action_gap,
-            buttons,
+            action_bar,
             signature: Vec::new(),
             ui_style: UiStyle::Solid,
+            surface: OpenColor::TRANSPARENT,
             close_hover_surface: std::rc::Rc::new(std::cell::Cell::new(OpenColor::TRANSPARENT)),
             close_resting_surface: std::rc::Rc::new(std::cell::Cell::new(OpenColor::TRANSPARENT)),
             close_registered: false,
+            panel_rect: (0, 0, 0, 0),
         };
         view.apply_ui_style(UiStyle::Solid);
         view
@@ -351,17 +558,18 @@ impl DialogView {
         self.ui_style = ui_style;
         let border = dialog_border_sides(ui_style);
         // A floating dialog keeps its fill in Outline mode; only the border
-        // changes. Workspace chrome is what goes transparent.
-        let surface = OpenColor::rgb(0x18, 0x18, 0x18);
+        // changes. Workspace chrome is what goes transparent. The surface is
+        // the last live theme value, never a hardcoded color.
+        let surface = self.surface;
         self.panel.border_sides(border).bg(surface);
         self.header.bg(surface);
         self.header_gap.bg(surface);
         self.action_gap.bg(surface);
         self.bulk.root.bg(surface);
-        self.picker.root().bg(surface);
+        self.choice.root().bg(surface);
         self.properties.root().bg(surface);
         self.rows.bg(surface);
-        self.buttons.bg(surface);
+        self.action_bar.bg(surface);
         self.close_root.bg(surface);
     }
 
@@ -370,7 +578,7 @@ impl DialogView {
         self.panel.visible(false);
         self.editor.set_visible(false);
         self.bulk.set_visible(false);
-        self.picker.set_visible(false);
+        self.choice.set_visible(false);
         self.properties.set_visible(false);
     }
 
@@ -423,7 +631,7 @@ impl DialogView {
         let rows = body_rows(dialog);
         let editor = dialog.editor();
         let bulk = dialog.is_bulk();
-        let picker = dialog.picker();
+        let chooser = choice_model(dialog);
         let properties = dialog.properties();
         if let Some(properties) = properties {
             self.props_toggles.sync(
@@ -438,46 +646,68 @@ impl DialogView {
         }
         self.editor.set_visible(editor.is_some());
         self.bulk.set_visible(bulk);
-        self.picker.set_visible(picker.is_some());
+        self.choice.set_visible(chooser.is_some());
         self.properties.set_visible(properties.is_some());
-        self.panel.focusable(!bulk && picker.is_none() && properties.is_none());
-        self.rows.visible(editor.is_none() && !bulk && picker.is_none() && properties.is_none());
-        self.action_gap.visible(picker.is_none() && properties.is_none());
-        self.buttons.visible(picker.is_none() && properties.is_none());
-        gate.set_text(editor.is_some_and(|editor| editor.focus.is_text()) || bulk || picker.is_some());
+        self.panel.focusable(!bulk && chooser.is_none() && properties.is_none());
+        self.rows.visible(editor.is_none() && !bulk && chooser.is_none() && properties.is_none());
+        gate.set_text(editor.is_some_and(|editor| editor.focus.is_text()) || bulk || chooser.is_some());
         gate.set_bulk(bulk);
-        let border = match self.ui_style {
-            UiStyle::Solid => 0,
-            UiStyle::Outline => 2,
+        let action_rows = dialog.action_rows();
+        let preferred = if bulk {
+            BULK_WIDTH
+        } else if chooser.is_some() {
+            PICKER_WIDTH
+        } else if properties.is_some() {
+            PROPS_WIDTH
+        } else if editor.is_some() {
+            EDITOR_WIDTH
+        } else {
+            WIDTH
         };
-        // The picker and properties bodies hide the gap and button rows, so
-        // their chrome is only the vertical padding, the header, and its gap.
-        let chrome = border + if picker.is_some() || properties.is_some() { 4 } else { 6 };
-        let content = if editor.is_some() {
-            8
-        } else if let Some(picker) = picker {
-            picker::body_height(picker)
+        let available = layout::available(viewport, preferred, self.ui_style);
+        let mut choice_budget = choice::CHOICE_ROWS;
+        let body = if let Some(editor) = editor {
+            CommandEditorView::rows(editor)
+        } else if let Some(model) = &chooser {
+            let body_width = layout::width(viewport, preferred).saturating_sub(layout::border(self.ui_style));
+            // A chooser has no action row, so its chrome is the border, the
+            // header and its gap, and the vertical padding.
+            let budget_height = viewport.1.saturating_sub(layout::border(self.ui_style)).saturating_sub(4);
+            let mut measured = choice::height(app, model, choice_budget, body_width);
+            if measured > budget_height {
+                let overflow = usize::from(measured - budget_height);
+                choice_budget = choice_budget.saturating_sub(overflow).max(1);
+                measured = choice::height(app, model, choice_budget, body_width);
+            }
+            measured
         } else if let Some(properties) = properties {
             properties::body_height(properties)
         } else if bulk {
             let cap = u16::try_from(bulk_preview_cap(viewport.1, self.ui_style)).unwrap_or(1);
             u16::try_from(bulk_rows(dialog).min(15)).unwrap_or(1).min(cap).saturating_add(5)
         } else {
-            u16::try_from(rows.len()).unwrap_or(1)
+            body_height(app, &rows, available).max(1)
         };
-        let height = content.saturating_add(chrome);
-        let width = if bulk {
-            BULK_WIDTH
-        } else if picker.is_some() {
-            PICKER_WIDTH
-        } else if properties.is_some() {
-            PROPS_WIDTH
-        } else {
-            WIDTH
-        };
-        let left = viewport.0.saturating_sub(width) / 2;
-        let top = viewport.1.saturating_sub(height) / 2;
+        let solved = layout::solve(
+            viewport,
+            &layout::DialogSpec {
+                preferred_width: preferred,
+                body_rows: body,
+                action_rows: &action_rows,
+                ui_style: self.ui_style,
+            },
+        );
+        let has_actions = solved.has_actions;
+        self.action_gap.visible(has_actions);
+        self.action_bar.set_visible(has_actions);
+        let width = solved.width;
+        let height = solved.height;
+        let left = solved.left;
+        let top = solved.top;
+        let action_layout = solved.action;
+        self.panel_rect = (left, top, width, height);
         let surface = resolved.surface_raised;
+        self.surface = super::theme_adapter::to_open_color(surface);
         self.panel
             .position(Edge::Left, u32::from(left))
             .position(Edge::Top, u32::from(top))
@@ -490,11 +720,11 @@ impl DialogView {
         self.header_gap.bg(super::theme_adapter::to_open_color(surface));
         self.action_gap.bg(super::theme_adapter::to_open_color(surface));
         self.bulk.root.bg(super::theme_adapter::to_open_color(surface));
-        self.picker.root().bg(super::theme_adapter::to_open_color(surface));
+        self.choice.root().bg(super::theme_adapter::to_open_color(surface));
         self.rows.bg(super::theme_adapter::to_open_color(surface));
         self.properties.root().bg(super::theme_adapter::to_open_color(surface));
-        self.buttons.bg(super::theme_adapter::to_open_color(surface));
-        self.title.set_text(format!("  {}", dialog.title()));
+        self.action_bar.bg(super::theme_adapter::to_open_color(surface));
+        self.title.set_text(dialog.title());
         self.title.fg(super::theme_adapter::to_open_color(resolved.accent));
         self.close_root.bg(super::theme_adapter::to_open_color(surface));
         let _ = icons.present_semantic(
@@ -519,13 +749,27 @@ impl DialogView {
                 hover_close.bg(if hovered { hover_cell.get() } else { resting_cell.get() });
             });
         }
-        self.editor.color(resolved, super::theme_adapter::to_open_color(surface));
         if let Some(editor) = editor {
-            self.sync_editor(editor);
-        } else if let Some(picker) = picker {
+            let text_focused =
+                self.editor.sync(editor, resolved, super::theme_adapter::to_open_color(surface), icons, icon_settings);
+            if !text_focused {
+                self.panel.focus();
+            }
+        } else if let Some(model) = &chooser {
             let picker_surface = super::theme_adapter::to_open_color(surface);
-            self.picker.color(resolved, picker_surface);
-            self.picker.sync(app, picker, resolved, picker_surface, proxy);
+            self.choice.color(resolved, picker_surface);
+            let body_width = width.saturating_sub(layout::border(self.ui_style));
+            self.choice.sync(
+                app,
+                model,
+                resolved,
+                picker_surface,
+                proxy,
+                choice_budget,
+                body_width,
+                icons,
+                icon_settings,
+            );
         } else if let Some(properties) = properties {
             let props_surface = super::theme_adapter::to_open_color(surface);
             self.properties.color(resolved, props_surface);
@@ -541,99 +785,61 @@ impl DialogView {
                 self.ui_style,
             );
         } else if bulk {
-            self.sync_bulk(app, dialog, resolved, surface);
+            self.sync_bulk(app, dialog, resolved, surface, available);
         } else {
             self.panel.focus();
         }
-        let mut signature: Vec<String> = rows.iter().map(|(text, _)| text.clone()).collect();
+        let mut signature: Vec<String> =
+            rows.iter().map(|row| format!("{:?}:{:?}:{}", row.role, row.flow, row.text)).collect();
         signature.push(format!("selected:{}", dialog.selected()));
         if let Some(editor) = editor {
             signature.push(format!("existing:{}", editor.existing));
         }
-        signature.extend(dialog.actions().iter().map(|action| format!("action:{action}")));
         if signature != self.signature {
             self.signature = signature;
             if editor.is_none() && !bulk {
                 self.rows.clear();
-                for (text, kind) in &rows {
-                    let row = View::new(app).row().width(Length::Percent(100.0)).height(1).padding_x(1).child(
-                        &Text::new(app, text.clone()).height(1).truncate(true).selectable(false).fg(
-                            super::theme_adapter::to_open_color(match kind {
-                                1 => resolved.feedback_error,
-                                2 => resolved.text_muted,
-                                _ => resolved.text_base,
-                            }),
-                        ),
-                    );
+                for body in &rows {
+                    let height = body.height(app, available).max(1);
+                    let text = Text::new(app, body.text.clone()).height(height).selectable(false);
+                    let text = match body.flow {
+                        RowFlow::Line => text.truncate(true),
+                        RowFlow::Prose => text.wrap(WrapMode::Word).truncate(false),
+                    };
+                    let text = text.fg(super::theme_adapter::to_open_color(match body.role {
+                        RowRole::Error => resolved.feedback_error,
+                        RowRole::Muted => resolved.text_muted,
+                        RowRole::Normal => resolved.text_base,
+                    }));
+                    let row =
+                        View::new(app).row().width(Length::Percent(100.0)).height(height).padding_x(1).child(&text);
                     self.rows.add(&row);
                 }
             }
-            self.buttons.clear();
-            if picker.is_some() || properties.is_some() {
-                return;
-            }
-            let apply_enabled = dialog.apply_enabled();
-            for (index, label) in dialog.actions().iter().enumerate() {
-                let text = Text::new(app, *label)
-                    .height(1)
-                    .width(14)
-                    .align(Alignment::Center)
-                    .selectable(false)
-                    .mouse_pointer(MousePointer::POINTER);
-                let focused = dialog.selected() == index;
-                let available = apply_enabled || index == 0;
-                text.fg(super::theme_adapter::to_open_color(if focused {
-                    resolved.text_selected
-                } else if available {
-                    resolved.text_base
-                } else {
-                    resolved.text_muted
-                }));
-                text.bg(super::theme_adapter::to_open_color(if focused { resolved.surface_selected } else { surface }));
-                let click = proxy.clone();
-                text.on_click(move |cx, _| {
-                    cx.stop_propagation();
-                    let _ = click.send(RuntimeEvent::DialogActivate(index));
-                });
-                self.buttons.add(&text);
-            }
         }
-    }
-
-    fn sync_editor(&self, editor: &super::dialog::CommandEditor) {
-        load_input(&self.editor.label, &editor.command.label);
-        load_input(&self.editor.command, &editor.command.run);
-        load_input(&self.editor.icon, &editor.command.icon);
-        self.editor.meta.set_text(format!(
-            "Shell {} · Targets {} · Folder {} · Mode {}",
-            on_off(editor.command.shell),
-            editor.command.targets.as_str(),
-            editor.command.folder.as_str(),
-            editor.command.mode.as_str()
-        ));
-        self.editor.surfaces.set_text(format!(
-            "Surfaces {} · Confirm {} · Refresh {}",
-            editor.command.surface_tokens().join(", "),
-            on_off(editor.command.confirm),
-            on_off(editor.command.refresh)
-        ));
-        self.editor.timeout.set_text(format!("{} ms", editor.command.timeout_ms));
-        self.editor.preview.set_text(format!("Preview   {}", editor.preview()));
-        self.editor.error.set_text(editor.error.clone().unwrap_or_default());
-        self.editor.error.visible(editor.error.is_some());
-        self.editor.test.set_text(editor.test.clone().unwrap_or_default());
-        self.editor.test.visible(editor.test.is_some());
-        match editor.focus {
-            EditorField::Label => self.editor.label.focus(),
-            EditorField::Command => self.editor.command.focus(),
-            EditorField::Icon => self.editor.icon.focus(),
-            _ => self.panel.focus(),
+        if has_actions {
+            self.action_bar.sync(
+                app,
+                &action_layout,
+                dialog.selected(),
+                dialog.apply_enabled(),
+                resolved,
+                super::theme_adapter::to_open_color(surface),
+                proxy,
+            );
         }
     }
 }
 
 impl DialogView {
-    fn sync_bulk(&self, app: &App, dialog: &Dialog, resolved: &ResolvedTheme, surface: crate::theme::Color) {
+    fn sync_bulk(
+        &self,
+        app: &App,
+        dialog: &Dialog,
+        resolved: &ResolvedTheme,
+        surface: crate::theme::Color,
+        available: u16,
+    ) {
         let stem = dialog.bulk_stem().unwrap_or_default();
         let style = dialog.bulk_style().unwrap_or(NumberStyle::Plain);
         // Same ownership rule: the focused field is authoritative, and the
@@ -648,7 +854,7 @@ impl DialogView {
         let accent = super::theme_adapter::to_open_color(resolved.accent);
         let cap = bulk_preview_cap(app.size().1, self.ui_style);
         let paths = dialog.bulk_paths().unwrap_or_default();
-        let name_width = usize::from(BULK_WIDTH.saturating_sub(11)) / 2;
+        let name_width = usize::from(available.saturating_sub(11)) / 2;
         let mut error = None;
         let shown = if stem.trim().is_empty() {
             if dialog.bulk_attempted() {
@@ -750,85 +956,150 @@ fn truncate(text: &str, width: usize) -> String {
     }
 }
 
-fn body_rows(dialog: &Dialog) -> Vec<(String, u8)> {
+/// One row's text color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowRole {
+    /// Ordinary text.
+    Normal,
+    /// Muted secondary text.
+    Muted,
+    /// An error or destructive warning.
+    Error,
+}
+
+/// Whether a row is one line or wrapped prose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowFlow {
+    /// One truncated line.
+    Line,
+    /// Wrapped prose whose height is measured.
+    Prose,
+}
+
+/// One fallback-body row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BodyRow {
+    text: String,
+    role: RowRole,
+    flow: RowFlow,
+}
+
+impl BodyRow {
+    fn line(text: impl Into<String>, role: RowRole) -> Self {
+        Self { text: text.into(), role, flow: RowFlow::Line }
+    }
+
+    fn prose(text: impl Into<String>, role: RowRole) -> Self {
+        Self { text: text.into(), role, flow: RowFlow::Prose }
+    }
+
+    /// The measured height at one text width.
+    fn height(&self, app: &App, width: u16) -> u16 {
+        match self.flow {
+            RowFlow::Line => 1,
+            RowFlow::Prose => prose_rows(app, &self.text, width),
+        }
+    }
+}
+
+/// The fallback bodies' rows. The mounted command, bulk, choice, and
+/// properties bodies are the only renderers for their kinds.
+fn body_rows(dialog: &Dialog) -> Vec<BodyRow> {
     let mut rows = Vec::new();
     match dialog.kind() {
-        DialogKind::Confirm { body, .. } => {
-            rows.push((body.clone(), 2));
-            rows.push((String::new(), 2));
-            rows.push(("This cannot be undone.".to_owned(), 1));
+        DialogKind::Confirm { body, consequence, .. } => {
+            rows.push(BodyRow::prose(body.clone(), RowRole::Normal));
+            if let Some(warning) = consequence.warning() {
+                rows.push(BodyRow::line(String::new(), RowRole::Muted));
+                rows.push(BodyRow::prose(warning.to_owned(), RowRole::Error));
+            }
         }
         DialogKind::Conflict { name, .. } => {
-            rows.push((name.clone(), 2));
+            rows.push(BodyRow::prose(name.clone(), RowRole::Muted));
         }
-        DialogKind::BulkRename { stem, .. } => {
-            rows.push((format!("Name: {stem}"), 0));
-            match dialog.preview() {
-                Some(Ok(plan)) => {
-                    for pair in plan.preview() {
-                        rows.push((
-                            format!(
-                                "{} → {}",
-                                pair.from
-                                    .file_name()
-                                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-                                pair.to.to_string_lossy()
-                            ),
-                            2,
-                        ));
-                    }
-                }
-                Some(Err(error)) => rows.push((error.to_string(), 1)),
-                None => {}
-            }
-        }
-        DialogKind::ArchiveFormat(picker) => {
-            for format in picker.choices() {
-                let marker = if Some(*format) == picker.selected_choice() { "▶" } else { " " };
-                rows.push((format!("{marker} {}", format.label()), if marker == "▶" { 2 } else { 0 }));
-            }
-            rows.push((String::new(), 2));
-            rows.push(("The archive lands beside the selection.".to_owned(), 1));
-        }
-        DialogKind::Picker(_) | DialogKind::Properties(_) => {}
-        DialogKind::Command(editor) => {
-            rows.push((format!("Label     [ {} ]", editor.command.label), 0));
-            rows.push((format!("Command   [ {} ]", editor.command.run), 0));
-            rows.push((
-                format!(
-                    "Shell {} · Targets {} · Folder {} · Mode {}",
-                    on_off(editor.command.shell),
-                    editor.command.targets.as_str(),
-                    editor.command.folder.as_str(),
-                    editor.command.mode.as_str()
-                ),
-                2,
-            ));
-            rows.push((
-                format!(
-                    "Surfaces {} · Confirm {} · Refresh {} · Icon {} · {} ms",
-                    editor.command.surface_tokens().join(", "),
-                    on_off(editor.command.confirm),
-                    on_off(editor.command.refresh),
-                    editor.command.icon,
-                    editor.command.timeout_ms
-                ),
-                2,
-            ));
-            rows.push((format!("Preview   {}", editor.preview()), 2));
-            if let Some(error) = &editor.error {
-                rows.push((error.clone(), 1));
-            }
-            if let Some(test) = &editor.test {
-                rows.push((test.clone(), 2));
-            }
-        }
+        DialogKind::BulkRename { .. }
+        | DialogKind::ArchiveFormat(_)
+        | DialogKind::Picker(_)
+        | DialogKind::Properties(_)
+        | DialogKind::Command(_) => {}
     }
     rows
 }
 
+/// The fallback body height at one text width.
+fn body_height(app: &App, rows: &[BodyRow], width: u16) -> u16 {
+    rows.iter().map(|row| row.height(app, width)).sum()
+}
+
 fn on_off(value: bool) -> &'static str {
     if value { "On" } else { "Off" }
+}
+
+/// The measured row count of one wrapped line of prose.
+pub(super) fn prose_rows(app: &App, text: &str, width: u16) -> u16 {
+    let width = usize::from(width);
+    if width == 0 {
+        return 0;
+    }
+    let measure = |candidate: &str| {
+        app.session()
+            .context()
+            .measure_edit_text(candidate, app.width_method(), 0)
+            .unwrap_or_else(|_| u32::try_from(candidate.chars().count()).unwrap_or(u32::MAX))
+    };
+    u16::try_from(crate::text::wrap(text, width, &measure).len()).unwrap_or(u16::MAX)
+}
+
+/// The shared choice model for whichever chooser is open.
+fn choice_model(dialog: &Dialog) -> Option<ChoiceModel> {
+    match dialog.kind() {
+        DialogKind::Picker(picker) => Some(picker_model(picker)),
+        DialogKind::ArchiveFormat(picker) => Some(format_model(picker)),
+        _ => None,
+    }
+}
+
+fn match_count(count: usize) -> String {
+    if count == 1 { "1 match".to_owned() } else { format!("{count} matches") }
+}
+
+fn ready_status(filter: &str, count: usize) -> ChoiceStatus {
+    if count == 0 {
+        ChoiceStatus::Message("No matches".to_owned())
+    } else if filter.is_empty() {
+        ChoiceStatus::Message(String::new())
+    } else {
+        ChoiceStatus::Message(match_count(count))
+    }
+}
+
+fn picker_model(picker: &crate::shell::picker::Picker) -> ChoiceModel {
+    use crate::shell::picker::PickerPhase;
+    let (status, retry) = match picker.phase() {
+        PickerPhase::Searching => (ChoiceStatus::Message("Searching…".to_owned()), false),
+        PickerPhase::Empty => (ChoiceStatus::Message("No applications registered".to_owned()), false),
+        PickerPhase::Failed(reason) => (ChoiceStatus::Error(format!("Couldn't list applications · {reason}")), true),
+        PickerPhase::Ready => (ready_status(picker.filter(), picker.choices().len()), false),
+    };
+    let rows = picker
+        .choices()
+        .into_iter()
+        .map(|choice| ChoiceRow { label: choice.name.clone(), hint: choice.id.stem().to_owned(), description: None })
+        .collect();
+    ChoiceModel { filter: picker.filter().to_owned(), status, rows, selected: picker.selected_visible(), retry }
+}
+
+fn format_model(picker: &crate::shell::picker::FormatPicker) -> ChoiceModel {
+    let rows: Vec<ChoiceRow> = picker
+        .choices()
+        .map(|choice| ChoiceRow {
+            label: choice.label().to_owned(),
+            hint: format!(".{}", choice.extension()),
+            description: Some(choice.tradeoff().to_owned()),
+        })
+        .collect();
+    let status = ready_status(picker.filter(), rows.len());
+    ChoiceModel { filter: picker.filter().to_owned(), status, rows, selected: picker.selected_visible(), retry: false }
 }
 
 fn load_input(input: &Input, value: &str) {
@@ -853,7 +1124,7 @@ mod tests {
     use crate::config::UiStyle;
     use crate::icons::IconSettings;
     use crate::icons::runtime::IconRuntime;
-    use crate::shell::dialog::Dialog;
+    use crate::shell::dialog::{Dialog, EditorField};
     use crate::shell::runtime::RuntimeEvent;
     use opentui::prelude::{Sides, Theme};
     use opentui::testing::TestApp;
@@ -873,11 +1144,410 @@ mod tests {
     }
 
     #[test]
+    fn the_conflict_action_labels_stay_inside_the_panel() {
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        for (vw, vh) in [(100_u16, 30_u16), (40, 12)] {
+            let app = TestApp::new(vw, vh);
+            let proxy = app.proxy();
+            let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+            let dialog = Dialog::conflict("a.txt", true);
+            let mut icons = IconRuntime::new();
+            let gate = DialogGate::new();
+            view.sync(&app, &dialog, &resolved, &proxy, (vw, vh), &mut icons, IconSettings::default(), &gate);
+            let frame = app.render();
+            let text = frame.text();
+            let (panel_left, _panel_top, panel_width, _panel_height) = view.panel_rect;
+            let width = usize::from(panel_width);
+            let left = usize::from(panel_left);
+            assert!(
+                text.contains("this one") && text.contains("all remaining"),
+                "both conflict row labels paint at {vw}x{vh}:\n{text}"
+            );
+            for label in ["Replace", "Keep both", "Skip"] {
+                let mut seen = 0;
+                for line in text.lines().filter(|line| !line.contains("existing item")) {
+                    let mut from = 0;
+                    while let Some(found) = line[from..].find(label) {
+                        let column = from + found;
+                        let cells = line[..column].chars().count();
+                        assert!(
+                            cells >= left && cells + label.chars().count() <= left + width,
+                            "{label} at {cells} is outside {left}..{} at {vw}x{vh}",
+                            left + width
+                        );
+                        seen += 1;
+                        from = column + label.len();
+                    }
+                }
+                assert_eq!(seen, 2, "{label} appears once per conflict row at {vw}x{vh}");
+            }
+        }
+    }
+
+    #[test]
+    fn action_buttons_use_the_shared_option_palette() {
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let dialog = Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Reversible, "Confirm");
+        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        let frame = app.render();
+        let text = frame.text();
+        let locate = |needle: &str| {
+            let line = text.lines().position(|line| line.contains(needle)).expect(needle);
+            let source = text.lines().nth(line).expect(needle);
+            let column = source[..source.find(needle).expect(needle)].chars().count();
+            (u32::try_from(column).expect("column"), u32::try_from(line).expect("row"))
+        };
+        let cancel = locate("Cancel");
+        let confirm = locate("Confirm");
+        let cell = |(x, y): (u32, u32)| frame.cell(x, y).expect("cell").clone();
+        let base = crate::shell::theme_adapter::to_open_color(resolved.text_base);
+        let muted = crate::shell::theme_adapter::to_open_color(resolved.text_muted);
+        let selected_bg = crate::shell::theme_adapter::to_open_color(resolved.surface_selected);
+        let surface = crate::shell::theme_adapter::to_open_color(resolved.surface_raised);
+        assert_eq!(cell(cancel).fg, base, "the selected button is normal text");
+        assert_eq!(cell(cancel).bg, selected_bg, "the selected button sits on the selected surface");
+        assert_eq!(cell(confirm).fg, muted, "a resting button is muted");
+        assert_eq!(cell(confirm).bg, surface, "a resting button keeps the panel surface");
+    }
+
+    #[test]
+    fn a_disabled_action_is_dim_and_never_clickable() {
+        use opentui::prelude::Attributes;
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        // An empty stem makes the bulk plan invalid, so Rename is disabled.
+        let dialog = Dialog::bulk(vec![std::path::PathBuf::from("/tmp/a.txt")]);
+        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        let frame = app.render();
+        let text = frame.text();
+        let line =
+            text.lines().position(|line| line.contains("Cancel") && line.contains("Rename")).expect("the action row");
+        let source = text.lines().nth(line).expect("Rename");
+        let column = source[..source.find("Rename").expect("Rename")].chars().count();
+        let cell = frame.cell(u32::try_from(column).expect("column"), u32::try_from(line).expect("row")).expect("cell");
+        assert!(cell.attributes.contains(Attributes::DIM), "a disabled action is dim");
+        assert_eq!(
+            cell.fg,
+            crate::shell::theme_adapter::to_open_color(resolved.text_muted),
+            "a disabled action is muted"
+        );
+    }
+
+    #[test]
+    fn the_format_model_shows_the_extension_hint_and_a_cursor_following_description() {
+        use crate::fs::archive::write::CompressChoice;
+        let mut picker = crate::shell::picker::FormatPicker::new(Vec::new(), CompressChoice::default_choice());
+        let first = super::format_model(&picker);
+        assert!(first.rows.iter().all(|row| row.hint.starts_with('.')), "the hint is the extension");
+        let first_description = first.rows.get(first.selected.expect("cursor")).and_then(|row| row.description.clone());
+        assert!(first_description.is_some(), "Compress To describes its choice");
+        picker.move_cursor(true);
+        let second = super::format_model(&picker);
+        let second_description =
+            second.rows.get(second.selected.expect("cursor")).and_then(|row| row.description.clone());
+        assert_ne!(first_description, second_description, "the footer follows the cursor");
+    }
+
+    #[test]
+    fn the_picker_model_has_no_description_footer_and_its_filter_narrows_rows() {
+        use crate::desktop::apps::{AppChoice, AppId};
+        let mut picker = crate::shell::picker::Picker::new(std::path::PathBuf::from("/tmp/a.txt"), 1);
+        picker.settle(
+            1,
+            crate::shell::picker::PickerOutcome::Apps(vec![
+                AppChoice {
+                    id: AppId::new("firefox.desktop"),
+                    name: "Firefox".to_owned(),
+                    file: std::path::PathBuf::from("/apps/firefox.desktop"),
+                    default: true,
+                },
+                AppChoice {
+                    id: AppId::new("files.desktop"),
+                    name: "Files".to_owned(),
+                    file: std::path::PathBuf::from("/apps/files.desktop"),
+                    default: false,
+                },
+            ]),
+        );
+        let model = super::picker_model(&picker);
+        assert!(model.rows.iter().all(|row| row.description.is_none()), "Open With keeps its height");
+        picker.set_filter("fire".to_owned());
+        let filtered = super::picker_model(&picker);
+        assert_eq!(filtered.rows.len(), 1);
+        assert_eq!(filtered.rows[0].label, "Firefox");
+    }
+
+    #[test]
+    fn a_long_confirm_body_wraps_and_the_warning_is_destructive_only() {
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let body = "a long confirm body that keeps going and going so it cannot fit on one line at all";
+        let render = |consequence| {
+            let app = TestApp::new(60, 20);
+            let proxy = app.proxy();
+            let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+            let mut icons = IconRuntime::new();
+            let gate = DialogGate::new();
+            let dialog = Dialog::confirm("Delete", body, consequence, "Delete");
+            view.sync(&app, &dialog, &resolved, &proxy, (60, 20), &mut icons, IconSettings::default(), &gate);
+            app.render().text()
+        };
+        let destructive = render(crate::shell::dialog::Consequence::Destructive);
+        for word in body.split_whitespace() {
+            assert!(destructive.contains(word), "{word} is truncated: {destructive}");
+        }
+        assert!(destructive.contains("cannot be undone"));
+        let reversible = render(crate::shell::dialog::Consequence::Reversible);
+        assert!(!reversible.contains("cannot be undone"), "a reversible action carries no warning");
+    }
+
+    #[test]
+    fn the_dialog_gate_resolves_a_remapped_navigation_stroke() {
+        use crate::keys::action::Action;
+        let gate = DialogGate::new();
+        gate.set_nav(vec![("ctrl+n".to_owned(), Action::MoveDown)]);
+        assert_eq!(gate.action("ctrl+n"), Some(Action::MoveDown));
+        assert_eq!(gate.action("down"), None, "only the live table answers");
+    }
+
+    #[test]
+    fn every_dialog_kind_paints_inside_its_panel_at_40x12() {
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let app = TestApp::new(40, 12);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let path = std::path::PathBuf::from("/tmp/a.txt");
+        let dialogs = vec![
+            Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Destructive, "Delete"),
+            Dialog::conflict("a.txt", true),
+            Dialog::bulk(vec![path.clone()]),
+            Dialog::command(crate::shell::command_editor::CommandEditor::new()),
+            Dialog::with_picker(crate::shell::picker::Picker::new(path.clone(), 1)),
+            Dialog::with_properties(crate::shell::properties::Properties::single(path.clone(), 1, false, false)),
+            Dialog::archive_format(vec![path], crate::fs::archive::write::CompressChoice::default_choice()),
+        ];
+        for dialog in dialogs {
+            view.sync(&app, &dialog, &resolved, &proxy, (40, 12), &mut icons, IconSettings::default(), &gate);
+            let frame = app.render();
+            let (left, top, width, height) = view.panel_rect;
+            for (index, cell) in frame.cells.iter().enumerate() {
+                if cell.symbol.trim().is_empty() {
+                    continue;
+                }
+                let width_u32 = frame.width;
+                let x = u32::try_from(index).unwrap_or(0) % width_u32;
+                let y = u32::try_from(index).unwrap_or(0) / width_u32;
+                assert!(
+                    x >= u32::from(left)
+                        && x < u32::from(left) + u32::from(width)
+                        && y >= u32::from(top)
+                        && y < u32::from(top) + u32::from(height),
+                    "{} at ({x},{y}) is outside the panel ({left},{top},{width},{height}) for {dialog:?}",
+                    cell.symbol
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_picker_hint_is_muted_in_both_selected_and_resting_rows() {
+        use crate::desktop::apps::{AppChoice, AppId};
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let mut picker = crate::shell::picker::Picker::new(std::path::PathBuf::from("/tmp/a.txt"), 1);
+        picker.settle(
+            1,
+            crate::shell::picker::PickerOutcome::Apps(vec![
+                AppChoice {
+                    id: AppId::new("firefox.desktop"),
+                    name: "Firefox".to_owned(),
+                    file: std::path::PathBuf::from("/apps/firefox.desktop"),
+                    default: true,
+                },
+                AppChoice {
+                    id: AppId::new("files.desktop"),
+                    name: "Files".to_owned(),
+                    file: std::path::PathBuf::from("/apps/files.desktop"),
+                    default: false,
+                },
+            ]),
+        );
+        let dialog = Dialog::with_picker(picker);
+        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        let frame = app.render();
+        let text = frame.text();
+        let muted = crate::shell::theme_adapter::to_open_color(resolved.text_muted);
+        for hint in ["firefox", "files"] {
+            let line_index = text.lines().position(|line| line.contains(hint)).expect(hint);
+            let line = text.lines().nth(line_index).expect(hint);
+            let column = line[..line.find(hint).expect(hint)].chars().count();
+            let cell = frame
+                .cell(u32::try_from(column).expect("column"), u32::try_from(line_index).expect("row"))
+                .expect("cell");
+            assert_eq!(cell.fg, muted, "the {hint} hint is muted");
+        }
+    }
+
+    #[test]
+    fn the_focused_command_field_uses_the_selected_surface() {
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let mut dialog = Dialog::command(crate::shell::command_editor::CommandEditor::new());
+        dialog.editor_mut().expect("editor").focus = EditorField::Timeout;
+        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        let frame = app.render();
+        let text = frame.text();
+        let cell_at = |line_index: usize, needle: &str| {
+            let line = text.lines().nth(line_index).expect(needle);
+            let column = line[..line.find(needle).expect(needle)].chars().count();
+            frame
+                .cell(u32::try_from(column).expect("column"), u32::try_from(line_index).expect("row"))
+                .expect("cell")
+                .clone()
+        };
+        let timeout_line = text
+            .lines()
+            .position(|line| line.contains("60000 ms"))
+            .unwrap_or_else(|| panic!("the timeout row:\n{text}"));
+        let focused = cell_at(timeout_line, "60000 ms");
+        let base = crate::shell::theme_adapter::to_open_color(resolved.text_base);
+        let muted = crate::shell::theme_adapter::to_open_color(resolved.text_muted);
+        let selected = crate::shell::theme_adapter::to_open_color(resolved.surface_selected);
+        let surface = crate::shell::theme_adapter::to_open_color(resolved.surface_raised);
+        assert_eq!(focused.bg, selected);
+        assert_eq!(focused.fg, base);
+        let focused_label = cell_at(timeout_line, "Timeout");
+        assert_eq!(focused_label.bg, selected, "the field label follows the value");
+        assert_eq!(focused_label.fg, base);
+
+        let shell_line = text.lines().position(|line| line.contains("Shell")).expect("the shell row");
+        let resting = cell_at(shell_line, "Off");
+        assert_eq!(resting.bg, surface);
+        assert_eq!(resting.fg, muted);
+        let resting_label = cell_at(shell_line, "Shell");
+        assert_eq!(resting_label.bg, surface, "a resting label stays on the panel surface");
+        assert_eq!(resting_label.fg, muted);
+    }
+
+    #[test]
+    fn a_non_text_editor_field_releases_the_text_input() {
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let mut dialog = Dialog::command(crate::shell::command_editor::CommandEditor::new());
+        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        assert!(view.editor.label_focused(), "the first field is the Label input");
+        dialog.editor_mut().expect("editor").focus = EditorField::Shell;
+        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        assert!(!view.editor.label_focused(), "a non-text field hands the keyboard to the panel");
+    }
+
+    #[test]
+    fn the_command_editor_mounts_surface_check_icons() {
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let dialog = Dialog::command(crate::shell::command_editor::CommandEditor::new());
+        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        let checks = view.editor.surface_checks();
+        assert_eq!(checks.len(), 4, "every surface has a checkbox");
+        for (field, role, slot, presentation) in checks {
+            assert_eq!(role, crate::icons::catalog::CHECK_ROLE, "{field:?}");
+            assert_eq!((slot.width(), slot.height()), (2, 1), "{field:?} uses a 2x1 slot");
+            assert!(
+                !matches!(presentation, crate::icons::view::IconSlotPresentation::Empty),
+                "{field:?} mounts the catalog glyph: {presentation:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_editor_height_counts_only_visible_rows() {
+        let editor = crate::shell::command_editor::CommandEditor::new();
+        let base = super::CommandEditorView::rows(&editor);
+        let mut with_error = editor.clone();
+        with_error.error = Some("bad".to_owned());
+        assert_eq!(super::CommandEditorView::rows(&with_error), base + 1);
+        let mut with_both = with_error;
+        with_both.test = Some("ok".to_owned());
+        assert_eq!(super::CommandEditorView::rows(&with_both), base + 2);
+    }
+
+    #[test]
     fn many_paints_register_one_close_click() {
         let app = TestApp::new(100, 30);
         let proxy = app.proxy();
         let mut view = DialogView::new(&app, &proxy, &Theme::dark());
-        let dialog = Dialog::confirm("Confirm", "Body");
+        let dialog = Dialog::confirm("Confirm", "Body", crate::shell::dialog::Consequence::Reversible, "Confirm");
         let resolved = *crate::theme::resolve(
             &crate::theme::ThemeSettings::default(),
             &crate::theme::TerminalThemeInput::default(),
@@ -897,57 +1567,74 @@ mod tests {
         for _ in 0..50 {
             view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, settings, &gate);
         }
+        let frame = app.render();
+        let header = frame
+            .text()
+            .lines()
+            .position(|line| line.contains("Confirm"))
+            .and_then(|line| u16::try_from(line).ok())
+            .expect("the title row");
         let left = (100 - super::WIDTH) / 2;
-        let top: u16 = (30 - 9) / 2;
-        app.render();
-        app.click(left.saturating_add(60), top.saturating_add(1));
+        app.click(left.saturating_add(60), header);
         app.advance(std::time::Duration::from_millis(40));
         assert_eq!(count.get(), 1, "one close event per click");
     }
 }
 
-/// Framework gate so input knows a dialog is open.
+/// Framework gate so input knows a dialog is open and which keys navigate it.
 #[derive(Debug, Clone)]
-pub(crate) struct DialogGate(
-    std::rc::Rc<std::cell::Cell<bool>>,
-    std::rc::Rc<std::cell::Cell<bool>>,
-    std::rc::Rc<std::cell::Cell<bool>>,
-);
+pub(crate) struct DialogGate {
+    open: std::rc::Rc<std::cell::Cell<bool>>,
+    text: std::rc::Rc<std::cell::Cell<bool>>,
+    bulk: std::rc::Rc<std::cell::Cell<bool>>,
+    nav: std::rc::Rc<std::cell::RefCell<Vec<(String, crate::keys::action::Action)>>>,
+}
 
 impl DialogGate {
     pub(crate) fn new() -> Self {
-        Self(
-            std::rc::Rc::new(std::cell::Cell::new(false)),
-            std::rc::Rc::new(std::cell::Cell::new(false)),
-            std::rc::Rc::new(std::cell::Cell::new(false)),
-        )
+        Self {
+            open: std::rc::Rc::new(std::cell::Cell::new(false)),
+            text: std::rc::Rc::new(std::cell::Cell::new(false)),
+            bulk: std::rc::Rc::new(std::cell::Cell::new(false)),
+            nav: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+        }
     }
 
     pub(crate) fn set(&self, open: bool) {
-        self.0.set(open);
+        self.open.set(open);
         if !open {
-            self.1.set(false);
-            self.2.set(false);
+            self.text.set(false);
+            self.bulk.set(false);
         }
     }
 
     pub(crate) fn set_bulk(&self, bulk: bool) {
-        self.2.set(bulk);
+        self.bulk.set(bulk);
     }
 
     pub(crate) fn bulk(&self) -> bool {
-        self.2.get()
+        self.bulk.get()
     }
 
     pub(crate) fn open(&self) -> bool {
-        self.0.get()
+        self.open.get()
     }
 
     pub(crate) fn set_text(&self, text: bool) {
-        self.1.set(text);
+        self.text.set(text);
     }
 
     pub(crate) fn text(&self) -> bool {
-        self.1.get()
+        self.text.get()
+    }
+
+    /// Replaces the live navigation bindings.
+    pub(crate) fn set_nav(&self, nav: Vec<(String, crate::keys::action::Action)>) {
+        self.nav.replace(nav);
+    }
+
+    /// The action one canonical stroke owns, when it is a dialog key.
+    pub(crate) fn action(&self, stroke: &str) -> Option<crate::keys::action::Action> {
+        self.nav.borrow().iter().find(|(candidate, _)| candidate == stroke).map(|(_, action)| *action)
     }
 }

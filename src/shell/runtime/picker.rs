@@ -71,7 +71,7 @@ impl ShellRuntime {
 
     /// Replaces the picker filter.
     pub(super) fn picker_query(&mut self, cx: &mut Cx<'_>, value: &str) {
-        for effect in self.state.transition(ShellEvent::SetPickerQuery(value.to_owned())) {
+        for effect in self.state.transition(ShellEvent::SetChoiceQuery(value.to_owned())) {
             self.apply_effect(cx.app(), effect);
         }
     }
