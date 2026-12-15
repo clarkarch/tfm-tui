@@ -199,9 +199,55 @@ impl Picker {
     }
 }
 
+/// The archive format picker: the compiled writers, a cursor, and the paths
+/// waiting to be compressed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatPicker {
+    choices: Vec<crate::fs::archive::write::CompressChoice>,
+    selected: usize,
+    sources: Vec<PathBuf>,
+}
+
+impl FormatPicker {
+    /// Every format available now, with `default` selected when present.
+    #[must_use]
+    pub fn new(sources: Vec<PathBuf>, default: crate::fs::archive::write::CompressChoice) -> Self {
+        let choices = crate::fs::archive::write::picker_choices();
+        let selected = choices.iter().position(|choice| *choice == default).unwrap_or(0);
+        Self { choices, selected, sources }
+    }
+
+    /// The formats on offer.
+    #[must_use]
+    pub fn choices(&self) -> &[crate::fs::archive::write::CompressChoice] {
+        &self.choices
+    }
+
+    /// The highlighted format.
+    #[must_use]
+    pub fn selected_choice(&self) -> Option<crate::fs::archive::write::CompressChoice> {
+        self.choices.get(self.selected).copied()
+    }
+
+    /// The paths waiting to be compressed.
+    #[must_use]
+    pub fn sources(&self) -> &[PathBuf] {
+        &self.sources
+    }
+
+    /// Move the format cursor, clamped to the list.
+    pub fn move_cursor(&mut self, down: bool) {
+        if self.choices.is_empty() {
+            return;
+        }
+        self.selected =
+            if down { (self.selected + 1).min(self.choices.len() - 1) } else { self.selected.saturating_sub(1) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Picker, PickerOutcome, PickerPhase};
+    use super::{FormatPicker, Picker, PickerOutcome, PickerPhase};
     use crate::desktop::apps::{AppChoice, AppId};
     use std::path::PathBuf;
 
@@ -272,6 +318,22 @@ mod tests {
         assert_eq!(picker.selected().map(|choice| choice.id.as_str()), Some("b.App.desktop"));
         picker.move_cursor(false);
         assert_eq!(picker.selected().map(|choice| choice.id.as_str()), Some("a.App.desktop"));
+    }
+
+    #[test]
+    fn the_format_picker_lists_exactly_the_compiled_writers() {
+        use crate::fs::archive::ArchiveFormat;
+        use crate::fs::archive::write::CompressChoice;
+        let picker = FormatPicker::new(Vec::new(), CompressChoice::default_choice());
+        assert!(picker.choices().contains(&CompressChoice::InProcess(ArchiveFormat::TarGz)));
+        assert_eq!(picker.selected_choice(), Some(CompressChoice::InProcess(ArchiveFormat::TarGz)));
+        let picker = FormatPicker::new(Vec::new(), CompressChoice::InProcess(ArchiveFormat::Zip));
+        assert_eq!(picker.selected_choice(), Some(CompressChoice::InProcess(ArchiveFormat::Zip)));
+        let mut picker = FormatPicker::new(Vec::new(), CompressChoice::default_choice());
+        picker.move_cursor(false);
+        assert_eq!(picker.selected_choice(), Some(CompressChoice::default_choice()), "the cursor clamps");
+        picker.move_cursor(true);
+        assert_eq!(picker.selected_choice(), Some(CompressChoice::InProcess(ArchiveFormat::Tar)));
     }
 
     #[test]

@@ -240,6 +240,7 @@ impl ShellRuntime {
             ops,
             batches: std::collections::HashMap::new(),
             next_batch: 1,
+            last_archive_format: crate::fs::archive::write::CompressChoice::default_choice(),
             clipboard: None,
             next_clipboard: 0,
             undo_history: crate::ops::History::default(),

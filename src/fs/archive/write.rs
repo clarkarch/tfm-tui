@@ -1,0 +1,759 @@
+//! Archive creation: one deterministic walk, per-format writers, and the
+//! compression codecs that already read.
+//!
+//! The archive root is the common parent of the selection, so no absolute path
+//! enters an archive. Entries are walked in sorted path order and a symlink is
+//! stored as a link, never followed. The output is written to an exclusive temp
+//! sibling by the caller, so a cancelled or failed write never leaves a final
+//! archive.
+//!
+//! ## States
+//!
+//! A write is `Walking` (the selection becomes a sorted entry list), `Writing`
+//! (one format consumes the list), and `Finished` or `Failed`. The caller owns
+//! the temp name and the rename, so this module never leaves a partial final
+//! archive.
+//!
+//! ## Invariants
+//!
+//! - Every stored name is relative to the archive root and carries no `..`.
+//! - The order is sorted and deterministic for the same selection.
+//! - A symlink is stored as a link for tar and zip, never followed into its
+//!   target's bytes.
+//! - Cancel is checked between entries and between copy chunks.
+//! - Progress counts real bytes read from the sources.
+
+use super::format::ArchiveFormat;
+use super::reader::ArchiveError;
+use crate::sys::{dir, file, stat};
+use rustix::fd::OwnedFd;
+use std::ffi::OsStr;
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The most entries one created archive may hold.
+pub const MAX_WRITE_MEMBERS: usize = 1_000_000;
+
+/// The formats this build can create, default first.
+pub const WRITE_FORMATS: [ArchiveFormat; 7] = [
+    ArchiveFormat::TarGz,
+    ArchiveFormat::Tar,
+    ArchiveFormat::TarBz2,
+    ArchiveFormat::TarXz,
+    ArchiveFormat::TarZst,
+    ArchiveFormat::Zip,
+    ArchiveFormat::SevenZ,
+];
+
+/// Whether this build has a writer for `format`.
+#[must_use]
+pub fn can_write(format: ArchiveFormat) -> bool {
+    WRITE_FORMATS.contains(&format)
+}
+
+/// The suffix one format adds, without the leading dot.
+#[must_use]
+pub const fn write_extension(format: ArchiveFormat) -> &'static str {
+    match format {
+        ArchiveFormat::Zip => "zip",
+        ArchiveFormat::Tar => "tar",
+        ArchiveFormat::TarGz => "tar.gz",
+        ArchiveFormat::TarBz2 => "tar.bz2",
+        ArchiveFormat::TarXz => "tar.xz",
+        ArchiveFormat::TarZst => "tar.zst",
+        ArchiveFormat::SevenZ => "7z",
+        ArchiveFormat::Rar => "rar",
+    }
+}
+
+/// The short row label for the format picker.
+#[must_use]
+pub const fn write_label(format: ArchiveFormat) -> &'static str {
+    match format {
+        ArchiveFormat::Zip => "zip · universal, per-file compression",
+        ArchiveFormat::Tar => "tar · uncompressed tape archive",
+        ArchiveFormat::TarGz => "tar.gz · gzip, the usual choice",
+        ArchiveFormat::TarBz2 => "tar.bz2 · bzip2, slower and smaller",
+        ArchiveFormat::TarXz => "tar.xz · xz, smallest of the tar family",
+        ArchiveFormat::TarZst => "tar.zst · zstd, fast and small",
+        ArchiveFormat::SevenZ => "7z · solid container, best ratio",
+        ArchiveFormat::Rar => "rar · cannot be created",
+    }
+}
+
+/// What one write counted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WriteReport {
+    /// Entries stored.
+    pub members: u64,
+    /// Source bytes read.
+    pub bytes: u64,
+    /// Symlinks the chosen format cannot store.
+    pub skipped_links: u64,
+}
+
+/// One walked entry to store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkEntry {
+    /// The real path on disk.
+    pub path: PathBuf,
+    /// The name inside the archive, relative to the root.
+    pub name: PathBuf,
+    /// What it is.
+    pub kind: WalkKind,
+}
+
+/// The kind of one walked entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WalkKind {
+    /// A directory entry.
+    Directory,
+    /// A regular file entry.
+    File,
+    /// A symbolic link entry, stored as a link, never followed.
+    Symlink {
+        /// The link target as stored.
+        target: PathBuf,
+    },
+}
+
+/// The common parent of a selection, the archive root.
+///
+/// One selection uses its own parent; several use their longest shared parent.
+/// An empty selection is the current directory.
+#[must_use]
+pub fn common_parent(paths: &[PathBuf]) -> PathBuf {
+    let Some(first) = paths.first() else {
+        return PathBuf::from(".");
+    };
+    let mut prefix: Vec<std::path::Component<'_>> =
+        first.parent().unwrap_or_else(|| Path::new("")).components().collect();
+    for path in paths.iter().skip(1) {
+        let parent = path.parent().unwrap_or_else(|| Path::new(""));
+        let matched = prefix.iter().zip(parent.components()).take_while(|(left, right)| *left == right).count();
+        prefix.truncate(matched);
+    }
+    prefix.iter().collect()
+}
+
+/// The output archive name for one selection.
+#[must_use]
+pub fn output_name(sources: &[PathBuf], root: &Path, format: ArchiveFormat) -> std::ffi::OsString {
+    output_name_for(sources, root, CompressChoice::InProcess(format))
+}
+
+/// The output archive name for one selection and any picker choice.
+#[must_use]
+pub fn output_name_for(sources: &[PathBuf], root: &Path, choice: CompressChoice) -> std::ffi::OsString {
+    let base = if sources.len() == 1 {
+        sources.first().and_then(|path| path.file_name()).unwrap_or_else(|| OsStr::new("archive"))
+    } else {
+        root.file_name().unwrap_or_else(|| OsStr::new("archive"))
+    };
+    let mut name = base.to_os_string();
+    name.push(".");
+    name.push(choice.extension());
+    name
+}
+
+/// Walk a selection into one sorted entry list, with the total file bytes.
+///
+/// # Errors
+///
+/// [`ArchiveError::TooLarge`] past the member cap, [`ArchiveError::Cancelled`]
+/// on the flag, or the error of a failing directory read.
+pub fn walk(sources: &[PathBuf], root: &Path, cancel: &AtomicBool) -> Result<(Vec<WalkEntry>, u64), ArchiveError> {
+    let mut entries = Vec::new();
+    let mut total = 0_u64;
+    let mut sorted: Vec<PathBuf> = sources.to_vec();
+    sorted.sort();
+    for source in sorted {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ArchiveError::Cancelled);
+        }
+        let Ok(name) = source.strip_prefix(root) else {
+            return Err(ArchiveError::Io(rustix::io::Errno::INVAL));
+        };
+        if name.as_os_str().is_empty() {
+            continue;
+        }
+        let parent = match source.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        let parent_fd = dir::open_dir(parent).map_err(ArchiveError::Io)?;
+        walk_one(&parent_fd, &source, name, &mut entries, &mut total, cancel)?;
+    }
+    entries.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok((entries, total))
+}
+
+fn walk_one(
+    dirfd: &OwnedFd,
+    path: &Path,
+    name: &Path,
+    entries: &mut Vec<WalkEntry>,
+    total: &mut u64,
+    cancel: &AtomicBool,
+) -> Result<(), ArchiveError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ArchiveError::Cancelled);
+    }
+    let Some(child) = path.file_name().map(Path::new) else {
+        return Ok(());
+    };
+    let metadata = stat::stat_at(dirfd, child).map_err(ArchiveError::Io)?;
+    if stat::is_symlink(&metadata) {
+        let target = dir::readlinkat(dirfd, child).map_err(ArchiveError::Io)?;
+        let target = PathBuf::from(OsStr::from_bytes(target.to_bytes()));
+        entries.push(WalkEntry {
+            path: path.to_path_buf(),
+            name: name.to_path_buf(),
+            kind: WalkKind::Symlink { target },
+        });
+        return Ok(());
+    }
+    if stat::is_dir(&metadata) {
+        entries.push(WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::Directory });
+        if entries.len() > MAX_WRITE_MEMBERS {
+            return Err(ArchiveError::TooLarge);
+        }
+        let child_fd = dir::open_dir_at_nofollow(dirfd, child).map_err(ArchiveError::Io)?;
+        let mut buffer = Vec::new();
+        let mut names = Vec::new();
+        dir::read_names(&child_fd, &mut buffer, &mut names).map_err(ArchiveError::Io)?;
+        let mut names: Vec<PathBuf> =
+            names.iter().map(|entry| PathBuf::from(OsStr::from_bytes(entry.name().to_bytes()))).collect();
+        names.sort();
+        for child_name in names {
+            let child_path = path.join(&child_name);
+            let child_rel = name.join(&child_name);
+            walk_one(&child_fd, &child_path, &child_rel, entries, total, cancel)?;
+        }
+        return Ok(());
+    }
+    if stat::is_file(&metadata) {
+        *total = total.saturating_add(metadata.st_size.cast_unsigned());
+        entries.push(WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::File });
+        if entries.len() > MAX_WRITE_MEMBERS {
+            return Err(ArchiveError::TooLarge);
+        }
+    }
+    Ok(())
+}
+
+/// One source entry opened no-follow, with cancel and progress on each chunk.
+struct CountingReader<'a> {
+    fd: file::File,
+    cancel: &'a AtomicBool,
+    done: &'a mut u64,
+    total: u64,
+    progress: &'a mut dyn FnMut(u64, u64) -> Result<(), ArchiveError>,
+}
+
+impl Read for CountingReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other(CANCEL_MARKER));
+        }
+        let read = self.fd.read(buffer)?;
+        if read > 0 {
+            *self.done = self.done.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+            if (self.progress)(*self.done, self.total).is_err() {
+                return Err(std::io::Error::other(CANCEL_MARKER));
+            }
+        }
+        Ok(read)
+    }
+}
+
+/// The mode bits a created entry keeps.
+fn mode_of(metadata: &rustix::fs::Stat) -> u32 {
+    metadata.st_mode & 0o777
+}
+
+/// Open one regular file no-follow through its parent.
+fn open_entry(path: &Path) -> Result<file::File, ArchiveError> {
+    let parent_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let Some(name) = path.file_name().map(Path::new) else {
+        return Err(ArchiveError::Io(rustix::io::Errno::INVAL));
+    };
+    let parent = dir::open_dir(parent_path).map_err(ArchiveError::Io)?;
+    let fd = file::open_at_nofollow(&parent, name).map_err(|error| match error {
+        rustix::io::Errno::LOOP => ArchiveError::SourceChanged,
+        other => ArchiveError::Io(other),
+    })?;
+    Ok(file::File::from(fd))
+}
+
+/// Write one archive into an exclusive temp file below `dirfd`.
+///
+/// The caller renames `temp_name` to its final name only after this returns
+/// `Ok`, so a failure or cancel leaves no archive.
+///
+/// # Errors
+///
+/// [`ArchiveError`] for a taken temp name, a failing walk or codec, a cap, or a
+/// cancel.
+pub fn write_archive(
+    dirfd: &OwnedFd,
+    temp_name: &Path,
+    sources: &[PathBuf],
+    root: &Path,
+    format: ArchiveFormat,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64) -> Result<(), ArchiveError>,
+) -> Result<WriteReport, ArchiveError> {
+    if !can_write(format) {
+        return Err(ArchiveError::Unsupported);
+    }
+    let (entries, total) = walk(sources, root, cancel)?;
+    let fd = file::create_exclusive_at(dirfd, temp_name).map_err(ArchiveError::Io)?;
+    let file = file::File::from(fd);
+    let result = write_into(file, &entries, total, format, cancel, progress);
+    match result {
+        Ok(report) => Ok(report),
+        Err(error) => {
+            let _ = dir::remove_file_at(dirfd, temp_name);
+            Err(error)
+        }
+    }
+}
+
+fn write_into(
+    file: file::File,
+    entries: &[WalkEntry],
+    total: u64,
+    format: ArchiveFormat,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64) -> Result<(), ArchiveError>,
+) -> Result<WriteReport, ArchiveError> {
+    let mut done = 0_u64;
+    let report = match format {
+        ArchiveFormat::Tar => {
+            let (report, file) = tar_into(file, entries, total, &mut done, cancel, progress)?;
+            sync(&file)?;
+            report
+        }
+        ArchiveFormat::TarGz => {
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let (report, encoder) = tar_into(encoder, entries, total, &mut done, cancel, progress)?;
+            let file = encoder.finish().map_err(|error| io_error(&error))?;
+            sync(&file)?;
+            report
+        }
+        ArchiveFormat::TarBz2 => {
+            let encoder = bzip2::write::BzEncoder::new(file, bzip2::Compression::default());
+            let (report, encoder) = tar_into(encoder, entries, total, &mut done, cancel, progress)?;
+            let file = encoder.finish().map_err(|error| io_error(&error))?;
+            sync(&file)?;
+            report
+        }
+        ArchiveFormat::TarXz => {
+            let encoder = xz2::write::XzEncoder::new(file, 6);
+            let (report, encoder) = tar_into(encoder, entries, total, &mut done, cancel, progress)?;
+            let file = encoder.finish().map_err(|error| io_error(&error))?;
+            sync(&file)?;
+            report
+        }
+        ArchiveFormat::TarZst => {
+            let encoder = zstd::stream::write::Encoder::new(file, 3).map_err(|error| io_error(&error))?;
+            let (report, encoder) = tar_into(encoder, entries, total, &mut done, cancel, progress)?;
+            let file = encoder.finish().map_err(|error| io_error(&error))?;
+            sync(&file)?;
+            report
+        }
+        ArchiveFormat::Zip => zip_into(file, entries, total, &mut done, cancel, progress)?,
+        ArchiveFormat::SevenZ => sevenz_into(file, entries, total, &mut done, cancel, progress)?,
+        ArchiveFormat::Rar => return Err(ArchiveError::Unsupported),
+    };
+    Ok(report)
+}
+
+/// Sync one finished file before the caller renames it.
+fn sync(file: &file::File) -> Result<(), ArchiveError> {
+    file::fsync(file).map_err(ArchiveError::Io)?;
+    Ok(())
+}
+
+/// The message a cancelled copy carries out of a `Read`.
+const CANCEL_MARKER: &str = "tfm archive write cancelled";
+
+/// Map one std I/O error to the archive error the ops layer reports.
+fn io_error(error: &std::io::Error) -> ArchiveError {
+    if error.to_string() == CANCEL_MARKER {
+        ArchiveError::Cancelled
+    } else {
+        ArchiveError::Io(error.raw_os_error().map_or(rustix::io::Errno::IO, rustix::io::Errno::from_raw_os_error))
+    }
+}
+
+/// Store one tar entry, then finish the archive and hand back its writer.
+fn tar_into<W: Write>(
+    writer: W,
+    entries: &[WalkEntry],
+    total: u64,
+    done: &mut u64,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64) -> Result<(), ArchiveError>,
+) -> Result<(WriteReport, W), ArchiveError> {
+    let mut builder = tar::Builder::new(writer);
+    let mut report = WriteReport::default();
+    for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ArchiveError::Cancelled);
+        }
+        match &entry.kind {
+            WalkKind::Directory => {
+                let metadata = stat::lstat(&entry.path).map_err(ArchiveError::Io)?;
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Directory);
+                header.set_size(0);
+                header.set_mode(mode_of(&metadata));
+                header.set_mtime(modified_seconds(&metadata));
+                builder.append_data(&mut header, &entry.name, std::io::empty()).map_err(|error| io_error(&error))?;
+                report.members = report.members.saturating_add(1);
+            }
+            WalkKind::File => {
+                let metadata = stat::lstat(&entry.path).map_err(ArchiveError::Io)?;
+                let file = open_entry(&entry.path)?;
+                let mut reader = CountingReader { fd: file, cancel, done, total, progress };
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Regular);
+                header.set_size(metadata.st_size.cast_unsigned());
+                header.set_mode(mode_of(&metadata));
+                header.set_mtime(modified_seconds(&metadata));
+                builder.append_data(&mut header, &entry.name, &mut reader).map_err(|error| io_error(&error))?;
+                report.members = report.members.saturating_add(1);
+            }
+            WalkKind::Symlink { target } => {
+                let metadata = stat::lstat(&entry.path).map_err(ArchiveError::Io)?;
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                header.set_mode(mode_of(&metadata));
+                header.set_mtime(modified_seconds(&metadata));
+                builder.append_link(&mut header, &entry.name, target).map_err(|error| io_error(&error))?;
+                report.members = report.members.saturating_add(1);
+            }
+        }
+    }
+    report.bytes = *done;
+    let writer = builder.into_inner().map_err(|error| io_error(&error))?;
+    Ok((report, writer))
+}
+
+/// The mtime in seconds, or zero when it is unavailable or before the epoch.
+fn modified_seconds(metadata: &rustix::fs::Stat) -> u64 {
+    u64::try_from(metadata.st_mtime).unwrap_or(0)
+}
+
+fn zip_into(
+    file: file::File,
+    entries: &[WalkEntry],
+    total: u64,
+    done: &mut u64,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64) -> Result<(), ArchiveError>,
+) -> Result<WriteReport, ArchiveError> {
+    let mut writer = zip::ZipWriter::new(file);
+    let mut report = WriteReport::default();
+    for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ArchiveError::Cancelled);
+        }
+        let metadata = stat::lstat(&entry.path).map_err(ArchiveError::Io)?;
+        let options = zip::write::SimpleFileOptions::default()
+            .unix_permissions(mode_of(&metadata))
+            .compression_method(zip::CompressionMethod::Deflated);
+        match &entry.kind {
+            WalkKind::Directory => {
+                writer.add_directory_from_path(&entry.name, options).map_err(|error| zip_write_error(&error))?;
+            }
+            WalkKind::File => {
+                writer.start_file_from_path(&entry.name, options).map_err(|error| zip_write_error(&error))?;
+                let handle = open_entry(&entry.path)?;
+                let mut reader = CountingReader { fd: handle, cancel, done, total, progress };
+                std::io::copy(&mut reader, &mut writer).map_err(|error| io_error(&error))?;
+            }
+            WalkKind::Symlink { target } => {
+                writer.add_symlink_from_path(&entry.name, target, options).map_err(|error| zip_write_error(&error))?;
+            }
+        }
+        report.members = report.members.saturating_add(1);
+    }
+    report.bytes = *done;
+    let file = writer.finish().map_err(|error| zip_write_error(&error))?;
+    sync(&file)?;
+    Ok(report)
+}
+
+fn zip_write_error(error: &zip::result::ZipError) -> ArchiveError {
+    match error {
+        zip::result::ZipError::Io(io) => io_error(io),
+        _ => ArchiveError::Corrupt,
+    }
+}
+
+fn sevenz_into(
+    file: file::File,
+    entries: &[WalkEntry],
+    total: u64,
+    done: &mut u64,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64) -> Result<(), ArchiveError>,
+) -> Result<WriteReport, ArchiveError> {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+    let mut writer = ArchiveWriter::new(file).map_err(|_| ArchiveError::Corrupt)?;
+    let mut report = WriteReport::default();
+    for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ArchiveError::Cancelled);
+        }
+        let name = entry.name.to_string_lossy().replace('\\', "/");
+        match &entry.kind {
+            WalkKind::Directory => {
+                writer
+                    .push_archive_entry::<&[u8]>(ArchiveEntry::new_directory(&name), None)
+                    .map_err(|_| ArchiveError::Corrupt)?;
+            }
+            WalkKind::File => {
+                let handle = open_entry(&entry.path)?;
+                let mut reader = CountingReader { fd: handle, cancel, done, total, progress };
+                let archive_entry = ArchiveEntry::from_path(&entry.path, name);
+                writer.push_archive_entry(archive_entry, Some(&mut reader)).map_err(|_| ArchiveError::Corrupt)?;
+            }
+            WalkKind::Symlink { .. } => {
+                // The 7z writer has no link entry, so the link is counted and
+                // not stored as a plain file that would lose its meaning.
+                report.skipped_links = report.skipped_links.saturating_add(1);
+                continue;
+            }
+        }
+        report.members = report.members.saturating_add(1);
+    }
+    report.bytes = *done;
+    let file = writer.finish().map_err(|_| ArchiveError::Corrupt)?;
+    sync(&file)?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WRITE_FORMATS, can_write, common_parent, output_name, walk, write_archive, write_extension};
+    use crate::fs::archive::ArchiveFormat;
+    use crate::fs::archive::index::{ArchiveIdentity, build};
+    use crate::fs::archive::member::{MemberChunk, Selection};
+    use crate::fs::archive::reader::open_archive;
+    use crate::sys;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct TempTree {
+        root: PathBuf,
+    }
+
+    impl TempTree {
+        fn new() -> Self {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("tfm-write-{}-{id}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("tree/sub")).expect("the tree");
+            std::fs::write(root.join("tree/a.txt"), b"alpha").expect("the file");
+            std::fs::write(root.join("tree/sub/b.txt"), b"beta").expect("the file");
+            std::os::unix::fs::symlink("a.txt", root.join("tree/link")).expect("the link");
+            Self { root }
+        }
+    }
+
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn the_common_parent_of_a_selection() {
+        assert_eq!(common_parent(&[PathBuf::from("/a/b/one.txt")]), PathBuf::from("/a/b"));
+        assert_eq!(
+            common_parent(&[PathBuf::from("/a/b/one.txt"), PathBuf::from("/a/b/two.txt")]),
+            PathBuf::from("/a/b")
+        );
+        assert_eq!(common_parent(&[PathBuf::from("/a/b/c/one"), PathBuf::from("/a/b/d/two")]), PathBuf::from("/a/b"));
+        assert_eq!(common_parent(&[PathBuf::from("/a/one"), PathBuf::from("/b/two")]), PathBuf::from("/"));
+        assert_eq!(common_parent(&[]), PathBuf::from("."));
+    }
+
+    #[test]
+    fn the_output_name_uses_the_selection_or_its_parent() {
+        assert_eq!(
+            output_name(&[PathBuf::from("/a/notes.txt")], Path::new("/a"), ArchiveFormat::TarGz),
+            std::ffi::OsString::from("notes.txt.tar.gz")
+        );
+        assert_eq!(
+            output_name(&[PathBuf::from("/a/x"), PathBuf::from("/a/y")], Path::new("/a"), ArchiveFormat::Zip),
+            std::ffi::OsString::from("a.zip")
+        );
+    }
+
+    #[test]
+    fn the_picker_offers_every_compiled_writer() {
+        let choices = super::picker_choices();
+        for format in WRITE_FORMATS {
+            assert!(choices.contains(&super::CompressChoice::InProcess(format)), "{format:?}");
+        }
+        assert_eq!(super::CompressChoice::default_choice().extension(), "tar.gz");
+        assert!(choices.iter().all(|choice| !choice.extension().is_empty() && !choice.label().is_empty()));
+    }
+
+    #[test]
+    fn every_listed_format_is_writable_and_named() {
+        for format in WRITE_FORMATS {
+            assert!(can_write(format), "{format:?}");
+            assert_ne!(write_extension(format), "");
+        }
+        assert!(!can_write(ArchiveFormat::Rar));
+    }
+
+    #[test]
+    fn a_walk_is_sorted_and_counts_file_bytes() {
+        let tree = TempTree::new();
+        let sources = vec![tree.root.join("tree")];
+        let (entries, total) = walk(&sources, &tree.root, &AtomicBool::new(false)).expect("the walk");
+        let names: Vec<PathBuf> = entries.iter().map(|entry| entry.name.clone()).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+        assert_eq!(total, 9, "alpha and beta");
+    }
+
+    #[test]
+    fn each_format_round_trips_a_tree() {
+        let tree = TempTree::new();
+        let sources = vec![tree.root.join("tree")];
+        let root = tree.root.clone();
+        let parent = sys::dir::open_dir(&tree.root).expect("the parent");
+        for format in WRITE_FORMATS {
+            let temp = PathBuf::from(format!("out.{}", write_extension(format)));
+            let report =
+                write_archive(&parent, &temp, &sources, &root, format, &AtomicBool::new(false), &mut |_, _| Ok(()))
+                    .unwrap_or_else(|error| panic!("{format:?}: {error}"));
+            let path = tree.root.join(&temp);
+            let metadata = sys::stat::stat(&path).expect("the archive");
+            let identity =
+                ArchiveIdentity { file: path.clone(), size: metadata.st_size.cast_unsigned(), modified: None };
+            let index =
+                build(&path, identity, &AtomicBool::new(false)).unwrap_or_else(|error| panic!("{format:?}: {error}"));
+            assert!(index.children(Path::new("")).iter().any(|member| member.name == "tree"), "{format:?}");
+            assert!(index.children(Path::new("tree/sub")).iter().any(|member| member.name == "b.txt"), "{format:?}");
+            if format != ArchiveFormat::SevenZ {
+                assert!(
+                    index.children(Path::new("tree")).iter().any(|member| member.name == "link"),
+                    "{format:?} stores the link"
+                );
+            }
+            let mut source = open_archive(&path).expect("the archive opens");
+            let mut data = Vec::new();
+            source
+                .read_selected(
+                    &Selection::Only([PathBuf::from("tree/sub/b.txt")].into_iter().collect()),
+                    &AtomicBool::new(false),
+                    &mut |chunk| {
+                        if let MemberChunk::Data(bytes) = chunk {
+                            data.extend_from_slice(bytes);
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap_or_else(|error| panic!("{format:?}: {error}"));
+            assert_eq!(data, b"beta", "{format:?}");
+            assert!(report.members >= 3, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_removes_the_temp() {
+        let tree = TempTree::new();
+        let parent = sys::dir::open_dir(&tree.root).expect("the parent");
+        let temp = Path::new("cancelled.tar");
+        let result = write_archive(
+            &parent,
+            temp,
+            &[tree.root.join("tree")],
+            &tree.root,
+            ArchiveFormat::Tar,
+            &AtomicBool::new(true),
+            &mut |_, _| Ok(()),
+        );
+        assert!(matches!(result, Err(crate::fs::archive::ArchiveError::Cancelled)));
+        assert!(!tree.root.join(temp).exists(), "no temp survives a cancel");
+    }
+}
+
+/// One row the compress picker offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressChoice {
+    /// A format this build writes in process.
+    InProcess(ArchiveFormat),
+    /// A tar filter only the external tool writes.
+    External(crate::fs::archive::external::ExternalFilter),
+}
+
+impl CompressChoice {
+    /// The default choice.
+    #[must_use]
+    pub const fn default_choice() -> Self {
+        Self::InProcess(ArchiveFormat::TarGz)
+    }
+
+    /// The suffix, without the leading dot.
+    #[must_use]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::InProcess(format) => write_extension(format),
+            Self::External(filter) => filter.suffix(),
+        }
+    }
+
+    /// The picker row.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::InProcess(format) => write_label(format),
+            Self::External(filter) => filter.label(),
+        }
+    }
+
+    /// The in-process format, when this is one.
+    #[must_use]
+    pub const fn in_process(self) -> Option<ArchiveFormat> {
+        match self {
+            Self::InProcess(format) => Some(format),
+            Self::External(_) => None,
+        }
+    }
+}
+
+/// Every choice available now: compiled writers always, an external filter
+/// only when both its compressor and `tar` exist.
+#[must_use]
+pub fn picker_choices() -> Vec<CompressChoice> {
+    let mut choices: Vec<CompressChoice> = WRITE_FORMATS.into_iter().map(CompressChoice::InProcess).collect();
+    if crate::fs::archive::external::tar_available() {
+        choices.extend(
+            crate::fs::archive::external::EXTERNAL_FILTERS
+                .into_iter()
+                .filter(|filter| filter.available())
+                .map(CompressChoice::External),
+        );
+    }
+    choices
+}

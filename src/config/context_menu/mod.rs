@@ -37,9 +37,11 @@ pub mod catalog;
 pub use catalog::BuiltinCommand;
 
 mod expand;
+mod submenus;
 pub use expand::{
     ExpandError, ExpandTarget, ExpandedCommand, expand_argv, expand_shell, is_placeholder, placeholders, tokenize,
 };
+pub use submenus::default_submenus;
 
 use crate::icons::catalog as icon_catalog;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -487,25 +489,6 @@ impl Submenu {
     }
 }
 
-/// The built-in `Open` submenu.
-#[must_use]
-pub fn default_submenus() -> Vec<Submenu> {
-    let mut open = Submenu::new(DEFAULT_SUBMENU_ID.to_owned(), BuiltinCommand::Open.label().to_owned());
-    BuiltinCommand::Open.icon().clone_into(&mut open.icon);
-    open.surfaces = vec![MenuSurface::Files];
-    open.action = Some(BuiltinCommand::Open);
-    open.entries = vec![
-        MenuEntry::builtin(BuiltinCommand::OpenWithDefault),
-        MenuEntry::builtin(BuiltinCommand::OpenInNewTab),
-        MenuEntry::builtin(BuiltinCommand::OpenInNewPane),
-        MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
-        MenuEntry::builtin(BuiltinCommand::Preview),
-        MenuEntry::builtin(BuiltinCommand::OpenInTerminal),
-        MenuEntry::builtin(BuiltinCommand::RunInTerminal),
-    ];
-    vec![open]
-}
-
 /// The layout for every surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuLayout {
@@ -534,6 +517,9 @@ impl MenuLayout {
                 MenuEntry::builtin(BuiltinCommand::Paste),
                 MenuEntry::divider(),
                 MenuEntry::builtin(BuiltinCommand::Rename),
+                MenuEntry::divider(),
+                MenuEntry::builtin(BuiltinCommand::Compress),
+                MenuEntry::builtin(BuiltinCommand::Extract),
                 MenuEntry::divider(),
                 MenuEntry::builtin(BuiltinCommand::Trash),
                 MenuEntry::divider(),

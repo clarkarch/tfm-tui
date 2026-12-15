@@ -70,13 +70,46 @@ use std::path::{Path, PathBuf};
 /// The epilogue delay that lets a self-drop answer a canceled terminal end.
 pub(super) const END_EPILOGUE_MS: u64 = 700;
 
+/// One archive member a payload carries: the archive file and the member's
+/// inner path. The pair is explicit, so a drag never carries the archive alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberSource {
+    /// The archive file on the real filesystem.
+    pub archive: PathBuf,
+    /// The member path inside it.
+    pub member: PathBuf,
+}
+
 /// One armed path of a gesture payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingItem {
-    /// The absolute path.
+    /// The absolute path, or the member URI for an archive member.
     pub path: PathBuf,
     /// Whether the path is a directory.
     pub is_dir: bool,
+    /// The archive and member when this item is one of its members.
+    pub member_of: Option<MemberSource>,
+}
+
+impl PendingItem {
+    /// A real filesystem path.
+    #[must_use]
+    pub const fn real(path: PathBuf, is_dir: bool) -> Self {
+        Self { path, is_dir, member_of: None }
+    }
+
+    /// One member of one archive; the path is its synthetic URI.
+    #[must_use]
+    pub fn member(archive: PathBuf, member: PathBuf, is_dir: bool) -> Self {
+        let path = PathBuf::from(crate::fs::archive::scheme::format(&archive, &member));
+        Self { path, is_dir, member_of: Some(MemberSource { archive, member }) }
+    }
+
+    /// Whether this item is an archive member.
+    #[must_use]
+    pub const fn is_member(&self) -> bool {
+        self.member_of.is_some()
+    }
 }
 
 /// The ordered paths one press arms.
@@ -118,6 +151,31 @@ impl Payload {
     #[must_use]
     pub fn paths(&self) -> Vec<PathBuf> {
         self.0.iter().map(|item| item.path.clone()).collect()
+    }
+
+    /// Whether every item is an archive member.
+    #[must_use]
+    pub fn all_members(&self) -> bool {
+        !self.0.is_empty() && self.0.iter().all(PendingItem::is_member)
+    }
+
+    /// Whether any item is an archive member.
+    #[must_use]
+    pub fn any_member(&self) -> bool {
+        self.0.iter().any(PendingItem::is_member)
+    }
+
+    /// The member paths of one archive, deduped, so they share one reader pass.
+    #[must_use]
+    pub fn member_groups(&self) -> std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<PathBuf>> {
+        let mut groups: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<PathBuf>> =
+            std::collections::BTreeMap::new();
+        for item in &self.0 {
+            if let Some(source) = &item.member_of {
+                groups.entry(source.archive.clone()).or_default().insert(source.member.clone());
+            }
+        }
+        groups
     }
 }
 
@@ -713,9 +771,10 @@ pub(super) fn item_count(items: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Dnd, DndEffect, DndEvent, Op, Payload, PendingItem, PendingToggle, PressMods, Target};
+    use std::path::PathBuf;
 
     fn item(name: &str) -> PendingItem {
-        PendingItem { path: format!("/t/{name}").into(), is_dir: false }
+        PendingItem::real(format!("/t/{name}").into(), false)
     }
 
     fn payload(names: &[&str]) -> Payload {
@@ -1000,6 +1059,28 @@ mod tests {
         let _ = press_plain(&mut machine, &["b"], None);
         assert_eq!(machine.transition(DndEvent::Offer, 1), Vec::new());
         assert_eq!(machine.session_token(), Some(1));
+    }
+
+    #[test]
+    fn a_member_payload_keeps_its_explicit_pairs_and_groups_by_archive() {
+        let payload = Payload::new(vec![
+            PendingItem::member("/t/a.zip".into(), "one.txt".into(), false),
+            PendingItem::member("/t/a.zip".into(), "two.txt".into(), false),
+            PendingItem::member("/t/b.tar".into(), "deep/three.txt".into(), false),
+            PendingItem::member("/t/a.zip".into(), "one.txt".into(), false),
+        ]);
+        assert!(payload.all_members());
+        assert!(payload.any_member());
+        let groups = payload.member_groups();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups.get(&PathBuf::from("/t/a.zip")).map(std::collections::BTreeSet::len), Some(2));
+        assert_eq!(
+            payload.items()[0].member_of,
+            Some(super::MemberSource { archive: "/t/a.zip".into(), member: "one.txt".into() }),
+            "the pair is explicit, never the archive alone"
+        );
+        assert!(payload.items()[0].path.starts_with("archive://"));
+        assert!(!Payload::new(vec![PendingItem::real("/t/a".into(), false)]).all_members());
     }
 
     #[test]

@@ -83,6 +83,20 @@ pub fn open_dir_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> 
     openat(dirfd, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
 }
 
+/// Opens `name` below `dirfd` as a directory handle without following a final
+/// symlink.
+///
+/// An extraction walks member paths with this, so a crafted archive cannot
+/// redirect a write through a link.
+///
+/// # Errors
+///
+/// [`Errno::LOOP`] or [`Errno::NOTDIR`] for a symlink, or the error of the
+/// failing `openat`.
+pub fn open_dir_at_nofollow<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> {
+    openat(dirfd, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::empty())
+}
+
 /// Appends every entry name in `dirfd` to `out`, skipping `.` and `..`.
 ///
 /// `buffer` is reused across calls and grown when the kernel reports that an
@@ -349,6 +363,19 @@ pub fn readlinkat<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<CString, Errno> {
 /// `symlinkat`.
 pub fn symlinkat<Fd: AsFd>(target: &Path, dirfd: &Fd, name: &Path) -> Result<(), Errno> {
     rustix::fs::symlinkat(target, dirfd, name)
+}
+
+/// Hard-links `old_name` below `old_dirfd` to `new_name` below `new_dirfd`.
+///
+/// Neither side follows a final symlink, so the link is made to the named
+/// object, never to what a link points at.
+///
+/// # Errors
+///
+/// [`Errno::EXIST`] when the new name is taken, [`Errno::XDEV`] across
+/// filesystems, or the error of the failing `linkat`.
+pub fn link_at<A: AsFd, B: AsFd>(old_dirfd: &A, old_name: &Path, new_dirfd: &B, new_name: &Path) -> Result<(), Errno> {
+    rustix::fs::linkat(old_dirfd, old_name, new_dirfd, new_name, AtFlags::empty())
 }
 
 #[cfg(test)]

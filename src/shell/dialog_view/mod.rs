@@ -782,6 +782,14 @@ fn body_rows(dialog: &Dialog) -> Vec<(String, u8)> {
                 None => {}
             }
         }
+        DialogKind::ArchiveFormat(picker) => {
+            for format in picker.choices() {
+                let marker = if Some(*format) == picker.selected_choice() { "▶" } else { " " };
+                rows.push((format!("{marker} {}", format.label()), if marker == "▶" { 2 } else { 0 }));
+            }
+            rows.push((String::new(), 2));
+            rows.push(("The archive lands beside the selection.".to_owned(), 1));
+        }
         DialogKind::Picker(_) | DialogKind::Properties(_) => {}
         DialogKind::Command(editor) => {
             rows.push((format!("Label     [ {} ]", editor.command.label), 0));

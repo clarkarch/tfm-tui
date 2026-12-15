@@ -1,5 +1,6 @@
 //! Right-click selection, menu opening, and Settings category coverage.
 #![allow(clippy::panic, reason = "test helpers report a missing cell directly")]
+#![allow(clippy::indexing_slicing, reason = "the tar fixture writes fixed header offsets")]
 
 use opentui::input::{MouseButton, MouseEventKind};
 use opentui::testing::TestApp;
@@ -945,5 +946,57 @@ fn clicking_move_to_trash_in_the_menu_moves_the_file() -> TestResult {
     assert!(app.wait_until(Duration::from_secs(5), || !tree.root.join("alpha.txt").exists()), "the file is trashed");
     assert!(tree.root.join("beta.txt").exists(), "its neighbor stays");
     assert!(!app.render().text().contains("Move to Trash"), "the menu closed");
+    Ok(())
+}
+
+/// One minimal ustar archive with a single regular member.
+fn write_tar(path: &std::path::Path, name: &str, data: &[u8]) -> io::Result<()> {
+    let mut header = [0u8; 512];
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[108..116].copy_from_slice(b"0000000\0");
+    header[116..124].copy_from_slice(b"0000000\0");
+    let size = format!("{:011o}\0", data.len());
+    header[124..136].copy_from_slice(size.as_bytes());
+    header[136..148].copy_from_slice(b"00000000000\0");
+    header[156] = b'0';
+    for byte in &mut header[148..156] {
+        *byte = b' ';
+    }
+    let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+    let checksum = format!("{sum:06o}\0 ");
+    header[148..156].copy_from_slice(checksum.as_bytes());
+    let mut out = header.to_vec();
+    out.extend_from_slice(data);
+    out.resize(512 + data.len().div_ceil(512) * 512, 0);
+    out.extend_from_slice(&[0u8; 1024]);
+    fs::write(path, out)
+}
+
+#[test]
+fn the_extract_and_compress_menu_rows_dispatch() -> TestResult {
+    let tree = Tree::new("archive-rows")?;
+    write_tar(&tree.root.join("a.tar"), "inside.txt", b"member")?;
+    let app = TestApp::new(110, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+
+    let (column, row) = cell_of(&app, "a.tar");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), column + 1, row);
+    assert!(wait(&app, "Extract Here"), "the extract row is offered for an archive");
+    let (row_column, row_row) = cell_of(&app, "Extract Here");
+    app.click(row_column + 2, row_row);
+    assert!(
+        app.wait_until(Duration::from_secs(10), || tree.root.join("inside.txt").is_file()),
+        "the Extract row extracts instead of reporting Not available yet"
+    );
+
+    let (column, row) = cell_of(&app, "alpha.txt");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), column + 1, row);
+    assert!(wait(&app, "Compress To..."), "the compress row is offered for a real file");
+    let (row_column, row_row) = cell_of(&app, "Compress To...");
+    app.click(row_column + 2, row_row);
+    assert!(wait(&app, "Compress To"), "the format picker opens from the row");
+    app.press("escape");
     Ok(())
 }

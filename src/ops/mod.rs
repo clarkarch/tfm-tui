@@ -62,6 +62,7 @@
     reason = "the engine helpers carry one guard, sink, and control set"
 )]
 
+mod archive;
 mod command;
 mod copy;
 mod create;
@@ -73,6 +74,7 @@ mod sweep;
 mod trash;
 mod undo;
 
+pub use archive::{ArchiveJob, CompressJob, ExtractJob, ExtractMembers};
 pub use command::{CommandMode, CommandOutcome, CommandSpec, run_once, run_once_with_timeout, shell_quote};
 
 /// Whether `inner` is `outer` or sits below it, by path components.
@@ -92,7 +94,6 @@ use crate::notify::model::ProgressControl;
 use crate::work::{Priority, WorkPool};
 use std::collections::HashMap;
 use std::fmt;
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -404,6 +405,8 @@ pub enum Job {
     SweepTemps(SweepTempsJob),
     /// Run one custom command.
     Command(CommandJob),
+    /// Extract or compress an archive.
+    Archive(ArchiveJob),
 }
 
 impl Job {
@@ -419,6 +422,7 @@ impl Job {
             Self::EmptyTrash(job) => job.id,
             Self::SweepTemps(job) => job.id,
             Self::Command(job) => job.id,
+            Self::Archive(job) => job.id(),
         }
     }
 
@@ -434,6 +438,7 @@ impl Job {
             Self::EmptyTrash(job) => job.id = id,
             Self::SweepTemps(job) => job.id = id,
             Self::Command(job) => job.id = id,
+            Self::Archive(job) => job.set_id(id),
         }
     }
 }
@@ -501,6 +506,19 @@ pub enum OpEvent {
         /// The identity now at the destination.
         identity: FileId,
     },
+    /// A private extraction stage or temp is ready for the shell to land.
+    Staged {
+        /// The job.
+        id: OpId,
+        /// The stage directory or the temp file.
+        stage: PathBuf,
+        /// The final path when the stage is one file member's temp.
+        final_path: Option<PathBuf>,
+        /// Members delivered to the stage.
+        members: u64,
+        /// Members the stage skipped or failed.
+        skipped: u64,
+    },
     /// A command child produced output.
     CommandOutput {
         /// The job.
@@ -566,7 +584,7 @@ impl PauseGate {
 /// The pause and cancel handles for one submitted job.
 #[derive(Debug)]
 pub struct OpControls {
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     gate: PauseGate,
 }
 
@@ -580,7 +598,7 @@ impl OpControls {
     /// Build one idle control set for a caller outside the queue.
     #[must_use]
     pub fn new() -> Self {
-        Self { cancel: AtomicBool::new(false), gate: PauseGate::default() }
+        Self { cancel: Arc::new(AtomicBool::new(false)), gate: PauseGate::default() }
     }
 
     /// Ask the job to pause at its next checkpoint.
@@ -609,6 +627,19 @@ impl OpControls {
     #[must_use]
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
+    }
+
+    /// The cancel flag itself, for a streaming archive reader that checks it
+    /// per chunk instead of going through a checkpoint.
+    #[must_use]
+    pub fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancel
+    }
+
+    /// An owned handle to the cancel flag, for a stream that outlives one call.
+    #[must_use]
+    pub fn cancel_token(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
     }
 
     fn checkpoint(&self) -> Result<(), Fault> {
@@ -872,6 +903,7 @@ fn process(shared: &Arc<Shared>, job: Job) {
         Job::EmptyTrash(job) => empty_trash::run(&shared.sink, &controls, &job),
         Job::SweepTemps(job) => sweep::run(&shared.sink, &controls, &job),
         Job::Command(job) => command::run(&shared.sink, &controls, job.id, &job.spec),
+        Job::Archive(job) => archive::run(&shared.sink, &controls, &job),
     };
     let outcome = match result {
         Ok(()) if controls.cancelled() => Outcome::Cancelled,
@@ -1110,35 +1142,10 @@ pub(super) fn remove_temp(dirfd: &rustix::fd::OwnedFd, name: &std::path::Path) {
         return;
     };
     if crate::sys::stat::is_dir(&metadata) {
-        let _ = delete_path_at(dirfd, name);
+        let _ = remove_tree_at(dirfd, name);
     } else {
         let _ = crate::sys::dir::remove_file_at(dirfd, name);
     }
-}
-
-fn delete_path_at(dirfd: &rustix::fd::OwnedFd, name: &std::path::Path) -> Result<(), rustix::io::Errno> {
-    let child = crate::sys::dir::open_dir_at(dirfd, name)?;
-    let mut buffer = Vec::new();
-    let mut names = Vec::new();
-    crate::sys::dir::read_names(&child, &mut buffer, &mut names)?;
-    for entry in &names {
-        let entry_name = std::path::Path::new(std::ffi::OsStr::from_bytes(entry.name().to_bytes()));
-        let is_dir = match entry.file_type() {
-            rustix::fs::FileType::Directory => true,
-            rustix::fs::FileType::Unknown => {
-                crate::sys::stat::stat_at(&child, entry_name).is_ok_and(|metadata| crate::sys::stat::is_dir(&metadata))
-            }
-            _ => false,
-        };
-        if is_dir {
-            delete_path_at(&child, entry_name)?;
-            crate::sys::dir::unlink_dir_at(&child, entry_name)?;
-        } else {
-            crate::sys::dir::remove_file_at(&child, entry_name)?;
-        }
-    }
-    drop(child);
-    crate::sys::dir::unlink_dir_at(dirfd, name)
 }
 
 #[cfg(test)]

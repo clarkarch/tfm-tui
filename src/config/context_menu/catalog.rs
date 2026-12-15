@@ -284,6 +284,8 @@ impl BuiltinCommand {
                 | Self::OpenInTerminal
                 | Self::RunInTerminal
                 | Self::Properties
+                | Self::Compress
+                | Self::Extract
                 | Self::Header
                 | Self::NoActions
                 | Self::Customize

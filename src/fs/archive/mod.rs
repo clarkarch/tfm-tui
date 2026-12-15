@@ -39,10 +39,14 @@
 //!   cannot round-trip non-UTF-8 names.
 
 pub mod cache;
+pub mod external;
+pub mod extract;
 pub mod format;
 pub mod index;
+pub mod member;
 pub mod reader;
 pub mod scheme;
+pub mod write;
 
 use crate::sys;
 use std::path::Path;
@@ -59,6 +63,8 @@ pub use reader::ArchiveError;
 pub enum ArchiveErrorKind {
     /// The archive file cannot be opened.
     Open,
+    /// A filesystem call on the extraction side failed.
+    Io,
     /// The header is not a multi-entry archive.
     NotArchive,
     /// The format has no reader on this host.
@@ -83,6 +89,7 @@ impl ArchiveErrorKind {
     pub const fn message(self) -> &'static str {
         match self {
             Self::Open => "cannot open the archive",
+            Self::Io => "a filesystem operation failed",
             Self::NotArchive => "not a browsable archive",
             Self::Unsupported => "this archive format is not supported",
             Self::Encrypted => "this archive is encrypted",

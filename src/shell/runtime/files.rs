@@ -60,7 +60,7 @@ pub(super) fn location_name(location: &Location) -> String {
 }
 
 /// One spinner frame for the running-search caption.
-pub(super) fn spinner_frame(index: u8) -> &'static str {
+pub(crate) fn spinner_frame(index: u8) -> &'static str {
     SPINNER_FRAMES.get(usize::from(index) % SPINNER_FRAMES.len()).copied().unwrap_or("⠋")
 }
 

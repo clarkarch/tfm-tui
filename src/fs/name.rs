@@ -28,6 +28,12 @@ pub const NAME_MAX: usize = 255;
 /// The marker between the base and the temp suffix.
 const TEMP_MARKER: &str = ".tfm-part-";
 
+/// The marker between the archive name and an extraction stage suffix.
+const EXTRACT_MARKER: &str = ".tfm-extract-";
+
+/// The word that turns an extraction stage into a kept one.
+const EXTRACT_KEPT: &str = "kept-";
+
 /// Process-local token so two temps in one process differ even in the same
 /// nanosecond.
 static TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -113,6 +119,55 @@ pub fn temp_name(base: &OsStr, pid: u32) -> OsString {
     OsString::from_vec(bytes)
 }
 
+/// A fresh extraction stage name for one archive: either the unkept shape the
+/// sweep removes, or the kept shape it preserves.
+#[must_use]
+pub fn extract_stage_name(base: &OsStr, pid: u32, kept: bool) -> OsString {
+    let token = next_token();
+    let kept = if kept { EXTRACT_KEPT } else { "" };
+    let suffix = format!("{EXTRACT_MARKER}{kept}{pid}-{token:08x}");
+    // Budget for the longer kept suffix even when making the unkept name, so
+    // the later kept rename always fits NAME_MAX and can never fall back to a
+    // name the sweep would remove.
+    let longest = format!("{EXTRACT_MARKER}{EXTRACT_KEPT}{pid}-00000000");
+    let base = base.as_bytes();
+    let keep = NAME_MAX.saturating_sub(longest.len());
+    let mut bytes = base.get(..base.len().min(keep)).unwrap_or(base).to_vec();
+    bytes.extend_from_slice(suffix.as_bytes());
+    OsString::from_vec(bytes)
+}
+
+/// The kept sibling of one unkept extraction stage name.
+///
+/// The archive base is kept byte for byte, so a stage that was already
+/// truncated for `NAME_MAX` still fits.
+#[must_use]
+pub fn kept_stage_name(stage: &OsStr) -> Option<OsString> {
+    let bytes = stage.as_bytes();
+    let index = find_marker_at(bytes, EXTRACT_MARKER.as_bytes())?;
+    let mut out = bytes.get(..index.checked_add(EXTRACT_MARKER.len())?)?.to_vec();
+    out.extend_from_slice(EXTRACT_KEPT.as_bytes());
+    out.extend_from_slice(bytes.get(index.checked_add(EXTRACT_MARKER.len())?..)?);
+    Some(OsString::from_vec(out))
+}
+
+/// Whether `name` has the exact unkept extraction stage shape.
+///
+/// The kept shape never matches, so the sweep and this predicate can never
+/// remove preserved data.
+#[must_use]
+pub fn is_extract_stage_name(name: &OsStr) -> bool {
+    let bytes = name.as_bytes();
+    let Some(index) = find_marker_at(bytes, EXTRACT_MARKER.as_bytes()) else {
+        return false;
+    };
+    let base = bytes.get(..index).unwrap_or_default();
+    let Some(tail) = bytes.get(index.saturating_add(EXTRACT_MARKER.len())..) else {
+        return false;
+    };
+    !base.is_empty() && !tail.starts_with(EXTRACT_KEPT.as_bytes()) && tail_shape(tail)
+}
+
 /// Whether `name` has the exact temporary-name shape.
 #[must_use]
 pub fn is_temp_name(name: &OsStr) -> bool {
@@ -129,6 +184,11 @@ pub fn is_temp_name(name: &OsStr) -> bool {
     let Some(tail) = bytes.get(index + TEMP_MARKER.len()..) else {
         return false;
     };
+    tail_shape(tail)
+}
+
+/// The `<pid>-<8 lower hex>` tail shared by temp and extraction stage names.
+fn tail_shape(tail: &[u8]) -> bool {
     let Some(dash) = tail.iter().position(|byte| *byte == b'-') else {
         return false;
     };
@@ -143,7 +203,10 @@ pub fn is_temp_name(name: &OsStr) -> bool {
 }
 
 fn find_marker(bytes: &[u8]) -> Option<usize> {
-    let marker = TEMP_MARKER.as_bytes();
+    find_marker_at(bytes, TEMP_MARKER.as_bytes())
+}
+
+fn find_marker_at(bytes: &[u8], marker: &[u8]) -> Option<usize> {
     bytes.windows(marker.len()).rposition(|window| window == marker)
 }
 
@@ -244,7 +307,10 @@ fn next_token() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{NameError, copy_name, is_temp_name, percent_decode, percent_encode, temp_name, validate};
+    use super::{
+        NameError, copy_name, extract_stage_name, is_extract_stage_name, is_temp_name, kept_stage_name, percent_decode,
+        percent_encode, temp_name, validate,
+    };
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
@@ -272,6 +338,30 @@ mod tests {
         assert!(!is_temp_name(OsStr::new(".tfm-part-1-abcdef12")));
         assert!(!is_temp_name(OsStr::new("notes.tfm-part--abcdef12")));
         assert!(!is_temp_name(OsStr::new("notes.tfm-part-1-ABCDEF12")));
+    }
+
+    #[test]
+    fn an_extract_stage_matches_only_the_unkept_shape() {
+        let stage = extract_stage_name(OsStr::new("a.tar"), 42, false);
+        assert!(is_extract_stage_name(&stage), "{stage:?}");
+        assert!(stage.to_string_lossy().starts_with("a.tar.tfm-extract-42-"));
+        let kept = kept_stage_name(&stage).expect("the kept shape");
+        assert!(!is_extract_stage_name(&kept), "kept data is never swept");
+        assert!(kept.to_string_lossy().starts_with("a.tar.tfm-extract-kept-42-"));
+        assert!(!is_extract_stage_name(OsStr::new("a.tar.tfm-extract-2.md")));
+        assert!(!is_extract_stage_name(OsStr::new("a.tar.tfm-extract-kept-42-abcdef12")));
+        assert!(!is_extract_stage_name(&temp_name(OsStr::new("a"), 1)));
+    }
+
+    #[test]
+    fn a_long_archive_name_still_fits_name_max() {
+        let base = "x".repeat(400);
+        let stage = extract_stage_name(OsStr::new(&base), 7, false);
+        assert!(stage.as_bytes().len() <= super::NAME_MAX);
+        assert!(is_extract_stage_name(&stage));
+        let kept = kept_stage_name(&stage).expect("the kept shape");
+        assert!(kept.as_bytes().len() <= super::NAME_MAX, "the kept rename always fits");
+        assert!(!is_extract_stage_name(&kept));
     }
 
     #[test]

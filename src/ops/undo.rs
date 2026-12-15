@@ -88,6 +88,14 @@ pub enum UndoStep {
         /// The renamed identity.
         identity: FileId,
     },
+    /// An archive member landed from a stage; undo removes it and redo is not
+    /// offered for archive steps.
+    Extracted {
+        /// The landed path.
+        path: PathBuf,
+        /// Its identity.
+        identity: FileId,
+    },
     /// A replaced victim was stashed; undo restores it.
     VictimStashed {
         /// The trash entry path.

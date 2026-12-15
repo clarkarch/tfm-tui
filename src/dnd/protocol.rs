@@ -180,6 +180,10 @@ pub fn present(uri_list: &[u8]) -> Vec<Vec<u8>> {
 pub fn uri_list(payload: &super::state::Payload) -> Vec<u8> {
     let mut out = Vec::new();
     for item in payload.items() {
+        // A member URI is synthetic; it never leaves tfm as a file URL.
+        if item.is_member() {
+            continue;
+        }
         out.extend_from_slice(crate::fs::uri::path_to_uri(&item.path).as_bytes());
         if item.is_dir && !item.path.as_os_str().as_bytes().ends_with(b"/") {
             out.push(b'/');
@@ -405,18 +409,27 @@ mod tests {
     #[test]
     fn a_uri_list_ends_directories_with_a_slash() {
         let payload = super::super::state::Payload::new(vec![
-            super::super::state::PendingItem { path: PathBuf::from("/t/a b"), is_dir: false },
-            super::super::state::PendingItem { path: PathBuf::from("/t/dir"), is_dir: true },
+            super::super::state::PendingItem::real(PathBuf::from("/t/a b"), false),
+            super::super::state::PendingItem::real(PathBuf::from("/t/dir"), true),
         ]);
         assert_eq!(super::uri_list(&payload), b"file:///t/a%20b\r\nfile:///t/dir/\r\n");
     }
 
     #[test]
+    fn a_uri_list_never_carries_a_member_uri() {
+        let payload = super::super::state::Payload::new(vec![
+            super::super::state::PendingItem::member("/t/a.zip".into(), "one.txt".into(), false),
+            super::super::state::PendingItem::real(PathBuf::from("/t/real.txt"), false),
+        ]);
+        assert_eq!(super::uri_list(&payload), b"file:///t/real.txt\r\n");
+    }
+
+    #[test]
     fn a_uri_list_keeps_one_trailing_slash() {
-        let payload = super::super::state::Payload::new(vec![super::super::state::PendingItem {
-            path: PathBuf::from("/t/dir/"),
-            is_dir: true,
-        }]);
+        let payload = super::super::state::Payload::new(vec![super::super::state::PendingItem::real(
+            PathBuf::from("/t/dir/"),
+            true,
+        )]);
         assert_eq!(super::uri_list(&payload), b"file:///t/dir/\r\n");
     }
 

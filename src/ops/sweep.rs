@@ -5,7 +5,7 @@
 //! requested directory; a nested staging tree is removed with its root.
 
 use super::{Fault, OpControls, OpEvent, ProgressUnit, SweepTempsJob, remove_temp};
-use crate::fs::name::is_temp_name;
+use crate::fs::name::{is_extract_stage_name, is_temp_name};
 use crate::sys::dir;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -26,10 +26,11 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &SweepTem
         for entry in &names {
             controls.checkpoint()?;
             let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
-            if !is_temp_name(name.as_os_str()) {
+            let name = name.as_os_str();
+            if !is_temp_name(name) && !is_extract_stage_name(name) {
                 continue;
             }
-            remove_temp(&dirfd, name);
+            remove_temp(&dirfd, Path::new(name));
             removed = removed.saturating_add(1);
             (sink)(OpEvent::Progress { id: job.id, copied: removed, total: 0, unit: ProgressUnit::Members });
         }

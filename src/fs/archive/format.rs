@@ -91,7 +91,9 @@ pub fn is_exotic_tar(path: &Path) -> bool {
         return false;
     };
     let name = name.to_string_lossy().to_ascii_lowercase();
-    [".tar.z", ".tar.lz", ".tar.lzo", ".tar.lz4", ".tar.br", ".taz"].iter().any(|suffix| name.ends_with(suffix))
+    [".tar.z", ".tar.lz", ".tar.lzma", ".tar.lzo", ".tar.lz4", ".tar.br", ".taz"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
 }
 
 #[cfg(test)]

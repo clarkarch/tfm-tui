@@ -176,6 +176,13 @@ impl ShellRuntime {
                 self.launch_picker_choice(cx, picked);
             }
             DialogKind::Properties(_) => self.activate_property(cx, (requested != usize::MAX).then_some(index)),
+            DialogKind::ArchiveFormat(picker) => {
+                let compress = requested == usize::MAX || index == 1;
+                self.close_dialog(cx);
+                if compress && let Some(format) = picker.selected_choice() {
+                    self.start_compression(cx.app(), picker.sources().to_vec(), format);
+                }
+            }
         }
     }
 

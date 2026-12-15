@@ -1,0 +1,960 @@
+//! Staged extraction: one private stage per archive, sanitized member paths,
+//! a link policy, metadata, and caps.
+//!
+//! The stage is a hidden directory in the destination, created exclusively. A
+//! member is written relative to the stage descriptor with no-follow opens, so
+//! no member path can escape and nothing is ever written through a link.
+//!
+//! ## States
+//!
+//! A stage is `Open` until [`Stage::finish`], [`Stage::keep`], or
+//! [`Stage::remove`] consumes it. The sink inside one stage moves per member:
+//!
+//! - `Idle`: between members.
+//! - `File`: a regular member is open and receiving bytes.
+//! - `Link`: a link target is being collected before the link is made.
+//! - `Directory`: a directory member was recorded.
+//! - `Skipped`: the member was rejected (name, kind, duplicate, or link
+//!   policy); its remaining bytes are discarded.
+//! - `Failed`: a write failed; the partial member is removed at its end and the
+//!   job continues.
+//!
+//! ## Invariants
+//!
+//! - A member path is sanitized again here and must equal the reader's path, so
+//!   a path that could escape is rejected twice.
+//! - Nothing is written through a symlink: every directory step and every file
+//!   create is no-follow.
+//! - A symlink is staged only when its target resolves inside the stage; a hard
+//!   link only to an already staged regular member.
+//! - Setuid and setgid never survive: the mode is masked to `0o777`.
+//! - A cap breach fails the job; a member write failure is counted and the job
+//!   continues.
+//! - A kept stage is renamed to the kept shape the sweep never removes.
+
+use super::index::{MAX_MEMBERS, MAX_NAME_BYTES, sanitize};
+use super::member::{MemberEntry, MemberLink};
+use super::reader::ArchiveError;
+use crate::fs::name;
+use crate::sys::{dir, file};
+use rustix::fd::OwnedFd;
+use rustix::fs::Mode;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+
+/// The most members one extraction accepts.
+pub const MAX_EXTRACT_MEMBERS: usize = MAX_MEMBERS;
+
+/// The most bytes one extraction writes. The free-space check is the practical
+/// bound; this stops an absurd bomb on a huge filesystem.
+pub const MAX_EXTRACT_BYTES: u64 = 1 << 40;
+
+/// The longest link target one extraction stages.
+pub const MAX_LINK_BYTES: usize = MAX_NAME_BYTES;
+
+/// Free space left untouched beyond the archive's declared content.
+const FREE_SPACE_RESERVE: u64 = 64 * 1024 * 1024;
+
+/// How many stage names one creation may try before giving up.
+const STAGE_ATTEMPTS: u32 = 8;
+
+/// What one extraction counted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExtractReport {
+    /// Members staged.
+    pub members: u64,
+    /// Bytes written.
+    pub bytes: u64,
+    /// Names the sanitizer rejected or that collided with an earlier member.
+    pub skipped_names: u64,
+    /// Links skipped by the link policy.
+    pub skipped_links: u64,
+    /// Members of a kind extraction does not stage.
+    pub skipped_kinds: u64,
+    /// Members whose write or metadata failed.
+    pub failed: u64,
+}
+
+impl ExtractReport {
+    /// Everything a summary line names beyond the member count.
+    #[must_use]
+    pub const fn skipped(&self) -> u64 {
+        self.skipped_names.saturating_add(self.skipped_links).saturating_add(self.skipped_kinds)
+    }
+}
+
+/// The metadata applied to one staged directory at the end.
+#[derive(Debug, Clone, Copy, Default)]
+struct DirMeta {
+    mode: Option<u32>,
+    modified: Option<SystemTime>,
+}
+
+/// The member currently receiving data.
+#[derive(Debug)]
+enum Current {
+    Idle,
+    Skipped,
+    Directory,
+    File { path: PathBuf, fd: OwnedFd, mode: Option<u32>, modified: Option<SystemTime>, failed: bool },
+    Link { path: PathBuf, link: MemberLink, target: Vec<u8>, overflow: bool },
+}
+
+/// One private extraction stage.
+#[derive(Debug)]
+pub struct Stage {
+    dir: PathBuf,
+    canonical: PathBuf,
+    fd: OwnedFd,
+    strip: PathBuf,
+    created_dirs: BTreeMap<PathBuf, DirMeta>,
+    files: BTreeSet<PathBuf>,
+    parent: Option<(PathBuf, OwnedFd)>,
+    current: Current,
+    report: ExtractReport,
+    max_bytes: u64,
+    cap_hit: bool,
+}
+
+impl Stage {
+    /// Create one exclusive stage inside `destination`.
+    ///
+    /// # Errors
+    ///
+    /// [`ArchiveError::Io`] when the destination cannot be opened or no stage
+    /// name can be claimed.
+    pub fn create(archive: &Path, destination: &Path) -> Result<Self, ArchiveError> {
+        let archive_name = archive.file_name().unwrap_or_else(|| OsStr::new("archive"));
+        for _ in 0..STAGE_ATTEMPTS {
+            let name = name::extract_stage_name(archive_name, std::process::id(), false);
+            match Self::create_named(destination, &name) {
+                Ok(stage) => return Ok(stage),
+                Err(ArchiveError::Io(rustix::io::Errno::EXIST)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(ArchiveError::Io(rustix::io::Errno::EXIST))
+    }
+
+    /// Create one stage with a caller-chosen name, failing when it is taken.
+    ///
+    /// # Errors
+    ///
+    /// [`ArchiveError::Io`] when the destination cannot be opened, the name is
+    /// taken, or the stage cannot be reopened.
+    pub fn create_named(destination: &Path, name: &OsStr) -> Result<Self, ArchiveError> {
+        let parent = dir::open_dir(destination).map_err(ArchiveError::Io)?;
+        dir::mkdir_exclusive_at(&parent, Path::new(name)).map_err(ArchiveError::Io)?;
+        let fd = dir::open_dir_at(&parent, Path::new(name)).map_err(ArchiveError::Io)?;
+        let dir = destination.join(name);
+        let canonical = crate::sys::path::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        Ok(Self {
+            dir,
+            canonical,
+            fd,
+            strip: PathBuf::new(),
+            created_dirs: BTreeMap::new(),
+            files: BTreeSet::new(),
+            parent: None,
+            current: Current::Idle,
+            report: ExtractReport::default(),
+            max_bytes: MAX_EXTRACT_BYTES,
+            cap_hit: false,
+        })
+    }
+
+    /// The stage directory path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Strip this prefix from every member, for a subtree extraction.
+    pub fn set_strip(&mut self, prefix: PathBuf) {
+        self.strip = prefix;
+    }
+
+    /// The report so far.
+    #[must_use]
+    pub const fn report(&self) -> &ExtractReport {
+        &self.report
+    }
+
+    /// Whether a cap stopped the extraction.
+    #[must_use]
+    pub const fn cap_hit(&self) -> bool {
+        self.cap_hit
+    }
+
+    /// Lower the byte cap for a test or a tighter caller.
+    pub fn set_max_bytes(&mut self, max: u64) {
+        self.max_bytes = max;
+    }
+
+    /// Open one directory below the stage, creating missing components with
+    /// no-follow opens.
+    fn dir_fd(&mut self, path: &Path) -> Result<OwnedFd, ArchiveError> {
+        if let Some((cached, fd)) = &self.parent
+            && cached == path
+        {
+            return fd.try_clone().map_err(|error| ArchiveError::Io(io_errno(&error)));
+        }
+        let mut fd = self.fd.try_clone().map_err(|error| ArchiveError::Io(io_errno(&error)))?;
+        let mut walked = PathBuf::new();
+        for component in path.components() {
+            let Component::Normal(step) = component else {
+                return Err(ArchiveError::Io(rustix::io::Errno::INVAL));
+            };
+            walked.push(step);
+            match dir::open_dir_at_nofollow(&fd, Path::new(step)) {
+                Ok(next) => fd = next,
+                Err(rustix::io::Errno::NOENT) => {
+                    dir::mkdir_exclusive_at(&fd, Path::new(step)).map_err(ArchiveError::Io)?;
+                    let next = dir::open_dir_at_nofollow(&fd, Path::new(step)).map_err(ArchiveError::Io)?;
+                    let _ = self.created_dirs.entry(walked.clone()).or_default();
+                    fd = next;
+                }
+                Err(error) => return Err(ArchiveError::Io(error)),
+            }
+        }
+        self.parent = Some((path.to_path_buf(), fd.try_clone().map_err(|error| ArchiveError::Io(io_errno(&error)))?));
+        Ok(fd)
+    }
+
+    /// Open one member's parent, or skip the member when a staged link or a
+    /// colliding file blocks the path.
+    fn member_dir(&mut self, path: &Path) -> Result<Option<OwnedFd>, ArchiveError> {
+        match self.dir_fd(path) {
+            Ok(fd) => Ok(Some(fd)),
+            Err(ArchiveError::Io(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR | rustix::io::Errno::EXIST)) => {
+                self.report.skipped_names = self.report.skipped_names.saturating_add(1);
+                self.current = Current::Skipped;
+                Ok(None)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// A selected member starts.
+    ///
+    /// # Errors
+    ///
+    /// [`ArchiveError::TooLarge`] on the member cap, or [`ArchiveError::Io`] for
+    /// a stage descriptor failure that must stop the job.
+    pub fn member(&mut self, entry: &MemberEntry) -> Result<(), ArchiveError> {
+        self.report.members = self.report.members.saturating_add(1);
+        if usize::try_from(self.report.members).unwrap_or(usize::MAX) > MAX_EXTRACT_MEMBERS {
+            self.cap_hit = true;
+            return Err(ArchiveError::TooLarge);
+        }
+        if entry.path.as_os_str().as_bytes().len() > MAX_NAME_BYTES {
+            self.cap_hit = true;
+            return Err(ArchiveError::TooLarge);
+        }
+        let is_dir = entry.kind == super::MemberKind::Directory;
+        let Some(checked) = sanitize(entry.path.as_os_str().as_bytes(), is_dir) else {
+            self.report.skipped_names = self.report.skipped_names.saturating_add(1);
+            self.current = Current::Skipped;
+            return Ok(());
+        };
+        if checked != entry.path {
+            self.report.skipped_names = self.report.skipped_names.saturating_add(1);
+            self.current = Current::Skipped;
+            return Ok(());
+        }
+        let Ok(path) = entry.path.strip_prefix(&self.strip) else {
+            self.report.skipped_names = self.report.skipped_names.saturating_add(1);
+            self.current = Current::Skipped;
+            return Ok(());
+        };
+        if path.as_os_str().is_empty() {
+            self.current = Current::Skipped;
+            return Ok(());
+        }
+        let path = path.to_path_buf();
+        match entry.kind {
+            super::MemberKind::Directory => {
+                if let Err(error) = self.dir_fd(&path) {
+                    return self.stage_dir_error(error, &path, entry);
+                }
+                let meta = self.created_dirs.entry(path).or_default();
+                if meta.mode.is_none() {
+                    meta.mode = entry.mode.map(|mode| mode & 0o777);
+                }
+                if meta.modified.is_none() {
+                    meta.modified = entry.modified;
+                }
+                self.current = Current::Directory;
+                Ok(())
+            }
+            super::MemberKind::File => {
+                let (parent, name) = split_member(&path);
+                let Some(parent_fd) = self.member_dir(&parent)? else {
+                    return Ok(());
+                };
+                match file::create_exclusive_at(&parent_fd, &name) {
+                    Ok(fd) => {
+                        self.current = Current::File {
+                            path,
+                            fd,
+                            mode: entry.mode.map(|mode| mode & 0o777),
+                            modified: entry.modified,
+                            failed: false,
+                        };
+                        Ok(())
+                    }
+                    Err(rustix::io::Errno::EXIST | rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+                        self.report.skipped_names = self.report.skipped_names.saturating_add(1);
+                        self.current = Current::Skipped;
+                        Ok(())
+                    }
+                    Err(error) => Err(ArchiveError::Io(error)),
+                }
+            }
+            super::MemberKind::Symlink | super::MemberKind::Other => match entry.link {
+                Some(link) => {
+                    self.current = Current::Link { path, link, target: Vec::new(), overflow: false };
+                    Ok(())
+                }
+                None if entry.kind == super::MemberKind::Symlink => {
+                    self.current =
+                        Current::Link { path, link: MemberLink::Symlink, target: Vec::new(), overflow: false };
+                    Ok(())
+                }
+                None => {
+                    self.report.skipped_kinds = self.report.skipped_kinds.saturating_add(1);
+                    self.current = Current::Skipped;
+                    Ok(())
+                }
+            },
+        }
+    }
+
+    /// A directory could not be opened or made: a member failure, unless the
+    /// errno says the stage itself is unusable.
+    fn stage_dir_error(&mut self, error: ArchiveError, _path: &Path, _entry: &MemberEntry) -> Result<(), ArchiveError> {
+        match error {
+            ArchiveError::Io(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR | rustix::io::Errno::EXIST) => {
+                self.report.skipped_names = self.report.skipped_names.saturating_add(1);
+                self.current = Current::Skipped;
+                Ok(())
+            }
+            other => Err(other),
+        }
+    }
+
+    /// The next bytes of the current member.
+    ///
+    /// # Errors
+    ///
+    /// [`ArchiveError::TooLarge`] when the total cap would be crossed.
+    pub fn data(&mut self, bytes: &[u8]) -> Result<(), ArchiveError> {
+        match &mut self.current {
+            Current::File { fd, failed, .. } if !*failed => {
+                let next = self.report.bytes.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+                if next > self.max_bytes {
+                    self.cap_hit = true;
+                    return Err(ArchiveError::TooLarge);
+                }
+                if let Err(_error) = file::write_all(fd, bytes) {
+                    *failed = true;
+                    self.report.failed = self.report.failed.saturating_add(1);
+                    return Ok(());
+                }
+                self.report.bytes = next;
+                Ok(())
+            }
+            Current::Link { target, overflow, .. } => {
+                if target.len().saturating_add(bytes.len()) > MAX_LINK_BYTES {
+                    *overflow = true;
+                    target.clear();
+                } else if !*overflow {
+                    target.extend_from_slice(bytes);
+                }
+                Ok(())
+            }
+            Current::Idle | Current::Skipped | Current::Directory | Current::File { .. } => Ok(()),
+        }
+    }
+
+    /// The current member ends: apply metadata, finish the file, or make the
+    /// link.
+    ///
+    /// # Errors
+    ///
+    /// [`ArchiveError::Io`] when a link cannot be recorded on the parent, or a
+    /// member's metadata write fails in a way the job must report.
+    pub fn end(&mut self) -> Result<(), ArchiveError> {
+        let current = std::mem::replace(&mut self.current, Current::Idle);
+        match current {
+            Current::Idle | Current::Skipped | Current::Directory => Ok(()),
+            Current::File { path, fd, mode, modified, failed } => {
+                if failed {
+                    let (parent, name) = split_member(&path);
+                    if let Ok(parent) = self.dir_fd(&parent) {
+                        let _ = dir::remove_file_at(&parent, &name);
+                    }
+                    return Ok(());
+                }
+                if let Some(mode) = mode
+                    && file::fchmod(&fd, Mode::from_raw_mode(mode)).is_err()
+                {
+                    self.report.failed = self.report.failed.saturating_add(1);
+                }
+                if let Some(modified) = modified
+                    && file::set_modified(&fd, modified).is_err()
+                {
+                    self.report.failed = self.report.failed.saturating_add(1);
+                }
+                if file::fsync(&fd).is_err() {
+                    self.report.failed = self.report.failed.saturating_add(1);
+                }
+                drop(fd);
+                self.files.insert(path);
+                Ok(())
+            }
+            Current::Link { path, link, target, overflow } => {
+                if overflow {
+                    self.report.skipped_links = self.report.skipped_links.saturating_add(1);
+                    return Ok(());
+                }
+                self.stage_link(&path, link, &target)
+            }
+        }
+    }
+
+    /// Make one staged link after its target was collected.
+    fn stage_link(&mut self, path: &Path, link: MemberLink, target: &[u8]) -> Result<(), ArchiveError> {
+        let target = PathBuf::from(std::ffi::OsString::from_vec(target.to_vec()));
+        if target.as_os_str().is_empty() || target.as_os_str().as_bytes().contains(&0) {
+            self.report.skipped_links = self.report.skipped_links.saturating_add(1);
+            return Ok(());
+        }
+        let (parent, name) = split_member(path);
+        let Some(parent_fd) = self.member_dir(&parent)? else {
+            return Ok(());
+        };
+        match link {
+            MemberLink::Symlink => {
+                if !resolves_inside(&parent, &target, &self.canonical) {
+                    self.report.skipped_links = self.report.skipped_links.saturating_add(1);
+                    return Ok(());
+                }
+                if dir::symlinkat(&target, &parent_fd, &name).is_err() {
+                    self.report.failed = self.report.failed.saturating_add(1);
+                }
+                Ok(())
+            }
+            MemberLink::Hardlink => {
+                let Some(checked) = sanitize(target.as_os_str().as_bytes(), false) else {
+                    self.report.skipped_links = self.report.skipped_links.saturating_add(1);
+                    return Ok(());
+                };
+                if !self.files.contains(&checked) {
+                    self.report.skipped_links = self.report.skipped_links.saturating_add(1);
+                    return Ok(());
+                }
+                let (target_parent, target_name) = split_member(&checked);
+                let Ok(target_fd) = self.dir_fd(&target_parent) else {
+                    self.report.skipped_links = self.report.skipped_links.saturating_add(1);
+                    return Ok(());
+                };
+                if dir::link_at(&target_fd, &target_name, &parent_fd, &name).is_err() {
+                    self.report.skipped_links = self.report.skipped_links.saturating_add(1);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Apply directory metadata, deepest first, and return the final report.
+    ///
+    /// Metadata failures are counted in the report rather than aborting a tree
+    /// that is otherwise complete.
+    #[must_use]
+    pub fn finish(mut self) -> ExtractReport {
+        let dirs: Vec<(PathBuf, DirMeta)> =
+            self.created_dirs.iter().rev().map(|(path, meta)| (path.clone(), *meta)).collect();
+        for (path, meta) in dirs {
+            let Ok(fd) = self.dir_fd(&path) else {
+                self.report.failed = self.report.failed.saturating_add(1);
+                continue;
+            };
+            if let Some(mode) = meta.mode
+                && file::fchmod(&fd, Mode::from_raw_mode(mode)).is_err()
+            {
+                self.report.failed = self.report.failed.saturating_add(1);
+            }
+            if let Some(modified) = meta.modified
+                && file::set_modified(&fd, modified).is_err()
+            {
+                self.report.failed = self.report.failed.saturating_add(1);
+            }
+        }
+        self.report
+    }
+
+    /// Remove the whole stage, best effort.
+    pub fn remove(self) {
+        let Some(parent) = self.dir.parent() else {
+            return;
+        };
+        let Some(name) = self.dir.file_name() else {
+            return;
+        };
+        let Ok(parent_fd) = dir::open_dir(parent) else {
+            return;
+        };
+        let _ = crate::ops::remove_tree_at(&parent_fd, Path::new(name));
+    }
+
+    /// Rename the stage to the kept shape the sweep preserves.
+    ///
+    /// Returns the kept path, or the original path when the rename failed.
+    #[must_use]
+    pub fn keep(self) -> PathBuf {
+        keep_stage(&self.dir)
+    }
+}
+
+/// One std I/O error as the errno the syscall layer speaks.
+fn io_errno(error: &std::io::Error) -> rustix::io::Errno {
+    error.raw_os_error().map_or(rustix::io::Errno::IO, rustix::io::Errno::from_raw_os_error)
+}
+
+/// Split one member path into its parent directory and final name.
+pub(crate) fn split_member(path: &Path) -> (PathBuf, PathBuf) {
+    let parent = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+    let name = path.file_name().map_or_else(|| PathBuf::from("member"), PathBuf::from);
+    (parent, name)
+}
+
+/// Whether one stage directory holds no entries.
+#[must_use]
+pub fn stage_is_empty(path: &Path) -> bool {
+    let Ok(directory) = dir::open_dir(path) else {
+        return false;
+    };
+    let mut buffer = Vec::new();
+    let mut names = Vec::new();
+    dir::read_names(&directory, &mut buffer, &mut names).is_ok_and(|()| names.is_empty())
+}
+
+/// Rename one unkept stage to the kept shape the sweep preserves.
+///
+/// Returns the kept path, or the original path when the rename failed.
+#[must_use]
+pub fn keep_stage(path: &Path) -> PathBuf {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.to_path_buf();
+    };
+    let Some(kept) = name::kept_stage_name(name) else {
+        return path.to_path_buf();
+    };
+    let Ok(parent_fd) = dir::open_dir(parent) else {
+        return path.to_path_buf();
+    };
+    match dir::rename_noreplace_at(&parent_fd, Path::new(name), &parent_fd, Path::new(&kept)) {
+        Ok(()) => parent.join(kept),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+/// Whether one link target resolves inside the stage.
+///
+/// A relative target resolves against the link's parent with a component
+/// stack, so a `..` that would climb above the stage root rejects it. An
+/// absolute target must name a path under the canonical stage. The check is
+/// lexical on purpose: a dangling link to a later member is still inside.
+fn resolves_inside(link_parent: &Path, target: &Path, canonical_stage: &Path) -> bool {
+    if target.is_absolute() {
+        let mut depth = canonical_stage.components().count();
+        for component in target.components() {
+            match component {
+                Component::Normal(_) => depth += 1,
+                Component::ParentDir => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            }
+        }
+        return target.starts_with(canonical_stage);
+    }
+    let mut depth = link_parent.components().filter(|component| matches!(component, Component::Normal(_))).count();
+    for component in target.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
+/// One member streamed into an exclusive temp sibling before a landing.
+#[derive(Debug)]
+pub struct TempFile {
+    path: PathBuf,
+    parent: OwnedFd,
+    name: PathBuf,
+    fd: Option<OwnedFd>,
+    mode: Option<u32>,
+    modified: Option<SystemTime>,
+    bytes: u64,
+    max_bytes: u64,
+}
+
+impl TempFile {
+    /// Claim one exclusive temp sibling at `path`.
+    ///
+    /// # Errors
+    ///
+    /// [`ArchiveError::Io`] when the parent cannot be opened or the name is
+    /// taken.
+    pub fn create(path: &Path) -> Result<Self, ArchiveError> {
+        let (parent_path, name) = split_member(path);
+        let parent = dir::open_dir(&parent_path).map_err(ArchiveError::Io)?;
+        let fd = file::create_exclusive_at(&parent, &name).map_err(ArchiveError::Io)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            parent,
+            name,
+            fd: Some(fd),
+            mode: None,
+            modified: None,
+            bytes: 0,
+            max_bytes: MAX_EXTRACT_BYTES,
+        })
+    }
+
+    /// The temp path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Bytes written so far.
+    #[must_use]
+    pub const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Lower the byte cap.
+    pub fn set_max_bytes(&mut self, max: u64) {
+        self.max_bytes = max;
+    }
+
+    /// Record the metadata of the one member.
+    pub fn member(&mut self, entry: &MemberEntry) {
+        self.mode = entry.mode.map(|mode| mode & 0o777);
+        self.modified = entry.modified;
+    }
+
+    /// Write the next bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ArchiveError::TooLarge`] past the cap, or [`ArchiveError::Io`] on a
+    /// failing write.
+    pub fn data(&mut self, bytes: &[u8]) -> Result<(), ArchiveError> {
+        let Some(fd) = &self.fd else {
+            return Ok(());
+        };
+        let next = self.bytes.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        if next > self.max_bytes {
+            return Err(ArchiveError::TooLarge);
+        }
+        file::write_all(fd, bytes).map_err(ArchiveError::Io)?;
+        self.bytes = next;
+        Ok(())
+    }
+
+    /// Apply metadata and sync the temp.
+    ///
+    /// # Errors
+    ///
+    /// [`ArchiveError::Io`] for a failing metadata write or sync.
+    pub fn end(&mut self) -> Result<(), ArchiveError> {
+        let Some(fd) = self.fd.take() else {
+            return Ok(());
+        };
+        if let Some(mode) = self.mode {
+            file::fchmod(&fd, Mode::from_raw_mode(mode)).map_err(ArchiveError::Io)?;
+        }
+        if let Some(modified) = self.modified {
+            file::set_modified(&fd, modified).map_err(ArchiveError::Io)?;
+        }
+        file::fsync(&fd).map_err(ArchiveError::Io)
+    }
+
+    /// Remove the temp, best effort.
+    pub fn remove(mut self) {
+        self.fd = None;
+        let _ = dir::remove_file_at(&self.parent, &self.name);
+    }
+}
+
+/// Free space in `destination` must cover `expected` plus a reserve.
+///
+/// # Errors
+///
+/// [`ArchiveError::TooLarge`] when the filesystem is too full, or
+/// [`ArchiveError::Io`] when it cannot be asked.
+pub fn check_free_space(destination: &Path, expected: u64) -> Result<(), ArchiveError> {
+    let status = rustix::fs::statvfs(destination).map_err(ArchiveError::Io)?;
+    let available = status.f_bavail.saturating_mul(status.f_frsize);
+    if available < expected.saturating_add(FREE_SPACE_RESERVE) { Err(ArchiveError::TooLarge) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExtractReport, Stage, check_free_space, resolves_inside};
+    use crate::fs::archive::member::{MemberChunk, Selection};
+    use crate::fs::archive::reader::open_archive;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct TempTree {
+        root: PathBuf,
+    }
+
+    impl TempTree {
+        fn new() -> Self {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("tfm-extract-{}-{id}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("out")).expect("the tree");
+            Self { root }
+        }
+    }
+
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn tar(path: &Path, write: impl FnOnce(&mut tar::Builder<std::fs::File>)) {
+        let file = std::fs::File::create(path).expect("the tar file");
+        let mut builder = tar::Builder::new(file);
+        write(&mut builder);
+        builder.finish().expect("the tar finishes");
+    }
+
+    fn file_member(builder: &mut tar::Builder<std::fs::File>, name: &str, data: &[u8], mode: u32, mtime: u64) {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(u64::try_from(data.len()).expect("a size"));
+        header.set_mode(mode);
+        header.set_mtime(mtime);
+        header.set_cksum();
+        builder.append_data(&mut header, name, data).expect("the member");
+    }
+
+    fn link_member(builder: &mut tar::Builder<std::fs::File>, name: &str, target: &str, entry_type: tar::EntryType) {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(entry_type);
+        header.set_size(0);
+        header.set_mode(0o777);
+        builder.append_link(&mut header, name, target).expect("the link");
+    }
+
+    fn extract(archive: &Path, tree: &TempTree) -> (ExtractReport, PathBuf) {
+        extract_with(archive, tree, Path::new(""))
+    }
+
+    fn extract_with(archive: &Path, tree: &TempTree, strip: &Path) -> (ExtractReport, PathBuf) {
+        let mut source = open_archive(archive).expect("the archive opens");
+        let mut stage = Stage::create(archive, &tree.root.join("out")).expect("the stage");
+        stage.set_strip(strip.to_path_buf());
+        source
+            .read_selected(&Selection::All, &AtomicBool::new(false), &mut |chunk| match chunk {
+                MemberChunk::Member(entry) => stage.member(entry),
+                MemberChunk::Data(bytes) => stage.data(bytes),
+                MemberChunk::End => stage.end(),
+            })
+            .expect("the members read");
+        let path = stage.path().to_path_buf();
+        (stage.finish(), path)
+    }
+
+    #[test]
+    fn a_file_is_staged_with_mode_minus_setuid_and_mtime() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| file_member(builder, "dir/a.txt", b"hello", 0o4755, 1_700_000_000));
+        let (report, stage) = extract(&archive, &tree);
+        assert_eq!(report.members, 1);
+        assert_eq!(report.bytes, 5);
+        let path = stage.join("dir/a.txt");
+        assert_eq!(std::fs::read(&path).expect("the file"), b"hello");
+        let metadata = std::fs::metadata(&path).expect("the stat");
+        assert_eq!(metadata.mode() & 0o7777, 0o755, "setuid is stripped");
+        let expected = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_eq!(metadata.modified().expect("a time"), expected);
+        std::fs::remove_dir_all(&stage).expect("the stage");
+    }
+
+    #[test]
+    fn a_symlink_inside_the_stage_lands_and_one_outside_is_skipped() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| {
+            link_member(builder, "inside", "dir/target", tar::EntryType::Symlink);
+            link_member(builder, "outside", "../../etc/passwd", tar::EntryType::Symlink);
+        });
+        let (report, stage) = extract(&archive, &tree);
+        assert!(stage.join("inside").symlink_metadata().is_ok(), "the inside link lands");
+        assert!(stage.join("outside").symlink_metadata().is_err(), "the escaping link never lands");
+        assert_eq!(report.skipped_links, 1);
+        std::fs::remove_dir_all(&stage).expect("the stage");
+    }
+
+    #[test]
+    fn a_hardlink_lands_only_to_an_earlier_staged_member() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| {
+            file_member(builder, "first", b"x", 0o644, 0);
+            link_member(builder, "to_first", "first", tar::EntryType::Link);
+            link_member(builder, "to_later", "later", tar::EntryType::Link);
+            file_member(builder, "later", b"y", 0o644, 0);
+        });
+        let (report, stage) = extract(&archive, &tree);
+        let first = std::fs::metadata(stage.join("first")).expect("first");
+        let linked = std::fs::metadata(stage.join("to_first")).expect("the hard link");
+        assert_eq!(first.ino(), linked.ino());
+        assert!(stage.join("to_later").symlink_metadata().is_err(), "a later target is skipped");
+        assert_eq!(report.skipped_links, 1);
+        std::fs::remove_dir_all(&stage).expect("the stage");
+    }
+
+    #[test]
+    fn the_byte_cap_fails_the_pass() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| file_member(builder, "big", b"0123456789", 0o644, 0));
+        let mut source = open_archive(&archive).expect("the archive opens");
+        let mut stage = Stage::create(&archive, &tree.root.join("out")).expect("the stage");
+        stage.set_max_bytes(4);
+        let result = source.read_selected(&Selection::All, &AtomicBool::new(false), &mut |chunk| match chunk {
+            MemberChunk::Member(entry) => stage.member(entry),
+            MemberChunk::Data(bytes) => stage.data(bytes),
+            MemberChunk::End => stage.end(),
+        });
+        assert!(matches!(result, Err(crate::fs::archive::ArchiveError::TooLarge)));
+        assert!(stage.cap_hit());
+        stage.remove();
+        assert!(!tree.root.join("out").read_dir().expect("out").any(|_| true), "the stage is gone");
+    }
+
+    #[test]
+    fn a_duplicate_member_never_overwrites() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| {
+            file_member(builder, "same", b"first", 0o644, 0);
+            file_member(builder, "same", b"second", 0o644, 0);
+        });
+        let (report, stage) = extract(&archive, &tree);
+        assert_eq!(std::fs::read(stage.join("same")).expect("the file"), b"first");
+        assert_eq!(report.skipped_names, 1);
+        std::fs::remove_dir_all(&stage).expect("the stage");
+    }
+
+    #[test]
+    fn a_subtree_extraction_strips_its_prefix() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| {
+            file_member(builder, "dir/sub/a.txt", b"a", 0o644, 0);
+            file_member(builder, "dir/other.txt", b"b", 0o644, 0);
+        });
+        let (_, stage) = extract_with(&archive, &tree, Path::new("dir/sub"));
+        assert!(stage.join("a.txt").is_file());
+        assert!(!stage.join("dir").exists());
+        std::fs::remove_dir_all(&stage).expect("the stage");
+    }
+
+    #[test]
+    fn an_overlong_member_name_is_a_cap() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| file_member(builder, "a", b"x", 0o644, 0));
+        let mut stage = Stage::create(&archive, &tree.root.join("out")).expect("the stage");
+        let entry = crate::fs::archive::member::MemberEntry {
+            path: PathBuf::from("x".repeat(super::MAX_NAME_BYTES + 1)),
+            kind: crate::fs::archive::MemberKind::File,
+            link: None,
+            size: Some(1),
+            mode: None,
+            modified: None,
+        };
+        assert!(matches!(stage.member(&entry), Err(crate::fs::archive::ArchiveError::TooLarge)));
+        assert!(stage.cap_hit());
+        stage.remove();
+    }
+
+    #[test]
+    fn a_kept_stage_gets_the_shape_the_sweep_preserves() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| file_member(builder, "a.txt", b"x", 0o644, 0));
+        let (_, stage) = extract(&archive, &tree);
+        assert!(crate::fs::name::is_extract_stage_name(stage.file_name().expect("a name")));
+        let kept = super::keep_stage(&stage);
+        assert!(!stage.exists(), "the unkept name is gone");
+        assert!(kept.join("a.txt").is_file(), "the data survives");
+        assert!(
+            !crate::fs::name::is_extract_stage_name(kept.file_name().expect("a name")),
+            "the sweep never matches a kept stage"
+        );
+        std::fs::remove_dir_all(&kept).expect("the kept stage");
+    }
+
+    #[test]
+    fn nothing_is_written_through_a_staged_symlink() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| {
+            link_member(builder, "link", ".", tar::EntryType::Symlink);
+            file_member(builder, "link/evil", b"x", 0o644, 0);
+        });
+        let (report, stage) = extract(&archive, &tree);
+        assert!(stage.join("link").symlink_metadata().is_ok(), "the inside link itself lands");
+        assert!(stage.join("evil").symlink_metadata().is_err(), "no write goes through the link");
+        assert_eq!(report.skipped_names, 1);
+        std::fs::remove_dir_all(&stage).expect("the stage");
+    }
+
+    #[test]
+    fn a_link_target_is_judged_by_its_component_stack() {
+        let stage = Path::new("/tmp/tree/.stage");
+        assert!(resolves_inside(Path::new("a/b"), Path::new("../c"), stage));
+        assert!(!resolves_inside(Path::new("a"), Path::new("../../c"), stage));
+        assert!(resolves_inside(Path::new("a"), Path::new("/tmp/tree/.stage/x"), stage));
+        assert!(!resolves_inside(Path::new("a"), Path::new("/etc/passwd"), stage));
+    }
+
+    #[test]
+    fn free_space_accepts_a_small_claim_and_rejects_an_absurd_one() {
+        let tree = TempTree::new();
+        assert!(check_free_space(&tree.root.join("out"), 0).is_ok());
+        assert!(check_free_space(&tree.root.join("out"), u64::MAX).is_err());
+    }
+}

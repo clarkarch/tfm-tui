@@ -121,6 +121,63 @@ pub(super) enum BatchKind {
     Redo,
 }
 
+/// What owns one batch's landed entries for undo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum LandingPolicy {
+    /// A transfer: moves register `MoveLanded`, copies `CopyLanded`.
+    #[default]
+    Transfer,
+    /// An archive landing: every landed entry is removed on undo.
+    Extracted,
+    /// A created archive: it is removed on undo.
+    Compressed,
+}
+
+/// One private directory or temp an archive operation owns.
+#[derive(Debug, Clone)]
+pub(super) enum StageSource {
+    /// A stage directory, renamed to the kept shape on a partial landing.
+    Stage(PathBuf),
+    /// One file member's temp sibling in the destination.
+    Temp(PathBuf),
+}
+
+/// The per-batch facts an archive operation adds.
+#[derive(Debug, Clone, Default)]
+pub(super) struct BatchTag {
+    /// How landed entries become undo steps.
+    pub(super) policy: LandingPolicy,
+    /// The stages or temps the batch cleans up.
+    pub(super) stages: Vec<StageSource>,
+    /// Extras the final summary appends, such as skipped member counts.
+    pub(super) notes: Vec<String>,
+}
+
+impl BatchTag {
+    /// A tag for a batch that lands an extraction.
+    pub(super) const fn extracted(stages: Vec<StageSource>) -> Self {
+        Self { policy: LandingPolicy::Extracted, stages, notes: Vec::new() }
+    }
+
+    /// A tag for a batch that created one archive.
+    pub(super) const fn compressed() -> Self {
+        Self { policy: LandingPolicy::Compressed, stages: Vec::new(), notes: Vec::new() }
+    }
+}
+
+/// The staged inputs of one extraction prelude, waiting to land.
+#[derive(Debug)]
+pub(super) struct ExtractBatch {
+    /// Where the stage entries land.
+    pub(super) destination: PathBuf,
+    /// Each staged path, with the final path for a temp file member.
+    pub(super) sources: Vec<(PathBuf, Option<PathBuf>)>,
+    /// Members delivered to every stage.
+    pub(super) members: u64,
+    /// Members skipped or failed across every stage.
+    pub(super) skipped: u64,
+}
+
 /// How one prepared entry lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EntryMode {
@@ -168,6 +225,7 @@ pub(super) struct TransferPrep {
     pub(super) current: usize,
     pub(super) policy: Option<ConflictPolicy>,
     pub(super) claimed: Vec<PathBuf>,
+    pub(super) tag: BatchTag,
 }
 
 /// A rename waiting on one collision answer.
@@ -229,6 +287,12 @@ pub(super) struct Batch {
     clipboard_generation: Option<u64>,
     /// The drop staging directory this batch removes when it finishes.
     pub(super) staging: Option<PathBuf>,
+    /// The landing policy and the stages this batch owns.
+    pub(super) tag: BatchTag,
+    /// An extraction prelude settles its progress but pushes no summary.
+    quiet: bool,
+    /// The staged inputs of an extraction prelude.
+    pub(super) extract: Option<ExtractBatch>,
 }
 
 impl Batch {
@@ -340,6 +404,7 @@ impl ShellRuntime {
             moving,
             destination,
             entries,
+            BatchTag::default(),
         );
     }
 
@@ -370,7 +435,16 @@ impl ShellRuntime {
             self.push_info(app, "Duplicate failed", "The selection has no destination.");
             return;
         };
-        self.start_batch(app, "Copying", "Duplicate", ProgressUnit::Bytes, false, destination, entries);
+        self.start_batch(
+            app,
+            "Copying",
+            "Duplicate",
+            ProgressUnit::Bytes,
+            false,
+            destination,
+            entries,
+            BatchTag::default(),
+        );
     }
 
     /// Move the selection to the user Trash.
@@ -467,6 +541,9 @@ impl ShellRuntime {
             replay: Vec::new(),
             clipboard_generation: None,
             staging,
+            tag: BatchTag::default(),
+            quiet: false,
+            extract: None,
             failures: Vec::new(),
             warnings: Vec::new(),
             stashes: Vec::new(),
@@ -535,9 +612,27 @@ impl ShellRuntime {
             return;
         }
         if moving {
-            self.start_batch(app, "Moving", "Move", ProgressUnit::Members, true, destination, entries);
+            self.start_batch(
+                app,
+                "Moving",
+                "Move",
+                ProgressUnit::Members,
+                true,
+                destination,
+                entries,
+                BatchTag::default(),
+            );
         } else {
-            self.start_batch(app, "Copying", "Copy", ProgressUnit::Bytes, false, destination, entries);
+            self.start_batch(
+                app,
+                "Copying",
+                "Copy",
+                ProgressUnit::Bytes,
+                false,
+                destination,
+                entries,
+                BatchTag::default(),
+            );
         }
     }
 
@@ -554,7 +649,17 @@ impl ShellRuntime {
     ) {
         let prepared =
             entries.into_iter().map(|(from, to)| PreparedEntry { from, to, mode: EntryMode::Exact }).collect();
-        self.submit_batch_inner(app, "Copying", "Drop", ProgressUnit::Bytes, false, destination, prepared, staging);
+        self.submit_batch_inner(
+            app,
+            "Copying",
+            "Drop",
+            ProgressUnit::Bytes,
+            false,
+            destination,
+            prepared,
+            staging,
+            BatchTag::default(),
+        );
     }
 
     #[allow(
@@ -562,7 +667,7 @@ impl ShellRuntime {
         clippy::fn_params_excessive_bools,
         reason = "one batch carries its labels, unit, mode, destination, and entries"
     )]
-    fn start_batch(
+    pub(super) fn start_batch(
         &mut self,
         app: &App,
         verb: &str,
@@ -571,6 +676,7 @@ impl ShellRuntime {
         moving: bool,
         destination: PathBuf,
         entries: Vec<(PathBuf, PathBuf)>,
+        tag: BatchTag,
     ) {
         let mut claimed: Vec<PathBuf> = self.batches.values().flat_map(|batch| batch.planned.iter().cloned()).collect();
         if let Some(PendingConflict::Transfer(prep)) = &self.pending_entries {
@@ -601,11 +707,12 @@ impl ShellRuntime {
                 current: 0,
                 policy: None,
                 claimed,
+                tag,
             }));
             self.open_next_conflict(app);
             return;
         }
-        self.submit_prepared(app, verb, label, unit, moving, destination, prepared);
+        self.submit_prepared(app, verb, label, unit, moving, destination, prepared, tag);
     }
 
     /// Opens the next collision, or submits when none remain.
@@ -633,6 +740,7 @@ impl ShellRuntime {
                     prep.moving,
                     prep.destination,
                     prep.entries,
+                    prep.tag,
                 );
             }
             Some(index) => {
@@ -746,7 +854,16 @@ impl ShellRuntime {
             entry.to = unique_path(&entry.to, "copy");
         }
         let batch_id = self.next_batch;
-        self.submit_prepared(app, "Moving", "Rename", ProgressUnit::Members, true, prep.destination, vec![entry]);
+        self.submit_prepared(
+            app,
+            "Moving",
+            "Rename",
+            ProgressUnit::Members,
+            true,
+            prep.destination,
+            vec![entry],
+            BatchTag::default(),
+        );
         if let Some(batch) = self.batches.get_mut(&batch_id) {
             batch.undo_rename = true;
         }
@@ -777,7 +894,7 @@ impl ShellRuntime {
             None => EntryMode::Exact,
         };
         let entries = entries.into_iter().map(|(from, to)| PreparedEntry { from, to, mode }).collect();
-        self.submit_prepared(app, verb, label, unit, moving, destination, entries);
+        self.submit_prepared(app, verb, label, unit, moving, destination, entries, BatchTag::default());
     }
 
     #[allow(clippy::too_many_arguments, reason = "one batch carries its label, unit, mode, destination, and entries")]
@@ -790,13 +907,17 @@ impl ShellRuntime {
         moving: bool,
         destination: PathBuf,
         entries: Vec<PreparedEntry>,
+        mut tag: BatchTag,
     ) {
         let entries: Vec<PreparedEntry> = entries.into_iter().filter(|entry| entry.mode != EntryMode::Skip).collect();
         if entries.is_empty() {
+            // Every entry was skipped, so nothing lands and no stage may be
+            // left behind.
+            let _ = clean_stages(std::mem::take(&mut tag.stages), false);
             self.push_info(app, "Nothing to do", "Every entry was skipped.");
             return;
         }
-        self.submit_batch_inner(app, verb, label, unit, moving, destination, entries, None);
+        self.submit_batch_inner(app, verb, label, unit, moving, destination, entries, None, tag);
     }
 
     #[allow(clippy::too_many_arguments, reason = "one batch carries its label, unit, mode, destination, and entries")]
@@ -810,7 +931,9 @@ impl ShellRuntime {
         destination: PathBuf,
         entries: Vec<PreparedEntry>,
         staging: Option<PathBuf>,
+        mut tag: BatchTag,
     ) {
+        let notes = std::mem::take(&mut tag.notes);
         let history_generation = self.undo_history.fork();
         let replay_epoch = self.undo_history.replay_epoch();
         let batch_id = self.next_batch;
@@ -862,10 +985,14 @@ impl ShellRuntime {
             replay: Vec::new(),
             clipboard_generation,
             staging,
+            tag,
+            quiet: false,
+            extract: None,
             failures: Vec::new(),
             warnings: Vec::new(),
             stashes: Vec::new(),
         };
+        batch.warnings.extend(notes);
         let trash_root = self
             .places_environment
             .as_ref()
@@ -968,6 +1095,9 @@ impl ShellRuntime {
             replay: Vec::new(),
             clipboard_generation: None,
             staging: None,
+            tag: BatchTag::default(),
+            quiet: false,
+            extract: None,
             failures: Vec::new(),
             warnings: Vec::new(),
             stashes: Vec::new(),
@@ -1014,6 +1144,16 @@ impl ShellRuntime {
                     && let Some(batch) = self.batches.get_mut(&batch_id)
                 {
                     batch.landed_order.push((*id, path.clone(), *identity));
+                }
+            }
+            OpEvent::Staged { id, stage, final_path, members, skipped } => {
+                if let Some(batch_id) = id_batch(&self.batches, *id).ok()
+                    && let Some(batch) = self.batches.get_mut(&batch_id)
+                    && let Some(extract) = &mut batch.extract
+                {
+                    extract.sources.push((stage.clone(), final_path.clone()));
+                    extract.members = extract.members.saturating_add(*members);
+                    extract.skipped = extract.skipped.saturating_add(*skipped);
                 }
             }
             OpEvent::Started { .. } => {}
@@ -1188,7 +1328,16 @@ impl ShellRuntime {
         if batch.settled < batch.total {
             return;
         }
+        let landing = if batch.extract.is_some() && !batch.cancelled && batch.failures.is_empty() {
+            batch.quiet = true;
+            batch.extract.take()
+        } else {
+            None
+        };
         self.finish_batch(app, batch_id);
+        if let Some(extract) = landing {
+            self.begin_landing(app, extract);
+        }
     }
 
     #[allow(clippy::too_many_lines, reason = "one settlement derives the toast, history, and progress together")]
@@ -1199,6 +1348,25 @@ impl ShellRuntime {
         if let Some(staging) = batch.staging.take() {
             remove_staging(&staging);
         }
+        // A prelude that never handed its stages to a landing batch cleans
+        // them here, so a cancel or a failed extraction leaves nothing.
+        if let Some(extract) = batch.extract.take() {
+            let stages = extract
+                .sources
+                .into_iter()
+                .map(|(path, final_path)| match final_path {
+                    Some(_) => StageSource::Temp(path),
+                    None => StageSource::Stage(path),
+                })
+                .collect();
+            let _ = clean_stages(stages, false);
+        }
+        // A partial archive landing keeps its stage so no extracted member is
+        // lost; a cancel or a clean finish removes it. A kept stage carries the
+        // shape the sweep never removes.
+        let keep_stages =
+            !batch.cancelled && !batch.failures.is_empty() && batch.tag.policy == LandingPolicy::Extracted;
+        let kept_stages = clean_stages(std::mem::take(&mut batch.tag.stages), keep_stages);
         if !batch.no_undo {
             match batch.kind {
                 BatchKind::User => {
@@ -1219,7 +1387,9 @@ impl ShellRuntime {
                             }
                         }
                         let source = batch.paths.get(id).cloned().unwrap_or_default();
-                        let step = if batch.restore {
+                        let step = if matches!(batch.tag.policy, LandingPolicy::Extracted | LandingPolicy::Compressed) {
+                            UndoStep::Extracted { path: path.clone(), identity: *identity }
+                        } else if batch.restore {
                             UndoStep::Restored { original: path.clone(), trash_name: source, identity: *identity }
                         } else if batch.trash {
                             UndoStep::Trashed { original: source, trash_name: path.clone(), identity: *identity }
@@ -1292,6 +1462,10 @@ impl ShellRuntime {
                             })
                         })
                         .collect();
+                    // An archive step has no redo: it is dropped from the redo
+                    // plan, and the plan and jobs stay in lockstep because the
+                    // redo dispatch skips it too.
+                    replay.retain(|step| !matches!(step, UndoStep::Extracted { .. }));
                     if batch.kind == BatchKind::Undo {
                         replay.reverse();
                         let _ = self.undo_history.register_redo(
@@ -1340,7 +1514,12 @@ impl ShellRuntime {
                 format!("{succeeded} of {} kept.", items(total)),
             )
         } else if failed == 0 {
-            let motion = if batch.moving { "moved" } else { "copied" };
+            let motion = match batch.tag.policy {
+                LandingPolicy::Extracted => "extracted",
+                LandingPolicy::Compressed => "compressed",
+                LandingPolicy::Transfer if batch.moving => "moved",
+                LandingPolicy::Transfer => "copied",
+            };
             let warning = batch.warnings.first().map_or_else(String::new, |warning| format!(" {warning}"));
             let message = if batch.destination.as_os_str().is_empty() {
                 format!("{} completed.{warning}", items(succeeded))
@@ -1361,13 +1540,21 @@ impl ShellRuntime {
                 Level::Error,
                 DesktopOutcome::Failed,
                 format!("{} failed", batch.label),
-                format!("{succeeded} of {} kept. {first}{}: {error}", items(total), failed_path.display()),
+                format!(
+                    "{succeeded} of {} kept. {first}{}: {error}{}",
+                    items(total),
+                    failed_path.display(),
+                    kept_stages.first().map_or_else(String::new, |path| format!(" Stage kept at {}.", path.display()))
+                ),
             )
         };
-        let draft = ToastDraft::new(level, title, message).with_outcome(outcome);
-        let effects = self.notify.push(draft, width, height, &measure);
-        self.apply_toast_effects(app, effects);
+        if !batch.quiet {
+            let draft = ToastDraft::new(level, title, message).with_outcome(outcome);
+            let effects = self.notify.push(draft, width, height, &measure);
+            self.apply_toast_effects(app, effects);
+        }
         if succeeded == total
+            && batch.tag.policy == LandingPolicy::Transfer
             && batch.moving
             && self
                 .clipboard
@@ -1378,7 +1565,7 @@ impl ShellRuntime {
         }
     }
 
-    fn operation_paths(&mut self, app: &App) -> Vec<PathBuf> {
+    pub(super) fn operation_paths(&mut self, app: &App) -> Vec<PathBuf> {
         self.seed_file_focus_for_operation(app);
         let selected: Vec<PathBuf> = self.browser.selection().iter().cloned().collect();
         if !selected.is_empty() {
@@ -1396,7 +1583,7 @@ impl ShellRuntime {
         }
     }
 
-    fn directory(&self) -> Option<PathBuf> {
+    pub(super) fn directory(&self) -> Option<PathBuf> {
         match self.browser.location() {
             Location::Directory(path) => Some(path.clone()),
             Location::Recent | Location::Starred | Location::Archive { .. } => None,
@@ -1448,6 +1635,34 @@ impl ShellRuntime {
     }
 }
 
+/// Remove or keep a batch's staged inputs, returning the kept stage paths.
+pub(super) fn clean_stages(stages: Vec<StageSource>, keep: bool) -> Vec<PathBuf> {
+    let mut kept = Vec::new();
+    for source in stages {
+        match source {
+            StageSource::Stage(path) => {
+                if keep && !crate::fs::archive::extract::stage_is_empty(&path) {
+                    kept.push(crate::fs::archive::extract::keep_stage(&path));
+                } else {
+                    remove_staging(&path);
+                }
+            }
+            StageSource::Temp(path) => remove_path(&path),
+        }
+    }
+    kept
+}
+
+pub(super) fn remove_path(path: &Path) {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let Ok(directory) = sys::dir::open_dir(parent) else {
+        return;
+    };
+    let _ = sys::dir::remove_file_at(&directory, Path::new(name));
+}
+
 pub(super) fn remove_staging(staging: &Path) {
     let (Some(parent), Some(name)) = (staging.parent(), staging.file_name()) else {
         return;
@@ -1469,6 +1684,7 @@ fn refresh_undo_plan(planned: UndoStep, path: PathBuf, identity: crate::fs::iden
         UndoStep::Trashed { original, .. } => UndoStep::Trashed { original, trash_name: path, identity },
         UndoStep::Restored { original, .. } => UndoStep::Restored { original, trash_name: path, identity },
         UndoStep::VictimStashed { original, .. } => UndoStep::VictimStashed { trash_name: path, original, identity },
+        UndoStep::Extracted { .. } => UndoStep::Extracted { path, identity },
     }
 }
 
@@ -1485,6 +1701,7 @@ fn refresh_step(planned: UndoStep, path: PathBuf, identity: crate::fs::identity:
         UndoStep::Trashed { original, .. } => UndoStep::Trashed { original, trash_name: path, identity },
         UndoStep::Restored { original, trash_name, .. } => UndoStep::Restored { original, trash_name, identity },
         UndoStep::VictimStashed { original, .. } => UndoStep::VictimStashed { trash_name: path, original, identity },
+        UndoStep::Extracted { .. } => UndoStep::Extracted { path, identity },
     }
 }
 
@@ -1677,7 +1894,9 @@ impl ShellRuntime {
         let mut pending = Vec::new();
         for step in batch.steps.into_iter().rev() {
             match &step {
-                UndoStep::CopyLanded { path, identity, .. } | UndoStep::Created { path, identity, .. } => {
+                UndoStep::CopyLanded { path, identity, .. }
+                | UndoStep::Created { path, identity, .. }
+                | UndoStep::Extracted { path, identity } => {
                     jobs.push(Self::delete_job(path.clone(), *identity));
                 }
                 UndoStep::MoveLanded { from, to, identity } | UndoStep::Renamed { from, to, identity } => {
@@ -1746,6 +1965,7 @@ impl ShellRuntime {
                     job.guard = Guard::Same(*identity);
                     jobs.push((Job::Trash(job), original.clone(), original.clone()));
                 }
+                UndoStep::Extracted { .. } => continue,
                 UndoStep::Restored { original, trash_name, identity } => {
                     let Some((root, name)) = Self::trash_root_of(trash_name) else {
                         continue;

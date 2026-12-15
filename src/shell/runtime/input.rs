@@ -16,7 +16,7 @@ use crate::keys::action::Action;
 use crate::keys::capture::{CaptureEvent, CaptureState};
 use crate::keys::presets::canonical_shortcut;
 use crate::places;
-use crate::shell::menu_view::MenuInputAdapter;
+use crate::shell::menu_view::{MenuInputAdapter, menu_key};
 use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
 use crate::shell::top_bar::{ToolbarInputAdapter, sort_move_for_key};
 use crate::shell::view::ShellFocusAdapter;
@@ -367,6 +367,8 @@ impl ShellRuntime {
             }
             Action::NewFile => self.create_inline(cx, crate::shell::inline_edit::CreateKind::File),
             Action::NewFolder => self.create_inline(cx, crate::shell::inline_edit::CreateKind::Folder),
+            Action::ExtractHere => self.extract_action(cx),
+            Action::CompressTo => self.compress_action(cx),
             Action::Undo => self.undo_batch(cx),
             Action::Redo => self.redo_batch(cx),
             Action::ToggleSelection => self.apply_browser_event(app, BrowserEvent::ToggleSelection),
@@ -933,40 +935,6 @@ fn is_plain_char(key: &KeyEvent) -> bool {
     !key.modifiers.contains(Modifiers::CTRL)
         && !key.modifiers.contains(Modifiers::ALT)
         && matches!(key.code, KeyCode::Char(character) if !character.is_control())
-}
-
-fn menu_key(key: &KeyEvent) -> Option<MenuKey> {
-    if key.matches("shift+up") {
-        Some(MenuKey::ShiftUp)
-    } else if key.matches("shift+down") {
-        Some(MenuKey::ShiftDown)
-    } else if key.matches("up") {
-        Some(MenuKey::Up)
-    } else if key.matches("down") {
-        Some(MenuKey::Down)
-    } else if key.matches("left") {
-        Some(MenuKey::Left)
-    } else if key.matches("right") {
-        Some(MenuKey::Right)
-    } else if key.matches("enter") {
-        Some(MenuKey::Enter)
-    } else if key.matches("home") {
-        Some(MenuKey::Home)
-    } else if key.matches("end") {
-        Some(MenuKey::End)
-    } else if key.matches("insert") {
-        Some(MenuKey::Insert)
-    } else if key.matches("backspace") {
-        Some(MenuKey::Backspace)
-    } else if key.matches("delete") {
-        Some(MenuKey::Delete)
-    } else if key.matches("shift+tab") {
-        Some(MenuKey::BackTab)
-    } else if key.matches("tab") {
-        Some(MenuKey::Tab)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

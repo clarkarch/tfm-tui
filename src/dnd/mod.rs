@@ -51,5 +51,5 @@ mod state;
 pub use incoming::{Effect as IncomingEffect, Event as IncomingEvent, Incoming};
 pub use remote::{Effect as FetchEffect, Event as FetchEvent, Fetch};
 pub use state::{
-    BandRect, Dnd, DndEffect, DndEvent, Op, Payload, PendingItem, PendingToggle, Point, PressMods, Target,
+    BandRect, Dnd, DndEffect, DndEvent, MemberSource, Op, Payload, PendingItem, PendingToggle, Point, PressMods, Target,
 };

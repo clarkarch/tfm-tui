@@ -12,29 +12,31 @@
 //!   listing.
 //! - An external lister runs once per archive, never once per member.
 
+use super::external::ExternalTarSource;
 use super::format::{ArchiveFormat, detect_by_magic, detect_by_suffix, is_exotic_tar};
 use super::index::MemberKind;
+use super::member::MemberData;
 use crate::sys;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{Cursor, Read};
 use std::os::unix::ffi::OsStringExt;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// The most header bytes one sniff reads.
 const SNIFF_BYTES: usize = 512;
 
-/// The most lines one external lister may print.
-const EXTERNAL_MAX_LINES: usize = 1_000_000;
-
 /// Why an archive could not be listed.
 #[derive(Debug)]
 pub enum ArchiveError {
     /// The archive file cannot be opened or read.
     Open(rustix::io::Errno),
+    /// A filesystem call made while staging a member failed.
+    Io(rustix::io::Errno),
+    /// A source path changed under the writer, for example into a symlink.
+    SourceChanged,
     /// The header is not a multi-entry archive.
     NotArchive,
     /// The format has no reader on this host.
@@ -49,6 +51,8 @@ pub enum ArchiveError {
     NoSuchFolder,
     /// The external lister failed.
     Tool,
+    /// The external tool is not installed.
+    ToolMissing,
     /// The generation was superseded before the listing finished.
     Cancelled,
 }
@@ -59,13 +63,14 @@ impl ArchiveError {
     pub const fn kind(&self) -> super::ArchiveErrorKind {
         match self {
             Self::Open(_) => super::ArchiveErrorKind::Open,
+            Self::Io(_) | Self::SourceChanged => super::ArchiveErrorKind::Io,
             Self::NotArchive => super::ArchiveErrorKind::NotArchive,
             Self::Unsupported => super::ArchiveErrorKind::Unsupported,
             Self::Encrypted => super::ArchiveErrorKind::Encrypted,
             Self::Corrupt => super::ArchiveErrorKind::Corrupt,
             Self::TooLarge => super::ArchiveErrorKind::TooLarge,
             Self::NoSuchFolder => super::ArchiveErrorKind::NoSuchFolder,
-            Self::Tool => super::ArchiveErrorKind::Tool,
+            Self::Tool | Self::ToolMissing => super::ArchiveErrorKind::Tool,
             Self::Cancelled => super::ArchiveErrorKind::Cancelled,
         }
     }
@@ -75,13 +80,16 @@ impl fmt::Display for ArchiveError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Open(error) => write!(formatter, "cannot open the archive: {error}"),
+            Self::Io(error) => write!(formatter, "{error}"),
+            Self::SourceChanged => formatter.write_str("a source changed while it was archived"),
             Self::NotArchive => formatter.write_str("not a browsable archive"),
             Self::Unsupported => formatter.write_str("this archive format is not supported"),
             Self::Encrypted => formatter.write_str("this archive is encrypted"),
             Self::Corrupt => formatter.write_str("this archive is corrupt or truncated"),
             Self::TooLarge => formatter.write_str("this archive has too many members"),
             Self::NoSuchFolder => formatter.write_str("no such directory in the archive"),
-            Self::Tool => formatter.write_str("the archive lister failed"),
+            Self::Tool => formatter.write_str("the external archive tool failed"),
+            Self::ToolMissing => formatter.write_str("the external archive tool is not installed"),
             Self::Cancelled => formatter.write_str("the archive listing was superseded"),
         }
     }
@@ -105,7 +113,10 @@ pub struct RawMember {
 }
 
 /// One container's member table.
-pub trait MemberSource {
+///
+/// Every source can also stream member data through [`MemberData`]; the
+/// external lister reports `Unsupported` there.
+pub trait MemberSource: MemberData {
     /// Hand every member to `sink`, checking `cancel` between members.
     ///
     /// # Errors
@@ -221,8 +232,35 @@ fn looks_like_tar(header: &[u8]) -> bool {
 }
 
 /// A tar over any decoder chain.
-struct TarSource {
-    reader: Box<dyn Read>,
+pub(super) struct TarSource {
+    pub(super) reader: Box<dyn Read>,
+}
+
+/// Peek the first block, prove it is a tar, and chain it back in front.
+///
+/// A bare gzip stream is reported as not an archive instead of as a corrupt
+/// tar, and the peeked bytes are not lost.
+pub(super) type CheckedTar<'a> = tar::Archive<std::io::Chain<Cursor<Vec<u8>>, &'a mut dyn Read>>;
+
+pub(super) fn checked_tar(reader: &mut dyn Read) -> Result<CheckedTar<'_>, ArchiveError> {
+    let mut first = vec![0_u8; SNIFF_BYTES];
+    let mut filled = 0;
+    while filled < first.len() {
+        let Some(target) = first.get_mut(filled..) else {
+            break;
+        };
+        match reader.read(target) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(ArchiveError::Corrupt),
+        }
+    }
+    first.truncate(filled);
+    if !looks_like_tar(&first) {
+        return Err(ArchiveError::NotArchive);
+    }
+    Ok(tar::Archive::new(Cursor::new(first).chain(reader)))
 }
 
 impl MemberSource for TarSource {
@@ -231,27 +269,7 @@ impl MemberSource for TarSource {
         cancel: &AtomicBool,
         sink: &mut dyn FnMut(RawMember) -> Result<(), ArchiveError>,
     ) -> Result<(), ArchiveError> {
-        // Peek the first block so a bare gzip stream is reported as not an
-        // archive instead of as a corrupt tar.
-        let mut first = vec![0_u8; SNIFF_BYTES];
-        let mut filled = 0;
-        while filled < first.len() {
-            let Some(target) = first.get_mut(filled..) else {
-                break;
-            };
-            match self.reader.read(target) {
-                Ok(0) => break,
-                Ok(read) => filled += read,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return Err(ArchiveError::Corrupt),
-            }
-        }
-        first.truncate(filled);
-        if !looks_like_tar(&first) {
-            return Err(ArchiveError::NotArchive);
-        }
-        let chained = Cursor::new(first).chain(&mut self.reader);
-        let mut archive = tar::Archive::new(chained);
+        let mut archive = checked_tar(&mut self.reader)?;
         let entries = archive.entries().map_err(|_| ArchiveError::Corrupt)?;
         for entry in entries {
             if cancel.load(Ordering::Relaxed) {
@@ -280,8 +298,8 @@ impl MemberSource for TarSource {
 }
 
 /// A zip over its central directory.
-struct ZipSource {
-    file: sys::file::File,
+pub(super) struct ZipSource {
+    pub(super) file: sys::file::File,
 }
 
 impl MemberSource for ZipSource {
@@ -310,8 +328,8 @@ impl MemberSource for ZipSource {
 }
 
 /// A 7z over its header table.
-struct SevenZSource {
-    file: sys::file::File,
+pub(super) struct SevenZSource {
+    pub(super) file: sys::file::File,
 }
 
 impl MemberSource for SevenZSource {
@@ -343,8 +361,8 @@ impl MemberSource for SevenZSource {
 }
 
 /// A rar over its header table.
-struct RarSource {
-    file: sys::file::File,
+pub(super) struct RarSource {
+    pub(super) file: sys::file::File,
 }
 
 impl MemberSource for RarSource {
@@ -384,95 +402,7 @@ impl MemberSource for RarSource {
     }
 }
 
-/// One external lister job for an exotic tar filter no chosen codec reads.
-///
-/// This is the only helper process in the archive path: lz4, lzo, lz, brotli,
-/// and compress have no in-process codec here, and `tar` already reads every
-/// one of them. It runs once per archive, never once per member.
-struct ExternalTarSource {
-    file: PathBuf,
-}
-
-impl MemberSource for ExternalTarSource {
-    fn for_each_member(
-        &mut self,
-        cancel: &AtomicBool,
-        sink: &mut dyn FnMut(RawMember) -> Result<(), ArchiveError>,
-    ) -> Result<(), ArchiveError> {
-        use std::io::{BufRead, BufReader};
-        use std::process::Stdio;
-
-        // One line at a time over a pipe: the cap and the cancel flag are
-        // checked per line, and a child that keeps printing is killed. Stderr
-        // is discarded so a chatty tar can never fill a pipe and block.
-        let mut child = Command::new("tar")
-            .arg("-tf")
-            .arg(&self.file)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| ArchiveError::Tool)?;
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ArchiveError::Tool);
-        };
-        let mut reader = BufReader::new(stdout);
-        let mut line = Vec::new();
-        let mut lines = 0_usize;
-        let mut outcome = Ok(());
-        loop {
-            line.clear();
-            match reader.read_until(b'\n', &mut line) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(_) => {
-                    outcome = Err(ArchiveError::Tool);
-                    break;
-                }
-            }
-            if cancel.load(Ordering::Relaxed) {
-                outcome = Err(ArchiveError::Cancelled);
-                break;
-            }
-            if line.last() == Some(&b'\n') {
-                line.pop();
-            }
-            if line.is_empty() {
-                continue;
-            }
-            lines = lines.saturating_add(1);
-            if lines > EXTERNAL_MAX_LINES {
-                outcome = Err(ArchiveError::TooLarge);
-                break;
-            }
-            let is_dir = line.ends_with(b"/");
-            let name = OsString::from_vec(line.clone());
-            if let Err(error) = sink(RawMember {
-                name,
-                kind: if is_dir { MemberKind::Directory } else { MemberKind::File },
-                size: None,
-                modified: None,
-                mode: None,
-            }) {
-                outcome = Err(error);
-                break;
-            }
-        }
-        if outcome.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait();
-        match outcome {
-            Ok(()) if status.is_ok_and(|status| status.success()) => Ok(()),
-            Ok(()) => Err(ArchiveError::Tool),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-fn zip_error(error: &zip::result::ZipError) -> ArchiveError {
+pub(super) fn zip_error(error: &zip::result::ZipError) -> ArchiveError {
     match error {
         zip::result::ZipError::UnsupportedArchive(message) => {
             if message.contains("password") || message.contains("encrypted") {
@@ -485,7 +415,7 @@ fn zip_error(error: &zip::result::ZipError) -> ArchiveError {
     }
 }
 
-fn sevenz_error(error: &sevenz_rust2::Error) -> ArchiveError {
+pub(super) fn sevenz_error(error: &sevenz_rust2::Error) -> ArchiveError {
     match error {
         sevenz_rust2::Error::BadSignature(_) => ArchiveError::NotArchive,
         sevenz_rust2::Error::PasswordRequired | sevenz_rust2::Error::MaybeBadPassword(_) => ArchiveError::Encrypted,
@@ -498,7 +428,7 @@ fn sevenz_error(error: &sevenz_rust2::Error) -> ArchiveError {
     }
 }
 
-fn rar_error(error: &rar_reader::Error) -> ArchiveError {
+pub(super) fn rar_error(error: &rar_reader::Error) -> ArchiveError {
     match error {
         rar_reader::Error::NotRar => ArchiveError::NotArchive,
         rar_reader::Error::Unsupported(
@@ -512,7 +442,7 @@ fn rar_error(error: &rar_reader::Error) -> ArchiveError {
 
 /// A DOS date and time as a `SystemTime`, in the local wall clock the format
 /// stores. It is read as UTC, the honest choice without a timezone.
-fn dos_time(time: zip::DateTime) -> Option<SystemTime> {
+pub(super) fn dos_time(time: zip::DateTime) -> Option<SystemTime> {
     let year = i64::from(time.year());
     let month = i64::from(time.month());
     let day = i64::from(time.day());
@@ -537,18 +467,18 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// One `SystemTime` from seconds and nanoseconds after the epoch.
-fn epoch_plus(seconds: u64, nanos: u32) -> SystemTime {
+pub(super) fn epoch_plus(seconds: u64, nanos: u32) -> SystemTime {
     SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds, nanos)).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// One `SystemTime` from seconds before the epoch.
-fn epoch_minus(seconds: u64) -> Option<SystemTime> {
+pub(super) fn epoch_minus(seconds: u64) -> Option<SystemTime> {
     SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs(seconds))
 }
 
 /// A 7z `NtTime` (100 ns ticks since 1601) as a `SystemTime`, without its
 /// panicking `From` conversion.
-fn nt_time(ticks: u64) -> Option<SystemTime> {
+pub(super) fn nt_time(ticks: u64) -> Option<SystemTime> {
     const EPOCH_DIFFERENCE_SECS: u64 = 11_644_473_600;
     let seconds = ticks / 10_000_000;
     let nanos = u32::try_from(ticks % 10_000_000).ok()?.checked_mul(100)?;

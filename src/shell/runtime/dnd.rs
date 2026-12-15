@@ -27,7 +27,6 @@ use super::ShellRuntime;
 use super::terminal::TerminalHost;
 use crate::dnd::{DndEvent, FetchEvent, IncomingEvent, Op, Target, protocol, remote};
 use crate::fs::location::Location;
-use crate::places::PlaceTarget;
 use crate::sys;
 use opentui::prelude::{App, Cx};
 use std::collections::VecDeque;
@@ -315,16 +314,20 @@ pub(super) fn write(runtime: &mut ShellRuntime, app: &App, frame: &[u8]) {
 
 /// Serve one zero-based payload entry.
 pub(super) fn serve(runtime: &mut ShellRuntime, app: &App, index: u32) {
-    let path = runtime
+    let item = runtime
         .dnd
         .session_payload()
-        .and_then(|payload| usize::try_from(index).ok().and_then(|index| payload.items().get(index)))
-        .map(|item| item.path.clone());
-    let Some(path) = path else {
+        .and_then(|payload| usize::try_from(index).ok().and_then(|index| payload.items().get(index)));
+    let Some(item) = item else {
         runtime.dnd.log(&format!("serve {index} out of range"));
         write_frame(runtime, app, &protocol::serve_error("EINVAL"), "serve EINVAL");
         return;
     };
+    if item.is_member() {
+        super::archive::refuse_member_serve(runtime, app, index);
+        return;
+    }
+    let path = item.path.clone();
     let meta = format!("t=k:x={}", index.saturating_add(1));
     runtime.dnd.log(&format!("serve {index} {}", path.display()));
     serve_path(runtime, app, &path, &meta, "serve");
@@ -350,12 +353,16 @@ pub(super) fn self_drop(runtime: &mut ShellRuntime, app: &App, target: Option<Ta
             }
         }
         Some(target) => {
-            let Some(destination) = resolve(runtime, &target) else {
+            let Some(destination) = super::gesture::resolve_drop_target(runtime, &target) else {
                 runtime.dnd.log("self drop target vanished");
                 write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
                 return;
             };
             let payload = runtime.dnd.session_payload().cloned().unwrap_or_default();
+            if payload.any_member() {
+                super::archive::member_self_drop(runtime, app, &target, &destination, &payload);
+                return;
+            }
             write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
             if target.is_trash() {
                 runtime.dnd.log("self drop trashes");
@@ -505,21 +512,6 @@ fn cell(meta: &protocol::Meta) -> Option<(u16, u16)> {
     Some((column, row))
 }
 
-/// The destination of one target, re-resolving a place by its key.
-fn resolve(runtime: &ShellRuntime, target: &Target) -> Option<PathBuf> {
-    match target {
-        Target::Folder { path, .. } => Some(path.clone()),
-        Target::Terminal => None,
-        Target::Place { key, .. } => {
-            let index = runtime.places.places().iter().position(|place| place.key() == *key)?;
-            let PlaceTarget::Openable(Location::Directory(path)) = &runtime.places.place_at(index)?.target else {
-                return None;
-            };
-            Some(path.clone())
-        }
-    }
-}
-
 /// One short target name for the log.
 fn target_label(target: &Target) -> &str {
     match target {
@@ -632,7 +624,7 @@ fn serve_failure(runtime: &mut ShellRuntime, app: &App, error: rustix::io::Errno
 }
 
 /// Write one frame and log its label.
-fn write_frame(runtime: &mut ShellRuntime, app: &App, frame: &[u8], label: &str) {
+pub(super) fn write_frame(runtime: &mut ShellRuntime, app: &App, frame: &[u8], label: &str) {
     emit(&mut runtime.dnd, app, frame, label);
 }
 

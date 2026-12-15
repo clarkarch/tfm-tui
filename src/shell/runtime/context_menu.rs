@@ -347,6 +347,16 @@ impl ShellRuntime {
     /// Plain Open stays tfm-first: a place navigates, and a clicked entry runs
     /// the browser open, which navigates a directory and lets a tfm-owned
     /// viewer claim a file before the desktop handler.
+    /// Route the two archive rows after applying their clicked targets.
+    fn run_archive_builtin(&mut self, cx: &mut Cx<'_>, command: BuiltinCommand, targets: &MenuTargets) {
+        self.apply_targets(cx.app(), targets);
+        match command {
+            BuiltinCommand::Extract => self.extract_action(cx),
+            BuiltinCommand::Compress => self.compress_action(cx),
+            _ => {}
+        }
+    }
+
     fn open_target(&mut self, app: &App, command: BuiltinCommand, targets: &MenuTargets) {
         if command == BuiltinCommand::OpenWithDefault {
             if let Some(path) = click_target(targets) {
@@ -415,6 +425,7 @@ impl ShellRuntime {
                 self.apply_targets(app, targets);
                 self.rename_selection(cx);
             }
+            BuiltinCommand::Extract | BuiltinCommand::Compress => self.run_archive_builtin(cx, command, targets),
             BuiltinCommand::OpenWithOther => {
                 if let Some(path) = click_target(targets) {
                     self.open_picker(cx, path);

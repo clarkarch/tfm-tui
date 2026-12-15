@@ -98,6 +98,16 @@ pub fn open_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> {
     openat(dirfd, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())
 }
 
+/// Opens `name` below `dirfd` for reading without following a final symlink.
+///
+/// # Errors
+///
+/// [`Errno::LOOP`] when the name is a symlink, or the error of the failing
+/// `openat`.
+pub fn open_at_nofollow<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> {
+    openat(dirfd, name, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::empty())
+}
+
 /// Creates or truncates `path` for writing, with mode `0o666` before umask.
 ///
 /// # Errors
@@ -117,7 +127,12 @@ pub fn open_write_new(path: &Path) -> Result<OwnedFd, Errno> {
 ///
 /// [`Errno::EXIST`] for a taken name, or the error of the failing `openat`.
 pub fn create_exclusive_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> {
-    openat(dirfd, name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::TRUNC | OFlags::CLOEXEC, NEW_FILE_MODE)
+    openat(
+        dirfd,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::TRUNC | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        NEW_FILE_MODE,
+    )
 }
 
 /// Reads `fd` to end of file, stopping after `cap` bytes.
@@ -223,6 +238,26 @@ pub fn futimens<Fd: AsFd>(fd: &Fd, metadata: &Stat) -> Result<(), Errno> {
     let times = Timestamps {
         last_access: Timespec { tv_sec: metadata.st_atime, tv_nsec: access_nanos },
         last_modification: Timespec { tv_sec: metadata.st_mtime, tv_nsec: modified_nanos },
+    };
+    rustix::fs::futimens(fd, &times)
+}
+
+/// Sets only the modification time of `fd`, leaving the access time alone.
+///
+/// An archive member carries an mtime and no atime, so the atime is omitted
+/// rather than overwritten with the mtime.
+///
+/// # Errors
+///
+/// [`Errno::OVERFLOW`] for a time before the epoch or past `i64` seconds, or
+/// the error of the failing `futimens`.
+pub fn set_modified<Fd: AsFd>(fd: &Fd, modified: std::time::SystemTime) -> Result<(), Errno> {
+    let since = modified.duration_since(std::time::UNIX_EPOCH).map_err(|_| Errno::OVERFLOW)?;
+    let seconds = i64::try_from(since.as_secs()).map_err(|_| Errno::OVERFLOW)?;
+    let nanos = i64::from(since.subsec_nanos());
+    let times = Timestamps {
+        last_access: Timespec { tv_sec: 0, tv_nsec: rustix::fs::UTIME_OMIT },
+        last_modification: Timespec { tv_sec: seconds, tv_nsec: nanos },
     };
     rustix::fs::futimens(fd, &times)
 }

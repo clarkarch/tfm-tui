@@ -1,7 +1,7 @@
 //! The `OpenTUI` floating menu and Settings panel.
 
 use super::layout::floating_panel_layout;
-use super::runtime::RuntimeEvent;
+use super::runtime::{MenuKey, RuntimeEvent};
 use super::state::{HeaderButtonState, MenuView as MenuState, RootMenuItem, SettingsPane};
 use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
@@ -11,8 +11,8 @@ use crate::icons::view::IconView;
 use crate::keys::action::Action;
 use crate::theme::Color as ThemeColor;
 use opentui::prelude::{
-    Align, App, AppProxy, BorderStyle, Color, Container, Edge, FlexDirection, Input, Justify, MousePointer, ScrollBox,
-    Sides, Text, Theme as OpenTheme, View, Widget, WrapMode,
+    Align, App, AppProxy, BorderStyle, Color, Container, Edge, FlexDirection, Input, Justify, KeyEvent, MousePointer,
+    ScrollBox, Sides, Text, Theme as OpenTheme, View, Widget, WrapMode,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -1487,6 +1487,41 @@ fn build_about_content(app: &App, theme: &OpenTheme) -> AboutWidgets {
         .child(&rewrite)
         .child(&link);
     AboutWidgets { root, title, version, rewrite, link }
+}
+
+/// The menu key one pressed key carries, or none.
+pub(crate) fn menu_key(key: &KeyEvent) -> Option<MenuKey> {
+    if key.matches("shift+up") {
+        Some(MenuKey::ShiftUp)
+    } else if key.matches("shift+down") {
+        Some(MenuKey::ShiftDown)
+    } else if key.matches("up") {
+        Some(MenuKey::Up)
+    } else if key.matches("down") {
+        Some(MenuKey::Down)
+    } else if key.matches("left") {
+        Some(MenuKey::Left)
+    } else if key.matches("right") {
+        Some(MenuKey::Right)
+    } else if key.matches("enter") {
+        Some(MenuKey::Enter)
+    } else if key.matches("home") {
+        Some(MenuKey::Home)
+    } else if key.matches("end") {
+        Some(MenuKey::End)
+    } else if key.matches("insert") {
+        Some(MenuKey::Insert)
+    } else if key.matches("backspace") {
+        Some(MenuKey::Backspace)
+    } else if key.matches("delete") {
+        Some(MenuKey::Delete)
+    } else if key.matches("shift+tab") {
+        Some(MenuKey::BackTab)
+    } else if key.matches("tab") {
+        Some(MenuKey::Tab)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

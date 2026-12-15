@@ -191,9 +191,16 @@ impl ShellRuntime {
     }
 
     /// One armed payload item for a path.
+    ///
+    /// An archive member path is a synthetic URI, so it is parsed back into the
+    /// explicit `(archive, member)` pair the payload carries. The member is
+    /// never reduced to its archive alone.
     fn payload_item(&self, path: &Path) -> PendingItem {
         let is_dir = self.browser.visible_entries().iter().any(|entry| entry.path == path && entry.is_directory());
-        PendingItem { path: path.to_path_buf(), is_dir }
+        if let Some((archive, member)) = member_source(path) {
+            return PendingItem::member(archive, member, is_dir);
+        }
+        PendingItem::real(path.to_path_buf(), is_dir)
     }
 
     /// The armed payload for the live selection.
@@ -383,11 +390,6 @@ impl ShellRuntime {
             return;
         }
         let app = cx.app();
-        // A member URI is not a real path, so it never becomes a drag payload.
-        if self.refuse_archive_write(app, "Drag") {
-            self.feed_dnd(app, DndEvent::Cancel);
-            return;
-        }
         self.feed_dnd(app, DndEvent::Move((column, row)));
         if !self.dnd.is_live() {
             return;
@@ -540,4 +542,27 @@ impl ShellRuntime {
         }
         self.follow_edge(app, column, row);
     }
+}
+/// The archive and member behind one synthetic member URI.
+pub(super) fn resolve_drop_target(runtime: &ShellRuntime, target: &Target) -> Option<PathBuf> {
+    match target {
+        Target::Folder { path, .. } => Some(path.clone()),
+        Target::Terminal => None,
+        Target::Place { key, .. } => {
+            let index = runtime.places.places().iter().position(|place| place.key() == *key)?;
+            let PlaceTarget::Openable(Location::Directory(path)) = &runtime.places.place_at(index)?.target else {
+                return None;
+            };
+            Some(path.clone())
+        }
+    }
+}
+
+/// The archive and member behind one synthetic member URI.
+fn member_source(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let text = path.to_str()?;
+    if !text.starts_with(crate::fs::archive::scheme::SCHEME) {
+        return None;
+    }
+    crate::fs::archive::scheme::parse(text).ok()
 }

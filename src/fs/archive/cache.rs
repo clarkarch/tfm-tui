@@ -151,6 +151,8 @@ mod tests {
 
     struct One(Vec<RawMember>);
 
+    impl crate::fs::archive::member::MemberData for One {}
+
     impl MemberSource for One {
         fn for_each_member(
             &mut self,

@@ -145,6 +145,11 @@ impl ArchiveIndex {
         dir.as_os_str().is_empty() || self.dirs.contains(dir)
     }
 
+    /// Every indexed member path with its metadata, in path order.
+    pub fn members(&self) -> impl Iterator<Item = (&PathBuf, &MemberMeta)> {
+        self.members.iter()
+    }
+
     /// The direct children of `dir`, in path order.
     ///
     /// One `BTreeMap` range over the directory's byte prefix means only that
@@ -311,6 +316,17 @@ mod tests {
                 sink(member)?;
             }
             Ok(())
+        }
+    }
+
+    impl crate::fs::archive::member::MemberData for Source {
+        fn read_selected(
+            &mut self,
+            _selection: &crate::fs::archive::member::Selection,
+            _cancel: &AtomicBool,
+            _sink: &mut dyn FnMut(crate::fs::archive::member::MemberChunk<'_>) -> Result<(), ArchiveError>,
+        ) -> Result<crate::fs::archive::member::ReadReport, ArchiveError> {
+            Err(ArchiveError::Unsupported)
         }
     }
 

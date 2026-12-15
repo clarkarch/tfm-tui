@@ -26,6 +26,7 @@
 //! [`ShellState::transition`] and every widget update goes through a `sync`
 //! here or in a submodule.
 
+mod archive;
 mod boot;
 mod context_menu;
 mod dialogs;
@@ -106,9 +107,7 @@ pub(crate) use thumbs::{ThumbnailDecision, ThumbnailState};
 pub(crate) use topbar::RootLabel;
 
 /// One spinner frame, shared with the status bar.
-pub(crate) fn spinner_frame(index: u8) -> &'static str {
-    files::spinner_frame(index)
-}
+pub(crate) use files::spinner_frame;
 
 /// A menu key handled by the floating menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +294,8 @@ struct ShellRuntime {
     ops: Engine,
     batches: std::collections::HashMap<u64, notify_ops::Batch>,
     next_batch: u64,
+    /// The last compression format chosen this session.
+    last_archive_format: crate::fs::archive::write::CompressChoice,
     clipboard: Option<notify_ops::Clipboard>,
     next_clipboard: u64,
     undo_history: crate::ops::History,
@@ -5994,5 +5995,169 @@ mod tests {
             matches!(runtime.borrow().browser.location(), Location::Directory(_)),
             "the failed archive load rolls back to the previous directory"
         );
+    }
+
+    #[test]
+    fn f7_extracts_an_archive_and_undo_removes_the_member() {
+        use crate::keys::action::Action;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_test_zip(&zip, &[("member.txt", b"hello")]);
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Click { path: zip });
+        let _ = app.proxy().send(super::RuntimeEvent::Action(Action::ExtractHere));
+        assert!(app.wait_until(Duration::from_secs(10), || tree.root.join("member.txt").is_file()), "the member lands");
+        assert!(
+            app.wait_until(Duration::from_secs(10), || runtime.borrow().batches.is_empty()),
+            "the landing batch settles"
+        );
+        assert_eq!(std::fs::read(tree.root.join("member.txt")).expect("the member"), b"hello");
+        assert!(
+            !std::fs::read_dir(&tree.root)
+                .expect("the tree")
+                .any(|entry| { entry.expect("an entry").file_name().to_string_lossy().contains(".tfm-extract-") }),
+            "the stage is removed after landing"
+        );
+
+        let _ = app.proxy().send(super::RuntimeEvent::Action(Action::Undo));
+        assert!(
+            app.wait_until(Duration::from_secs(10), || !tree.root.join("member.txt").exists()),
+            "undo removes the extracted member"
+        );
+    }
+
+    #[test]
+    fn f7_extracts_one_member_from_the_archive_browser() {
+        use crate::keys::action::Action;
+        use crate::shell::runtime::RuntimeEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_test_zip(&zip, &[("inner/member.txt", b"hello")]);
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().navigate_fresh(&app, Location::archive(zip.clone(), PathBuf::new()), None);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || matches!(
+                runtime.borrow().browser.phase(),
+                crate::browser::Phase::Ready { .. }
+            )),
+            "the archive lists"
+        );
+        let member_uri = PathBuf::from(crate::fs::archive::scheme::format(&zip, Path::new("inner/member.txt")));
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Click { path: member_uri });
+        let _ = app.proxy().send(RuntimeEvent::Action(Action::ExtractHere));
+        assert!(
+            app.wait_until(Duration::from_secs(10), || tree.root.join("member.txt").is_file()),
+            "the member lands beside the archive"
+        );
+        assert_eq!(std::fs::read(tree.root.join("member.txt")).expect("the member"), b"hello");
+        assert!(zip.is_file(), "the archive is untouched");
+    }
+
+    #[test]
+    fn f8_inside_an_archive_is_refused() {
+        use crate::keys::action::Action;
+        use crate::shell::runtime::RuntimeEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_test_zip(&zip, &[("member.txt", b"x")]);
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().navigate_fresh(&app, Location::archive(zip, PathBuf::new()), None);
+        let _ = app.proxy().send(RuntimeEvent::Action(Action::CompressTo));
+        app.advance(Duration::from_millis(120));
+        assert!(runtime.borrow().state.dialog().is_none(), "no format picker opens for a member");
+    }
+
+    #[test]
+    fn replacing_an_extracted_member_restores_the_victim_on_undo() {
+        use crate::keys::action::Action;
+        use crate::shell::dialog::DialogKind;
+        use crate::shell::runtime::RuntimeEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_test_zip(&zip, &[("member.txt", b"hello")]);
+        let victim = tree.root.join("member.txt");
+        std::fs::write(&victim, b"old").expect("the victim");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Click { path: zip });
+        let _ = app.proxy().send(RuntimeEvent::Action(Action::ExtractHere));
+        assert!(
+            app.wait_until(Duration::from_secs(10), || {
+                runtime
+                    .borrow()
+                    .state
+                    .dialog()
+                    .is_some_and(|dialog| matches!(dialog.kind(), DialogKind::Conflict { .. }))
+            }),
+            "the conflict prompt opens for a taken name"
+        );
+        // The conflict starts on Keep both; move up to Replace and confirm.
+        let _ = app.proxy().send(RuntimeEvent::DialogMove(false));
+        let _ = app.proxy().send(RuntimeEvent::DialogActivate(usize::MAX));
+        assert!(
+            app.wait_until(Duration::from_secs(10), || { std::fs::read(&victim).is_ok_and(|bytes| bytes == b"hello") }),
+            "the extracted member replaces the victim"
+        );
+        assert!(app.wait_until(Duration::from_secs(10), || runtime.borrow().batches.is_empty()));
+        let _ = app.proxy().send(RuntimeEvent::Action(Action::Undo));
+        assert!(
+            app.wait_until(Duration::from_secs(10), || { std::fs::read(&victim).is_ok_and(|bytes| bytes == b"old") }),
+            "undo removes the extraction and restores the victim"
+        );
+    }
+
+    #[test]
+    fn a_member_payload_extracts_into_a_real_directory() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_test_zip(&zip, &[("one.txt", b"1"), ("two.txt", b"2")]);
+        let runtime = thumbnail_runtime(&app, &tree);
+        let destination = tree.root.join("out");
+        std::fs::create_dir(&destination).expect("the destination");
+        let payload = crate::dnd::Payload::new(vec![
+            crate::dnd::PendingItem::member(zip.clone(), PathBuf::from("one.txt"), false),
+            crate::dnd::PendingItem::member(zip.clone(), PathBuf::from("two.txt"), false),
+            // A repeated member is deduped into the same reader pass.
+            crate::dnd::PendingItem::member(zip, PathBuf::from("one.txt"), false),
+        ]);
+        runtime.borrow_mut().extract_member_groups(&app, &destination, &payload);
+        assert!(
+            app.wait_until(Duration::from_secs(10), || destination.join("one.txt").is_file()
+                && destination.join("two.txt").is_file()),
+            "both members land"
+        );
+        assert!(app.wait_until(Duration::from_secs(10), || runtime.borrow().batches.is_empty()));
+        assert_eq!(std::fs::read(destination.join("one.txt")).expect("the member"), b"1");
+    }
+
+    #[test]
+    fn f8_compresses_the_selection_and_undo_removes_the_archive() {
+        use crate::keys::action::Action;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("notes.txt"), b"words").expect("the file");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Click { path: tree.root.join("notes.txt") });
+        let _ = app.proxy().send(super::RuntimeEvent::Action(Action::CompressTo));
+        app.advance(Duration::from_millis(120));
+        assert!(runtime.borrow().state.dialog().is_some(), "the format picker opens");
+        let _ = app.proxy().send(super::RuntimeEvent::DialogActivate(1));
+        let output = tree.root.join("notes.txt.tar.gz");
+        assert!(app.wait_until(Duration::from_secs(10), || output.is_file()), "the archive appears");
+        assert!(
+            app.wait_until(Duration::from_secs(10), || runtime.borrow().batches.is_empty()),
+            "the compression batch settles"
+        );
+        let _ = app.proxy().send(super::RuntimeEvent::Action(Action::Undo));
+        assert!(app.wait_until(Duration::from_secs(10), || !output.exists()), "undo removes the created archive");
     }
 }

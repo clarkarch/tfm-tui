@@ -723,6 +723,10 @@ impl ContextMenu {
             | BuiltinCommand::RunInTerminal => self.clicked.is_some() && !self.clicked_dir,
             BuiltinCommand::OpenTerminalHere => self.terminal_directory().is_some(),
             BuiltinCommand::OpenInNewTab | BuiltinCommand::OpenInNewPane => self.clicked_dir,
+            BuiltinCommand::Extract => {
+                self.clicked.as_ref().is_some_and(|path| crate::fs::archive::is_archive_path(path))
+            }
+            BuiltinCommand::Compress => self.clicked.is_some() && !self.read_only,
             BuiltinCommand::Header | BuiltinCommand::NoActions => true,
             _ => false,
         }
@@ -748,6 +752,10 @@ impl ContextMenu {
             BuiltinCommand::Paste => self.clipboard_len > 0 && self.paste_target(),
             BuiltinCommand::NewFile | BuiltinCommand::NewFolder => self.writable_background(),
             BuiltinCommand::EmptyTrash | BuiltinCommand::Mount | BuiltinCommand::SelectAll => true,
+            BuiltinCommand::Extract => {
+                self.clicked.as_ref().is_some_and(|path| crate::fs::archive::is_archive_path(path))
+            }
+            BuiltinCommand::Compress => self.clicked.is_some() && !self.read_only,
             BuiltinCommand::Customize => true,
             _ => false,
         }
@@ -1020,6 +1028,8 @@ fn action_for(command: BuiltinCommand) -> Option<Action> {
         BuiltinCommand::NewFolder => Some(Action::NewFolder),
         BuiltinCommand::SelectAll => Some(Action::SelectAll),
         BuiltinCommand::RunInTerminal => Some(Action::RunInTerminal),
+        BuiltinCommand::Extract => Some(Action::ExtractHere),
+        BuiltinCommand::Compress => Some(Action::CompressTo),
         _ => None,
     }
 }
@@ -1323,6 +1333,33 @@ mod tests {
             assert!(!archive.contains(&command), "{command:?} is omitted for a member");
         }
         assert!(archive.contains(&BuiltinCommand::Open), "Open stays for a member");
+    }
+
+    #[test]
+    fn extract_appears_for_an_archive_and_compress_for_a_real_file() {
+        let document = ContextMenuSettings::default();
+        let archive = build_with(
+            &document,
+            MenuSurface::Files,
+            MenuTargets::Items(vec![PathBuf::from("/t/a.zip")]),
+            Some("/t/a.zip"),
+            false,
+        );
+        assert!(builtin_rows(&archive).contains(&BuiltinCommand::Extract));
+        assert!(
+            builtin_rows(&archive).contains(&BuiltinCommand::Compress),
+            "an archive is still a real selection to compress"
+        );
+
+        let file = build_with(
+            &document,
+            MenuSurface::Files,
+            MenuTargets::Items(vec![PathBuf::from("/t/a.txt")]),
+            Some("/t/a.txt"),
+            false,
+        );
+        assert!(builtin_rows(&file).contains(&BuiltinCommand::Compress));
+        assert!(!builtin_rows(&file).contains(&BuiltinCommand::Extract));
     }
 
     #[test]

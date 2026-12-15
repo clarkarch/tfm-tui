@@ -1,0 +1,326 @@
+//! The custom-command editor state: its fields, focus order, preview, and
+//! validation.
+//!
+//! Owned by [`crate::shell::dialog::DialogKind::Command`] and rendered by the
+//! dialog view. It is a pure value: the runtime asks it for a preview, an
+//! expansion, or a validated command, and it never touches the filesystem.
+
+#![allow(unreachable_pub, reason = "the dialog and its view reach these through the shell tree")]
+
+use crate::config::context_menu::MenuSurface;
+use crate::config::{CommandFolder, CommandMode, CommandTargets, CustomCommand};
+
+/// A command editor field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorField {
+    /// The label.
+    Label,
+    /// The command line.
+    Command,
+    /// The shell toggle.
+    Shell,
+    /// The Files surface.
+    Files,
+    /// The Background surface.
+    Background,
+    /// The Trash surface.
+    Trash,
+    /// The Sidebar surface.
+    Sidebar,
+    /// The targets choice.
+    Targets,
+    /// The folder choice.
+    Folder,
+    /// The mode choice.
+    Mode,
+    /// The confirm toggle.
+    Confirm,
+    /// The refresh toggle.
+    Refresh,
+    /// The icon.
+    Icon,
+    /// The timeout.
+    Timeout,
+    /// The Test button.
+    Test,
+    /// The Save button.
+    Save,
+    /// The Cancel button.
+    Cancel,
+}
+
+impl EditorField {
+    /// Every field in tab order.
+    pub const ALL: [Self; 17] = [
+        Self::Label,
+        Self::Command,
+        Self::Shell,
+        Self::Files,
+        Self::Background,
+        Self::Trash,
+        Self::Sidebar,
+        Self::Targets,
+        Self::Folder,
+        Self::Mode,
+        Self::Confirm,
+        Self::Refresh,
+        Self::Icon,
+        Self::Timeout,
+        Self::Test,
+        Self::Save,
+        Self::Cancel,
+    ];
+
+    /// Whether the field is a text input.
+    #[must_use]
+    pub const fn is_text(self) -> bool {
+        matches!(self, Self::Label | Self::Command | Self::Icon)
+    }
+}
+
+/// The live command editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandEditor {
+    /// The command being edited.
+    pub command: CustomCommand,
+    /// Whether the command already existed.
+    pub existing: bool,
+    /// The focused field.
+    pub focus: EditorField,
+    /// The field error.
+    pub error: Option<String>,
+    /// The Test output.
+    pub test: Option<String>,
+}
+
+impl CommandEditor {
+    /// Builds a new command.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            command: CustomCommand::new("new-command".to_owned(), String::new(), String::new()),
+            existing: false,
+            focus: EditorField::Label,
+            error: None,
+            test: None,
+        }
+    }
+
+    /// Builds an editor over an existing command.
+    #[must_use]
+    pub fn edit(command: CustomCommand) -> Self {
+        Self { command, existing: true, focus: EditorField::Label, error: None, test: None }
+    }
+
+    /// Moves field focus.
+    pub fn move_focus(&mut self, down: bool) {
+        let index = EditorField::ALL.iter().position(|field| *field == self.focus).unwrap_or(0);
+        let next = if down { (index + 1).min(EditorField::ALL.len() - 1) } else { index.saturating_sub(1) };
+        if let Some(field) = EditorField::ALL.get(next) {
+            self.focus = *field;
+        }
+    }
+
+    /// Cycles a choice field.
+    pub fn cycle(&mut self, down: bool) {
+        match self.focus {
+            EditorField::Targets => {
+                self.command.targets = cycle(
+                    &[CommandTargets::Each, CommandTargets::All, CommandTargets::Folder, CommandTargets::None],
+                    self.command.targets,
+                    down,
+                );
+            }
+            EditorField::Folder => {
+                self.command.folder =
+                    cycle(&[CommandFolder::Cwd, CommandFolder::Parent, CommandFolder::Home], self.command.folder, down);
+            }
+            EditorField::Mode => {
+                self.command.mode = cycle(
+                    &[CommandMode::Background, CommandMode::Capture, CommandMode::Detached],
+                    self.command.mode,
+                    down,
+                );
+            }
+            EditorField::Icon => {
+                let roles = ["executable-file", "image-file", "archive-file", "document-file", "code-file"];
+                let current = roles.iter().position(|role| *role == self.command.icon).unwrap_or(0);
+                let next = if down { (current + 1) % roles.len() } else { (current + roles.len() - 1) % roles.len() };
+                if let Some(role) = roles.get(next) {
+                    (*role).clone_into(&mut self.command.icon);
+                }
+            }
+            EditorField::Timeout => {
+                let step = if down { 5000 } else { -5000 };
+                let next = if step < 0 {
+                    self.command.timeout_ms.saturating_sub(5000).max(1_000)
+                } else {
+                    self.command.timeout_ms.saturating_add(5000).min(600_000)
+                };
+                self.command.timeout_ms = next;
+            }
+            _ => {}
+        }
+    }
+
+    /// Adjusts the focused field: a choice cycles, a switch toggles.
+    pub fn adjust(&mut self, forward: bool) {
+        match self.focus {
+            EditorField::Targets
+            | EditorField::Folder
+            | EditorField::Mode
+            | EditorField::Icon
+            | EditorField::Timeout => self.cycle(forward),
+            _ => self.toggle(),
+        }
+    }
+
+    /// Toggles a boolean field or a surface.
+    pub fn toggle(&mut self) {
+        match self.focus {
+            EditorField::Shell => self.command.shell = !self.command.shell,
+            EditorField::Confirm => self.command.confirm = !self.command.confirm,
+            EditorField::Refresh => self.command.refresh = !self.command.refresh,
+            EditorField::Files => toggle_surface(&mut self.command.surfaces, MenuSurface::Files),
+            EditorField::Background => toggle_surface(&mut self.command.surfaces, MenuSurface::Background),
+            EditorField::Trash => toggle_surface(&mut self.command.surfaces, MenuSurface::Trash),
+            EditorField::Sidebar => toggle_surface(&mut self.command.surfaces, MenuSurface::Sidebar),
+            _ => {}
+        }
+    }
+
+    /// Derives a unique slug from a label against existing ids.
+    pub fn assign_unique_slug(&mut self, existing: &[&str]) {
+        if self.existing {
+            return;
+        }
+        let base: String = self
+            .command
+            .label
+            .to_lowercase()
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect();
+        let base = base.trim_matches('-');
+        let base = if base.is_empty() { "command" } else { base };
+        let mut candidate = base.chars().take(48).collect::<String>();
+        let mut index = 2;
+        while existing.contains(&candidate.as_str()) {
+            let suffix = format!("-{index}");
+            candidate = format!("{}{suffix}", base.chars().take(48 - suffix.len()).collect::<String>());
+            index += 1;
+        }
+        self.command.id = candidate;
+    }
+
+    /// Validates and returns the command.
+    ///
+    /// # Errors
+    ///
+    /// The named validation message.
+    pub fn validate(&mut self) -> Result<CustomCommand, String> {
+        let mut command = self.command.clone();
+        if !self.existing {
+            command.id = unique_id(&command.id, &[]);
+        }
+        if let Some(error) = command.validate() {
+            self.error = Some(error.to_owned());
+            Err(error.to_owned())
+        } else {
+            self.error = None;
+            Ok(command)
+        }
+    }
+
+    /// Applies one text edit to the focused field.
+    pub fn edit_text(&mut self, character: char) {
+        let target = match self.focus {
+            EditorField::Label => &mut self.command.label,
+            EditorField::Command => &mut self.command.run,
+            EditorField::Icon => &mut self.command.icon,
+            _ => return,
+        };
+        target.push(character);
+    }
+
+    /// Replaces one text field with a widget value.
+    pub fn set_text(&mut self, field: EditorField, value: String) {
+        match field {
+            EditorField::Label => self.command.label = value,
+            EditorField::Command => self.command.run = value,
+            EditorField::Icon => self.command.icon = value,
+            _ => {}
+        }
+    }
+
+    /// Removes the last character of a text field.
+    pub fn backspace(&mut self) {
+        let target = match self.focus {
+            EditorField::Label => &mut self.command.label,
+            EditorField::Command => &mut self.command.run,
+            EditorField::Icon => &mut self.command.icon,
+            _ => return,
+        };
+        let _ = target.pop();
+    }
+
+    /// The expanded preview for the first target path.
+    #[must_use]
+    pub fn preview(&self) -> String {
+        self.expand().map_or_else(
+            |error| error.to_string(),
+            |expanded| expanded.argv.iter().map(|word| word.to_string_lossy()).collect::<Vec<_>>().join(" "),
+        )
+    }
+
+    /// The argv the Test button runs, expanded exactly the preview way.
+    #[must_use]
+    pub fn preview_argv(&self) -> Vec<std::ffi::OsString> {
+        self.expand().map(|expanded| expanded.argv).unwrap_or_default()
+    }
+
+    fn expand(&self) -> Result<crate::config::context_menu::ExpandedCommand, crate::config::context_menu::ExpandError> {
+        let target = crate::config::context_menu::ExpandTarget {
+            path: std::path::PathBuf::from("/home/me/a.png"),
+            cwd: std::path::PathBuf::from("/home/me"),
+            home: std::path::PathBuf::from("/home/me"),
+            paths: vec![std::path::PathBuf::from("/home/me/a.png")],
+        };
+        if self.command.shell {
+            crate::config::context_menu::expand_shell(&self.command, &target)
+        } else {
+            crate::config::context_menu::expand_argv(&self.command, &target)
+        }
+    }
+}
+
+impl Default for CommandEditor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn toggle_surface(surfaces: &mut Vec<MenuSurface>, surface: MenuSurface) {
+    if let Some(index) = surfaces.iter().position(|candidate| *candidate == surface) {
+        let _ = surfaces.remove(index);
+    } else {
+        surfaces.push(surface);
+    }
+}
+
+fn cycle<T: Copy + PartialEq>(values: &[T], current: T, down: bool) -> T {
+    let index = values.iter().position(|value| *value == current).unwrap_or(0);
+    let next = if down { (index + 1) % values.len() } else { (index + values.len() - 1) % values.len() };
+    values.get(next).copied().unwrap_or(current)
+}
+
+fn unique_id(base: &str, document: &[&str]) -> String {
+    let base = if base.is_empty() { "command" } else { base };
+    for index in 1.. {
+        let candidate = if index == 1 { base.to_owned() } else { format!("{base}-{index}") };
+        if !document.contains(&candidate.as_str()) {
+            return candidate;
+        }
+    }
+    base.to_owned()
+}
