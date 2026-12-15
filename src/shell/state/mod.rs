@@ -571,6 +571,7 @@ pub(crate) struct ShellState {
     thumbnail_file_cap: u16,
     thumbnail_cache: crate::thumbs::CacheMode,
     icon_cache: crate::thumbs::CacheMode,
+    archive_index_cache: crate::thumbs::CacheMode,
     context_menu: crate::config::ContextMenuSettings,
     context_page: Option<crate::shell::context_settings::ContextPage>,
     pending_insert_slot: Option<usize>,
@@ -636,6 +637,7 @@ impl ShellState {
             thumbnail_file_cap: performance.thumbnail_file_cap(),
             thumbnail_cache: performance.thumbnail_cache(),
             icon_cache: performance.icon_cache(),
+            archive_index_cache: performance.archive_index_cache(),
             context_menu,
             context_page: None,
             pending_insert_slot: None,
@@ -2210,6 +2212,7 @@ mod tests {
             anchor: (4, 4),
             viewport: (120, 24),
             clipboard_len: 0,
+            read_only: false,
         })
         .menu;
 

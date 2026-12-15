@@ -22,6 +22,16 @@ base64 = "0.22"
 sha2 = "0.10"
 hmac = "0.12"
 jiff = { version = "1.1.1", features = ["tz-system"] }
+# Archive browsing readers. Chosen by the benchmark recorded in
+# .docs/plans/archive-browsing-plan.md; our own code stays safe Rust.
+tar = "0.4.46"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-ng"] }
+zstd = { version = "0.14.5", default-features = false }
+xz2 = "0.1.7"
+bzip2 = "0.6.1"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+sevenz-rust2 = { version = "0.24.2", default-features = false, features = ["aes256", "bzip2", "ppmd", "util"] }
+rar-reader = "0.1.0"
 
 [[example]]
 name = "icon-benchmark"

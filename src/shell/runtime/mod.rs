@@ -799,7 +799,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
@@ -868,7 +868,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
@@ -919,7 +919,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
@@ -1693,7 +1693,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Some(Arc::new(SystemListingBackend)),
+                listing_backend: Some(Arc::new(SystemListingBackend::default())),
             },
             |icons| icons.force_unavailable(RuntimeUnavailable::Font(FontError::Load("test failure"))),
         );
@@ -1738,7 +1738,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
         runtime.device_generation = 7;
@@ -1860,7 +1860,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
         runtime.device_generation = 1;
@@ -2025,7 +2025,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -2069,7 +2069,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -2162,7 +2162,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
         runtime.push_info(&app, "Copied", "one item");
@@ -2210,7 +2210,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -2267,7 +2267,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
 
@@ -2542,7 +2542,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
         runtime.icon_runtime.settle();
@@ -2889,7 +2889,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
 
@@ -3008,7 +3008,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
-                listing_backend: Arc::new(SystemListingBackend),
+                listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
         runtime.icon_runtime.settle();
@@ -5863,5 +5863,136 @@ mod tests {
             "the collected page applies once"
         );
         assert_eq!(visible_paths(&runtime), vec![PathBuf::from("first"), PathBuf::from("second")]);
+    }
+
+    /// Write one zip with the given members.
+    fn write_test_zip(path: &Path, members: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).expect("the zip file creates");
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, data) in members {
+            writer.start_file(*name, options).expect("the member starts");
+            std::io::Write::write_all(&mut writer, data).expect("the member writes");
+        }
+        writer.finish().expect("the zip finishes");
+    }
+
+    #[test]
+    fn an_archive_browses_in_and_back_out() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_test_zip(&zip, &[("dir/inner.txt", b"x")]);
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Click { path: zip.clone() });
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::OpenFocused);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                let runtime = runtime.borrow();
+                matches!(runtime.browser.location(), Location::Archive { .. })
+                    && matches!(runtime.browser.phase(), crate::browser::Phase::Ready { .. })
+            }),
+            "the archive opens as a location"
+        );
+
+        let dir_uri = PathBuf::from(crate::fs::archive::scheme::format(&zip, Path::new("dir")));
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Click { path: dir_uri });
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::OpenFocused);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                matches!(runtime.borrow().browser.location(), Location::Archive { inner, .. } if inner == Path::new("dir"))
+            }),
+            "a directory member navigates deeper"
+        );
+
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::GoToParent);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                matches!(runtime.borrow().browser.location(), Location::Archive { inner, .. } if inner.as_os_str().is_empty())
+            }),
+            "parent steps out of the inner directory"
+        );
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::GoToParent);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                matches!(runtime.borrow().browser.location(), Location::Directory(path) if path == &tree.root)
+            }),
+            "parent leaves to the archive file's real directory"
+        );
+    }
+
+    #[test]
+    fn every_mutating_action_is_refused_inside_an_archive() {
+        use crate::keys::action::Action;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_test_zip(&zip, &[("member.txt", b"x")]);
+        let bytes_before = std::fs::read(&zip).expect("the zip reads");
+        let names_before = std::fs::read_dir(&tree.root).expect("the tree reads").count();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().navigate_fresh(&app, Location::archive(zip.clone(), PathBuf::new()), None);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || matches!(
+                runtime.borrow().browser.phase(),
+                crate::browser::Phase::Ready { .. }
+            )),
+            "the archive lists"
+        );
+        let member_uri = PathBuf::from(crate::fs::archive::scheme::format(&zip, Path::new("member.txt")));
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Click { path: member_uri });
+
+        // Compress and Extract are omitted: they are not implemented in this
+        // slice and their rows are already omitted from the menu.
+        let actions = [
+            Action::Copy,
+            Action::Cut,
+            Action::Paste,
+            Action::Duplicate,
+            Action::Rename,
+            Action::Trash,
+            Action::DeleteForever,
+            Action::NewFile,
+            Action::NewFolder,
+        ];
+        for action in actions {
+            let _ = runtime.borrow_mut().notify.clear();
+            app.proxy().send(super::RuntimeEvent::Action(action)).expect("the action sends");
+            app.advance(Duration::from_millis(120));
+            let messages: Vec<String> =
+                runtime.borrow().notify.model().toasts().iter().map(|toast| toast.message().to_owned()).collect();
+            assert!(
+                messages.iter().any(|message| message.contains("read-only")),
+                "{action:?} was not refused: {messages:?}"
+            );
+        }
+        assert_eq!(std::fs::read(&zip).expect("the zip reads"), bytes_before, "the archive is untouched");
+        assert_eq!(
+            std::fs::read_dir(&tree.root).expect("the tree reads").count(),
+            names_before,
+            "no file lands beside the archive"
+        );
+    }
+
+    #[test]
+    fn a_corrupt_archive_fails_honestly() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("bad.zip");
+        std::fs::write(&zip, b"PK\x03\x04not really a central directory").expect("the bad zip writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().navigate_fresh(&app, Location::archive(zip, PathBuf::new()), None);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                runtime.borrow().notify.model().toasts().iter().any(|toast| toast.message().contains("corrupt"))
+            }),
+            "a corrupt archive fails instead of showing an empty pane"
+        );
+        assert!(
+            matches!(runtime.borrow().browser.location(), Location::Directory(_)),
+            "the failed archive load rolls back to the previous directory"
+        );
     }
 }

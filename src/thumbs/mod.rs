@@ -404,6 +404,11 @@ pub fn shape_eligible(entry: &Entry, policy: ThumbnailPolicy) -> Option<Thumbnai
     if !file {
         return None;
     }
+    // An archive member path is a synthetic archive:// URI, not a real file:
+    // no decoder can open it, so it is never a thumbnail source.
+    if crate::fs::archive::scheme::is_archive_address(&entry.path) {
+        return None;
+    }
     let kind = kind_for_path(&entry.path)?;
     if kind == ThumbnailKind::Video && !policy.ffmpeg {
         return None;
@@ -470,6 +475,12 @@ mod tests {
         assert_eq!(kind_for_path(&PathBuf::from("clip.MKV")), Some(ThumbnailKind::Video));
         assert_eq!(kind_for_path(&PathBuf::from("notes.txt")), None);
         assert_eq!(kind_for_path(&PathBuf::from("noext")), None);
+    }
+
+    #[test]
+    fn an_archive_member_uri_is_never_a_thumbnail_source() {
+        let member = entry("archive:///tmp/a.zip!/a.png", EntryKind::File, Some(10));
+        assert_eq!(shape_eligible(&member, policy()), None);
     }
 
     #[test]

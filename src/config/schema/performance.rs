@@ -24,6 +24,8 @@ pub enum PerformanceKey {
     ThumbnailCache,
     /// How much rasterized icon coverage is cached.
     IconCache,
+    /// How the archive member index is cached.
+    ArchiveIndexCache,
 }
 
 pub(super) const WINDOWED_RENDERING_SPEC: SettingSpec = SettingSpec {
@@ -110,6 +112,20 @@ pub(super) const ICON_CACHE_SPEC: SettingSpec = SettingSpec {
     gate: Some(SettingGate { key: ConfigKey::IconMode, allowed: &["raster", "blocks"] }),
 };
 
+pub(super) const ARCHIVE_INDEX_CACHE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Performance(PerformanceKey::ArchiveIndexCache),
+    section: "performance",
+    toml_key: "archive-index-cache",
+    kind: SettingKind::CacheMode,
+    label: "Archive index cache",
+    category: SettingsCategory::Performance,
+    default_text: "memory",
+    help: "Keep a browsed archive's member index off or in memory.",
+    tradeoff: Some("Off rebuilds the index on every visit; memory keeps the navigation working set."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 pub(super) fn validate_performance(key: PerformanceKey, value: &Value) -> Result<SettingValue, ValidationError> {
     match key {
         PerformanceKey::WindowedRendering => match value.as_bool() {
@@ -145,6 +161,15 @@ pub(super) fn validate_performance(key: PerformanceKey, value: &Value) -> Result
                 .map(SettingValue::CacheMode)
                 .map_err(|_| ValidationError::performance_icon_cache())
         }
+        PerformanceKey::ArchiveIndexCache => {
+            // A disk tier is deferred, so only off and memory are accepted.
+            match value.as_str().and_then(|text| crate::thumbs::CacheMode::parse(text).ok()) {
+                Some(mode @ (crate::thumbs::CacheMode::Off | crate::thumbs::CacheMode::Memory)) => {
+                    Ok(SettingValue::CacheMode(mode))
+                }
+                _ => Err(ValidationError::performance_archive_index_cache()),
+            }
+        }
     }
 }
 
@@ -171,5 +196,9 @@ impl ValidationError {
 
     pub(super) fn performance_icon_cache() -> Self {
         Self { expected: "one of off, memory, disk", fallback: "'disk'" }
+    }
+
+    pub(super) fn performance_archive_index_cache() -> Self {
+        Self { expected: "one of off, memory", fallback: "'memory'" }
     }
 }

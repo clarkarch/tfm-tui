@@ -296,6 +296,10 @@ impl ShellRuntime {
                 self.sync_toasts(cx.app());
                 self.sync_menu();
             }
+            ConfigChange::ArchiveIndexCache(mode) => {
+                self.listing_backend.set_archive_cache_mode(*mode);
+                self.sync_menu();
+            }
             ConfigChange::StreamedLoading(_) | ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
         }
 
@@ -594,6 +598,9 @@ impl ShellRuntime {
         }
         if self.state.icon_cache() != config.performance.icon_cache() {
             changes.push(ConfigChange::IconCache(config.performance.icon_cache()));
+        }
+        if self.state.archive_index_cache() != config.performance.archive_index_cache() {
+            changes.push(ConfigChange::ArchiveIndexCache(config.performance.archive_index_cache()));
         }
 
         let notifications = self.state.notifications();

@@ -59,6 +59,7 @@
 //! - Ranking is directories first, then the match rank, then the active sort.
 //! - Highlight ranges are exactly the ranges the matcher used.
 
+mod archive;
 pub mod geometry;
 pub mod history;
 mod listing;
@@ -542,6 +543,13 @@ pub enum Effect {
     OpenFile {
         /// The file to open.
         path: PathBuf,
+    },
+    /// The focused archive member is a file, not a directory.
+    OpenArchiveMember {
+        /// The archive file.
+        archive: PathBuf,
+        /// The member path relative to the archive root.
+        member: PathBuf,
     },
     /// The focused entry cannot be opened.
     CannotOpen {
@@ -1091,9 +1099,16 @@ impl Browser {
             return Effect::None;
         };
         let kind = self.visible_entries().iter().find(|entry| entry.path == path).map(|entry| entry.kind);
+        // Inside an archive a member never becomes a real path; a recognized
+        // archive file opens as an archive. Both rules live in one leaf module.
+        if let Some(kind) = kind
+            && let Some(effect) = archive::open(&self.location, &path, kind)
+        {
+            return effect;
+        }
         match kind {
             Some(EntryKind::Directory | EntryKind::Symlink(SymlinkKind::Directory)) => {
-                Effect::Navigate { location: Location::Directory(path.clone()), selected: None }
+                Effect::Navigate { location: Location::Directory(path), selected: None }
             }
             Some(EntryKind::File | EntryKind::Symlink(SymlinkKind::File)) => Effect::OpenFile { path },
             Some(EntryKind::Symlink(SymlinkKind::Missing | SymlinkKind::Other) | EntryKind::Other) => {
@@ -1104,6 +1119,10 @@ impl Browser {
     }
 
     fn go_to_parent(&mut self) -> Effect {
+        if let Some(effect) = archive::parent(&self.location) {
+            self.close_search_scope();
+            return effect;
+        }
         // A virtual place has no filesystem parent; the old tfm went home.
         let Location::Directory(path) = &self.location else {
             return Effect::GoHome;
@@ -1894,6 +1913,81 @@ mod tests {
                 location: Location::Directory(PathBuf::from("/")),
                 selected: Some(PathBuf::from("dir"))
             }
+        );
+    }
+
+    fn archive_browser(inner: &str, entries: Vec<Entry>) -> Browser {
+        let location = Location::archive(PathBuf::from("/tmp/a.zip"), PathBuf::from(inner));
+        let (mut browser, effect) = Browser::start(location, prefs());
+        let Effect::Load { generation, .. } = effect else { panic!("unexpected effect {effect:?}") };
+        browser.transition(Event::ListingBatch { generation, entries, done: true });
+        browser.transition(Event::FocusFirst);
+        browser
+    }
+
+    fn member(name: &str, inner: &str, kind: EntryKind) -> Entry {
+        Entry {
+            path: PathBuf::from(crate::fs::archive::scheme::format(
+                std::path::Path::new("/tmp/a.zip"),
+                std::path::Path::new(inner),
+            )),
+            name: OsString::from(name),
+            kind,
+            access: EntryAccess::ReadOnly,
+            size: None,
+            modified: None,
+            executable: false,
+        }
+    }
+
+    #[test]
+    fn parent_steps_up_inner_directories_then_leaves_the_archive() {
+        let mut browser = archive_browser("dir/sub", Vec::new());
+        assert_eq!(
+            browser.transition(Event::GoToParent),
+            Effect::Navigate {
+                location: Location::archive(PathBuf::from("/tmp/a.zip"), PathBuf::from("dir")),
+                selected: Some(PathBuf::from("sub")),
+            }
+        );
+
+        let mut browser = archive_browser("", Vec::new());
+        assert_eq!(
+            browser.transition(Event::GoToParent),
+            Effect::Navigate {
+                location: Location::Directory(PathBuf::from("/tmp")),
+                selected: Some(PathBuf::from("a.zip"))
+            }
+        );
+    }
+
+    #[test]
+    fn a_directory_member_navigates_deeper() {
+        let mut browser = archive_browser("", vec![member("dir", "dir", EntryKind::Directory)]);
+        assert_eq!(
+            browser.transition(Event::OpenFocused),
+            Effect::Navigate {
+                location: Location::archive(PathBuf::from("/tmp/a.zip"), PathBuf::from("dir")),
+                selected: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_file_member_is_reported_as_a_member() {
+        let mut browser = archive_browser("", vec![member("a.txt", "a.txt", EntryKind::File)]);
+        assert_eq!(
+            browser.transition(Event::OpenFocused),
+            Effect::OpenArchiveMember { archive: PathBuf::from("/tmp/a.zip"), member: PathBuf::from("a.txt") }
+        );
+    }
+
+    #[test]
+    fn a_recognized_archive_file_opens_as_an_archive() {
+        let mut browser = started(vec![entry("a.zip", EntryKind::File, None)]);
+        assert_eq!(
+            browser.transition(Event::OpenFocused),
+            Effect::Navigate { location: Location::archive(PathBuf::from("a.zip"), PathBuf::new()), selected: None }
         );
     }
 

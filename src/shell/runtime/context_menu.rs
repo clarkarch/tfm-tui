@@ -110,6 +110,11 @@ impl ShellRuntime {
         if !self.state.context_settings().enabled() {
             return;
         }
+        // An archive member is read-only and its path is synthetic, so the
+        // file-area right-click menu has nothing valid to offer there.
+        if self.browser.location().is_archive().is_some() {
+            return;
+        }
         let Some(path) = self.pressed_entry(index, column, row) else {
             self.open_empty_context(cx, column, row);
             return;
@@ -136,6 +141,10 @@ impl ShellRuntime {
         if !self.state.context_settings().enabled() {
             return;
         }
+        // No file-area menu inside an archive: the background is read-only too.
+        if self.browser.location().is_archive().is_some() {
+            return;
+        }
         self.open_empty_context(cx, column, row);
     }
 
@@ -153,6 +162,9 @@ impl ShellRuntime {
             }
             Location::Recent => (MenuSurface::Background, None, "Recent".to_owned()),
             Location::Starred => (MenuSurface::Background, None, "Starred".to_owned()),
+            Location::Archive { .. } => {
+                (MenuSurface::Background, None, super::files::location_name(self.browser.location()))
+            }
         };
         self.open_context(cx, surface, MenuTargets::EmptyArea { directory }, None, false, title, (column, row));
     }
@@ -227,6 +239,7 @@ impl ShellRuntime {
             anchor,
             viewport,
             clipboard_len: self.clipboard.as_ref().map_or(0, crate::shell::runtime::notify_ops::Clipboard::len),
+            read_only: self.browser.location().is_archive().is_some(),
         });
         let mut menu = built.menu;
         menu.set_anchor(anchor.0, anchor.1, viewport.0);
@@ -425,7 +438,13 @@ impl ShellRuntime {
                 self.apply_places_effects(app, effects);
             }
             BuiltinCommand::OpenInTerminal | BuiltinCommand::OpenTerminalHere | BuiltinCommand::RunInTerminal => {
-                let Some((directory, request)) = terminal_target(command, targets) else {
+                // A terminal opened from an archive starts in the archive
+                // file's real parent; a member URI is never a cwd.
+                let target = match self.browser.location().is_archive() {
+                    Some((file, _)) => file.parent().map(|parent| (parent.to_path_buf(), TerminalRequest::Open)),
+                    None => terminal_target(command, targets),
+                };
+                let Some((directory, request)) = target else {
                     self.push_info(app, command.label(), "No path for the terminal.");
                     return;
                 };
@@ -454,6 +473,9 @@ impl ShellRuntime {
         let cwd = match self.browser.location() {
             Location::Directory(path) => path.clone(),
             Location::Recent | Location::Starred => environment.home().to_owned(),
+            Location::Archive { .. } => {
+                self.browser.location().real_parent().unwrap_or_else(|| environment.home().to_owned())
+            }
         };
         let home = environment.home().to_owned();
         let all: Vec<std::path::PathBuf> = match command.targets {

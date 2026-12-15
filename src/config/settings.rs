@@ -188,6 +188,8 @@ pub(crate) enum SettingsRowId {
     Thumbnails,
     /// The largest thumbnail source in MiB.
     ThumbnailFileCap,
+    /// How the archive member index is cached.
+    ArchiveIndexCache,
     /// The thumbnail cache mode.
     ThumbnailCache,
     /// The icon cache mode.
@@ -265,6 +267,8 @@ macro_rules! settings_context {
                 $(#[$field_doc])*
                 $field: $ty,
             )*
+            /// How the archive member index is cached.
+            archive_index_cache: crate::thumbs::CacheMode,
         }
 
         impl SettingsContext {
@@ -276,7 +280,14 @@ macro_rules! settings_context {
             )]
             #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings carried into the snapshot")]
             pub(crate) fn new($($field: $ty),*) -> Self {
-                Self { $($field),* }
+                Self { $($field,)* archive_index_cache: crate::config::ARCHIVE_INDEX_CACHE_DEFAULT }
+            }
+
+            /// Carry the running archive index cache mode into this snapshot.
+            #[must_use]
+            pub(crate) fn with_archive_index_cache(mut self, mode: crate::thumbs::CacheMode) -> Self {
+                self.archive_index_cache = mode;
+                self
             }
         }
     };
@@ -368,6 +379,7 @@ settings_getters! {
         thumbnail_file_cap: u16,
         thumbnail_cache: crate::thumbs::CacheMode,
         icon_cache: crate::thumbs::CacheMode,
+        archive_index_cache: crate::thumbs::CacheMode,
     }
 }
 
@@ -717,7 +729,8 @@ impl SettingsModel {
             | SettingsRowId::Thumbnails
             | SettingsRowId::ThumbnailFileCap
             | SettingsRowId::ThumbnailCache
-            | SettingsRowId::IconCache => self.adjust_performance(id, direction, context),
+            | SettingsRowId::IconCache
+            | SettingsRowId::ArchiveIndexCache => self.adjust_performance(id, direction, context),
             SettingsRowId::SmoothScrolling => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::SmoothScrolling(!context.smooth_scrolling()),
@@ -1321,7 +1334,8 @@ impl SettingsModel {
             | SettingsRowId::Thumbnails
             | SettingsRowId::ThumbnailFileCap
             | SettingsRowId::ThumbnailCache
-            | SettingsRowId::IconCache => performance::row_value(id, context),
+            | SettingsRowId::IconCache
+            | SettingsRowId::ArchiveIndexCache => performance::row_value(id, context),
             SettingsRowId::SmoothScrolling => on_off(context.smooth_scrolling()),
             SettingsRowId::SmoothScrollMs => {
                 if context.smooth_scroll_ms() == 0 {
@@ -1505,7 +1519,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 152);
+        assert_eq!(rows.len(), 153);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1585,10 +1599,11 @@ mod tests {
         assert_eq!(rows[76].id, SettingsRowId::ThumbnailFileCap);
         assert_eq!(rows[77].id, SettingsRowId::ThumbnailCache);
         assert_eq!(rows[78].id, SettingsRowId::IconCache);
-        assert_eq!(rows[79].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[80].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[150].id, SettingsRowId::ClearCache);
-        assert_eq!(rows[151].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[79].id, SettingsRowId::ArchiveIndexCache);
+        assert_eq!(rows[80].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[81].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[151].id, SettingsRowId::ClearCache);
+        assert_eq!(rows[152].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 71);
@@ -1706,7 +1721,7 @@ mod tests {
         let model = model();
         let on = context(UiStyle::Solid);
         let rows = model.rows("", &on, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows.len(), 6, "the category holds windowing, streaming, thumbnails, the cap, both caches");
+        assert_eq!(rows.len(), 7, "the category holds windowing, streaming, thumbnails, the cap, three caches");
         assert_eq!(rows[0].id, SettingsRowId::WindowedRendering);
         assert_eq!(rows[0].value, "On");
         assert_eq!(rows[1].id, SettingsRowId::StreamedLoading);
@@ -1719,6 +1734,8 @@ mod tests {
         assert_eq!(rows[4].value, "Disk");
         assert_eq!(rows[5].id, SettingsRowId::IconCache);
         assert_eq!(rows[5].value, "Disk");
+        assert_eq!(rows[6].id, SettingsRowId::ArchiveIndexCache);
+        assert_eq!(rows[6].value, "Memory");
 
         let off = context_full(
             UiStyle::Solid,
@@ -1747,7 +1764,7 @@ mod tests {
             160,
         );
         let rows = model.rows("", &without, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows.len(), 4, "the thumbnails gate hides its cap and cache rows");
+        assert_eq!(rows.len(), 5, "the thumbnails gate hides its cap and cache rows, not the archive cache");
         assert_eq!(rows[2].value, "Off");
 
         let adjustment =
@@ -1769,6 +1786,10 @@ mod tests {
         let adjustment =
             model.adjust(SettingsRowId::IconCache, SettingDirection::Next, &on).expect("the icon cache cycles");
         assert_eq!(adjustment.change, ConfigChange::IconCache(crate::thumbs::CacheMode::Off));
+        let adjustment = model
+            .adjust(SettingsRowId::ArchiveIndexCache, SettingDirection::Next, &on)
+            .expect("the archive cache cycles");
+        assert_eq!(adjustment.change, ConfigChange::ArchiveIndexCache(crate::thumbs::CacheMode::Off));
     }
 
     #[test]

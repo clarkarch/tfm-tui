@@ -264,6 +264,7 @@ thumbnails = true                  # Show image and video thumbnails instead of 
 thumbnail-file-cap = 25            # Largest file in MiB that still gets a thumbnail, from 1 to 256.
 thumbnail-cache = "disk"           # Keep decoded thumbnails off, in memory, or on disk across restarts.
 icon-cache = "disk"                # Keep rasterized icon coverage off, in memory, or on disk across restarts.
+archive-index-cache = "memory"     # Keep a browsed archive's member index off or in memory.
 
 [advanced]
 # Diagnostics and maintenance settings.

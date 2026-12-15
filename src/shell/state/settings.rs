@@ -31,6 +31,7 @@ settings_getters! {
         thumbnail_file_cap: u16,
         thumbnail_cache: crate::thumbs::CacheMode,
         icon_cache: crate::thumbs::CacheMode,
+        archive_index_cache: crate::thumbs::CacheMode,
     }
 }
 
@@ -163,6 +164,7 @@ impl ShellState {
             self.context_menu.clone(),
             self.icon_cache,
         )
+        .with_archive_index_cache(self.archive_index_cache)
     }
     /// The latest Settings save failure.
     #[must_use]
@@ -245,6 +247,7 @@ impl ShellState {
             }
             ConfigChange::ThumbnailCache(mode) => self.thumbnail_cache = *mode,
             ConfigChange::IconCache(mode) => self.icon_cache = *mode,
+            ConfigChange::ArchiveIndexCache(mode) => self.archive_index_cache = *mode,
             ConfigChange::NotificationDurationMs(ms) => {
                 self.notifications = crate::config::NotificationSettings::new(
                     *ms,
@@ -508,6 +511,7 @@ impl ShellState {
         self.thumbnail_file_cap = crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB;
         self.thumbnail_cache = crate::config::THUMBNAIL_CACHE_DEFAULT;
         self.icon_cache = crate::config::ICON_CACHE_DEFAULT;
+        self.archive_index_cache = crate::config::ARCHIVE_INDEX_CACHE_DEFAULT;
         self.key_config = crate::keys::config::KeyConfig::default();
         self.binding_errors.clear();
         self.reset_context_settings();
@@ -587,6 +591,7 @@ impl ShellState {
             ConfigChange::ThumbnailFileCap(self.thumbnail_file_cap),
             ConfigChange::ThumbnailCache(self.thumbnail_cache),
             ConfigChange::IconCache(self.icon_cache),
+            ConfigChange::ArchiveIndexCache(self.archive_index_cache),
             ConfigChange::ContextMenuDocument(self.context_menu.clone()),
             ConfigChange::KeymapPreset(preset),
         ]

@@ -151,6 +151,7 @@ pub(super) fn install_with_icon_setup(
         arm_protocol_deadline(app, proxy.clone());
     }
     let startup_notice = startup_warnings.first().map(String::as_str);
+    let archive_index_cache_mode = performance.archive_index_cache();
     let mut runtime = ShellRuntime::new(
         app,
         target,
@@ -175,7 +176,8 @@ pub(super) fn install_with_icon_setup(
             places,
             root_label,
             devices_probe,
-            listing_backend: listing_backend.unwrap_or_else(|| Arc::new(SystemListingBackend)),
+            listing_backend: listing_backend
+                .unwrap_or_else(|| Arc::new(SystemListingBackend::new(archive_index_cache_mode))),
         },
     );
     configure_icons(&mut runtime.icon_runtime);

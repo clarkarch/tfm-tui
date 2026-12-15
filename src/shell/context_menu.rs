@@ -199,6 +199,7 @@ pub struct ContextMenu {
     anchor: (u16, u16),
     viewport: (u16, u16),
     clipboard_len: usize,
+    read_only: bool,
     rows: Vec<MenuRow>,
     all_rows: Option<Vec<MenuRow>>,
     selected: Option<usize>,
@@ -692,6 +693,12 @@ impl ContextMenu {
         if !command.available() || !command.applies_to(self.surface) {
             return false;
         }
+        // An archive member path is synthetic and read-only: mutating rows are
+        // omitted, and so are the rows that would hand that URI to the desktop
+        // handler or the preview.
+        if self.read_only && touches_the_target(command) {
+            return false;
+        }
         match command {
             BuiltinCommand::Open => self.clicked.is_some() || self.place_open(),
             BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash => {
@@ -840,6 +847,8 @@ pub struct Build<'a> {
     pub viewport: (u16, u16),
     /// The clipboard item count.
     pub clipboard_len: usize,
+    /// Whether the target is read-only, as an archive member is.
+    pub read_only: bool,
 }
 
 /// The built menu plus its unfiltered rows.
@@ -866,6 +875,7 @@ impl ContextMenu {
             anchor: input.anchor,
             viewport: input.viewport,
             clipboard_len: input.clipboard_len,
+            read_only: input.read_only,
             rows: Vec::new(),
             all_rows: None,
             selected: None,
@@ -966,6 +976,32 @@ fn refilter_list(rows: &mut Vec<MenuRow>, all_rows: &[MenuRow], filter: &str) {
     collapse_dividers(rows);
 }
 
+/// Whether one command mutates or dereferences the clicked target.
+///
+/// An archive member path is a synthetic URI, so both the mutating rows and
+/// the rows that would open it as a real path are omitted.
+fn touches_the_target(command: BuiltinCommand) -> bool {
+    matches!(
+        command,
+        BuiltinCommand::Copy
+            | BuiltinCommand::Cut
+            | BuiltinCommand::Paste
+            | BuiltinCommand::Duplicate
+            | BuiltinCommand::Rename
+            | BuiltinCommand::Trash
+            | BuiltinCommand::Restore
+            | BuiltinCommand::DeleteForever
+            | BuiltinCommand::NewFile
+            | BuiltinCommand::NewFolder
+            | BuiltinCommand::EmptyTrash
+            | BuiltinCommand::OpenWithDefault
+            | BuiltinCommand::OpenWithOther
+            | BuiltinCommand::Preview
+            | BuiltinCommand::OpenInTerminal
+            | BuiltinCommand::RunInTerminal
+    )
+}
+
 fn action_for(command: BuiltinCommand) -> Option<Action> {
     match command {
         BuiltinCommand::Open => Some(Action::Open),
@@ -1025,6 +1061,7 @@ mod tests {
             anchor: (4, 4),
             viewport: (80, 24),
             clipboard_len: 0,
+            read_only: false,
         })
         .menu
     }
@@ -1249,6 +1286,46 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_target_omits_the_mutating_rows() {
+        let document = ContextMenuSettings::default();
+        let menu = |read_only| {
+            ContextMenu::build(Build {
+                document: &document,
+                bindings: &KeyConfig::default(),
+                surface: MenuSurface::Files,
+                targets: MenuTargets::Items(vec![PathBuf::from("archive:///tmp/a.zip!/a.txt")]),
+                clicked: Some(PathBuf::from("archive:///tmp/a.zip!/a.txt")),
+                clicked_dir: false,
+                title: "a.txt".to_owned(),
+                anchor: (4, 4),
+                viewport: (80, 24),
+                clipboard_len: 1,
+                read_only,
+            })
+            .menu
+        };
+        let normal = builtin_rows(&menu(false));
+        let archive = builtin_rows(&menu(true));
+        assert!(normal.contains(&BuiltinCommand::Copy), "the real target offers Copy");
+        for command in [
+            BuiltinCommand::Copy,
+            BuiltinCommand::Cut,
+            BuiltinCommand::Paste,
+            BuiltinCommand::Duplicate,
+            BuiltinCommand::Rename,
+            BuiltinCommand::Trash,
+            BuiltinCommand::NewFile,
+            BuiltinCommand::NewFolder,
+            BuiltinCommand::OpenWithDefault,
+            BuiltinCommand::OpenWithOther,
+            BuiltinCommand::Preview,
+        ] {
+            assert!(!archive.contains(&command), "{command:?} is omitted for a member");
+        }
+        assert!(archive.contains(&BuiltinCommand::Open), "Open stays for a member");
+    }
+
+    #[test]
     fn a_multi_selection_labels_the_target_count() {
         let document = ContextMenuSettings::default();
         let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
@@ -1308,6 +1385,7 @@ mod tests {
             anchor: (0, 0),
             viewport: (80, 24),
             clipboard_len: 2,
+            read_only: false,
         })
         .menu;
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
@@ -1329,6 +1407,7 @@ mod tests {
             anchor: (0, 0),
             viewport: (80, 24),
             clipboard_len: 0,
+            read_only: false,
         })
         .menu;
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
@@ -1352,6 +1431,7 @@ mod tests {
             anchor: (0, 0),
             viewport: (80, 24),
             clipboard_len: 0,
+            read_only: false,
         })
         .menu;
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
@@ -1369,6 +1449,7 @@ mod tests {
             anchor: (0, 0),
             viewport: (80, 24),
             clipboard_len: 0,
+            read_only: false,
         })
         .menu;
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
@@ -1394,6 +1475,7 @@ mod tests {
             anchor: (0, 0),
             viewport: (80, 24),
             clipboard_len: 0,
+            read_only: false,
         })
         .menu;
         let row = menu.rows().iter().find(|row| row.label() == "X").expect("the row is present");
@@ -1652,6 +1734,7 @@ mod tests {
             anchor: (4, 4),
             viewport: (80, 24),
             clipboard_len: 0,
+            read_only: false,
         })
         .menu;
         let paste = menu
@@ -1722,6 +1805,7 @@ mod tests {
             anchor: (4, 4),
             viewport: (80, 24),
             clipboard_len: 1,
+            read_only: false,
         })
         .menu;
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
@@ -1743,6 +1827,7 @@ mod tests {
                 anchor: (4, 4),
                 viewport: (80, 24),
                 clipboard_len,
+                read_only: false,
             })
             .menu
         };

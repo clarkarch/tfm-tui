@@ -175,6 +175,8 @@ pub const STAR_ROLE: &str = "star";
 pub const TRASH_ROLE: &str = "trash";
 /// The stable semantic role for the Root crumb and disk places.
 pub const HARDDISK_ROLE: &str = "harddisk";
+/// The stable semantic role for the archive file crumb.
+pub const ARCHIVE_ROLE: &str = "archive-file";
 
 /// A stable semantic icon identity.
 ///

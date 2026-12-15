@@ -166,6 +166,8 @@ pub enum ConfigChange {
     ThumbnailCache(crate::thumbs::CacheMode),
     /// Change the icon cache mode.
     IconCache(crate::thumbs::CacheMode),
+    /// Change the archive index cache mode.
+    ArchiveIndexCache(crate::thumbs::CacheMode),
     /// Change the toast duration.
     NotificationDurationMs(u16),
     /// Change the desktop-notice policy.
@@ -248,6 +250,7 @@ impl ConfigChange {
             Self::ThumbnailFileCap(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap),
             Self::ThumbnailCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailCache),
             Self::IconCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::IconCache),
+            Self::ArchiveIndexCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::ArchiveIndexCache),
             Self::NotificationDurationMs(_) => ConfigKey::Notification(super::schema::NotificationKey::DurationMs),
             Self::NotificationDesktop(_) => ConfigKey::Notification(super::schema::NotificationKey::Desktop),
             Self::NotificationAnimation(_) => ConfigKey::Notification(super::schema::NotificationKey::Animation),
@@ -318,6 +321,7 @@ impl ConfigChange {
             | Self::ThumbnailFileCap(_)
             | Self::ThumbnailCache(_)
             | Self::IconCache(_)
+            | Self::ArchiveIndexCache(_)
             | Self::NotificationDurationMs(_)
             | Self::NotificationAnimation(_)
             | Self::TerminalHeight(_)
@@ -344,7 +348,9 @@ impl ConfigChange {
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
             Self::IconMode(mode) => Value::String(mode.as_str().to_owned()),
             Self::ThumbnailFit(fit) => Value::String(fit.as_str().to_owned()),
-            Self::ThumbnailCache(mode) | Self::IconCache(mode) => Value::String(mode.as_str().to_owned()),
+            Self::ThumbnailCache(mode) | Self::IconCache(mode) | Self::ArchiveIndexCache(mode) => {
+                Value::String(mode.as_str().to_owned())
+            }
             Self::ContextMenuDocument(document) => Value::Table(document.to_toml()),
             Self::PreviewEnabled(enabled)
             | Self::SidebarSectionTitles(enabled)

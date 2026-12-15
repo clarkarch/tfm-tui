@@ -526,6 +526,17 @@ impl ShellRuntime {
             },
             BrowserEffect::Navigate { location, selected } => self.navigate_fresh(app, location, selected),
             BrowserEffect::OpenFile { path } => self.open_in_default_app(app, &path),
+            BrowserEffect::OpenArchiveMember { archive, member } => {
+                self.push_info(
+                    app,
+                    "Archive member",
+                    &format!(
+                        "{} in {} cannot be opened yet. Extract the archive to use it.",
+                        member.display(),
+                        archive.display()
+                    ),
+                );
+            }
             BrowserEffect::CannotOpen { path } => {
                 self.push_error(
                     app,

@@ -341,6 +341,9 @@ impl ShellRuntime {
             Action::Duplicate => self.duplicate_selection(app),
             Action::Trash => self.trash_or_delete(cx),
             Action::DeleteForever => {
+                if self.refuse_archive_write(app, "Delete") {
+                    return;
+                }
                 if self.operation_place() == OperationPlace::Trash {
                     self.delete_forever_selection(cx);
                 } else {

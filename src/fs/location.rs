@@ -5,12 +5,13 @@
 //! for several phases. Trash is a real directory (the XDG trash files dir),
 //! not a virtual scheme.
 
+use super::archive::scheme;
 use super::path_display;
 use crate::sys;
 use rustix::io::Errno;
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// One browser location.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -21,6 +22,17 @@ pub enum Location {
     Recent,
     /// The virtual, read-only starred-files place.
     Starred,
+    /// One directory inside an archive file.
+    ///
+    /// `inner` is relative and normalized: no root, no `.`, no `..`, no empty
+    /// component, no trailing slash. `file` is the archive on the real
+    /// filesystem. This is not a real directory: member paths are synthetic.
+    Archive {
+        /// The archive file on the real filesystem.
+        file: PathBuf,
+        /// The member directory inside it, normalized, empty at the root.
+        inner: PathBuf,
+    },
 }
 
 impl Location {
@@ -32,7 +44,7 @@ impl Location {
     /// Whether this location is a virtual place rather than a directory.
     #[must_use]
     pub const fn is_virtual(&self) -> bool {
-        matches!(self, Self::Recent | Self::Starred)
+        matches!(self, Self::Recent | Self::Starred | Self::Archive { .. })
     }
 
     /// The directory path, when this location is a real directory.
@@ -40,7 +52,7 @@ impl Location {
     pub fn as_path(&self) -> Option<&Path> {
         match self {
             Self::Directory(path) => Some(path),
-            Self::Recent | Self::Starred => None,
+            Self::Recent | Self::Starred | Self::Archive { .. } => None,
         }
     }
 
@@ -51,8 +63,53 @@ impl Location {
             Self::Directory(path) => path_display::encode_path(path),
             Self::Recent => Self::RECENT_LABEL.to_owned(),
             Self::Starred => Self::STARRED_LABEL.to_owned(),
+            Self::Archive { file, inner } => scheme::format(file, inner),
         }
     }
+
+    /// One archive location with a normalized inner directory.
+    #[must_use]
+    pub fn archive(file: PathBuf, inner: impl AsRef<Path>) -> Self {
+        Self::Archive { file, inner: normalize_inner(inner.as_ref()) }
+    }
+
+    /// The archive file and inner directory, when this location is an archive.
+    #[must_use]
+    pub fn is_archive(&self) -> Option<(&Path, &Path)> {
+        match self {
+            Self::Archive { file, inner } => Some((file, inner)),
+            Self::Directory(_) | Self::Recent | Self::Starred => None,
+        }
+    }
+
+    /// The archive file, when this location is an archive.
+    #[must_use]
+    pub fn archive_file(&self) -> Option<&Path> {
+        self.is_archive().map(|(file, _)| file)
+    }
+
+    /// The real directory a terminal or dialog should fall back to.
+    #[must_use]
+    pub fn real_parent(&self) -> Option<PathBuf> {
+        match self {
+            Self::Directory(path) => Some(path.clone()),
+            Self::Archive { file, .. } => file.parent().map(Path::to_path_buf),
+            Self::Recent | Self::Starred => None,
+        }
+    }
+}
+
+/// Keep only normal components, so an inner path is always relative and can
+/// never carry a `..` or a root.
+#[must_use]
+pub fn normalize_inner(inner: &Path) -> PathBuf {
+    inner
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            Component::RootDir | Component::CurDir | Component::ParentDir | Component::Prefix(_) => None,
+        })
+        .collect()
 }
 
 impl fmt::Display for Location {
@@ -93,6 +150,13 @@ pub enum TargetError {
         /// The path that is not a directory.
         path: PathBuf,
     },
+    /// The resolved archive file exists but is not a regular file.
+    NotFile {
+        /// The path that is not a regular file.
+        path: PathBuf,
+    },
+    /// The archive address is malformed.
+    Archive(scheme::SchemeError),
     /// The resolved path could not be read or canonicalized.
     Access {
         /// The path that could not be accessed.
@@ -112,6 +176,8 @@ impl fmt::Display for TargetError {
             Self::NoBase => formatter.write_str("a relative path needs a real current directory"),
             Self::NotFound { path } => write!(formatter, "'{}': no such directory", path_display::encode_path(path)),
             Self::NotDirectory { path } => write!(formatter, "'{}': not a directory", path_display::encode_path(path)),
+            Self::NotFile { path } => write!(formatter, "'{}': not a regular file", path_display::encode_path(path)),
+            Self::Archive(source) => write!(formatter, "{source}"),
             Self::Access { path, source } => write!(formatter, "'{}': {source}", path_display::encode_path(path)),
         }
     }
@@ -122,12 +188,14 @@ impl std::error::Error for TargetError {
         match self {
             Self::InvalidText { source } => Some(source),
             Self::Access { source, .. } => Some(source),
+            Self::Archive(source) => Some(source),
             Self::Empty
             | Self::UnsupportedScheme(_)
             | Self::NoHome
             | Self::NoBase
             | Self::NotFound { .. }
-            | Self::NotDirectory { .. } => None,
+            | Self::NotDirectory { .. }
+            | Self::NotFile { .. } => None,
         }
     }
 }
@@ -137,10 +205,12 @@ impl std::error::Error for TargetError {
 /// The text is decoded with the shared safe path policy. A leading `~`
 /// expands against the injected home. A relative path resolves against the
 /// current directory when the current location is real. `recent://` and
-/// `starred://` are accepted exactly. A real target must exist and be a
-/// directory, and is canonicalized so history and crumbs keep a stable
-/// identity. Unsupported schemes, including archive and the narrow `file://`
-/// form, are rejected honestly.
+/// `starred://` are accepted exactly. An `archive://` address resolves its
+/// file part the same way, and that file must exist and be a regular file; the
+/// inner directory is checked by the listing. A real target must exist and be
+/// a directory, and is canonicalized so history and crumbs keep a stable
+/// identity. Other schemes, including the narrow `file://` form, are rejected
+/// honestly.
 ///
 /// # Errors
 ///
@@ -155,6 +225,9 @@ pub fn resolve_target(text: &str, current: &Location, home: Option<&Path>) -> Re
     }
     if text == Location::STARRED_LABEL {
         return Ok(Location::Starred);
+    }
+    if text.starts_with(scheme::SCHEME) {
+        return resolve_archive(text, current, home);
     }
     if let Some((scheme, _)) = text.split_once("://")
         && !scheme.is_empty()
@@ -196,10 +269,43 @@ pub fn resolve_target(text: &str, current: &Location, home: Option<&Path>) -> Re
     Ok(Location::Directory(canonical))
 }
 
+/// Resolve one `archive://` address: the file part expands and canonicalizes,
+/// and the inner directory is left to the listing.
+fn resolve_archive(text: &str, current: &Location, home: Option<&Path>) -> Result<Location, TargetError> {
+    let (file, inner) = scheme::parse(text).map_err(TargetError::Archive)?;
+    let mut file = file;
+    if file.starts_with("~") {
+        let Some(home) = home else {
+            return Err(TargetError::NoHome);
+        };
+        let rest = file.strip_prefix("~").unwrap_or(Path::new(""));
+        file = home.join(rest);
+    }
+    if !file.is_absolute() {
+        let Location::Directory(base) = current else {
+            return Err(TargetError::NoBase);
+        };
+        file = base.join(file);
+    }
+    let metadata = sys::stat::stat(&file).map_err(|error| {
+        if error == Errno::NOENT {
+            TargetError::NotFound { path: file.clone() }
+        } else {
+            TargetError::Access { path: file.clone(), source: io::Error::from(error) }
+        }
+    })?;
+    if !sys::stat::is_file(&metadata) {
+        return Err(TargetError::NotFile { path: file });
+    }
+    let canonical = sys::path::canonicalize(&file)
+        .map_err(|source| TargetError::Access { path: file.clone(), source: io::Error::from(source) })?;
+    Ok(Location::archive(canonical, inner))
+}
+
 #[cfg(test)]
 mod tests {
     use super::Location;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn virtual_locations_have_no_path_and_keep_their_scheme_label() {
@@ -214,7 +320,7 @@ mod tests {
     fn a_directory_location_keeps_its_path_and_label() {
         let location = Location::Directory(PathBuf::from("/tmp/example"));
         assert!(!location.is_virtual());
-        assert_eq!(location.as_path(), Some(std::path::Path::new("/tmp/example")));
+        assert_eq!(location.as_path(), Some(Path::new("/tmp/example")));
         assert_eq!(location.label(), "/tmp/example");
         assert_eq!(Location::from(PathBuf::from("/tmp/example")), location);
     }
@@ -310,13 +416,66 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_archive_and_file_schemes_fail_honestly() {
+    fn an_archive_address_resolves_its_existing_file() {
+        let tree = TempTree::new();
+        let file = tree.root.join("a.zip");
+        std::fs::write(&file, b"x").expect("the archive file should be written");
+        let current = Location::Directory(tree.root.clone());
+        let text = crate::fs::archive::scheme::format(&file, Path::new("inner/dir"));
+        let resolved = resolve_target(&text, &current, Some(&tree.root)).expect("the archive should resolve");
+        assert_eq!(
+            resolved,
+            Location::archive(std::fs::canonicalize(&file).expect("canonical"), PathBuf::from("inner/dir"))
+        );
+    }
+
+    #[test]
+    fn an_archive_address_rejects_a_missing_file_and_a_directory() {
+        let tree = TempTree::new();
+        let current = Location::Directory(tree.root.clone());
+        let missing = crate::fs::archive::scheme::format(&tree.root.join("missing.zip"), Path::new(""));
+        assert!(matches!(resolve_target(&missing, &current, None), Err(TargetError::NotFound { .. })));
+
+        let dir_text = crate::fs::archive::scheme::format(&tree.root, Path::new(""));
+        assert!(matches!(resolve_target(&dir_text, &current, None), Err(TargetError::NotFile { .. })));
+    }
+
+    #[test]
+    fn a_relative_archive_file_resolves_against_a_real_current_directory() {
+        let tree = TempTree::new();
+        let file = tree.root.join("a.zip");
+        std::fs::write(&file, b"x").expect("the archive file should be written");
+        let current = Location::Directory(tree.root.clone());
+        let text = crate::fs::archive::scheme::format(Path::new("a.zip"), Path::new("inner"));
+        let resolved = resolve_target(&text, &current, None).expect("the relative archive should resolve");
+        assert_eq!(
+            resolved,
+            Location::archive(std::fs::canonicalize(&file).expect("canonical"), PathBuf::from("inner"))
+        );
+
+        assert!(matches!(resolve_target(&text, &Location::Recent, None), Err(TargetError::NoBase)));
+    }
+
+    #[test]
+    fn an_archive_address_rejects_a_parent_component() {
         let current = Location::Directory(PathBuf::from("/tmp"));
-        assert!(matches!(
-            resolve_target("archive:///tmp/a.zip", &current, None),
-            Err(TargetError::UnsupportedScheme(_))
-        ));
+        assert!(matches!(resolve_target("archive:///tmp/a.zip!/a/../b", &current, None), Err(TargetError::Archive(_))));
+    }
+
+    #[test]
+    fn the_file_scheme_still_fails_honestly() {
+        let current = Location::Directory(PathBuf::from("/tmp"));
         assert!(matches!(resolve_target("file:///tmp", &current, None), Err(TargetError::UnsupportedScheme(_))));
+    }
+
+    #[test]
+    fn an_archive_location_is_virtual_with_a_stable_label_and_real_parent() {
+        let location = Location::archive(PathBuf::from("/tmp/a.zip"), PathBuf::from("./x//y/"));
+        assert!(location.is_virtual());
+        assert_eq!(location.as_path(), None);
+        assert_eq!(location.label(), "archive:///tmp/a.zip!/x/y");
+        assert_eq!(location.real_parent(), Some(PathBuf::from("/tmp")));
+        assert_eq!(location.is_archive(), Some((Path::new("/tmp/a.zip"), Path::new("x/y"))));
     }
 
     #[test]

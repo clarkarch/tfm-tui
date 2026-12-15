@@ -586,6 +586,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 performance.thumbnail_file_cap.unwrap_or(crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB),
                 performance.thumbnail_cache.unwrap_or(crate::config::THUMBNAIL_CACHE_DEFAULT),
                 performance.icon_cache.unwrap_or(crate::config::ICON_CACHE_DEFAULT),
+                performance.archive_index_cache.unwrap_or(crate::config::ARCHIVE_INDEX_CACHE_DEFAULT),
             ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
             notifications: super::notification::NotificationSettings::new(
@@ -705,6 +706,7 @@ struct PerformanceLoading {
     thumbnail_file_cap: Option<u16>,
     thumbnail_cache: Option<crate::thumbs::CacheMode>,
     icon_cache: Option<crate::thumbs::CacheMode>,
+    archive_index_cache: Option<crate::thumbs::CacheMode>,
 }
 
 /// The notification settings still being loaded from `[notifications]`.
@@ -1166,6 +1168,9 @@ fn apply_performance(
                 ConfigKey::Performance(super::schema::PerformanceKey::IconCache) => {
                     performance.icon_cache = Some(mode);
                 }
+                ConfigKey::Performance(super::schema::PerformanceKey::ArchiveIndexCache) => {
+                    performance.archive_index_cache = Some(mode);
+                }
                 _ => performance.thumbnail_cache = Some(mode),
             },
             Ok(SettingValue::Integer(number)) => {
@@ -1199,6 +1204,9 @@ fn apply_performance(
                     }
                     ConfigKey::Performance(super::schema::PerformanceKey::IconCache) => {
                         performance.icon_cache = Some(crate::config::ICON_CACHE_DEFAULT);
+                    }
+                    ConfigKey::Performance(super::schema::PerformanceKey::ArchiveIndexCache) => {
+                        performance.archive_index_cache = Some(crate::config::ARCHIVE_INDEX_CACHE_DEFAULT);
                     }
                     _ => {}
                 }

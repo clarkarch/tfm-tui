@@ -488,6 +488,7 @@ impl StatusBarSettings {
             | ConfigChange::WindowedRendering(_)
             | ConfigChange::StreamedLoading(_)
             | ConfigChange::IconCache(_)
+            | ConfigChange::ArchiveIndexCache(_)
             | ConfigChange::SmoothScrolling(_)
             | ConfigChange::SmoothScrollMs(_)
             | ConfigChange::NotificationDurationMs(_)

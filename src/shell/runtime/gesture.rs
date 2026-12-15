@@ -383,6 +383,11 @@ impl ShellRuntime {
             return;
         }
         let app = cx.app();
+        // A member URI is not a real path, so it never becomes a drag payload.
+        if self.refuse_archive_write(app, "Drag") {
+            self.feed_dnd(app, DndEvent::Cancel);
+            return;
+        }
         self.feed_dnd(app, DndEvent::Move((column, row)));
         if !self.dnd.is_live() {
             return;

@@ -60,8 +60,8 @@ use crate::fs::breadcrumbs::{self, Crumb, CrumbIcon, CrumbKind};
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
 use crate::icons::catalog::{
-    CHEVRON_LEFT_ROLE, CHEVRON_RIGHT_ROLE, HARDDISK_ROLE, HOME_ROLE, SEARCH_ROLE, SORT_MODIFIED_ROLE, SORT_NAME_ROLE,
-    SORT_ROLE, SORT_SIZE_ROLE, SORT_TYPE_ROLE,
+    ARCHIVE_ROLE, CHEVRON_LEFT_ROLE, CHEVRON_RIGHT_ROLE, HARDDISK_ROLE, HOME_ROLE, SEARCH_ROLE, SORT_MODIFIED_ROLE,
+    SORT_NAME_ROLE, SORT_ROLE, SORT_SIZE_ROLE, SORT_TYPE_ROLE,
 };
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
@@ -277,6 +277,7 @@ fn crumb_icon_role(icon: CrumbIcon) -> &'static str {
     match icon {
         CrumbIcon::Home => HOME_ROLE,
         CrumbIcon::Machine => HARDDISK_ROLE,
+        CrumbIcon::Archive => ARCHIVE_ROLE,
     }
 }
 

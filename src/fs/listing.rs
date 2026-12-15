@@ -154,6 +154,13 @@ pub enum ListingError {
         /// The underlying error.
         source: Errno,
     },
+    /// The archive could not be listed.
+    Archive {
+        /// The archive file.
+        path: PathBuf,
+        /// The typed archive failure.
+        kind: crate::fs::archive::ArchiveErrorKind,
+    },
 }
 
 impl fmt::Display for ListingError {
@@ -161,6 +168,7 @@ impl fmt::Display for ListingError {
         match self {
             Self::Open { path, source } => write!(formatter, "cannot open {}: {source}", path.display()),
             Self::Read { path, source } => write!(formatter, "cannot read {}: {source}", path.display()),
+            Self::Archive { path, kind } => write!(formatter, "{}: {}", path.display(), kind.message()),
         }
     }
 }

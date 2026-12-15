@@ -46,6 +46,13 @@ impl SettingsModel {
                 let mode = next_cache_mode(context.icon_cache(), direction)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::IconCache(mode) })
             }
+            SettingsRowId::ArchiveIndexCache => {
+                let mode = next_archive_cache_mode(context.archive_index_cache(), direction)?;
+                Some(SettingsAdjustment {
+                    settings: self.settings.clone(),
+                    change: ConfigChange::ArchiveIndexCache(mode),
+                })
+            }
             _ => None,
         }
     }
@@ -60,6 +67,7 @@ pub(super) fn row_id(key: PerformanceKey) -> SettingsRowId {
         PerformanceKey::ThumbnailFileCap => SettingsRowId::ThumbnailFileCap,
         PerformanceKey::ThumbnailCache => SettingsRowId::ThumbnailCache,
         PerformanceKey::IconCache => SettingsRowId::IconCache,
+        PerformanceKey::ArchiveIndexCache => SettingsRowId::ArchiveIndexCache,
     }
 }
 
@@ -72,8 +80,21 @@ pub(super) fn row_value(id: SettingsRowId, context: &SettingsContext) -> String 
         SettingsRowId::ThumbnailFileCap => format!("{} MiB", context.thumbnail_file_cap()),
         SettingsRowId::ThumbnailCache => context.thumbnail_cache().label().to_owned(),
         SettingsRowId::IconCache => context.icon_cache().label().to_owned(),
+        SettingsRowId::ArchiveIndexCache => context.archive_index_cache().label().to_owned(),
         _ => String::new(),
     }
+}
+
+/// Cycle the archive index cache through off and memory: the disk tier is
+/// deferred.
+fn next_archive_cache_mode(
+    current: crate::thumbs::CacheMode,
+    direction: SettingDirection,
+) -> Option<crate::thumbs::CacheMode> {
+    let choices = [crate::thumbs::CacheMode::Off, crate::thumbs::CacheMode::Memory];
+    let current_index = choices.iter().position(|choice| *choice == current)?;
+    let next_index = next_index(current_index, choices.len(), direction);
+    choices.get(next_index).copied()
 }
 
 /// Cycle one cache mode through off, memory, and disk.

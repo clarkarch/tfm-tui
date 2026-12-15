@@ -275,6 +275,9 @@ impl ShellRuntime {
 
     /// Trash outside the Trash, or delete forever inside it.
     pub(super) fn trash_or_delete(&mut self, cx: &mut Cx<'_>) {
+        if self.refuse_archive_write(cx.app(), "Trash") {
+            return;
+        }
         match self.operation_place() {
             OperationPlace::Trash => self.delete_forever_selection(cx),
             OperationPlace::Virtual => self.push_info(cx.app(), "Can't trash here", "This place is read-only."),
@@ -283,6 +286,9 @@ impl ShellRuntime {
     }
 
     pub(super) fn mark_clipboard(&mut self, app: &App, moving: bool) {
+        if self.refuse_archive_write(app, if moving { "Cut" } else { "Copy" }) {
+            return;
+        }
         let paths = self.operation_paths(app);
         if paths.is_empty() {
             self.push_info(app, "Nothing selected", "Select a file or folder first.");
@@ -298,6 +304,9 @@ impl ShellRuntime {
 
     /// Paste the marked paths into the open folder.
     pub(super) fn paste_clipboard(&mut self, app: &App) {
+        if self.refuse_archive_write(app, "Paste") {
+            return;
+        }
         if !self.require_real(app, "Paste") {
             return;
         }
@@ -336,6 +345,9 @@ impl ShellRuntime {
 
     /// Copy the selection beside itself with duplicate names.
     pub(super) fn duplicate_selection(&mut self, app: &App) {
+        if self.refuse_archive_write(app, "Duplicate") {
+            return;
+        }
         if !self.require_real(app, "Duplicate") {
             return;
         }
@@ -1387,8 +1399,21 @@ impl ShellRuntime {
     fn directory(&self) -> Option<PathBuf> {
         match self.browser.location() {
             Location::Directory(path) => Some(path.clone()),
-            Location::Recent | Location::Starred => None,
+            Location::Recent | Location::Starred | Location::Archive { .. } => None,
         }
+    }
+
+    /// Refuse one mutating action inside an archive with one visible notice.
+    ///
+    /// This is the third read-only layer: the typed location has no writable
+    /// path, member entries are synthetic and `ReadOnly`, and every mutating
+    /// entry point asks here first.
+    pub(super) fn refuse_archive_write(&mut self, app: &App, action: &str) -> bool {
+        if self.browser.location().is_archive().is_none() {
+            return false;
+        }
+        self.push_info(app, action, "Archive members are read-only. Extract the archive to change its contents.");
+        true
     }
 
     /// Apply one interface style to the mounted stack and the card geometry.
@@ -1498,7 +1523,9 @@ impl ShellRuntime {
     /// Classify the current location once for action guards.
     pub(super) fn operation_place(&self) -> OperationPlace {
         match self.browser.location() {
-            Location::Recent | Location::Starred => OperationPlace::Virtual,
+            // An archive is read-only like a virtual place: no operation may
+            // target a synthetic member URI.
+            Location::Recent | Location::Starred | Location::Archive { .. } => OperationPlace::Virtual,
             Location::Directory(path) if self.is_trash_path(path) => OperationPlace::Trash,
             Location::Directory(_) => OperationPlace::Real,
         }
@@ -1519,6 +1546,9 @@ impl ShellRuntime {
 
     /// Confirm and start a permanent delete for the selection.
     pub(super) fn delete_forever_selection(&mut self, cx: &mut Cx<'_>) {
+        if self.refuse_archive_write(cx.app(), "Delete") {
+            return;
+        }
         if self.operation_place() != OperationPlace::Trash {
             self.push_info(cx.app(), "Delete unavailable", "Delete forever works in Trash; this item is not trashed.");
             return;
@@ -1558,6 +1588,9 @@ impl ShellRuntime {
 
     /// Rename one item or open the bulk dialog for a multi-selection.
     pub(super) fn rename_selection(&mut self, cx: &mut Cx<'_>) {
+        if self.refuse_archive_write(cx.app(), "Rename") {
+            return;
+        }
         if self.operation_place() == OperationPlace::Virtual {
             self.push_info(cx.app(), "Rename", "Recent and Starred entries cannot be renamed.");
             return;
@@ -1576,6 +1609,9 @@ impl ShellRuntime {
 
     /// Starts inline creation with a unique placeholder.
     pub(super) fn create_inline(&mut self, cx: &mut Cx<'_>, kind: CreateKind) {
+        if self.refuse_archive_write(cx.app(), "Create") {
+            return;
+        }
         if !self.require_real(cx.app(), "Create") {
             return;
         }

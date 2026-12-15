@@ -50,6 +50,12 @@ pub(super) fn location_name(location: &Location) -> String {
         Location::Directory(path) => path
             .file_name()
             .map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned()),
+        Location::Archive { file, inner } => {
+            let archive = file
+                .file_name()
+                .map_or_else(|| file.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned());
+            if inner.as_os_str().is_empty() { archive } else { format!("{archive}!/{}", inner.display()) }
+        }
     }
 }
 
@@ -80,6 +86,7 @@ pub(super) fn loading_caption(location: &Location, trash_dir: Option<&Path>) -> 
                 .map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned());
             format!("loading {name}…")
         }
+        Location::Archive { .. } => format!("loading {}…", location_name(location)),
     }
 }
 
@@ -372,7 +379,7 @@ impl ShellRuntime {
         };
         let hidden = match self.browser.location() {
             Location::Directory(_) => Some(u64::try_from(self.browser.hidden_entry_count()).unwrap_or(u64::MAX)),
-            Location::Recent | Location::Starred => None,
+            Location::Recent | Location::Starred | Location::Archive { .. } => None,
         };
         let view = match mode {
             ViewMode::Grid => "Grid",
@@ -443,6 +450,7 @@ impl ShellRuntime {
                         (TRASH_ROLE, "Trash is empty")
                     }
                     Location::Directory(_) => (FOLDER_ROLE, "This folder is empty"),
+                    Location::Archive { .. } => (FOLDER_ROLE, "No members here"),
                 };
                 Some(FileState { role, caption: caption.to_owned(), detail: None, danger: false, spinning: false })
             }

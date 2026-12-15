@@ -15,8 +15,9 @@
 //! The Home and Root crumbs carry an icon marker whether they are the base
 //! or the current crumb. Segment and virtual crumbs stay text-only.
 //!
-//! When `Location::Archive` lands, this module gains an archive arm that emits
-//! the real parent chain, the archive file, and its inner directories.
+//! An archive location emits the real parent chain of its file, demotes the
+//! file's own crumb, then appends the archive file crumb and one crumb per inner
+//! directory. The archive file crumb carries the archive icon marker.
 
 use super::location::Location;
 use super::path_display;
@@ -38,13 +39,16 @@ pub enum CrumbKind {
 /// The icon shown before a base crumb's label.
 ///
 /// The marker is set by the builder for the Home and Root crumbs in every
-/// kind, so a base crumb keeps its icon when it is also the current crumb.
+/// kind, so a base crumb keeps its icon when it is also the current crumb. An
+/// archive file crumb carries the archive marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrumbIcon {
     /// The home directory marker.
     Home,
     /// The machine marker for the filesystem root.
     Machine,
+    /// The archive file marker.
+    Archive,
 }
 
 /// One clickable breadcrumb.
@@ -72,7 +76,47 @@ pub fn build_crumbs(location: &Location, home: Option<&Path>, root_label: Option
         Location::Recent => vec![virtual_crumb("Recent", Location::Recent)],
         Location::Starred => vec![virtual_crumb("Starred", Location::Starred)],
         Location::Directory(path) => directory_crumbs(path, home, root_label),
+        Location::Archive { file, inner } => archive_crumbs(file, inner, home, root_label),
     }
+}
+
+/// The real parent chain, then the archive file, then one crumb per inner
+/// component. The last crumb is always the current location.
+fn archive_crumbs(file: &Path, inner: &Path, home: Option<&Path>, root_label: Option<&str>) -> Vec<Crumb> {
+    let mut crumbs = directory_crumbs(file, home, root_label);
+    if let Some(last) = crumbs.last_mut() {
+        if last.kind == CrumbKind::Current {
+            last.kind = CrumbKind::Segment;
+        }
+        last.target = Location::archive(file.to_path_buf(), PathBuf::new());
+        last.icon = Some(CrumbIcon::Archive);
+    }
+    let segments: Vec<_> = inner
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_owned()),
+            Component::RootDir | Component::CurDir | Component::ParentDir | Component::Prefix(_) => None,
+        })
+        .collect();
+    if segments.is_empty() {
+        if let Some(last) = crumbs.last_mut() {
+            last.kind = CrumbKind::Current;
+        }
+        return crumbs;
+    }
+    let mut cumulative = PathBuf::new();
+    let last = segments.len().saturating_sub(1);
+    for (index, segment) in segments.iter().enumerate() {
+        cumulative.push(segment);
+        let kind = if index == last { CrumbKind::Current } else { CrumbKind::Segment };
+        crumbs.push(Crumb {
+            label: path_display::encode(segment),
+            target: Location::archive(file.to_path_buf(), cumulative.clone()),
+            kind,
+            icon: None,
+        });
+    }
+    crumbs
 }
 
 fn virtual_crumb(label: &str, target: Location) -> Crumb {
@@ -226,6 +270,47 @@ mod tests {
         assert_eq!(labels(&starred), vec!["Starred"]);
         assert_eq!(starred[0].target, Location::Starred);
         assert_eq!(starred[0].kind, CrumbKind::Virtual);
+    }
+
+    #[test]
+    fn an_archive_appends_its_file_and_inner_directories() {
+        let home = Path::new("/home/test");
+        let location = Location::archive(PathBuf::from("/home/test/a.zip"), PathBuf::from("dir/sub"));
+        let crumbs = build_crumbs(&location, Some(home), None);
+        assert_eq!(labels(&crumbs), vec!["Home", "a.zip", "dir", "sub"]);
+        assert_eq!(crumbs[0].kind, CrumbKind::Base);
+        assert_eq!(crumbs[1].kind, CrumbKind::Segment);
+        assert_eq!(crumbs[1].target, Location::archive(PathBuf::from("/home/test/a.zip"), PathBuf::new()));
+        assert_eq!(crumbs[1].icon, Some(CrumbIcon::Archive));
+        assert_eq!(crumbs[2].target, Location::archive(PathBuf::from("/home/test/a.zip"), PathBuf::from("dir")));
+        assert_eq!(crumbs[3].kind, CrumbKind::Current);
+    }
+
+    #[test]
+    fn the_archive_root_crumb_is_current() {
+        let location = Location::archive(PathBuf::from("/tmp/a.zip"), PathBuf::new());
+        let crumbs = build_crumbs(&location, None, None);
+        assert_eq!(labels(&crumbs), vec!["Root", "tmp", "a.zip"]);
+        assert_eq!(crumbs[2].kind, CrumbKind::Current);
+        assert_eq!(crumbs[2].icon, Some(CrumbIcon::Archive));
+    }
+
+    #[test]
+    fn an_archive_outside_home_starts_at_root() {
+        let home = Path::new("/home/test");
+        let location = Location::archive(PathBuf::from("/data/a.zip"), PathBuf::from("x"));
+        let crumbs = build_crumbs(&location, Some(home), None);
+        assert_eq!(labels(&crumbs), vec!["Root", "data", "a.zip", "x"]);
+        assert_eq!(crumbs[0].target, Location::Directory(PathBuf::from("/")));
+    }
+
+    #[test]
+    fn an_archive_at_the_filesystem_root_still_has_one_crumb() {
+        let location = Location::archive(PathBuf::from("/"), PathBuf::new());
+        let crumbs = build_crumbs(&location, None, None);
+        assert_eq!(labels(&crumbs), vec!["Root"]);
+        assert_eq!(crumbs[0].target, Location::archive(PathBuf::from("/"), PathBuf::new()));
+        assert_eq!(crumbs[0].kind, CrumbKind::Current);
     }
 
     #[test]

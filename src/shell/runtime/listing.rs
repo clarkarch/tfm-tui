@@ -38,14 +38,19 @@
 //! - The pool lives for the runtime and is built on the first scan.
 
 use super::RuntimeEvent;
-use crate::fs::listing::{Entry, ListingError, StatUpdate, scan_streamed, scan_streamed_with_stats, stat_paths};
+use crate::fs::archive::{
+    ArchiveError, ArchiveErrorKind, ArchiveIndexCache, ArchiveMember, MemberKind, index_for, scheme,
+};
+use crate::fs::listing::{
+    Entry, EntryAccess, EntryKind, ListingError, StatUpdate, scan_streamed, scan_streamed_with_stats, stat_paths,
+};
 use crate::fs::location::Location;
 use crate::fs::virtual_places::{read_recent, read_starred};
 use crate::places::PlacesEnvironment;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::AppProxy;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -75,11 +80,48 @@ pub trait ListingBackend: Send + Sync + 'static {
 
     /// Stat one window of names over one opened directory.
     fn stats(&self, dir: &Path, names: &[OsString]) -> Vec<StatUpdate>;
+
+    /// Change the archive index cache mode live.
+    ///
+    /// A backend without an archive cache keeps the no-op default.
+    fn set_archive_cache_mode(&self, _mode: crate::cache::CacheMode) {}
 }
 
 /// The production backend over `rustix`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemListingBackend;
+#[derive(Debug, Default)]
+pub struct SystemListingBackend {
+    archive_cache: Arc<ArchiveIndexCache>,
+}
+
+impl SystemListingBackend {
+    /// Build one backend with the configured archive index cache mode.
+    #[must_use]
+    pub fn new(archive_index_cache: crate::cache::CacheMode) -> Self {
+        Self { archive_cache: Arc::new(ArchiveIndexCache::new(archive_index_cache)) }
+    }
+
+    /// Build one backend over an already shared cache.
+    #[must_use]
+    pub fn with_cache(archive_cache: Arc<ArchiveIndexCache>) -> Self {
+        Self { archive_cache }
+    }
+}
+
+/// Map one archive member to a read-only synthetic entry.
+///
+/// The path is the member's `archive://` URI, never a real filesystem path, so
+/// an unguarded I/O call fails with ENOENT instead of touching the wrong file.
+fn archive_entry(file: &Path, member: &ArchiveMember) -> Entry {
+    Entry {
+        path: PathBuf::from(scheme::format(file, &member.path)),
+        name: member.name.clone(),
+        kind: if member.meta.kind == MemberKind::Directory { EntryKind::Directory } else { EntryKind::File },
+        access: EntryAccess::ReadOnly,
+        executable: member.meta.mode.is_some_and(|mode| mode & 0o111 != 0),
+        size: member.meta.size,
+        modified: member.meta.modified,
+    }
+}
 
 impl ListingBackend for SystemListingBackend {
     fn scan_stream(
@@ -101,11 +143,36 @@ impl ListingBackend for SystemListingBackend {
                 emit(places.map(|places| read_starred(places.state_home())).unwrap_or_default(), true);
                 Ok(())
             }
+            // An archive is never streamed: one index build answers one
+            // directory, and a name that arrives first as a file and later as
+            // a directory would double-insert in the browser.
+            Location::Archive { file, inner } => {
+                let index = match index_for(file, cancel, &self.archive_cache) {
+                    Ok(index) => index,
+                    Err(ArchiveError::Cancelled) => {
+                        emit(Vec::new(), true);
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        return Err(ListingError::Archive { path: file.clone(), kind: error.kind() });
+                    }
+                };
+                if !index.has_dir(inner) {
+                    return Err(ListingError::Archive { path: file.clone(), kind: ArchiveErrorKind::NoSuchFolder });
+                }
+                let entries = index.children(inner).iter().map(|member| archive_entry(file, member)).collect();
+                emit(entries, true);
+                Ok(())
+            }
         }
     }
 
     fn stats(&self, dir: &Path, names: &[OsString]) -> Vec<StatUpdate> {
         stat_paths(dir, names)
+    }
+
+    fn set_archive_cache_mode(&self, mode: crate::cache::CacheMode) {
+        self.archive_cache.set_mode(mode);
     }
 }
 
@@ -139,7 +206,7 @@ pub(crate) enum ListingJob {
         /// The shared sink and backend.
         context: Arc<ListingContext>,
         /// The directory to open once.
-        dir: std::path::PathBuf,
+        dir: PathBuf,
         /// The listing generation the stats belong to.
         generation: u64,
         /// The names in the window.

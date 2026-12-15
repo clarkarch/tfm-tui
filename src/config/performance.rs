@@ -27,6 +27,9 @@ pub const THUMBNAIL_CACHE_DEFAULT: CacheMode = CacheMode::Disk;
 /// The default icon cache mode.
 pub const ICON_CACHE_DEFAULT: CacheMode = CacheMode::Disk;
 
+/// The default archive index cache mode.
+pub const ARCHIVE_INDEX_CACHE_DEFAULT: CacheMode = CacheMode::Memory;
+
 /// The default for `thumbnail-file-cap` in MiB.
 pub const THUMBNAIL_FILE_CAP_DEFAULT_MIB: u16 = THUMBNAIL_FILE_CAP_DEFAULT;
 
@@ -43,6 +46,7 @@ pub struct PerformanceSettings {
     thumbnail_file_cap: u16,
     thumbnail_cache: CacheMode,
     icon_cache: CacheMode,
+    archive_index_cache: CacheMode,
 }
 
 impl Default for PerformanceSettings {
@@ -54,6 +58,7 @@ impl Default for PerformanceSettings {
             THUMBNAIL_FILE_CAP_DEFAULT_MIB,
             THUMBNAIL_CACHE_DEFAULT,
             ICON_CACHE_DEFAULT,
+            ARCHIVE_INDEX_CACHE_DEFAULT,
         )
     }
 }
@@ -69,8 +74,17 @@ impl PerformanceSettings {
         thumbnail_file_cap: u16,
         thumbnail_cache: CacheMode,
         icon_cache: CacheMode,
+        archive_index_cache: CacheMode,
     ) -> Self {
-        Self { windowed_rendering, streamed_loading, thumbnails, thumbnail_file_cap, thumbnail_cache, icon_cache }
+        Self {
+            windowed_rendering,
+            streamed_loading,
+            thumbnails,
+            thumbnail_file_cap,
+            thumbnail_cache,
+            icon_cache,
+            archive_index_cache,
+        }
     }
 
     /// Whether only the visible rows plus overscan are mounted.
@@ -107,6 +121,12 @@ impl PerformanceSettings {
     #[must_use]
     pub const fn icon_cache(self) -> CacheMode {
         self.icon_cache
+    }
+
+    /// How the archive member index is cached. Only `off` and `memory` apply.
+    #[must_use]
+    pub const fn archive_index_cache(self) -> CacheMode {
+        self.archive_index_cache
     }
 
     /// The largest eligible thumbnail source in bytes.

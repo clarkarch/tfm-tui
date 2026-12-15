@@ -24,8 +24,8 @@ mod performance;
 
 pub use performance::PerformanceKey;
 use performance::{
-    ICON_CACHE_SPEC, STREAMED_LOADING_SPEC, THUMBNAIL_CACHE_SPEC, THUMBNAIL_FILE_CAP_SPEC, THUMBNAILS_SPEC,
-    WINDOWED_RENDERING_SPEC, validate_performance,
+    ARCHIVE_INDEX_CACHE_SPEC, ICON_CACHE_SPEC, STREAMED_LOADING_SPEC, THUMBNAIL_CACHE_SPEC, THUMBNAIL_FILE_CAP_SPEC,
+    THUMBNAILS_SPEC, WINDOWED_RENDERING_SPEC, validate_performance,
 };
 
 /// One supported config setting.
@@ -1723,6 +1723,7 @@ pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
         THUMBNAIL_FILE_CAP_SPEC,
         THUMBNAIL_CACHE_SPEC,
         ICON_CACHE_SPEC,
+        ARCHIVE_INDEX_CACHE_SPEC,
         DEBUG_OVERLAY_SPEC,
         DEBUG_OVERLAY_CORNER_SPEC,
     ]
@@ -2700,7 +2701,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 195);
+        assert_eq!(rows.len(), 196);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2736,7 +2737,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 83);
+        assert_eq!(rows.len(), 84);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2819,8 +2820,9 @@ mod tests {
         assert_eq!(rows[78].label, "Thumbnail file cap");
         assert_eq!(rows[79].label, "Thumbnail cache");
         assert_eq!(rows[80].label, "Icon cache");
-        assert_eq!(rows[81].label, "Debug overlay");
-        assert_eq!(rows[82].label, "Corner");
+        assert_eq!(rows[81].label, "Archive index cache");
+        assert_eq!(rows[82].label, "Debug overlay");
+        assert_eq!(rows[83].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..20].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[20..31].iter().all(|row| row.category == SettingsCategory::Sidebar));
@@ -2830,12 +2832,12 @@ mod tests {
         assert!(rows[56..65].iter().all(|row| row.category == SettingsCategory::Behavior));
         assert_eq!(rows[65].category, SettingsCategory::Keys);
         assert!(rows[66..75].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[75..81].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[81..83].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[75..82].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[82..84].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
-            6,
-            "the performance category carries windowing, streaming, three thumbnail keys, and the icon cache"
+            7,
+            "the performance category carries windowing, streaming, three thumbnail keys, the icon cache, and the archive index cache"
         );
         assert_eq!(rows[0].help, "Pick a built-in theme, or System to follow the shell.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
@@ -2867,8 +2869,9 @@ mod tests {
         assert_eq!(rows[78].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
         assert_eq!(rows[79].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
         assert_eq!(rows[80].help, "Keep rasterized icon coverage off, in memory, or on disk across restarts.");
-        assert_eq!(rows[81].help, "Show native frame statistics. Costs one repaint per second while idle.");
-        assert_eq!(rows[82].help, "Choose where the panel sits.");
+        assert_eq!(rows[81].help, "Keep a browsed archive's member index off or in memory.");
+        assert_eq!(rows[82].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[83].help, "Choose where the panel sits.");
         assert!(rows[60].tradeoff.is_some());
         assert!(rows[61].tradeoff.is_some());
         assert!(rows[62].tradeoff.is_some());
@@ -2882,7 +2885,8 @@ mod tests {
         assert!(rows[79].tradeoff.is_some());
         assert!(rows[80].tradeoff.is_some());
         assert!(rows[81].tradeoff.is_some());
-        assert!(rows[82].tradeoff.is_none());
+        assert!(rows[82].tradeoff.is_some());
+        assert!(rows[83].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());

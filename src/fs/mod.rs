@@ -1,5 +1,6 @@
 //! Keep filesystem-facing types and services together.
 
+pub mod archive;
 pub mod breadcrumbs;
 pub mod bulk_rename;
 pub mod filetype;

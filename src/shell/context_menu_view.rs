@@ -763,6 +763,7 @@ mod tests {
             anchor: (60, 20),
             viewport,
             clipboard_len: 0,
+            read_only: false,
         })
         .menu;
         menu.open_submenu(id);
@@ -796,6 +797,7 @@ mod tests {
             anchor: (30, 3),
             viewport: (100, 30),
             clipboard_len: 0,
+            read_only: false,
         })
         .menu;
         let resolved = *crate::theme::resolve(
