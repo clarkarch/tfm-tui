@@ -80,9 +80,9 @@ pub struct CommandOutcome {
 
 pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec: &CommandSpec) -> Result<(), Fault> {
     if spec.argv.is_empty() {
-        return Err(Fault::Failed("the command is empty".to_owned()));
+        return Err(Fault::Failed("The command is empty.".to_owned()));
     }
-    let (program, rest) = spec.argv.split_first().ok_or_else(|| Fault::Failed("the command is empty".to_owned()))?;
+    let (program, rest) = spec.argv.split_first().ok_or_else(|| Fault::Failed("The command is empty.".to_owned()))?;
     let out_fd = proc::memfd("tfm-stdout").map_err(|error| Fault::Failed(error.to_string()))?;
     let err_fd = proc::memfd("tfm-stderr").map_err(|error| Fault::Failed(error.to_string()))?;
     let out_child = proc::dup(&out_fd).map_err(|error| Fault::Failed(error.to_string()))?;
@@ -144,9 +144,9 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
         Some(status) => {
             let code = status.code().map_or_else(|| "a signal".to_owned(), |code| format!("exit {code}"));
             let first = stderr.lines().find(|line| !line.trim().is_empty()).unwrap_or("no error text");
-            Err(Fault::Failed(format!("{code}: {first}")))
+            Err(Fault::Failed(format!("Stopped with {code}: {first}")))
         }
-        None => Err(Fault::Failed("the child did not settle".to_owned())),
+        None => Err(Fault::Failed("The command did not finish.".to_owned())),
     }
 }
 
@@ -160,16 +160,16 @@ pub fn run_once(argv: &[OsString], directory: &Path) -> CommandOutcome {
 #[must_use]
 pub fn run_once_with_timeout(argv: &[OsString], directory: &Path, timeout: Duration) -> CommandOutcome {
     let Some((program, rest)) = argv.split_first() else {
-        return CommandOutcome { stdout: String::new(), stderr: "the command is empty".to_owned() };
+        return CommandOutcome { stdout: String::new(), stderr: "The command is empty.".to_owned() };
     };
     let Ok(out_fd) = proc::memfd("tfm-stdout") else {
-        return CommandOutcome { stdout: String::new(), stderr: "stdout capture failed".to_owned() };
+        return CommandOutcome { stdout: String::new(), stderr: "Couldn't read the output.".to_owned() };
     };
     let Ok(err_fd) = proc::memfd("tfm-stderr") else {
-        return CommandOutcome { stdout: String::new(), stderr: "stderr capture failed".to_owned() };
+        return CommandOutcome { stdout: String::new(), stderr: "Couldn't read the error output.".to_owned() };
     };
     let (Ok(out_child), Ok(err_child)) = (proc::dup(&out_fd), proc::dup(&err_fd)) else {
-        return CommandOutcome { stdout: String::new(), stderr: "output handle failed".to_owned() };
+        return CommandOutcome { stdout: String::new(), stderr: "Couldn't open the output.".to_owned() };
     };
     let mut cmd = Command::new(program);
     cmd.args(rest.iter().map(OsString::as_os_str)).current_dir(directory);
@@ -178,7 +178,7 @@ pub fn run_once_with_timeout(argv: &[OsString], directory: &Path, timeout: Durat
     cmd.stderr(Stdio::from(File::from(err_child)));
     cmd.process_group(0);
     let Ok(mut child) = cmd.spawn() else {
-        return CommandOutcome { stdout: String::new(), stderr: "the command did not start".to_owned() };
+        return CommandOutcome { stdout: String::new(), stderr: "The command did not start.".to_owned() };
     };
     let started = std::time::Instant::now();
     let status = loop {
@@ -202,15 +202,15 @@ pub fn run_once_with_timeout(argv: &[OsString], directory: &Path, timeout: Durat
     let _ = rustix::fs::seek(&out_fd, rustix::fs::SeekFrom::Start(0));
     let _ = rustix::fs::seek(&err_fd, rustix::fs::SeekFrom::Start(0));
     let stdout = file::read_capped(&out_fd, STDOUT_MAX).map_or_else(
-        |error| format!("stdout read failed: {error}"),
+        |error| format!("Couldn't read the output: {error}"),
         |read| String::from_utf8_lossy(&read.bytes).into_owned(),
     );
     let stderr = file::read_capped(&err_fd, STDERR_MAX).map_or_else(
-        |error| format!("stderr read failed: {error}"),
+        |error| format!("Couldn't read the error output: {error}"),
         |read| String::from_utf8_lossy(&read.bytes).into_owned(),
     );
     if status.is_none() {
-        return CommandOutcome { stdout, stderr: format!("timed out after {} ms", timeout.as_millis()) };
+        return CommandOutcome { stdout, stderr: format!("Timed out after {} ms.", timeout.as_millis()) };
     }
     CommandOutcome { stdout, stderr }
 }
@@ -264,7 +264,7 @@ mod tests {
         let started = Instant::now();
         let outcome = run_once_with_timeout(&argv, Path::new("/"), Duration::from_millis(80));
         assert!(started.elapsed() < Duration::from_secs(2), "the child is killed at the deadline");
-        assert!(outcome.stderr.contains("timed out"), "{}", outcome.stderr);
+        assert!(outcome.stderr.contains("Timed out"), "{}", outcome.stderr);
     }
 
     #[test]

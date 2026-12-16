@@ -530,7 +530,7 @@ impl ContextSettingsView {
                     });
                 }
                 ContextRow::Reset => {
-                    let label = Text::new(app, "Reset this menu").selectable(false).fg(open(resolved.text_base));
+                    let label = Text::new(app, "Reset This Menu").selectable(false).fg(open(resolved.text_base));
                     root.add(&label);
                     let click = proxy.clone();
                     root.on_click(move |cx, _| {
@@ -597,7 +597,7 @@ impl ContextSettingsView {
                     extra_parts = Some(ExtraParts { label, left, value, right });
                 }
                 ContextRow::ResetAll => {
-                    let label = Text::new(app, "Reset all menus...").selectable(false).fg(open(resolved.text_base));
+                    let label = Text::new(app, "Reset All Menus…").selectable(false).fg(open(resolved.text_base));
                     root.add(&label);
                     let click = proxy.clone();
                     root.on_click(move |cx, _| {
@@ -786,14 +786,14 @@ impl ContextSettingsView {
 /// The Extras labels.
 pub(crate) const EXTRA_LABELS: [&str; 9] = [
     "Enable right-click menus",
-    "Show icons in menus",
+    "Show icons",
     "Show shortcut hints",
     "Count items in labels",
-    "Show target header",
-    "Show \"Customize this menu\" row",
-    "Type-ahead",
-    "Animate reordering",
-    "Reorder length",
+    "Show item header",
+    "Show Customize row",
+    "Filter as you type",
+    "Animate menu changes",
+    "Animation length",
 ];
 
 fn extra_value(index: u8, document: &ContextMenuSettings) -> String {
@@ -850,7 +850,7 @@ fn theme_static(root: &View, theme: &Theme) {
 /// The instruction line for the Layout tab.
 #[must_use]
 pub(crate) fn instruction() -> &'static str {
-    "↑/↓ wheel · Space add/remove · ↑/↓ buttons move · Shift+↑/↓ move ::"
+    "Wheel or ↑/↓ moves · Space adds or removes · ↑/↓ buttons reorder · Shift+↑/↓ moves ::"
 }
 
 #[cfg(test)]

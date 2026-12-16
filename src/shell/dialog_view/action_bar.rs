@@ -287,9 +287,9 @@ mod tests {
     fn every_packed_row_fits_at_every_width() {
         let sets: [&[&'static str]; 4] = [
             &["Cancel", "Confirm"],
-            &["Replace", "Keep both", "Skip"],
+            &["Replace", "Keep Both", "Skip"],
             &["Test", "Save", "Delete", "Cancel"],
-            &["Replace", "Keep both", "Skip", "Replace", "Keep both", "Skip"],
+            &["Replace", "Keep Both", "Skip", "Replace", "Keep Both", "Skip"],
         ];
         for labels in sets {
             for width in [40_u16, 62, 100] {
@@ -341,7 +341,7 @@ mod tests {
     fn the_second_conflict_row_activates_the_all_choices() {
         use crate::shell::dialog::{ConflictChoice, Dialog, Move};
         let mut dialog = Dialog::conflict("a.txt", true);
-        // A conflict starts on Keep both; walk the cursor home first.
+        // A conflict starts on Keep Both; walk the cursor home first.
         dialog.move_selection(Move::Left);
         assert_eq!(dialog.selected(), 0);
         let mut answers = vec![dialog.conflict_choice()];

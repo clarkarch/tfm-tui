@@ -148,10 +148,10 @@ impl ShellRuntime {
                 let reaper = self.child_reaper();
                 reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
                 let name = crate::fs::path_display::encode_path(target);
-                self.push_success(app, "Opening", &format!("{name} · {}", choice.name));
+                self.push_success(app, "Opened", &format!("{name} · {}", choice.name));
             }
             Ok(super::navigation::OpenOutcome::Suppressed) => {}
-            Err(error) => self.push_error(app, "Open failed", &error.to_string()),
+            Err(error) => self.push_error(app, "Couldn't open", &error.to_string()),
         }
     }
 }

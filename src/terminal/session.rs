@@ -64,8 +64,8 @@ impl Exit {
     /// The short header label for this exit.
     pub(crate) fn label(self) -> String {
         match self {
-            Self::Code(code) => format!("exited · {code}"),
-            Self::Signal(signal) => format!("signal · {signal}"),
+            Self::Code(code) => format!("exited with {code}"),
+            Self::Signal(signal) => format!("stopped by signal {signal}"),
         }
     }
 }

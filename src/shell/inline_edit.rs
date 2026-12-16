@@ -163,7 +163,7 @@ impl InlineEdit {
     /// The validation message; the editor stays open.
     pub fn submit(&mut self) -> Result<Option<PathBuf>, String> {
         if self.draft.is_empty() {
-            let error = "the name is empty".to_owned();
+            let error = "Enter a name.".to_owned();
             self.error = Some(error.clone());
             return Err(error);
         }

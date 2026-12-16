@@ -129,7 +129,9 @@ impl PropertiesBody {
     ) {
         let multi = properties.target().multi();
         let (title, role) = match (multi, properties.target().single()) {
-            (Some(paths), _) => (format!("{} items selected", paths.len()), "select-all"),
+            (Some(paths), _) => {
+                (format!("{} item{} selected", paths.len(), if paths.len() == 1 { "" } else { "s" }), "select-all")
+            }
             (None, Some(path)) => {
                 let name = path.file_name().map_or_else(|| path.display().to_string(), path_display::encode);
                 (truncate(&name, 44), if properties.target_is_dir() { "folder" } else { "generic-file" })
@@ -157,13 +159,13 @@ impl PropertiesBody {
                 Some(stats) => {
                     format!("{} · {} files · {} folders", props::format_bytes(stats.bytes), stats.files, stats.folders)
                 }
-                None if properties.capped() => "200k+ entries · too large to scan".to_owned(),
-                None => "calculating…".to_owned(),
+                None if properties.capped() => "200k+ items · too large to scan".to_owned(),
+                None => "Finding size…".to_owned(),
             }
         } else {
             match properties.phase() {
-                PropsPhase::Loading => "calculating…".to_owned(),
-                PropsPhase::Gone(reason) => format!("Gone · {reason}"),
+                PropsPhase::Loading => "Finding size…".to_owned(),
+                PropsPhase::Gone(reason) => format!("Missing · {reason}"),
                 PropsPhase::Ready => match properties.size() {
                     Some(stats) if properties.target_is_dir() => {
                         format!(
@@ -174,8 +176,8 @@ impl PropertiesBody {
                         )
                     }
                     Some(stats) => format!("{} ({} bytes)", props::format_bytes(stats.bytes), stats.bytes),
-                    None if properties.capped() => "200k+ entries · too large to scan".to_owned(),
-                    None if properties.target_is_dir() => "calculating…".to_owned(),
+                    None if properties.capped() => "200k+ items · too large to scan".to_owned(),
+                    None if properties.target_is_dir() => "Finding size…".to_owned(),
                     None => properties.facts().map_or_else(
                         || "—".to_owned(),
                         |facts| format!("{} ({} bytes)", props::format_bytes(facts.size), facts.size),
@@ -208,7 +210,7 @@ impl PropertiesBody {
         if let PropsPhase::Gone(_) = properties.phase() {
             let row = Self::row(app);
             row.add(
-                &Text::new(app, "This target no longer exists.").height(1).truncate(true).selectable(false).fg(muted),
+                &Text::new(app, "This item no longer exists.").height(1).truncate(true).selectable(false).fg(muted),
             );
             self.rows.add(&row);
             let close = Self::row(app);
@@ -243,7 +245,7 @@ impl PropertiesBody {
 
         let Some(facts) = properties.facts() else {
             let row = Self::row(app);
-            row.add(&Text::new(app, "Reading…").height(1).selectable(false).fg(muted));
+            row.add(&Text::new(app, "Reading file details…").height(1).selectable(false).fg(muted));
             self.rows.add(&row);
             return;
         };
@@ -256,7 +258,7 @@ impl PropertiesBody {
             .map_or_else(String::new, |path| path.parent().map_or_else(|| "/".to_owned(), path_display::encode_path));
         let type_label = properties.target().single().map_or_else(String::new, |path| props::mime_label(path, is_dir));
         self.field(app, "type", &type_label, base, muted);
-        self.field(app, "location", &location, base, muted);
+        self.field(app, "folder", &location, base, muted);
         self.field(app, "modified", &facts.modified.map_or_else(|| "—".to_owned(), props::format_time), base, muted);
         self.field(app, "accessed", &facts.accessed.map_or_else(|| "—".to_owned(), props::format_time), base, muted);
         if let Some(mode) = properties.mode() {

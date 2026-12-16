@@ -130,8 +130,8 @@ fn insert_opens_the_add_panel_with_structural_choices() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("Divider"), "{text}");
     assert!(text.contains("(blank)"), "{text}");
-    assert!(text.contains("Submenu..."), "{text}");
-    assert!(text.contains("New command..."), "{text}");
+    assert!(text.contains("Submenu…"), "{text}");
+    assert!(text.contains("New Command…"), "{text}");
     let choice = text.lines().find(|line| line.contains("Divider")).expect("the first Add choice");
     assert!(choice.contains("Remove"), "the Add panel leaves the state column visible: {choice}");
     app.press("escape");
@@ -197,7 +197,7 @@ fn scroll_until(app: &TestApp, down: bool, found: impl Fn(&str) -> bool) -> Stri
 fn show_new_command(app: &TestApp) {
     app.press("end");
     app.advance(Duration::from_millis(80));
-    click_text(app, "New command...");
+    click_text(app, "New Command…");
 }
 
 fn choose_add_choice(app: &TestApp, label: &str) {
@@ -234,13 +234,13 @@ fn assert_no_category_overlap(app: &TestApp) {
     app.advance(Duration::from_millis(200));
     let screen = app.render().text();
     let (x, _) =
-        cell_of(&screen, "Reset this menu").unwrap_or_else(|| panic!("the reset row should render:\n{screen}"));
+        cell_of(&screen, "Reset This Menu").unwrap_or_else(|| panic!("the reset row should render:\n{screen}"));
     assert!(x >= 22, "the row column starts after the category column: {screen}");
     let category = screen.lines().find(|line| line.contains("Right-click")).expect("the category label");
     assert!(category.contains("Right-click "), "the whole category label renders: {category}");
     for line in screen.lines() {
         assert!(
-            !(line.contains("Reset this menu") && (line.contains("Advanced") || line.contains("Optimization"))),
+            !(line.contains("Reset This Menu") && (line.contains("Advanced") || line.contains("Optimization"))),
             "the page must not paint over the category column: {line}"
         );
     }
@@ -274,7 +274,7 @@ fn keyboard_insert_places_a_blank_row_and_saves() -> TestResult {
     }
     assert!(app.render().text().contains("- - - (blank)"), "the ghost previews the slot");
     app.press("enter");
-    assert!(!app.render().text().contains("Submenu..."), "the Add panel closes");
+    assert!(!app.render().text().contains("Submenu…"), "the Add panel closes");
     assert!(wait_for_config(&tree, "\"blank\""));
     Ok(())
 }
@@ -285,7 +285,7 @@ fn a_new_submenu_opens_its_label_editor() -> TestResult {
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     app.press("insert");
-    choose_add_choice(&app, "Submenu...");
+    choose_add_choice(&app, "Submenu…");
     let after_click = app.render().text();
     assert!(after_click.contains("New submenu"), "the submenu editor opens:\n{after_click}");
     assert!(after_click.contains("← Back"));
@@ -334,7 +334,7 @@ fn the_add_panel_sits_below_the_tabs_and_takes_a_click() -> TestResult {
     let (_, tabs) = cell_of(&screen, "Layout").expect("the tabs");
     let (_, divider) = cell_of(&screen, "Divider").expect("the Add panel");
     assert!(divider > tabs, "the panel opens under the tab strip:\n{screen}");
-    choose_add_choice(&app, "Submenu...");
+    choose_add_choice(&app, "Submenu…");
     app.advance(Duration::from_millis(120));
     let text = app.render().text();
     assert!(text.contains("Name: New submenu"), "a click on the choice inserts it:\n{text}");
@@ -358,7 +358,7 @@ fn reset_all_asks_and_restores_the_defaults() -> TestResult {
     app.advance(Duration::from_millis(200));
     assert!(app.render().text().contains("(blank)"), "{}", app.render().text());
     click_text(&app, "Extras");
-    assert!(app.render().text().contains("Reset all menus..."), "{}", app.render().text());
+    assert!(app.render().text().contains("Reset All Menus…"), "{}", app.render().text());
     for _ in 0..12 {
         app.press("down");
     }
@@ -384,7 +384,7 @@ fn an_extras_row_toggles_and_saves() -> TestResult {
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     click_text(&app, "Extras");
-    click_row_arrow(&app, "Show icons in menus", '‹');
+    click_row_arrow(&app, "Show icons", '‹');
     assert!(wait_for_config(&tree, "show-icons = false"), "{}", app.render().text());
     Ok(())
 }
@@ -411,12 +411,12 @@ fn an_extras_chevron_sets_the_switch_state() -> TestResult {
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     click_text(&app, "Extras");
-    click_row_arrow(&app, "Show icons in menus", '‹');
+    click_row_arrow(&app, "Show icons", '‹');
     assert!(wait_for_config(&tree, "show-icons = false"), "the left chevron turns the switch off");
     let text = app.render().text();
-    let line = text.lines().find(|line| line.contains("Show icons in menus")).expect("the switch row");
+    let line = text.lines().find(|line| line.contains("Show icons")).expect("the switch row");
     assert!(line.contains("Off"), "the row paints Off:\n{line}");
-    click_row_arrow(&app, "Show icons in menus", '›');
+    click_row_arrow(&app, "Show icons", '›');
     assert!(wait_for_config(&tree, "show-icons = true"), "the right chevron turns the switch on");
     Ok(())
 }
@@ -510,7 +510,7 @@ fn an_add_panel_opened_after_scrolling_stays_visible() -> TestResult {
     let (_, tabs) = cell_of(&screen, "Layout").expect("the tabs");
     let (_, divider) = cell_of(&screen, "Divider").expect("the Add panel");
     assert!(divider > tabs, "the panel follows the scrolled slot:\n{screen}");
-    assert!(!screen.contains("New command...\n\n"), "the panel rows stay together:\n{screen}");
+    assert!(!screen.contains("New Command…\n\n"), "the panel rows stay together:\n{screen}");
     Ok(())
 }
 
@@ -543,7 +543,7 @@ fn reset_is_the_last_focusable_row_behind_a_gap() -> TestResult {
     app.advance(Duration::from_millis(120));
     let screen = app.render().text();
     let (row, line) =
-        screen.lines().enumerate().find(|(_, line)| line.contains("Reset this menu")).expect("the reset row");
+        screen.lines().enumerate().find(|(_, line)| line.contains("Reset This Menu")).expect("the reset row");
     let above = screen.lines().nth(row.saturating_sub(1)).expect("the gap row");
     assert!(!above.chars().any(char::is_alphanumeric), "a blank gap precedes reset:\n{screen}");
     let reset_x = line[..line.find("Reset").expect("the label")].chars().count();
@@ -551,7 +551,7 @@ fn reset_is_the_last_focusable_row_behind_a_gap() -> TestResult {
     app.press("down");
     app.advance(Duration::from_millis(120));
     let after = app.render().text();
-    let moved = after.lines().position(|line| line.contains("Reset this menu")).expect("the reset row stays rendered");
+    let moved = after.lines().position(|line| line.contains("Reset This Menu")).expect("the reset row stays rendered");
     assert_eq!(moved, row, "reset is the last focusable row");
     app.press("home");
     app.advance(Duration::from_millis(120));
@@ -577,13 +577,13 @@ fn the_extras_reset_row_sits_behind_a_gap_at_full_strength() -> TestResult {
     app.advance(Duration::from_millis(120));
     let screen = app.render().text();
     let (row, line) =
-        screen.lines().enumerate().find(|(_, line)| line.contains("Reset all menus...")).expect("the reset all row");
+        screen.lines().enumerate().find(|(_, line)| line.contains("Reset All Menus…")).expect("the reset all row");
     let above = screen.lines().nth(row.saturating_sub(1)).expect("the gap row");
     let padding = cell_of(&screen, "Layout").expect("the tab row marks the page padding").0;
     let above_page: String = above.chars().skip(usize::from(padding)).collect();
     assert!(!above_page.chars().any(char::is_alphanumeric), "a blank gap precedes reset all:\n{screen}");
     let capture = app.render();
-    let reset_x = line[..line.find("Reset all").expect("the label")].chars().count();
+    let reset_x = line[..line.find("Reset All").expect("the label")].chars().count();
     let (extra_row, extra_line) = screen
         .lines()
         .enumerate()
@@ -665,7 +665,10 @@ fn advanced_reset_removes_right_click_changes() -> TestResult {
     click_text(&app, "Copy");
     app.advance(Duration::from_millis(320));
     assert!(
-        !app.render().text().lines().any(|line| line.contains("Copy") && line.contains("Remove")),
+        !app.render()
+            .text()
+            .lines()
+            .any(|line| line.contains("Copy") && line.contains("Remove") && !line.contains("Removed")),
         "Copy left the layout"
     );
     // Tab reaches the category column; two steps down reach Advanced.
@@ -736,7 +739,7 @@ fn the_available_title_is_not_clickable() -> TestResult {
     click_text(&app, "Available");
     app.advance(Duration::from_millis(320));
     let text = app.render().text();
-    assert!(!text.contains("Submenu..."), "clicking the title leaves the page as is");
+    assert!(!text.contains("Submenu…"), "clicking the title leaves the page as is");
     Ok(())
 }
 
@@ -767,7 +770,7 @@ fn the_remove_cell_removes_a_submenu_row_instead_of_opening_it() -> TestResult {
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     app.press("insert");
-    choose_add_choice(&app, "Submenu...");
+    choose_add_choice(&app, "Submenu…");
     assert!(app.render().text().contains("Name: New submenu"), "the label editor opens");
     click_text(&app, "← Back");
     app.advance(Duration::from_millis(320));
@@ -800,7 +803,11 @@ fn clicking_an_enabled_row_removes_it() -> TestResult {
     let tree = Tree::new("remove")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
-    let is_copy_row = |text: &str| text.lines().any(|line| line.contains("Copy") && line.contains("Remove"));
+    // The removal toast reads `Removed Copy.`, which contains both words; a row
+    // is the line with the label and the Remove cell, not that toast.
+    let is_copy_row = |text: &str| {
+        text.lines().any(|line| line.contains("Copy") && line.contains("Remove") && !line.contains("Removed"))
+    };
     assert!(is_copy_row(&app.render().text()), "the Copy row starts in the layout");
     click_text(&app, "Copy");
     app.advance(Duration::from_millis(320));
@@ -821,7 +828,7 @@ fn clicking_an_available_row_adds_it() -> TestResult {
     let (add, line) = screen
         .lines()
         .enumerate()
-        .find(|(_, line)| line.contains("Add") && !line.contains("New command..."))
+        .find(|(_, line)| line.contains("Add") && !line.contains("New Command…"))
         .expect("an available row");
     let label = line[..line.find("Add").unwrap_or(0)].trim().trim_end_matches("Edit").trim().to_owned();
     let byte = line.find("Add").unwrap_or(0);
@@ -915,7 +922,7 @@ fn a_stale_test_result_does_not_land_in_the_next_editor() -> TestResult {
     app.type_text("sleep 0.5");
     click_text(&app, "Test");
     app.advance(Duration::from_millis(30));
-    assert!(app.render().text().contains("running..."), "the first test starts");
+    assert!(app.render().text().contains("Running…"), "the first test starts");
     click_text(&app, "Cancel");
     app.advance(Duration::from_millis(80));
     show_new_command(&app);
@@ -1020,7 +1027,7 @@ fn the_page_stays_hidden_when_the_root_menu_reopens() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("Settings"), "the root menu reopened:\n{text}");
     assert!(!text.contains("Enable right-click menus"), "no page rows leak over the root menu:\n{text}");
-    assert!(!text.contains("New command..."), "no page rows leak over the root menu:\n{text}");
+    assert!(!text.contains("New Command…"), "no page rows leak over the root menu:\n{text}");
     Ok(())
 }
 
@@ -1050,7 +1057,7 @@ fn the_page_stays_hidden_after_leaving_the_category() -> TestResult {
     app.press("tab");
     app.press("up");
     let text = app.render().text();
-    assert!(!text.contains("Customize this menu"));
+    assert!(!text.contains("Customize This Menu"));
     Ok(())
 }
 
@@ -1112,7 +1119,7 @@ fn the_close_icon_returns_focus_to_the_category_column() -> TestResult {
     app.advance(Duration::from_millis(320));
     let text = app.render().text();
     assert!(text.contains("Windowed rendering"), "the category column took the arrows:\n{text}");
-    assert!(!text.contains("New command..."), "the Right-click page is gone:\n{text}");
+    assert!(!text.contains("New Command…"), "the Right-click page is gone:\n{text}");
     Ok(())
 }
 

@@ -144,7 +144,7 @@ fn processor(job: StampedJob) {
                 Ok(fresh) => send(PropsOutcome::Mode(fresh)),
                 Err(reason) => send(PropsOutcome::ChmodFailed(reason)),
             },
-            None => send(PropsOutcome::ChmodFailed("the target has no mode".to_owned())),
+            None => send(PropsOutcome::ChmodFailed("The item's permissions couldn't be read.".to_owned())),
         },
         PropsJob::Bookmark { path, config_home, on } => {
             let ok = crate::places::bookmarks::set_bookmarked(&config_home, &path, on).is_ok();
@@ -372,7 +372,7 @@ impl ShellRuntime {
             if ok {
                 // The sidebar reads the same store, so a successful write reloads it.
                 self.reload_places(cx.app());
-                self.push_success(cx.app(), "Bookmarked", "Bookmarked.");
+                self.push_success(cx.app(), "Bookmark updated", "");
             } else {
                 if let Some(mut dialog) = self.state.dialog().cloned()
                     && let Some(properties) = dialog.properties_mut()
@@ -380,7 +380,7 @@ impl ShellRuntime {
                     properties.revert_bookmark();
                     self.replace_dialog(cx, dialog);
                 }
-                self.push_error(cx.app(), "Bookmark failed", "The bookmark store could not be written.");
+                self.push_error(cx.app(), "Couldn't save bookmark", "The bookmark file couldn't be written.");
             }
         }
         if let Some(false) = star {
@@ -390,10 +390,10 @@ impl ShellRuntime {
                 properties.revert_star();
                 self.replace_dialog(cx, dialog);
             }
-            self.push_error(cx.app(), "Star failed", "The star store could not be written.");
+            self.push_error(cx.app(), "Couldn't save star", "The starred list couldn't be written.");
         }
         if let Some(reason) = failure {
-            self.push_error(cx.app(), "Permissions failed", &reason);
+            self.push_error(cx.app(), "Couldn't change permissions", &reason);
         }
     }
 }

@@ -83,7 +83,7 @@ impl ShellRuntime {
     /// Reload the place sources and rebuild the sidebar.
     pub(super) fn reload_places(&mut self, app: &App) {
         let Some(environment) = self.places_environment.clone() else {
-            self.show_notice(app, "the home directory is not set; places are unavailable".to_owned());
+            self.show_notice(app, "No home folder is set; places are unavailable.".to_owned());
             return;
         };
         // A reload keeps the last known devices; the probe refreshes them.

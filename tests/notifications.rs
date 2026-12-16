@@ -514,7 +514,7 @@ fn a_partial_copy_failure_names_the_surviving_path() -> TestResult {
     app.press("ctrl+a");
     app.render();
     app.press("ctrl+d");
-    assert!(wait_text(&app, "Duplicate failed"), "the failure toast appears");
+    assert!(wait_text(&app, "Couldn't duplicate"), "the failure toast appears");
     let frame = app.render();
     assert!(frame.text().contains("good.txt"), "the body names the surviving path:\n{}", frame.text());
     assert!(frame.text().contains("locked.txt"), "the body names the failed path");
@@ -554,16 +554,16 @@ fn a_progress_card_shows_bar_counts_and_plain_controls() -> TestResult {
     let frame = app.render();
     assert!(find(&frame, "Copying").is_ok());
     assert!(find(&frame, "0/10").is_ok());
-    assert!(find(&frame, "pause").is_ok(), "pause label:\n{}", frame.text());
-    assert!(find(&frame, "cancel").is_ok());
+    assert!(find(&frame, "Pause").is_ok(), "pause label:\n{}", frame.text());
+    assert!(find(&frame, "Cancel").is_ok());
     assert!(frame.text().contains('█') || frame.text().contains('░'), "a block bar is painted");
-    let (x, y) = find(&frame, "pause")?;
+    let (x, y) = find(&frame, "Pause")?;
     app.click(x, y);
     app.render();
     assert!(control.paused(), "the pause label paused the control");
-    assert!(find(&app.render(), "resume").is_ok());
+    assert!(find(&app.render(), "Resume").is_ok());
     let frame = app.render();
-    let (x, y) = find(&frame, "cancel")?;
+    let (x, y) = find(&frame, "Cancel")?;
     app.click(x, y);
     app.render();
     assert!(control.cancelled(), "the cancel label cancelled the control");
@@ -583,9 +583,9 @@ fn a_single_item_failure_uses_singular_grammar() -> TestResult {
     app.press("ctrl+a");
     app.render();
     app.press("ctrl+d");
-    assert!(wait_text(&app, "Duplicate failed"));
+    assert!(wait_text(&app, "Couldn't duplicate"));
     let frame = app.render();
-    assert!(frame.text().contains("0 of 1 item kept"), "{}", frame.text());
+    assert!(frame.text().contains("Kept 0 of 1 item."), "{}", frame.text());
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o644))?;
     Ok(())
 }

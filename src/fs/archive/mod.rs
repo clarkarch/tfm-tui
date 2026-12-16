@@ -95,7 +95,7 @@ impl ArchiveErrorKind {
             Self::Encrypted => "this archive is encrypted",
             Self::Corrupt => "this archive is corrupt or truncated",
             Self::TooLarge => "this archive has too many members",
-            Self::NoSuchFolder => "no such directory in the archive",
+            Self::NoSuchFolder => "no such folder in the archive",
             Self::Tool => "the archive lister failed",
             Self::Cancelled => "the archive listing was superseded",
         }

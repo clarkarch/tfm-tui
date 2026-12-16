@@ -441,7 +441,7 @@ impl ShellRuntime {
                     _ => self.open_properties(cx, PropsTarget::Multi(many.clone().into())),
                 },
                 MenuTargets::EmptyArea { directory: None } | MenuTargets::Place { destination: None, .. } => {
-                    self.push_info(app, "No properties", "This target has no path.");
+                    self.push_info(app, "No Properties", "This item has no path.");
                 }
             },
             BuiltinCommand::Mount => {
@@ -456,7 +456,7 @@ impl ShellRuntime {
                     None => terminal_target(command, targets),
                 };
                 let Some((directory, request)) = target else {
-                    self.push_info(app, command.label(), "No path for the terminal.");
+                    self.push_info(app, command.label(), "The terminal has no folder to open.");
                     return;
                 };
                 self.navigate_fresh(app, Location::Directory(directory), None);
@@ -474,11 +474,11 @@ impl ShellRuntime {
 
     fn run_custom_command(&mut self, cx: &mut Cx<'_>, id: crate::config::CustomCommandId, targets: &MenuTargets) {
         let Some(command) = self.state.context_settings().command(id).cloned() else {
-            self.push_error(cx.app(), "Command missing", "The custom command no longer exists.");
+            self.push_error(cx.app(), "Command missing", "It was removed.");
             return;
         };
         let Some(environment) = self.places_environment.as_ref() else {
-            self.push_error(cx.app(), "Command failed", "The home directory is not set.");
+            self.push_error(cx.app(), "Command failed", "The home folder is not set.");
             return;
         };
         let cwd = match self.browser.location() {
@@ -499,7 +499,7 @@ impl ShellRuntime {
             crate::config::CommandTargets::Each | crate::config::CommandTargets::All => targets.items().to_vec(),
         };
         if all.is_empty() {
-            self.push_info(cx.app(), "Command skipped", "The command needs a target.");
+            self.push_info(cx.app(), "Command skipped", "The command needs an item.");
             return;
         }
         let runs: Vec<std::path::PathBuf> =
@@ -518,7 +518,7 @@ impl ShellRuntime {
                 crate::config::context_menu::expand_argv(&command, &expand)
             };
             let Ok(expanded) = expanded else {
-                self.push_error(cx.app(), "Command failed", "The command has an unknown placeholder.");
+                self.push_error(cx.app(), "Command failed", "The command has an unknown field.");
                 return;
             };
             specs.push(crate::ops::CommandSpec::new(
@@ -561,7 +561,7 @@ impl ShellRuntime {
                 .submit(crate::ops::Job::Command(crate::ops::CommandJob::new(spec)), crate::work::Priority::Visible(0));
             self.command_jobs.insert(handle.id(), label.to_owned());
         }
-        self.push_info(app, label, "Queued on the operation queue.");
+        self.push_info(app, label, "Running in the background.");
     }
 
     fn apply_targets(&mut self, app: &App, targets: &MenuTargets) {

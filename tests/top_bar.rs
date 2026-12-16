@@ -382,8 +382,8 @@ fn an_invalid_path_keeps_the_editor_open_and_shows_a_notice() -> TestResult {
     app.advance(Duration::from_millis(220));
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("Path failed"), "the failure is a toast:\n{text}");
-    assert!(text.contains("no such") && text.contains("directory"), "the failure names the reason:\n{text}");
+    assert!(text.contains("Couldn't open"), "the failure is a toast:\n{text}");
+    assert!(text.contains("no such") && text.contains("folder"), "the failure names the reason:\n{text}");
     assert!(frame.row(0).contains("missing"), "the editor keeps the invalid draft:\n{text}");
     assert!(!frame.row(0).contains("Root"), "the crumbs stay hidden while editing:\n{text}");
     Ok(())

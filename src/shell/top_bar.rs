@@ -434,7 +434,7 @@ impl TopBarView {
         // The path editor replaces the crumb trail between the navigation
         // buttons and the tools. It is a separate field from the search box so
         // both keep their own place in the bar.
-        let path_input = gui_input(app).placeholder("Go to path").max_length(4096).grow(1.0).visible(false);
+        let path_input = gui_input(app).placeholder("Folder path").max_length(4096).grow(1.0).visible(false);
         attach_input_handlers(&path_input, proxy);
         let middle = View::new(app).row().grow(1.0).child(&crumb_container).child(&path_input);
 

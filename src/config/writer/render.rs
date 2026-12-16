@@ -121,7 +121,7 @@ pub(super) fn add_setting_comments(rendered: &str) -> String {
                 "[advanced]" => output.push_str("# Diagnostics and maintenance settings.\n"),
                 "[performance]" => output.push_str("# Cache and rendering settings.\n"),
                 "[notifications]" => output.push_str("# Notification settings.\n"),
-                "[keys]" => output.push_str("# Keybinding settings.\n"),
+                "[keys]" => output.push_str("# Shortcut settings.\n"),
                 "[context-menu]" => output.push_str("# Right-click menu behavior, layout, and custom commands.\n"),
                 _ => {}
             }

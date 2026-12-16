@@ -47,14 +47,14 @@ pub(crate) fn clear_cache(runtime: &mut ShellRuntime, app: &App) {
         }
     }
     match failure {
-        Some(error) => runtime.push_error(app, "Cache clear failed", &error.to_string()),
+        Some(error) => runtime.push_error(app, "Couldn't clear cache", &error.to_string()),
         None if entries == 0 => {
-            runtime.push_info(app, "Cache cleared", "The cache was already empty.");
+            runtime.push_info(app, "Nothing to clear", "The cache is already empty.");
         }
         None => runtime.push_success(
             app,
             "Cache cleared",
-            &format!("Freed {} across thumbnails and icons ({entries} entries).", format_bytes(bytes)),
+            &format!("Freed {} from {} item{}.", format_bytes(bytes), entries, if entries == 1 { "" } else { "s" }),
         ),
     }
 }

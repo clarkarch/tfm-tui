@@ -155,7 +155,7 @@ impl CommandEditorView {
 
         let mut surfaces = Vec::new();
         let surface_row = View::new(app).row().height(1).padding_x(1).gap(1);
-        surface_row.add(&Text::new(app, "Surfaces").width(8).selectable(false));
+        surface_row.add(&Text::new(app, "Show in").width(8).selectable(false));
         for (kind, surface, name) in [
             (EditorField::Files, crate::config::context_menu::MenuSurface::Files, "Files"),
             (EditorField::Background, crate::config::context_menu::MenuSurface::Background, "Background"),
@@ -514,7 +514,7 @@ impl DialogView {
         bulk.set_visible(false);
         panel.add(&editor.root);
         panel.add(&bulk.root);
-        let picker = ChoiceBody::new(app, proxy, "Filter…");
+        let picker = ChoiceBody::new(app, proxy, "Filter");
         picker.set_visible(false);
         panel.add(picker.root());
         let properties = PropertiesBody::new(app);
@@ -1077,8 +1077,8 @@ fn picker_model(picker: &crate::shell::picker::Picker) -> ChoiceModel {
     use crate::shell::picker::PickerPhase;
     let (status, retry) = match picker.phase() {
         PickerPhase::Searching => (ChoiceStatus::Message("Searching…".to_owned()), false),
-        PickerPhase::Empty => (ChoiceStatus::Message("No applications registered".to_owned()), false),
-        PickerPhase::Failed(reason) => (ChoiceStatus::Error(format!("Couldn't list applications · {reason}")), true),
+        PickerPhase::Empty => (ChoiceStatus::Message("No apps found".to_owned()), false),
+        PickerPhase::Failed(reason) => (ChoiceStatus::Error(format!("Couldn't list apps · {reason}")), true),
         PickerPhase::Ready => (ready_status(picker.filter(), picker.choices().len()), false),
     };
     let rows = picker
@@ -1165,12 +1165,12 @@ mod tests {
             let width = usize::from(panel_width);
             let left = usize::from(panel_left);
             assert!(
-                text.contains("this one") && text.contains("all remaining"),
+                text.contains("This item") && text.contains("All remaining"),
                 "both conflict row labels paint at {vw}x{vh}:\n{text}"
             );
-            for label in ["Replace", "Keep both", "Skip"] {
+            for label in ["Replace", "Keep Both", "Skip"] {
                 let mut seen = 0;
-                for line in text.lines().filter(|line| !line.contains("existing item")) {
+                for line in text.lines().filter(|line| !line.contains("this item")) {
                     let mut from = 0;
                     while let Some(found) = line[from..].find(label) {
                         let column = from + found;
@@ -1264,7 +1264,7 @@ mod tests {
         let first = super::format_model(&picker);
         assert!(first.rows.iter().all(|row| row.hint.starts_with('.')), "the hint is the extension");
         let first_description = first.rows.get(first.selected.expect("cursor")).and_then(|row| row.description.clone());
-        assert!(first_description.is_some(), "Compress To describes its choice");
+        assert!(first_description.is_some(), "Compress describes its choice");
         picker.move_cursor(true);
         let second = super::format_model(&picker);
         let second_description =
@@ -1324,9 +1324,9 @@ mod tests {
         for word in body.split_whitespace() {
             assert!(destructive.contains(word), "{word} is truncated: {destructive}");
         }
-        assert!(destructive.contains("cannot be undone"));
+        assert!(destructive.contains("can't be undone"));
         let reversible = render(crate::shell::dialog::Consequence::Reversible);
-        assert!(!reversible.contains("cannot be undone"), "a reversible action carries no warning");
+        assert!(!reversible.contains("can't be undone"), "a reversible action carries no warning");
     }
 
     #[test]

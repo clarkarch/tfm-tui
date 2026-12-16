@@ -46,7 +46,7 @@ impl ShellRuntime {
         if let Some((archive_file, _)) = self.browser.location().is_archive() {
             let archive_file = archive_file.to_path_buf();
             let Some(member) = self.focused_member() else {
-                self.push_info(app, "Extract", "Focus a member to extract.");
+                self.push_info(app, "Nothing to extract", "Focus an item first.");
                 return;
             };
             let destination = archive_file.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
@@ -54,23 +54,27 @@ impl ShellRuntime {
             return;
         }
         if self.operation_place() != super::notify_ops::OperationPlace::Real {
-            self.push_info(app, "Extract", "Extract works in a real folder.");
+            self.push_info(app, "Can't extract here", "Open a folder first.");
             return;
         }
         let paths = self.operation_paths(app);
         let archives: Vec<PathBuf> = paths.iter().filter(|path| is_archive_path(path)).cloned().collect();
         if archives.is_empty() {
-            self.push_info(app, "Extract", "Select an archive file first.");
+            self.push_info(app, "Nothing to extract", "Select an archive first.");
             return;
         }
         let skipped = paths.len().saturating_sub(archives.len());
         let Some(destination) = self.directory() else {
-            self.push_info(app, "Extract", "Open a real folder first.");
+            self.push_info(app, "Can't extract here", "Open a folder first.");
             return;
         };
         self.start_extract_batch(app, archives, destination, &ExtractMembers::All);
         if skipped > 0 {
-            self.push_info(app, "Extract", &format!("{skipped} non-archive items skipped."));
+            self.push_info(
+                app,
+                &format!("Skipped {skipped} item{}", if skipped == 1 { "" } else { "s" }),
+                "Only archives can be extracted.",
+            );
         }
     }
 
@@ -78,17 +82,17 @@ impl ShellRuntime {
     pub(super) fn compress_action(&mut self, cx: &mut Cx<'_>) {
         let app = cx.app();
         if self.browser.location().is_archive().is_some() {
-            self.push_info(app, "Compress", "Archive members are read-only; extract the archive first.");
+            self.push_info(app, "Can't compress here", "Extract the archive first.");
             return;
         }
         if self.operation_place() != super::notify_ops::OperationPlace::Real {
-            self.push_info(app, "Compress", "Compress works in a real folder.");
+            self.push_info(app, "Can't compress here", "Open a folder first.");
             return;
         }
         let sources: Vec<PathBuf> =
             self.operation_paths(app).into_iter().filter(|path| !scheme::is_archive_address(path)).collect();
         if sources.is_empty() {
-            self.push_info(app, "Compress", "Select a file or folder first.");
+            self.push_info(app, "Nothing to compress", "Select an item first.");
             return;
         }
         let dialog = Dialog::archive_format(sources, self.last_archive_format);
@@ -189,12 +193,12 @@ impl ShellRuntime {
         }
         if entries.is_empty() {
             let _ = super::notify_ops::clean_stages(stages, false);
-            self.push_info(app, "Extract", "No members were extracted.");
+            self.push_info(app, "Nothing extracted", "The archive had no items.");
             return;
         }
         let mut tag = BatchTag::extracted(stages);
         if extract.skipped > 0 {
-            tag.notes.push(format!("{} members skipped.", extract.skipped));
+            tag.notes.push(format!("{} items skipped.", extract.skipped));
         }
         self.start_batch(app, "Extracting", "Extract", ProgressUnit::Members, true, extract.destination, entries, tag);
     }
@@ -243,7 +247,7 @@ pub(super) fn member_self_drop(
         && sys::stat::stat(destination).is_ok_and(|metadata| sys::stat::is_dir(&metadata));
     if !payload.all_members() || target.is_trash() || !real_dir {
         runtime.dnd.log("member self drop refused");
-        runtime.push_info(app, "Can't drop here", "Archive members can only be extracted into a real folder.");
+        runtime.push_info(app, "Can't drop here", "Drop archive items into a folder to extract them.");
         super::dnd::write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
         return;
     }
@@ -255,6 +259,6 @@ pub(super) fn member_self_drop(
 /// Refuse to hand one archive member to another application.
 pub(super) fn refuse_member_serve(runtime: &mut ShellRuntime, app: &App, index: u32) {
     runtime.dnd.log(&format!("serve {index} is an archive member, refused"));
-    runtime.push_info(app, "Archive member", "A member can only be dropped into tfm, not another app.");
+    runtime.push_info(app, "Can't drag out", "Extract the item first.");
     super::dnd::write_frame(runtime, app, &protocol::serve_error("EINVAL"), "serve member refused");
 }

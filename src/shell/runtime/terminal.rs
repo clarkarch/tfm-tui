@@ -86,7 +86,7 @@ impl Shell for ForkShell {
     fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
         match self.view.pty() {
             Some(pty) => pty.write(bytes).map_err(|error| error.to_string()),
-            None => Err("the shell is not running".to_owned()),
+            None => Err("The shell isn't running.".to_owned()),
         }
     }
 
@@ -191,7 +191,7 @@ impl EmbeddedTerminal {
     /// Write bytes to the running shell.
     pub(crate) fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
         if !self.session.phase().is_running() {
-            return Err("the shell is not running".to_owned());
+            return Err("The shell isn't running.".to_owned());
         }
         self.shell.write(bytes)
     }
@@ -253,10 +253,10 @@ impl EmbeddedTerminal {
     /// The drawer header: the starting directory, or how the shell ended.
     pub(crate) fn title(&self) -> String {
         match self.session.phase() {
-            Phase::Closed => "terminal".to_owned(),
-            Phase::Starting { cwd, .. } | Phase::Running { cwd, .. } => format!("terminal · {}", cwd.display()),
-            Phase::Exited { status, .. } => format!("terminal · {}", status.label()),
-            Phase::Failed { message, .. } => format!("terminal · failed · {message}"),
+            Phase::Closed => "Terminal".to_owned(),
+            Phase::Starting { cwd, .. } | Phase::Running { cwd, .. } => format!("Terminal · {}", cwd.display()),
+            Phase::Exited { status, .. } => format!("Terminal · {}", status.label()),
+            Phase::Failed { message, .. } => format!("Terminal · couldn't start: {message}"),
         }
     }
 }
@@ -413,7 +413,7 @@ mod tests {
         terminal.exited(1, Exit::Code(0));
         assert!(matches!(terminal.session.phase(), Phase::Running { id: 2, .. }), "the old exit changes nothing");
         terminal.exited(2, Exit::Code(3));
-        assert_eq!(terminal.title(), "terminal · exited · 3");
+        assert_eq!(terminal.title(), "Terminal · exited with 3");
     }
 
     #[test]

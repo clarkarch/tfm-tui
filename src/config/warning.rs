@@ -54,16 +54,16 @@ impl fmt::Display for ConfigWarning {
         match self {
             Self::InvalidValue { setting, value, expected, fallback } => write!(
                 formatter,
-                "config warning: invalid value for '{setting}': {value}; expected {expected}; using {fallback}"
+                "settings warning: '{setting}' = {value} isn't valid; expected {expected}. Using {fallback}."
             ),
             Self::UnknownSetting { setting } => {
-                write!(formatter, "config warning: unknown setting '{setting}'; ignored")
+                write!(formatter, "settings warning: unknown setting '{setting}'; ignored")
             }
             Self::MovedSetting { from, to } => {
-                write!(formatter, "config warning: '{from}' moved to '{to}'; update the file, saving migrates it")
+                write!(formatter, "settings warning: '{from}' moved to '{to}'; save to update the file")
             }
             Self::UnsupportedSection { section } => {
-                write!(formatter, "config warning: unsupported config section '{section}'; ignored")
+                write!(formatter, "settings warning: unknown section '{section}'; ignored")
             }
         }
     }
@@ -85,14 +85,14 @@ mod tests {
         };
         assert_eq!(
             warning.to_string(),
-            "config warning: invalid value for 'appearance.mode': 'blue'; expected one of dark, light, system; using 'dark'"
+            "settings warning: 'appearance.mode' = 'blue' isn't valid; expected one of dark, light, system. Using 'dark'."
         );
     }
 
     #[test]
     fn unknown_settings_have_a_stable_message() {
         let warning = ConfigWarning::UnknownSetting { setting: "appearance.notAKey".to_owned() };
-        assert_eq!(warning.to_string(), "config warning: unknown setting 'appearance.notAKey'; ignored");
+        assert_eq!(warning.to_string(), "settings warning: unknown setting 'appearance.notAKey'; ignored");
         assert_eq!(warning.setting_path(), "appearance.notAKey");
     }
 }

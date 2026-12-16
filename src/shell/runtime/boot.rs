@@ -266,7 +266,7 @@ impl ShellRuntime {
         runtime.sync_file_area(app);
         runtime.apply_browser_effect(app, effect);
         if runtime.places_environment.is_none() {
-            runtime.show_notice(app, "the home directory is not set; places are unavailable".to_owned());
+            runtime.show_notice(app, "No home folder is set; places are unavailable.".to_owned());
         }
         if let Some(message) = startup_notice {
             let notice = ShellNotice { message: message.to_owned(), kind: ShellNoticeKind::Startup };

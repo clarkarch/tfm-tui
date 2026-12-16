@@ -93,14 +93,24 @@ fn press_until(app: &TestApp, key: &str, condition: impl Fn() -> bool) -> bool {
 
 /// Wait for a batch's completion toast. Its progress toast is delayed, so give
 /// the timer one advance before polling.
-fn wait_for_batch(app: &TestApp, title: &str) -> bool {
+fn wait_for_batch(app: &TestApp, label: &str) -> bool {
+    // The settled title is the past-tense verb, or the failure or cancel form.
+    let (done, base) = match label {
+        "Trash" => ("Trashed", "trash"),
+        "Restore" => ("Restored", "restore"),
+        "Copy" => ("Copied", "copy"),
+        "Undo" => ("Undid", "undo"),
+        "Redo" => ("Redid", "redo"),
+        other => (other, other),
+    };
+    let titles = [done.to_owned(), format!("Couldn't {base}"), format!("Cancelled {base}")];
     app.advance(Duration::from_millis(700));
     app.wait_until(Duration::from_secs(10), || {
         // Toasts enter from the right, so time must keep moving for the text
         // to reach the frame.
         app.advance(Duration::from_millis(20));
         let text = app.render().text();
-        ["complete", "failed", "cancelled"].iter().any(|end| text.contains(&format!("{title} {end}")))
+        titles.iter().any(|title| text.contains(title))
     })
 }
 
@@ -583,7 +593,7 @@ fn an_invalid_name_shows_the_reason_and_keeps_the_edit_open() -> TestResult {
     }
     app.press("enter");
     app.advance(Duration::from_millis(40));
-    assert!(app.render().text().contains("the name is empty"), "the reason is visible");
+    assert!(app.render().text().contains("Enter a name."), "the reason is visible");
     for character in "ok.txt".chars() {
         app.press(&character.to_string());
     }
@@ -708,7 +718,7 @@ fn start_conflict(app: &TestApp, tree: &Tree, shell: &mut Option<tfm::shell::She
     );
     app.press("ctrl+v");
     assert!(
-        app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep both")),
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep Both")),
         "{}",
         app.render().text()
     );
@@ -723,9 +733,9 @@ fn a_skipped_conflict_keeps_the_victim() -> TestResult {
     start_conflict(&app, &tree, &mut shell);
     app.press("right");
     app.press("enter");
-    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep both")));
+    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep Both")));
     app.press("escape");
-    assert!(app.wait_until(Duration::from_secs(5), || !app.render().text().contains("Keep both")));
+    assert!(app.wait_until(Duration::from_secs(5), || !app.render().text().contains("Keep Both")));
     app.advance(Duration::from_millis(200));
     assert_eq!(fs::read(tree.0.join("dst/alpha.txt"))?, b"victim a");
     assert_eq!(fs::read(tree.0.join("dst/src_a.txt"))?, b"victim b");
@@ -740,9 +750,9 @@ fn escape_skips_the_conflict() -> TestResult {
     let mut shell = None;
     start_conflict(&app, &tree, &mut shell);
     app.press("escape");
-    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep both")));
+    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep Both")));
     app.press("escape");
-    assert!(app.wait_until(Duration::from_secs(5), || !app.render().text().contains("Keep both")));
+    assert!(app.wait_until(Duration::from_secs(5), || !app.render().text().contains("Keep Both")));
     app.advance(Duration::from_millis(200));
     assert_eq!(fs::read(tree.0.join("dst/alpha.txt"))?, b"victim a");
     assert_eq!(fs::read(tree.0.join("dst/src_a.txt"))?, b"victim b");
@@ -757,7 +767,7 @@ fn keep_both_lands_a_copy_name() -> TestResult {
     let mut shell = None;
     start_conflict(&app, &tree, &mut shell);
     app.press("enter");
-    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep both")));
+    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep Both")));
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || {
         tree.0.join("dst/alpha (copy).txt").exists() && tree.0.join("dst/src_a (copy).txt").exists()
@@ -780,7 +790,7 @@ fn replace_all_answers_every_remaining_conflict() -> TestResult {
         fs::read(tree.0.join("dst/alpha.txt")).is_ok_and(|bytes| bytes == b"x")
             && fs::read(tree.0.join("dst/src_a.txt")).is_ok_and(|bytes| bytes == b"A")
     }));
-    assert!(!app.render().text().contains("Keep both"));
+    assert!(!app.render().text().contains("Keep Both"));
     app.press("ctrl+z");
     assert!(app.wait_until(Duration::from_secs(5), || {
         fs::read(tree.0.join("dst/alpha.txt")).is_ok_and(|bytes| bytes == b"victim a")
@@ -814,7 +824,7 @@ fn skip_all_keeps_every_victim() -> TestResult {
     app.press("right");
     app.press("down");
     app.press("enter");
-    assert!(app.wait_until(Duration::from_secs(5), || !app.render().text().contains("Keep both")));
+    assert!(app.wait_until(Duration::from_secs(5), || !app.render().text().contains("Keep Both")));
     app.advance(Duration::from_millis(200));
     assert_eq!(fs::read(tree.0.join("dst/alpha.txt"))?, b"victim a");
     assert_eq!(fs::read(tree.0.join("dst/src_a.txt"))?, b"victim b");
@@ -839,7 +849,7 @@ fn undo_a_replace_restores_the_victim() -> TestResult {
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("alpha.txt")));
     app.press("down");
     app.press("ctrl+v");
-    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep both")));
+    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep Both")));
     app.press("up");
     app.press("enter");
     assert!(
@@ -1210,12 +1220,12 @@ fn a_conflict_click_answers_the_clicked_action() -> TestResult {
     start_conflict(&app, &tree, &mut shell);
     app.advance(Duration::from_millis(120));
     let text = app.render().text();
-    let line = text.lines().position(|line| line.contains("all remaining")).expect("the all-remaining row");
+    let line = text.lines().position(|line| line.contains("All remaining")).expect("the all-remaining row");
     let source = text.lines().nth(line).expect("the row");
     let column = source[..source.find("Skip").expect("the Skip button")].chars().count();
     app.click(u16::try_from(column).expect("column"), u16::try_from(line).expect("row"));
     app.advance(Duration::from_millis(300));
-    // Keep both is highlighted, but the click on the all row's Skip wins.
+    // Keep Both is highlighted, but the click on the all row's Skip wins.
     assert_eq!(fs::read(tree.0.join("dst/alpha.txt"))?, b"victim a");
     assert_eq!(fs::read(tree.0.join("dst/src_a.txt"))?, b"victim b");
     assert!(!tree.0.join("dst/alpha (copy).txt").exists());

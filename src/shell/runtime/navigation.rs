@@ -68,16 +68,12 @@ impl ShellRuntime {
                 let reaper = self.child_reaper();
                 reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
                 let name = path_display::encode_path(path);
-                self.push_success(app, "Opening", &name);
+                self.push_success(app, "Opened", &name);
             }
             // A gated open still settles successfully, so no toast appears.
             Ok(OpenOutcome::Suppressed) => {}
             Err(error) => {
-                self.push_error(
-                    app,
-                    "Open failed",
-                    &format!("Could not open {}: {error}", path_display::encode_path(path)),
-                );
+                self.push_error(app, "Couldn't open", &format!("{}: {error}", path_display::encode_path(path)));
             }
         }
     }
@@ -522,30 +518,26 @@ impl ShellRuntime {
             BrowserEffect::Load { location, generation } => self.start_listing(app, location, generation),
             BrowserEffect::GoHome => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
                 Some(home) => self.navigate_fresh(app, Location::Directory(home), None),
-                None => self.push_info(app, "Home unavailable", "The home directory is not set."),
+                None => self.push_info(app, "Can't open home", "No home folder is set."),
             },
             BrowserEffect::Navigate { location, selected } => self.navigate_fresh(app, location, selected),
             BrowserEffect::OpenFile { path } => self.open_in_default_app(app, &path),
             BrowserEffect::OpenArchiveMember { archive, member } => {
                 self.push_info(
                     app,
-                    "Archive member",
-                    &format!(
-                        "{} in {} cannot be opened yet. Extract the archive to use it.",
-                        member.display(),
-                        archive.display()
-                    ),
+                    "Can't open this yet",
+                    &format!("Extract {} to open {}.", archive.display(), member.display()),
                 );
             }
             BrowserEffect::CannotOpen { path } => {
                 self.push_error(
                     app,
-                    "Open failed",
-                    &format!("Could not open {}: not a file or directory", path_display::encode_path(&path)),
+                    "Couldn't open",
+                    &format!("{}: not a file or folder", path_display::encode_path(&path)),
                 );
             }
             BrowserEffect::Error(message) | BrowserEffect::ErrorThen { message, .. } => {
-                self.push_error(app, "Folder failed", &message);
+                self.push_error(app, "Couldn't open folder", &message);
             }
             BrowserEffect::None
             | BrowserEffect::ScheduleSearch { .. }

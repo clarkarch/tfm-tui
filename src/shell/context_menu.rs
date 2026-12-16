@@ -633,7 +633,7 @@ impl ContextMenu {
             shortcut: None,
             danger: false,
             enabled: self.surface_applies(&command.surfaces) && self.target_applies(command.targets),
-            reason: (!self.target_applies(command.targets)).then(|| "Select a target first".to_owned()),
+            reason: (!self.target_applies(command.targets)).then(|| "Select an item first".to_owned()),
         }
     }
 
@@ -767,7 +767,7 @@ impl ContextMenu {
         }
         match command {
             BuiltinCommand::Copy | BuiltinCommand::Cut | BuiltinCommand::Duplicate | BuiltinCommand::Trash => {
-                Some("Select first")
+                Some("Select an item first")
             }
             BuiltinCommand::Open => Some("Select one item"),
             _ => None,
@@ -812,13 +812,13 @@ impl ContextMenu {
         }
         let count = self.targets.len();
         match command {
-            BuiltinCommand::Copy | BuiltinCommand::Cut if count > 1 => format!("{} {count} items", command.label()),
-            BuiltinCommand::Duplicate if count > 1 => format!("Duplicate {count} items"),
-            BuiltinCommand::Rename if count > 1 => format!("Rename {count} items..."),
-            BuiltinCommand::Trash if count > 1 => format!("Trash {count} items"),
-            BuiltinCommand::Restore if count > 1 => format!("Restore {count} items"),
-            BuiltinCommand::DeleteForever if count > 1 => format!("Delete {count} items Permanently"),
-            BuiltinCommand::Paste if self.clipboard_len > 1 => format!("Paste {} items", self.clipboard_len),
+            BuiltinCommand::Copy | BuiltinCommand::Cut if count > 1 => format!("{} {count} Items", command.label()),
+            BuiltinCommand::Duplicate if count > 1 => format!("Duplicate {count} Items"),
+            BuiltinCommand::Rename if count > 1 => format!("Rename {count} Items…"),
+            BuiltinCommand::Trash if count > 1 => format!("Move {count} Items to Trash"),
+            BuiltinCommand::Restore if count > 1 => format!("Restore {count} Items"),
+            BuiltinCommand::DeleteForever if count > 1 => format!("Delete {count} Items Permanently"),
+            BuiltinCommand::Paste if self.clipboard_len > 1 => format!("Paste {} Items", self.clipboard_len),
             _ => command.label().to_owned(),
         }
     }
@@ -900,7 +900,7 @@ impl ContextMenu {
             rows.retain(|row| !matches!(row, MenuRow::Divider | MenuRow::Blank));
             rows.push(MenuRow::Command {
                 command: MenuCommand::Builtin(BuiltinCommand::NoActions),
-                label: "No actions".to_owned(),
+                label: "No Actions".to_owned(),
                 icon: String::new(),
                 shortcut: None,
                 danger: false,
@@ -1367,9 +1367,9 @@ mod tests {
         let document = ContextMenuSettings::default();
         let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
-        assert!(labels.contains(&"Copy 2 items"));
-        assert!(labels.contains(&"Trash 2 items"));
-        assert!(labels.iter().any(|label| label.starts_with("Rename 2 items...")));
+        assert!(labels.contains(&"Copy 2 Items"));
+        assert!(labels.contains(&"Move 2 Items to Trash"));
+        assert!(labels.iter().any(|label| label.starts_with("Rename 2 Items…")));
     }
 
     #[test]
@@ -1389,7 +1389,7 @@ mod tests {
         let menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
         assert!(labels.contains(&"Copy"), "{labels:?}");
-        assert!(!labels.iter().any(|label| label.contains("items")), "{labels:?}");
+        assert!(!labels.iter().any(|label| label.contains("Items")), "{labels:?}");
     }
 
     #[test]
@@ -1472,8 +1472,8 @@ mod tests {
         })
         .menu;
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
-        assert!(labels.contains(&"No actions"));
-        assert!(!labels.contains(&"Customize this menu..."));
+        assert!(labels.contains(&"No Actions"));
+        assert!(!labels.contains(&"Customize This Menu…"));
         document.set_show_customize_row(true);
         let menu = ContextMenu::build(Build {
             document: &document,
@@ -1490,7 +1490,7 @@ mod tests {
         })
         .menu;
         let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
-        assert!(labels.contains(&"Customize this menu..."));
+        assert!(labels.contains(&"Customize This Menu…"));
     }
 
     #[test]
@@ -1746,7 +1746,7 @@ mod tests {
         assert_eq!(ContextMenu::width(), 36);
 
         // Every built-in label fits with only the chrome it actually renders.
-        // `Customize this menu...` is the longest, but it has no shortcut.
+        // `Customize This Menu…` is the longest, but it has no shortcut.
         for command in BuiltinCommand::ALL {
             let shortcut = if super::action_for(command).is_some() {
                 usize::from(super::super::context_menu_view::SHORTCUT_WIDTH) + 1
@@ -1820,7 +1820,7 @@ mod tests {
     fn a_multi_selection_keeps_open_and_rename_enabled() {
         let document = ContextMenuSettings::default();
         let menu = build(&document, MenuSurface::Files, Some("a"), &["a", "b"]);
-        for label in ["Open", "Rename 2 items..."] {
+        for label in ["Open", "Rename 2 Items…"] {
             let row = menu.rows().iter().find(|row| row.label() == label).expect(label);
             assert!(row.actionable(), "{label} stays enabled");
             assert!(!matches!(row, super::MenuRow::Command { reason: Some(_), .. }), "{label} needs no reason");
@@ -1873,6 +1873,6 @@ mod tests {
         assert!(labels.contains(&"Paste"), "{labels:?}");
         let many = menu(3);
         let labels: Vec<&str> = many.rows().iter().map(super::MenuRow::label).collect();
-        assert!(labels.contains(&"Paste 3 items"), "{labels:?}");
+        assert!(labels.contains(&"Paste 3 Items"), "{labels:?}");
     }
 }

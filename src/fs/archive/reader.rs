@@ -87,7 +87,7 @@ impl fmt::Display for ArchiveError {
             Self::Encrypted => formatter.write_str("this archive is encrypted"),
             Self::Corrupt => formatter.write_str("this archive is corrupt or truncated"),
             Self::TooLarge => formatter.write_str("this archive has too many members"),
-            Self::NoSuchFolder => formatter.write_str("no such directory in the archive"),
+            Self::NoSuchFolder => formatter.write_str("no such folder in the archive"),
             Self::Tool => formatter.write_str("the external archive tool failed"),
             Self::ToolMissing => formatter.write_str("the external archive tool is not installed"),
             Self::Cancelled => formatter.write_str("the archive listing was superseded"),

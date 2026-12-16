@@ -36,8 +36,8 @@ pub(super) const WINDOWED_RENDERING_SPEC: SettingSpec = SettingSpec {
     label: "Windowed rendering",
     category: SettingsCategory::Performance,
     default_text: "true",
-    help: "Mount only the visible rows plus a small overscan.",
-    tradeoff: Some("Off mounts every file, which costs memory in very large folders."),
+    help: "Draw only the visible rows plus a few more.",
+    tradeoff: Some("Off draws every file, which uses more memory in huge folders."),
     presentation: SettingsPresentation::Choice,
     gate: None,
 };
@@ -50,8 +50,8 @@ pub(super) const STREAMED_LOADING_SPEC: SettingSpec = SettingSpec {
     label: "Streamed loading",
     category: SettingsCategory::Performance,
     default_text: "true",
-    help: "Paint directory and search results page by page as they arrive.",
-    tradeoff: Some("Off waits for the whole read before the first tile, as before."),
+    help: "Show files and search results page by page as they arrive.",
+    tradeoff: Some("Off waits for the whole folder before the first item."),
     presentation: SettingsPresentation::Choice,
     gate: None,
 };
@@ -65,7 +65,7 @@ pub(super) const THUMBNAILS_SPEC: SettingSpec = SettingSpec {
     category: SettingsCategory::Performance,
     default_text: "true",
     help: "Show image and video thumbnails instead of icons.",
-    tradeoff: Some("Off drops queued work and keeps every file's icon."),
+    tradeoff: Some("Off cancels pending work and shows icons instead."),
     presentation: SettingsPresentation::Choice,
     gate: None,
 };
@@ -92,8 +92,8 @@ pub(super) const THUMBNAIL_CACHE_SPEC: SettingSpec = SettingSpec {
     label: "Thumbnail cache",
     category: SettingsCategory::Performance,
     default_text: "disk",
-    help: "Keep decoded thumbnails off, in memory, or on disk across restarts.",
-    tradeoff: Some("Disk caching keeps restarts fast but uses up to 256 MiB; off re-decodes every visit."),
+    help: "Keep ready thumbnails off, in memory, or on disk across restarts.",
+    tradeoff: Some("Disk keeps restarts fast but uses up to 256 MiB; off rebuilds every visit."),
     presentation: SettingsPresentation::Choice,
     gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), allowed: &["true"] }),
 };
@@ -106,8 +106,8 @@ pub(super) const ICON_CACHE_SPEC: SettingSpec = SettingSpec {
     label: "Icon cache",
     category: SettingsCategory::Performance,
     default_text: "disk",
-    help: "Keep rasterized icon coverage off, in memory, or on disk across restarts.",
-    tradeoff: Some("Disk keeps restarts fast but uses up to 8 MiB; off rasterizes every icon again."),
+    help: "Keep drawn icons off, in memory, or on disk across restarts.",
+    tradeoff: Some("Disk keeps restarts fast but uses up to 8 MiB; off redraws every icon."),
     presentation: SettingsPresentation::Choice,
     gate: Some(SettingGate { key: ConfigKey::IconMode, allowed: &["raster", "blocks"] }),
 };
@@ -120,8 +120,8 @@ pub(super) const ARCHIVE_INDEX_CACHE_SPEC: SettingSpec = SettingSpec {
     label: "Archive index cache",
     category: SettingsCategory::Performance,
     default_text: "memory",
-    help: "Keep a browsed archive's member index off or in memory.",
-    tradeoff: Some("Off rebuilds the index on every visit; memory keeps the navigation working set."),
+    help: "Keep a browsed archive's file list off or in memory.",
+    tradeoff: Some("Off rebuilds it on every visit; memory keeps it handy."),
     presentation: SettingsPresentation::Choice,
     gate: None,
 };

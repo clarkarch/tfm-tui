@@ -37,7 +37,7 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &EmptyTra
     }
     match first_error {
         Some(message) if removed == 0 => Err(Fault::Failed(message)),
-        Some(message) => Err(Fault::Partial(format!("{removed} items removed; {message}"))),
+        Some(message) => Err(Fault::Partial(format!("Removed {removed} items. {message}"))),
         None => Ok(()),
     }
 }

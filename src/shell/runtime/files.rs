@@ -77,16 +77,16 @@ pub(super) fn loading_frame(forced: bool, index: u8) -> &'static str {
 #[must_use]
 pub(super) fn loading_caption(location: &Location, trash_dir: Option<&Path>) -> String {
     match location {
-        Location::Recent => "loading recent files…".to_owned(),
-        Location::Starred => "loading starred…".to_owned(),
-        Location::Directory(path) if trash_dir.is_some_and(|trash| trash == path) => "loading trash…".to_owned(),
+        Location::Recent => "Loading recent files…".to_owned(),
+        Location::Starred => "Loading starred…".to_owned(),
+        Location::Directory(path) if trash_dir.is_some_and(|trash| trash == path) => "Loading Trash…".to_owned(),
         Location::Directory(path) => {
             let name = path
                 .file_name()
                 .map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned());
-            format!("loading {name}…")
+            format!("Loading {name}…")
         }
-        Location::Archive { .. } => format!("loading {}…", location_name(location)),
+        Location::Archive { .. } => format!("Loading {}…", location_name(location)),
     }
 }
 
@@ -450,7 +450,7 @@ impl ShellRuntime {
                         (TRASH_ROLE, "Trash is empty")
                     }
                     Location::Directory(_) => (FOLDER_ROLE, "This folder is empty"),
-                    Location::Archive { .. } => (FOLDER_ROLE, "No members here"),
+                    Location::Archive { .. } => (FOLDER_ROLE, "This archive is empty"),
                 };
                 Some(FileState { role, caption: caption.to_owned(), detail: None, danger: false, spinning: false })
             }
@@ -484,21 +484,21 @@ mod listing_tests {
 
     #[test]
     fn loading_captions_name_the_place() {
-        assert_eq!(loading_caption(&Location::Directory(PathBuf::from("/home/me/docs")), None), "loading docs…");
-        assert_eq!(loading_caption(&Location::Recent, None), "loading recent files…");
-        assert_eq!(loading_caption(&Location::Starred, None), "loading starred…");
+        assert_eq!(loading_caption(&Location::Directory(PathBuf::from("/home/me/docs")), None), "Loading docs…");
+        assert_eq!(loading_caption(&Location::Recent, None), "Loading recent files…");
+        assert_eq!(loading_caption(&Location::Starred, None), "Loading starred…");
         assert_eq!(
             loading_caption(
                 &Location::Directory(PathBuf::from("/data/Trash/files")),
                 Some(Path::new("/data/Trash/files"))
             ),
-            "loading trash…"
+            "Loading Trash…"
         );
     }
 
     #[test]
     fn a_root_folder_falls_back_to_its_path() {
-        assert_eq!(loading_caption(&Location::Directory(PathBuf::from("/")), None), "loading /…");
+        assert_eq!(loading_caption(&Location::Directory(PathBuf::from("/")), None), "Loading /…");
     }
 
     #[test]

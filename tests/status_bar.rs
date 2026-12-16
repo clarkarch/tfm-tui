@@ -444,7 +444,7 @@ fn a_failed_save_keeps_the_live_bar_setting() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("0 selected"), "the live bar hides:\n{text}");
-    assert!(text.contains("config not saved"), "the save failure shows:\n{text}");
+    assert!(text.contains("Settings not saved"), "the save failure shows:\n{text}");
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }

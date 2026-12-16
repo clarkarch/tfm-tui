@@ -122,11 +122,7 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
             }
             let text = String::from_utf8_lossy(payload).into_owned();
             runtime.dnd.log(&format!("terminal error {text}"));
-            runtime.push_error(
-                app,
-                "Drag failed",
-                if text.is_empty() { "The terminal rejected the drag." } else { &text },
-            );
+            runtime.push_error(app, "Couldn't drop", if text.is_empty() { "The terminal refused it." } else { &text });
             feed(runtime, app, DndEvent::Cancel);
         }
         other => runtime.dnd.log(&format!("ignored {other:?}")),
@@ -183,7 +179,7 @@ fn incoming_drop(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, p
         runtime.dnd.log("incoming drop in a virtual location");
         write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
         feed(runtime, app, DndEvent::Incoming(IncomingEvent::Leave));
-        runtime.push_info(app, "Drop", "Drops need a real folder");
+        runtime.push_info(app, "Can't drop here", "Drop onto a folder.");
         return;
     }
     feed(runtime, app, DndEvent::Incoming(IncomingEvent::Landed { mime_index: index }));
@@ -348,7 +344,7 @@ pub(super) fn self_drop(runtime: &mut ShellRuntime, app: &App, target: Option<Ta
                 write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
             } else {
                 runtime.dnd.log("self drop terminal refused");
-                runtime.push_info(app, "Terminal", "The terminal cannot take this drop");
+                runtime.push_info(app, "Can't drop here", "The terminal can't take it.");
                 write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
             }
         }
@@ -412,7 +408,7 @@ pub(super) fn apply_incoming(runtime: &mut ShellRuntime, app: &App, effect: crat
     use crate::dnd::IncomingEffect;
     match effect {
         IncomingEffect::Write(frame) => write_frame(runtime, app, &frame, incoming_label(&frame)),
-        IncomingEffect::ReportToast(message) => runtime.push_error(app, "Drop failed", &message),
+        IncomingEffect::ReportToast(message) => runtime.push_error(app, "Couldn't drop", &message),
         IncomingEffect::Cancel | IncomingEffect::Finish => {
             runtime.remote.clear_timeouts(app);
             runtime.remote.clear();
@@ -438,7 +434,7 @@ fn land(runtime: &mut ShellRuntime, app: &App, paths: Vec<PathBuf>) {
         return;
     }
     let Location::Directory(cwd) = runtime.browser.location() else {
-        runtime.push_info(app, "Drops need a real folder", "Drop onto a directory.");
+        runtime.push_info(app, "Can't drop here", "Drop onto a folder.");
         return;
     };
     let cwd = cwd.clone();

@@ -651,7 +651,7 @@ fn write_temporary(
     }
     Err(ConfigSaveError::CreateTemporary {
         path: parent.to_owned(),
-        source: io::Error::new(io::ErrorKind::AlreadyExists, "could not create a unique temporary config file"),
+        source: io::Error::new(io::ErrorKind::AlreadyExists, "couldn't create a temporary settings file"),
     })
 }
 
@@ -753,42 +753,40 @@ impl fmt::Display for ConfigSaveError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ReadExisting { path, source } => {
-                write!(formatter, "cannot read config {}: {source}", quoted_path(path))
+                write!(formatter, "couldn't read settings from {}: {source}", quoted_path(path))
             }
             Self::Utf8Existing { path, source } => {
-                write!(formatter, "cannot read config {}: file is not valid UTF-8: {source}", quoted_path(path))
+                write!(formatter, "couldn't read settings {}: invalid UTF-8: {source}", quoted_path(path))
             }
             Self::ParseExisting { path, source } => {
-                write!(formatter, "cannot parse config {}: {source}", quoted_path(path))
+                write!(formatter, "couldn't read settings from {}: {source}", quoted_path(path))
             }
             Self::TooLarge { path, cap } => {
-                write!(formatter, "cannot save config {}: file is larger than {cap} bytes", quoted_path(path))
+                write!(formatter, "couldn't save settings to {}: over {cap} bytes", quoted_path(path))
             }
             Self::InvalidSection { section, path } => {
-                write!(formatter, "cannot save config {}: '[{section}]' must be a table", quoted_path(path))
+                write!(formatter, "couldn't save settings to {}: '[{section}]' must be a table", quoted_path(path))
             }
             Self::CreateDirectory { path, source } => {
-                write!(formatter, "cannot create config directory {}: {source}", quoted_path(path))
+                write!(formatter, "couldn't create the settings folder {}: {source}", quoted_path(path))
             }
             Self::CreateTemporary { path, source } => {
-                write!(formatter, "cannot create temporary config {}: {source}", quoted_path(path))
+                write!(formatter, "couldn't create a temporary file at {}: {source}", quoted_path(path))
             }
             Self::WriteTemporary { path, source } => {
-                write!(formatter, "cannot write temporary config {}: {source}", quoted_path(path))
+                write!(formatter, "couldn't write {}: {source}", quoted_path(path))
             }
-            Self::SyncTemporary { path, source } => {
-                write!(formatter, "cannot sync temporary config {}: {source}", quoted_path(path))
-            }
+            Self::SyncTemporary { path, source } => write!(formatter, "couldn't save {}: {source}", quoted_path(path)),
             Self::ChmodTemporary { path, source } => {
-                write!(formatter, "cannot set the mode on temporary config {}: {source}", quoted_path(path))
+                write!(formatter, "couldn't set permissions on {}: {source}", quoted_path(path))
             }
             Self::ReplaceTarget { path, source } => {
-                write!(formatter, "cannot replace config {}: {source}", quoted_path(path))
+                write!(formatter, "couldn't replace {}: {source}", quoted_path(path))
             }
             Self::SyncDirectory { path, source } => {
-                write!(formatter, "cannot sync config directory {}: {source}", quoted_path(path))
+                write!(formatter, "couldn't save the settings folder {}: {source}", quoted_path(path))
             }
-            Self::Serialize { source } => write!(formatter, "cannot render config as TOML: {source}"),
+            Self::Serialize { source } => write!(formatter, "couldn't write the settings as TOML: {source}"),
         }
     }
 }
@@ -1176,7 +1174,7 @@ mod tests {
         assert_eq!(table["advanced"]["debug-overlay-corner"].as_str(), Some("bottom-right"));
         assert_eq!(table["advanced"]["notAKey"].as_bool(), Some(true));
         assert!(contents.contains("# Diagnostics and maintenance settings."));
-        assert!(contents.contains("# Show native frame statistics. Costs one repaint per second while idle."));
+        assert!(contents.contains("# Show frame statistics. Redraws once a second while idle."));
         assert!(contents.contains("# Choose where the panel sits."));
     }
 
@@ -1204,12 +1202,12 @@ mod tests {
         assert_eq!(table["performance"]["notAKey"].as_bool(), Some(true));
         assert_eq!(table["status-bar"]["enabled"].as_bool(), Some(false), "other sections survive");
         assert!(contents.contains("# Cache and rendering settings."));
-        assert!(contents.contains("# Mount only the visible rows plus a small overscan."));
-        assert!(contents.contains("# Off mounts every file, which costs memory in very large folders."));
-        assert!(contents.contains("# Paint directory and search results page by page as they arrive."));
-        assert!(contents.contains("# Off waits for the whole read before the first tile, as before."));
+        assert!(contents.contains("# Draw only the visible rows plus a few more."));
+        assert!(contents.contains("# Off draws every file, which uses more memory in huge folders."));
+        assert!(contents.contains("# Show files and search results page by page as they arrive."));
+        assert!(contents.contains("# Off waits for the whole folder before the first item."));
         assert!(contents.contains("# Glide wheel notches and focus reveals instead of jumping."));
-        assert!(contents.contains("# Burst drain budget in milliseconds, from 0 to 800; 0 is instant."));
+        assert!(contents.contains("# How long a scroll takes to settle, from 0 to 800; 0 is instant."));
     }
 
     #[test]
@@ -1266,9 +1264,7 @@ mod tests {
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["appearance"]["transparent-bg"].as_str(), Some("force"));
         assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
-        assert!(
-            contents.contains("# Force the terminal background through the workspace; off keeps the configured fill.")
-        );
+        assert!(contents.contains("# Show your terminal background behind the app; off keeps the set color."));
     }
 
     #[test]

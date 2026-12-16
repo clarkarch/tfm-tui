@@ -107,7 +107,7 @@ pub struct HomeNotSet;
 
 impl fmt::Display for HomeNotSet {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("the home directory is not set")
+        formatter.write_str("the home folder is not set")
     }
 }
 

@@ -225,11 +225,11 @@ fn f4_opens_and_closes_the_terminal_drawer() {
 
     app.press("f4");
     let open = app.render().text();
-    assert!(open.contains("terminal ·"), "the terminal is open:\n{open}");
+    assert!(open.contains("Terminal ·"), "the terminal is open:\n{open}");
 
     app.press("f4");
     let closed = app.render().text();
-    assert!(!closed.contains("terminal ·"), "the terminal is closed:\n{closed}");
+    assert!(!closed.contains("Terminal ·"), "the terminal is closed:\n{closed}");
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn the_terminal_header_close_button_closes_the_drawer() {
     app.press("f4");
     let open = app.render();
     let row = u16::try_from(
-        open.text().lines().position(|line| line.contains("terminal ·")).expect("the drawer title is painted"),
+        open.text().lines().position(|line| line.contains("Terminal ·")).expect("the drawer title is painted"),
     )
     .expect("the drawer row fits a terminal");
     // The drawer is the last row of the file column at width 80: the sidebar
@@ -250,7 +250,7 @@ fn the_terminal_header_close_button_closes_the_drawer() {
     // padding at column 79.
     app.click(78, row);
     let closed = app.render().text();
-    assert!(!closed.contains("terminal ·"), "the close button closes the drawer:\n{closed}");
+    assert!(!closed.contains("Terminal ·"), "the close button closes the drawer:\n{closed}");
 }
 
 #[test]
@@ -333,7 +333,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
 
     app.press("f4");
     let with_terminal = app.render();
-    let terminal_title = text_cell(&with_terminal, "terminal ·")?;
+    let terminal_title = text_cell(&with_terminal, "Terminal ·")?;
     assert_eq!(terminal_title.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(terminal_title.bg, OpenColor::rgb(0x01, 0x04, 0x09));
     Ok(())

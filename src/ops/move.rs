@@ -102,7 +102,7 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
     let to_parent = dir::open_dir(&to_parent_path)?;
     check_guard(&from_parent, &from_name, job.guard)?;
     let Some(base) = to_name.file_name() else {
-        return Err(Fault::Failed(format!("no name in {}", to_name.display())));
+        return Err(Fault::Failed(format!("The destination has no name: {}", to_name.display())));
     };
     let mut final_name = match job.landing {
         Landing::Unique => unique_name(&to_parent, base)?,
@@ -112,7 +112,7 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
     let landing_path = loop {
         attempts = attempts.saturating_add(1);
         if attempts > UNIQUE_ATTEMPTS {
-            return Err(Fault::Failed(format!("could not claim a landing for {}", base.to_string_lossy())));
+            return Err(Fault::Failed(format!("Couldn't find a free name for {}.", base.to_string_lossy())));
         }
         let landing_path = to_parent_path.join(&final_name);
         if stat::stat_at(&to_parent, Path::new(&final_name)).is_ok() {
@@ -124,11 +124,11 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
                     continue;
                 }
                 (_, Conflict::Fail) => {
-                    return Err(Fault::Failed(format!("{} already exists", final_name.to_string_lossy())));
+                    return Err(Fault::Failed(format!("That name is taken: {}.", final_name.to_string_lossy())));
                 }
                 (_, Conflict::Replace) => {
                     let Some(root) = job.trash_root.as_ref() else {
-                        return Err(Fault::Failed("no trash root for a replace landing".to_owned()));
+                        return Err(Fault::Failed("No Trash is available to replace it.".to_owned()));
                     };
                     stash_victim(&to_parent, &final_name, &landing_path, root, sink, job.id, controls)?;
                 }
@@ -152,7 +152,7 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
                 // between attempts). Stash that one; when the name is free the
                 // failure was not a conflict, so keep the original error.
                 let Some(root) = job.trash_root.as_ref() else {
-                    return Err(Fault::Failed(format!("{} already exists", final_name.to_string_lossy())));
+                    return Err(Fault::Failed(format!("That name is taken: {}.", final_name.to_string_lossy())));
                 };
                 stash_victim(&to_parent, &final_name, &landing_path, root, sink, job.id, controls)?;
                 rename_noreplace(&from_parent, &from_name, &to_parent, Path::new(&final_name))?;
@@ -190,7 +190,7 @@ fn copy_then_delete(
     match delete::run(sink, controls, &super::DeleteJob::new(job.from.clone())) {
         Ok(()) | Err(Fault::Cancelled | Fault::Skipped) => Ok(()),
         Err(Fault::Failed(message) | Fault::Partial(message)) => {
-            Err(Fault::Partial(format!("{} stays; source removal failed: {message}", job.to.display())))
+            Err(Fault::Partial(format!("{} stays; couldn't remove the source: {message}", job.to.display())))
         }
         Err(Fault::TimedOut) => Err(Fault::TimedOut),
     }

@@ -246,9 +246,9 @@ pub enum SearchError {
 impl fmt::Display for SearchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Open { path, source } => write!(formatter, "cannot search {}: {source}", path.display()),
-            Self::Read { path, source } => write!(formatter, "cannot read {}: {source}", path.display()),
-            Self::NotDirectory { path } => write!(formatter, "cannot search {}: not a directory", path.display()),
+            Self::Open { path, source } => write!(formatter, "Couldn't search {}: {source}", path.display()),
+            Self::Read { path, source } => write!(formatter, "Couldn't read {}: {source}", path.display()),
+            Self::NotDirectory { path } => write!(formatter, "Can't search {}: it is not a folder.", path.display()),
         }
     }
 }

@@ -107,10 +107,10 @@ fn f10_opens_the_picker_on_a_focused_file() -> TestResult {
     app.click(column + 1, row);
     app.render();
     app.press("f10");
-    assert!(wait(&app, "Open with…"), "the picker opens:\n{}", app.render().text());
+    assert!(wait(&app, "Open With"), "the picker opens:\n{}", app.render().text());
     app.press("escape");
     app.advance(Duration::from_millis(60));
-    assert!(!app.render().text().contains("Open with…"), "escape closes the picker");
+    assert!(!app.render().text().contains("Open With"), "escape closes the picker");
     Ok(())
 }
 
@@ -123,7 +123,7 @@ fn f10_without_a_target_toasts() -> TestResult {
     app.press("f10");
     let noticed = app.wait_until(Duration::from_secs(5), || {
         app.advance(Duration::from_millis(20));
-        app.render().text().contains("Select one item")
+        app.render().text().contains("Nothing to open")
     });
     assert!(noticed, "the toast shows:\n{}", app.render().text());
     Ok(())
@@ -147,7 +147,7 @@ fn the_picker_scrim_matches_the_menu_scrim() -> TestResult {
     app.click(column + 1, row);
     app.render();
     app.press("f10");
-    assert!(wait(&app, "Open with…"), "the picker opens:\n{}", app.render().text());
+    assert!(wait(&app, "Open With"), "the picker opens:\n{}", app.render().text());
     let picker = app.render();
     let picker_scrim = picker.cell(0, 0).ok_or_else(|| io::Error::other("the picker scrim cell"))?.bg;
     assert_eq!(menu_scrim, picker_scrim, "one scrim shade covers the menu and every dialog");
@@ -165,6 +165,6 @@ fn the_open_with_row_opens_the_picker() -> TestResult {
     assert!(wait(&app, "Open With…"), "the menu opens:\n{}", app.render().text());
     let (row_column, row_row) = cell_of(&app, "Open With…");
     app.click(row_column + 2, row_row);
-    assert!(wait(&app, "Open with…"), "the picker opens:\n{}", app.render().text());
+    assert!(wait(&app, "Open With"), "the picker opens:\n{}", app.render().text());
     Ok(())
 }

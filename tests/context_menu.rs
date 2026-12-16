@@ -104,7 +104,7 @@ fn right_click_opens_an_anchored_menu_and_escape_closes_it() -> TestResult {
     let x = 30;
     app.mouse(MouseEventKind::Down(MouseButton::Right), x, 3);
     assert!(wait(&app, "Copy"), "the menu opens on the pointer");
-    assert!(!app.render().text().contains("Customize this menu..."), "the customize row stays off by default");
+    assert!(!app.render().text().contains("Customize This Menu…"), "the customize row stays off by default");
     app.press("escape");
     app.advance(Duration::from_millis(40));
     assert!(!app.render().text().contains("Move to Trash"));
@@ -140,7 +140,7 @@ fn right_click_on_a_selected_member_keeps_the_selection() -> TestResult {
     app.render();
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
     let _ = wait(&app, "Copy");
-    assert!(wait(&app, "Copy 2 items"), "the labels show the count");
+    assert!(wait(&app, "Copy 2 Items"), "the labels show the count");
     Ok(())
 }
 
@@ -159,7 +159,7 @@ fn the_count_toggle_off_keeps_plain_labels() -> TestResult {
     let _ = wait(&app, "Copy");
     let text = app.render().text();
     assert!(text.contains("Move to Trash"), "{text}");
-    assert!(!text.contains("Copy 2 items"), "no count reaches the labels:\n{text}");
+    assert!(!text.contains("Copy 2 Items"), "no count reaches the labels:\n{text}");
     Ok(())
 }
 
@@ -226,7 +226,7 @@ fn the_settings_category_shows_the_tabs() -> TestResult {
     }
     app.press("enter");
     let text = app.render().text();
-    assert!(text.contains("Choose a surface"), "the category help shows:\n{text}");
+    assert!(text.contains("Pick a surface"), "the category help shows:\n{text}");
     assert!(text.contains("Layout"), "the Layout tab shows:\n{text}");
     assert!(text.contains("Extras"), "the Extras tab shows:\n{text}");
     Ok(())
@@ -718,8 +718,8 @@ fn toggling_row_options_remounts_the_next_menu() -> TestResult {
     assert!(wait(&app, "Layout"), "the page opens");
     click_text(&app, "Extras");
     app.advance(Duration::from_millis(60));
-    assert!(wait(&app, "Show icons in menus"), "the Extras tab opens");
-    click_text(&app, "Show icons in menus");
+    assert!(wait(&app, "Show icons"), "the Extras tab opens");
+    click_text(&app, "Show icons");
     app.press("enter");
     app.advance(Duration::from_millis(60));
     // Shortcut hints start off, so turn them on to prove the remount follows
@@ -752,9 +752,9 @@ fn a_customize_row_click_opens_the_settings_page() -> TestResult {
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
     assert!(wait(&app, "Copy"), "the menu opens");
-    click_text(&app, "Customize this menu...");
+    click_text(&app, "Customize This Menu…");
     app.advance(Duration::from_millis(80));
-    assert!(wait(&app, "Choose a surface"), "the settings page opens:\n{}", app.render().text());
+    assert!(wait(&app, "Pick a surface"), "the settings page opens:\n{}", app.render().text());
     Ok(())
 }
 
@@ -773,7 +773,7 @@ fn the_header_shortcuts_and_customize_row_paint_when_enabled() -> TestResult {
     assert!(wait(&app, "New File"), "the background menu opens");
     let text = app.render().text();
     assert!(text.contains("tfm-context-"), "the target header shows the directory:\n{text}");
-    assert!(text.contains("Customize this menu..."), "the customize row shows:\n{text}");
+    assert!(text.contains("Customize This Menu…"), "the customize row shows:\n{text}");
     assert!(text.contains("ctrl+meta+n"), "shortcut hints show:\n{text}");
     Ok(())
 }
@@ -854,9 +854,12 @@ fn shift_delete_outside_the_trash_reports_and_a_right_click_still_opens() -> Tes
     app.press("shift+delete");
     // Toasts enter from the right, so keep the clock moving for the text to
     // reach the frame.
+    // The toast card caps its width, so the long title is truncated: check the
+    // visible prefix together with the body it carries.
     let noticed = app.wait_until(Duration::from_secs(5), || {
         app.advance(Duration::from_millis(20));
-        app.render().text().contains("Already in Trash")
+        let text = app.render().text();
+        text.contains("Can't delete") && text.contains("Open Trash first.")
     });
     assert!(noticed, "the notice shows:\n{}", app.render().text());
     app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
@@ -993,10 +996,11 @@ fn the_extract_and_compress_menu_rows_dispatch() -> TestResult {
 
     let (column, row) = cell_of(&app, "alpha.txt");
     app.mouse(MouseEventKind::Down(MouseButton::Right), column + 1, row);
-    assert!(wait(&app, "Compress To..."), "the compress row is offered for a real file");
-    let (row_column, row_row) = cell_of(&app, "Compress To...");
+    assert!(wait(&app, "Compress To…"), "the compress row is offered for a real file");
+    let (row_column, row_row) = cell_of(&app, "Compress To…");
     app.click(row_column + 2, row_row);
-    assert!(wait(&app, "Compress To"), "the format picker opens from the row");
+    assert!(wait(&app, "Compress"), "the format picker opens from the row");
+    assert!(!app.render().text().contains("Compress To…"), "the menu closes behind the picker");
     app.press("escape");
     Ok(())
 }

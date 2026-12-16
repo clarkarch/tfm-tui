@@ -247,7 +247,7 @@ fn render_style(style: UiStyle, width: u16, height: u16) {
     conflict_app.press("ctrl+v");
     conflict_app.advance(Duration::from_millis(500));
 
-    wait(&conflict_app, "Keep both");
+    wait(&conflict_app, "Keep Both");
     conflict_app.advance(Duration::from_millis(80));
     save(&conflict_app, &format!("context-{name}-{size}-conflict"));
 }

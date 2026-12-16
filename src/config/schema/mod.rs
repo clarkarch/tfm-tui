@@ -453,7 +453,7 @@ const THEME_NAME_SPEC: SettingSpec = SettingSpec {
     label: "Theme",
     category: SettingsCategory::Appearance,
     default_text: "tokyonight",
-    help: "Pick a built-in theme, or System to follow the shell.",
+    help: "Pick a theme, or System to match your terminal.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -495,7 +495,7 @@ const TRANSPARENT_BG_SPEC: SettingSpec = SettingSpec {
     label: "Transparent background",
     category: SettingsCategory::Appearance,
     default_text: "off",
-    help: "Force the terminal background through the workspace; off keeps the configured fill.",
+    help: "Show your terminal background behind the app; off keeps the set color.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -523,8 +523,8 @@ const ICON_TRANSPARENCY_SPEC: SettingSpec = SettingSpec {
     label: "Icon transparency",
     category: SettingsCategory::Appearance,
     default_text: "flatten",
-    help: "Choose how icon alpha reaches the terminal.",
-    tradeoff: Some("Flattened icons are consistent across image protocols."),
+    help: "Choose how transparent icons look.",
+    tradeoff: Some("Flat icons look the same in every terminal."),
     presentation: SettingsPresentation::Hidden,
     gate: None,
 };
@@ -533,8 +533,8 @@ const ICON_TRANSPARENCY_SPEC: SettingSpec = SettingSpec {
 const ICON_MODE_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::IconMode, section: "appearance", toml_key: "icon-mode", kind: SettingKind::IconMode,
     label: "Icon mode", category: SettingsCategory::Appearance, default_text: "raster",
-    help: "Choose raster images, half blocks, or terminal glyphs.",
-    tradeoff: Some("Glyph mode needs your terminal font to carry the glyphs."),
+    help: "Choose pictures, half blocks, or text symbols.",
+    tradeoff: Some("Symbols need a font that has them."),
     presentation: SettingsPresentation::Choice, gate: None,
 };
 
@@ -546,7 +546,7 @@ const THUMBNAIL_FIT_SPEC: SettingSpec = SettingSpec {
     label: "Thumbnail fit",
     category: SettingsCategory::Appearance,
     default_text: "fit",
-    help: "Fit letterboxes, crop fills the slot, and stretch distorts.",
+    help: "Fit shows it all, crop fills the box, stretch distorts.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -602,7 +602,7 @@ const FILE_VIEW_SORT_DIRECTION_SPEC: SettingSpec = SettingSpec {
     label: "Sort direction",
     category: SettingsCategory::FileView,
     default_text: "ascending",
-    help: "Reverse the natural direction of the sort mode.",
+    help: "Flip the sort order.",
     tradeoff: None,
     presentation: SettingsPresentation::Hidden,
     gate: None,
@@ -742,7 +742,7 @@ const FILE_SEARCH_ARROW_NAVIGATION_SPEC: SettingSpec = SettingSpec {
     label: "Navigate during search",
     category: SettingsCategory::FileView,
     default_text: "true",
-    help: "The arrow keys move the highlight through the file view while the search box is open, instead of moving the query caret.",
+    help: "Arrow keys move the highlight while the search box is open, not the text cursor.",
     tradeoff: Some("Off keeps the arrows in the query."),
     presentation: SettingsPresentation::Choice,
     gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::TypeToSearch), allowed: &["true"] }),
@@ -756,8 +756,8 @@ const FILE_RECURSIVE_SEARCH_SPEC: SettingSpec = SettingSpec {
     label: "Recursive search",
     category: SettingsCategory::FileView,
     default_text: "false",
-    help: "Search the whole subtree instead of the open folder.",
-    tradeoff: Some("A big subtree takes longer than the open folder."),
+    help: "Search every folder inside this one, not just the open folder.",
+    tradeoff: Some("A big folder tree takes longer."),
     presentation: SettingsPresentation::Choice,
     gate: None,
 };
@@ -781,10 +781,10 @@ const FILE_HIDDEN_FOLDER_MUTED_SPEC: SettingSpec = SettingSpec {
     section: "file-view",
     toml_key: "hidden-muted",
     kind: SettingKind::Boolean,
-    label: "Muted hidden entries",
+    label: "Muted hidden items",
     category: SettingsCategory::FileView,
     default_text: "true",
-    help: "Tint dot-prefixed entries and their icons in the muted text color.",
+    help: "Dim dotfiles and their icons.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -840,7 +840,7 @@ const SIDEBAR_TITLE_SPEC: SettingSpec = SettingSpec {
     label: "Title",
     category: SettingsCategory::Sidebar,
     default_text: "tfm",
-    help: "Paint the accent tfm wordmark with its tagline, the sidebar-colored Files wordmark, or nothing above the sidebar.",
+    help: "Show the tfm wordmark, the Files wordmark, or nothing above the sidebar.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -854,7 +854,7 @@ const SIDEBAR_FOLDER_ICONS_SPEC: SettingSpec = SettingSpec {
     label: "Folder icons",
     category: SettingsCategory::Sidebar,
     default_text: "true",
-    help: "Show the XDG user folder identity icons.",
+    help: "Show the icon for each user folder.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -924,7 +924,7 @@ const SIDEBAR_SHOW_USER_DIRS_SPEC: SettingSpec = SettingSpec {
     label: "User folders",
     category: SettingsCategory::Sidebar,
     default_text: "true",
-    help: "Show XDG user folders like Documents and Downloads.",
+    help: "Show folders like Documents and Downloads.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -938,7 +938,7 @@ const SIDEBAR_SHOW_BOOKMARKS_SPEC: SettingSpec = SettingSpec {
     label: "Bookmarks",
     category: SettingsCategory::Sidebar,
     default_text: "true",
-    help: "Show GTK bookmarks in the sidebar.",
+    help: "Show your saved bookmarks.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1050,7 +1050,7 @@ const TERMINAL_OPEN_AT_HOME_SPEC: SettingSpec = SettingSpec {
     label: "Open at home",
     category: SettingsCategory::Terminal,
     default_text: "false",
-    help: "Start the shell in your home directory.",
+    help: "Start the shell in your home folder.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1064,7 +1064,7 @@ const TERMINAL_SHELL_SPEC: SettingSpec = SettingSpec {
     label: "Shell",
     category: SettingsCategory::Terminal,
     default_text: "",
-    help: "The shell program; empty uses $SHELL.",
+    help: "The shell to run. Empty uses your login shell.",
     tradeoff: None,
     presentation: SettingsPresentation::Hidden,
     gate: None,
@@ -1162,7 +1162,7 @@ const STATUS_BAR_COUNT_SPEC: SettingSpec = SettingSpec {
     label: "Count",
     category: SettingsCategory::StatusBar,
     default_text: "selected",
-    help: "Print no count, the selected count, or the selected count with the visible total.",
+    help: "Show no count, the selected count, or the selected count with the visible total.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1176,7 +1176,7 @@ const STATUS_BAR_SHOW_SIZE_SPEC: SettingSpec = SettingSpec {
     label: "Show size",
     category: SettingsCategory::StatusBar,
     default_text: "true",
-    help: "Print the selected byte sum.",
+    help: "Show the total size of the selection.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1190,7 +1190,7 @@ const STATUS_BAR_SIZE_FORMAT_SPEC: SettingSpec = SettingSpec {
     label: "Size format",
     category: SettingsCategory::StatusBar,
     default_text: "human",
-    help: "Print compact units or the exact byte count.",
+    help: "Show short units or the exact byte count.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::ShowSize), allowed: &["true"] }),
@@ -1204,7 +1204,7 @@ const STATUS_BAR_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
     label: "Show hidden count",
     category: SettingsCategory::StatusBar,
     default_text: "false",
-    help: "Count the hidden entries in the open folder.",
+    help: "Count hidden items in the open folder.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1232,7 +1232,7 @@ const STATUS_BAR_SHOW_SORT_SPEC: SettingSpec = SettingSpec {
     label: "Show sort",
     category: SettingsCategory::StatusBar,
     default_text: "false",
-    help: "Print the live sort mode and direction.",
+    help: "Show the live sort mode and direction.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1246,7 +1246,7 @@ const STATUS_BAR_SHOW_VIEW_SPEC: SettingSpec = SettingSpec {
     label: "Show view",
     category: SettingsCategory::StatusBar,
     default_text: "false",
-    help: "Print the live grid or list view.",
+    help: "Show the live grid or list view.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1274,7 +1274,7 @@ const STATUS_BAR_POSITION_SPEC: SettingSpec = SettingSpec {
     label: "Position",
     category: SettingsCategory::StatusBar,
     default_text: "bottom",
-    help: "Place the bar at the bottom or above the directory bar.",
+    help: "Place the bar at the bottom or above the path bar.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1330,7 +1330,7 @@ const DOUBLE_CLICK_MS_SPEC: SettingSpec = SettingSpec {
     label: "Double-click window",
     category: SettingsCategory::Behavior,
     default_text: "300",
-    help: "Milliseconds between two clicks that open an entry, from 100 to 2000.",
+    help: "Milliseconds between two clicks that open an item, from 100 to 2000.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1358,7 +1358,7 @@ const LOADING_DELAY_MS_SPEC: SettingSpec = SettingSpec {
     label: "Loading delay",
     category: SettingsCategory::Behavior,
     default_text: "150",
-    help: "Delay before the loading placeholder paints, from 0 to 5000; 0 paints it at once and large values keep the previous listing.",
+    help: "Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1400,8 +1400,8 @@ const SMOOTH_SCROLL_MS_SPEC: SettingSpec = SettingSpec {
     label: "Smooth scroll duration",
     category: SettingsCategory::Behavior,
     default_text: "160",
-    help: "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.",
-    tradeoff: Some("A longer drain spreads the same burst thinner and feels softer."),
+    help: "How long a scroll takes to settle, from 0 to 800; 0 is instant.",
+    tradeoff: Some("A longer time spreads the scroll and feels softer."),
     presentation: SettingsPresentation::Choice,
     gate: Some(SettingGate { key: ConfigKey::Behavior(BehaviorKey::SmoothScrolling), allowed: &["true"] }),
 };
@@ -1456,8 +1456,8 @@ const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
     label: "Keymap preset",
     category: SettingsCategory::Keys,
     default_text: "tfm",
-    help: "Choose the TfM or Yazi key bindings.",
-    tradeoff: Some("Switching presets replaces every binding that was not remapped."),
+    help: "Choose the TfM or Yazi shortcuts.",
+    tradeoff: Some("Switching presets replaces every shortcut you did not set yourself."),
     presentation: SettingsPresentation::Choice,
     gate: None,
 };
@@ -1470,7 +1470,7 @@ const DEBUG_OVERLAY_SPEC: SettingSpec = SettingSpec {
     label: "Debug overlay",
     category: SettingsCategory::Advanced,
     default_text: "false",
-    help: "Show native frame statistics. Costs one repaint per second while idle.",
+    help: "Show frame statistics. Redraws once a second while idle.",
     tradeoff: Some("The panel covers 40x11 cells and needs at least a 42x13 terminal."),
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1512,7 +1512,7 @@ const CONTEXT_SHOW_ICONS_SPEC: SettingSpec = SettingSpec {
     label: "Show icons",
     category: SettingsCategory::ContextMenu,
     default_text: "true",
-    help: "Put a semantic icon on every command row.",
+    help: "Show an icon on every command row.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1526,7 +1526,7 @@ const CONTEXT_SHOW_SHORTCUTS_SPEC: SettingSpec = SettingSpec {
     label: "Show shortcut hints",
     category: SettingsCategory::ContextMenu,
     default_text: "false",
-    help: "Right-align the live key binding for a command.",
+    help: "Show each command's shortcut on the right.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -1565,7 +1565,7 @@ const CONTEXT_SHOW_CUSTOMIZE_SPEC: SettingSpec = SettingSpec {
     section: "context-menu",
     toml_key: "show-customize-row",
     kind: SettingKind::Boolean,
-    label: "Show Customize this menu",
+    label: "Show Customize row",
     category: SettingsCategory::ContextMenu,
     default_text: "false",
     help: "Put the editor shortcut at the bottom of every menu.",
@@ -2419,7 +2419,7 @@ impl ValidationError {
     }
 
     fn terminal_shell() -> Self {
-        Self { expected: "a shell program path or name", fallback: "$SHELL" }
+        Self { expected: "a shell program path or name", fallback: "your login shell" }
     }
 
     fn color() -> Self {
@@ -2667,7 +2667,7 @@ impl ValidationError {
     }
 
     fn shortcut_list() -> Self {
-        Self { expected: "an array of shortcut strings", fallback: "the preset binding" }
+        Self { expected: "an array of shortcut strings", fallback: "the preset shortcut" }
     }
 }
 
@@ -2756,7 +2756,7 @@ mod tests {
         assert_eq!(rows[15].label, "Navigate during search");
         assert_eq!(rows[16].label, "Recursive search");
         assert_eq!(rows[17].label, "Match highlight");
-        assert_eq!(rows[18].label, "Muted hidden entries");
+        assert_eq!(rows[18].label, "Muted hidden items");
         assert_eq!(rows[19].label, "Folder icons");
         assert_eq!(rows[20].label, "Sidebar width");
         assert_eq!(rows[21].label, "Section titles");
@@ -2810,7 +2810,7 @@ mod tests {
         assert_eq!(rows[68].label, "Show shortcut hints");
         assert_eq!(rows[69].label, "Count items in labels");
         assert_eq!(rows[70].label, "Show target header");
-        assert_eq!(rows[71].label, "Show Customize this menu");
+        assert_eq!(rows[71].label, "Show Customize row");
         assert_eq!(rows[72].label, "Type-ahead");
         assert_eq!(rows[73].label, "Animate reordering");
         assert_eq!(rows[74].label, "Reorder length");
@@ -2839,38 +2839,35 @@ mod tests {
             7,
             "the performance category carries windowing, streaming, three thumbnail keys, the icon cache, and the archive index cache"
         );
-        assert_eq!(rows[0].help, "Pick a built-in theme, or System to follow the shell.");
+        assert_eq!(rows[0].help, "Pick a theme, or System to match your terminal.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
-        assert_eq!(rows[3].help, "Force the terminal background through the workspace; off keeps the configured fill.");
+        assert_eq!(rows[3].help, "Show your terminal background behind the app; off keeps the set color.");
         assert_eq!(rows[4].help, "Choose filled or outline icon artwork.");
-        assert_eq!(rows[5].help, "Choose raster images, half blocks, or terminal glyphs.");
-        assert_eq!(rows[6].help, "Fit letterboxes, crop fills the slot, and stretch distorts.");
-        assert_eq!(
-            rows[15].help,
-            "The arrow keys move the highlight through the file view while the search box is open, instead of moving the query caret."
-        );
-        assert_eq!(rows[18].help, "Tint dot-prefixed entries and their icons in the muted text color.");
+        assert_eq!(rows[5].help, "Choose pictures, half blocks, or text symbols.");
+        assert_eq!(rows[6].help, "Fit shows it all, crop fills the box, stretch distorts.");
+        assert_eq!(rows[15].help, "Arrow keys move the highlight while the search box is open, not the text cursor.");
+        assert_eq!(rows[18].help, "Dim dotfiles and their icons.");
         assert_eq!(rows[19].help, "Show identity, lock, and link artwork on folder tiles.");
-        assert_eq!(rows[23].help, "Show the XDG user folder identity icons.");
+        assert_eq!(rows[23].help, "Show the icon for each user folder.");
         assert_eq!(rows[62].help, "Milliseconds a toast stays, from 1000 to 10000.");
         assert_eq!(rows[63].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
         assert_eq!(rows[64].help, "Slide and fade toasts, and reflow the stack with motion.");
         assert_eq!(rows[66].help, "Open the menu on right click.");
-        assert_eq!(rows[75].help, "Mount only the visible rows plus a small overscan.");
-        assert_eq!(rows[76].help, "Paint directory and search results page by page as they arrive.");
+        assert_eq!(rows[75].help, "Draw only the visible rows plus a few more.");
+        assert_eq!(rows[76].help, "Show files and search results page by page as they arrive.");
         assert_eq!(
             rows[58].help,
-            "Delay before the loading placeholder paints, from 0 to 5000; 0 paints it at once and large values keep the previous listing."
+            "Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing."
         );
         assert_eq!(rows[60].help, "Glide wheel notches and focus reveals instead of jumping.");
-        assert_eq!(rows[61].help, "Burst drain budget in milliseconds, from 0 to 800; 0 is instant.");
+        assert_eq!(rows[61].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
         assert_eq!(rows[77].help, "Show image and video thumbnails instead of icons.");
         assert_eq!(rows[78].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[79].help, "Keep decoded thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[80].help, "Keep rasterized icon coverage off, in memory, or on disk across restarts.");
-        assert_eq!(rows[81].help, "Keep a browsed archive's member index off or in memory.");
-        assert_eq!(rows[82].help, "Show native frame statistics. Costs one repaint per second while idle.");
+        assert_eq!(rows[79].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[80].help, "Keep drawn icons off, in memory, or on disk across restarts.");
+        assert_eq!(rows[81].help, "Keep a browsed archive's file list off or in memory.");
+        assert_eq!(rows[82].help, "Show frame statistics. Redraws once a second while idle.");
         assert_eq!(rows[83].help, "Choose where the panel sits.");
         assert!(rows[60].tradeoff.is_some());
         assert!(rows[61].tradeoff.is_some());
@@ -3194,7 +3191,7 @@ mod tests {
         assert!(loaded.config.performance.windowed_rendering(), "the invalid value falls back to on");
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "config warning: invalid value for 'performance.windowed-rendering': 'yes'; expected true or false; using true"
+            "settings warning: 'performance.windowed-rendering' = 'yes' isn't valid; expected true or false. Using true."
         );
     }
 

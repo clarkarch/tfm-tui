@@ -932,7 +932,7 @@ fn split(path: &std::path::Path) -> Result<(PathBuf, PathBuf), Fault> {
         _ => PathBuf::from("."),
     };
     let Some(name) = path.file_name() else {
-        return Err(Fault::Failed(format!("no name in {}", path.display())));
+        return Err(Fault::Failed(format!("The path has no name: {}", path.display())));
     };
     Ok((parent, PathBuf::from(name)))
 }
@@ -960,7 +960,7 @@ pub(super) fn refuse_descendant(from: &std::path::Path, to: &std::path::Path) ->
         }
     };
     if target == source || target.starts_with(&source) {
-        return Err(Fault::Failed(format!("{} is inside {}", target.display(), source.display())));
+        return Err(Fault::Failed(format!("Can't put {} inside {}.", target.display(), source.display())));
     }
     Ok(())
 }
@@ -1002,7 +1002,7 @@ pub(super) fn unique_name(dirfd: &rustix::fd::OwnedFd, name: &std::ffi::OsStr) -
             return Ok(candidate);
         }
     }
-    Err(Fault::Failed(format!("no free name for {}", name.to_string_lossy())))
+    Err(Fault::Failed(format!("No free name for {}.", name.to_string_lossy())))
 }
 
 /// Stashes an existing destination in the Trash before a replace landing.
@@ -1082,13 +1082,13 @@ pub(super) fn land(
         Landing::Exact => {
             if crate::sys::stat::stat_at(dirfd, name).is_ok() {
                 match conflict {
-                    Conflict::Fail => return Err(Fault::Failed(format!("{} already exists", name.display()))),
+                    Conflict::Fail => return Err(Fault::Failed(format!("That name is taken: {}", name.display()))),
                     Conflict::Replace => {
                         let Some(root) = replace_root else {
-                            return Err(Fault::Failed("no trash root for a replace landing".to_owned()));
+                            return Err(Fault::Failed("No Trash is available to replace it.".to_owned()));
                         };
                         let Some(base) = name.file_name() else {
-                            return Err(Fault::Failed(format!("no name in {}", name.display())));
+                            return Err(Fault::Failed(format!("The destination has no name: {}", name.display())));
                         };
                         stash_victim(dirfd, base, original, root, sink, id, controls)?;
                     }
@@ -1099,10 +1099,10 @@ pub(super) fn land(
                 Ok(()) => {}
                 Err(rustix::io::Errno::EXIST) if conflict == Conflict::Replace => {
                     let Some(root) = replace_root else {
-                        return Err(Fault::Failed(format!("{} already exists", name.display())));
+                        return Err(Fault::Failed(format!("That name is taken: {}", name.display())));
                     };
                     let Some(base) = name.file_name() else {
-                        return Err(Fault::Failed(format!("no name in {}", name.display())));
+                        return Err(Fault::Failed(format!("The destination has no name: {}", name.display())));
                     };
                     stash_victim(dirfd, base, original, root, sink, id, controls)?;
                     crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, name)?;
@@ -1128,7 +1128,7 @@ pub(super) fn rename_noreplace(
         Ok(()) => Ok(()),
         Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS) => {
             if crate::sys::stat::stat_at(to_parent, to).is_ok() {
-                return Err(Fault::Failed(format!("{} already exists", to.display())));
+                return Err(Fault::Failed(format!("That name is taken: {}", to.display())));
             }
             crate::sys::dir::rename_at(from_parent, from, to_parent, to).map_err(Fault::from)
         }

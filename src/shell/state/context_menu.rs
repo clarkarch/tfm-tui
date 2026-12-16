@@ -105,9 +105,13 @@ impl ShellState {
 
     pub(super) fn reset_all_confirm(&mut self) -> Vec<ShellEffect> {
         let count = self.context_menu.commands().len();
+        let commands = match count {
+            1 => "1 custom command is removed".to_owned(),
+            _ => format!("{count} custom commands are removed"),
+        };
         vec![ShellEffect::OpenDialog(crate::shell::dialog::Dialog::confirm(
             "Reset all menus?",
-            &format!("Every layout and {count} custom commands are replaced with defaults."),
+            &format!("Every menu goes back to its defaults, and {commands}."),
             crate::shell::dialog::Consequence::Destructive,
             "Reset",
         ))]

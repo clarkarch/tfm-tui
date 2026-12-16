@@ -206,7 +206,7 @@ fn the_shell_keeps_all_warnings_and_shows_the_first() -> Result<(), Box<dyn std:
     assert_eq!(shell.startup_warnings(), warnings.as_slice());
     let text = app.render().text();
     assert!(
-        text.contains("config warning: invalid value for 'appearance.mode'"),
+        text.contains("settings warning: 'appearance.mode' = 'blue' isn't valid"),
         "the first warning is visible:\n{text}"
     );
     Ok(())
@@ -228,7 +228,7 @@ fn the_removed_show_only_this_key_warns_once_and_still_loads() -> Result<(), Box
     assert_eq!(
         matching,
         vec![
-            "config warning: invalid value for 'context-menu.show-only-this': true; expected a removed setting; using ignored"
+            "settings warning: 'context-menu.show-only-this' = true isn't valid; expected a removed setting. Using ignored."
                 .to_owned()
         ],
         "the removed key warns exactly once"
@@ -253,7 +253,7 @@ fn a_missing_command_line_config_fails_before_opentui_starts() -> Result<(), Box
     assert_eq!(output.stdout, Vec::new());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(path), "the selected path is reported:\n{stderr}");
-    assert!(stderr.contains("file does not exist"), "the missing file is explained:\n{stderr}");
+    assert!(stderr.contains("the file doesn't exist"), "the missing file is explained:\n{stderr}");
     assert!(!stderr.contains("\u{1b}[?1049h"), "the alternate screen did not open:\n{stderr}");
     Ok(())
 }
@@ -268,7 +268,7 @@ fn a_missing_environment_config_fails_before_opentui_starts() -> Result<(), Box<
     assert_eq!(output.stdout, Vec::new());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(path), "the selected path is reported:\n{stderr}");
-    assert!(stderr.contains("file does not exist"), "the missing file is explained:\n{stderr}");
+    assert!(stderr.contains("the file doesn't exist"), "the missing file is explained:\n{stderr}");
     assert!(!stderr.contains("\u{1b}[?1049h"), "the alternate screen did not open:\n{stderr}");
     Ok(())
 }
@@ -283,7 +283,7 @@ fn invalid_toml_fails_before_opentui_starts() -> Result<(), Box<dyn std::error::
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, Vec::new());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("cannot parse config"), "the parse failure is explained:\n{stderr}");
+    assert!(stderr.contains("couldn't read settings"), "the parse failure is explained:\n{stderr}");
     assert!(stderr.contains(path), "the selected path is reported:\n{stderr}");
     assert!(!stderr.contains("\u{1b}[?1049h"), "the alternate screen did not open:\n{stderr}");
     Ok(())
@@ -302,11 +302,11 @@ fn a_value_warning_is_printed_before_startup_continues() -> Result<(), Box<dyn s
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "tfm: config warning: invalid value for 'appearance.mode': 'blue'; expected one of dark, light, system; using 'dark'"
+            "tfm: settings warning: 'appearance.mode' = 'blue' isn't valid; expected one of dark, light, system. Using 'dark'."
         ),
         "the exact warning and fallback are visible:\n{stderr}"
     );
-    assert!(stderr.contains("no such file or directory"), "startup continued after the warning:\n{stderr}");
+    assert!(stderr.contains("Can't find"), "startup continued after the warning:\n{stderr}");
     assert!(!stderr.contains("\u{1b}[?1049h"), "the alternate screen did not open:\n{stderr}");
     Ok(())
 }

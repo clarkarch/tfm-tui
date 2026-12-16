@@ -174,7 +174,7 @@ fn run_extract(sink: &EventSink, controls: &OpControls, job: &ExtractJob) -> Res
     controls.checkpoint()?;
     let destination = crate::sys::stat::stat(&job.destination)?;
     if !crate::sys::stat::is_dir(&destination) {
-        return Err(Fault::Failed(format!("{} is not a directory", job.destination.display())));
+        return Err(Fault::Failed(format!("{} is not a folder.", job.destination.display())));
     }
     let cancel = controls.cancel_flag();
     let file = crate::sys::path::canonicalize(&job.archive).unwrap_or_else(|_| job.archive.clone());
@@ -339,7 +339,10 @@ fn run_compress(sink: &EventSink, controls: &OpControls, job: &CompressJob) -> R
         (sink)(OpEvent::Landed { id: job.id, path: job.output.clone(), identity });
     }
     if let Err(error) = synced {
-        return Err(Fault::Partial(format!("{} exists but the directory sync failed: {error}", job.output.display())));
+        return Err(Fault::Partial(format!(
+            "{} was saved, but the folder could not be synced: {error}",
+            job.output.display()
+        )));
     }
     Ok(())
 }
@@ -383,10 +386,10 @@ fn progress(sink: &EventSink, id: OpId, done: u64, total: u64) {
 fn archive_fault(error: ArchiveError) -> Fault {
     match error {
         ArchiveError::Cancelled => Fault::Cancelled,
-        ArchiveError::TooLarge => Fault::Failed("this archive exceeds the size limit".to_owned()),
-        ArchiveError::Encrypted => Fault::Failed("this archive is encrypted".to_owned()),
-        ArchiveError::Unsupported => Fault::Failed("this format is not supported".to_owned()),
-        ArchiveError::Corrupt => Fault::Failed("this archive is corrupt or truncated".to_owned()),
+        ArchiveError::TooLarge => Fault::Failed("This archive is too large.".to_owned()),
+        ArchiveError::Encrypted => Fault::Failed("This archive needs a password.".to_owned()),
+        ArchiveError::Unsupported => Fault::Failed("This file type can't be opened.".to_owned()),
+        ArchiveError::Corrupt => Fault::Failed("This archive is damaged or incomplete.".to_owned()),
         other => Fault::Failed(other.to_string()),
     }
 }

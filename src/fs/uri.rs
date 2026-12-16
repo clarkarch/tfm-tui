@@ -29,7 +29,7 @@ impl fmt::Display for UriError {
         match self {
             Self::MalformedEscape => formatter.write_str("malformed percent escape"),
             Self::UnsupportedHost(host) => write!(formatter, "unsupported file URI host '{host}'"),
-            Self::InvalidPath => formatter.write_str("invalid file URI path"),
+            Self::InvalidPath => formatter.write_str("That isn't a valid file path."),
         }
     }
 }

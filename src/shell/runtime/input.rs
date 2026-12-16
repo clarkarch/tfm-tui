@@ -196,7 +196,11 @@ impl ShellRuntime {
         self.dialog_gate.set_nav(nav);
         let duplicates = table.conflicts();
         if !duplicates.is_empty() {
-            self.push_info(app, "Duplicate keys", &format!("The first binding wins for {}", duplicates.join("; ")));
+            self.push_info(
+                app,
+                "Duplicate shortcuts",
+                &format!("The first shortcut wins for {}.", duplicates.join("; ")),
+            );
         }
     }
 
@@ -342,11 +346,11 @@ impl ShellRuntime {
             Action::Open => self.apply_browser_event(app, BrowserEvent::OpenFocused),
             Action::OpenWith => match self.open_with_target() {
                 Some(path) => self.open_picker(cx, path),
-                None => self.push_info(app, "Select one item", "Open With needs one file."),
+                None => self.push_info(app, "Nothing to open", "Select one file first."),
             },
             Action::Properties => match self.props_target() {
                 Some(target) => self.open_properties(cx, target),
-                None => self.push_info(app, "Nothing selected", "This view has no properties."),
+                None => self.push_info(app, "Nothing selected", "Select a file or folder first."),
             },
             Action::Copy => self.mark_clipboard(app, false),
             Action::Cut => self.mark_clipboard(app, true),
@@ -360,7 +364,7 @@ impl ShellRuntime {
                 if self.operation_place() == OperationPlace::Trash {
                     self.delete_forever_selection(cx);
                 } else {
-                    self.push_info(app, "Already in Trash", "This item is not in the Trash.");
+                    self.push_info(app, "Can't delete permanently", "Open Trash first.");
                 }
             }
             Action::EmptyTrash => self.empty_trash_confirm(cx),
@@ -368,7 +372,7 @@ impl ShellRuntime {
                 if self.operation_place() == OperationPlace::Trash {
                     self.restore_selection(cx);
                 } else {
-                    self.push_info(app, "Nothing to restore", "Open the Trash first.");
+                    self.push_info(app, "Can't restore here", "Open Trash first.");
                 }
             }
             Action::Rename => {
@@ -390,7 +394,7 @@ impl ShellRuntime {
             Action::Parent => self.apply_browser_event(app, BrowserEvent::GoToParent),
             Action::Home => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
                 Some(home) => self.navigate_fresh(app, Location::Directory(home), None),
-                None => self.push_info(app, "Home unavailable", "The home directory is not set."),
+                None => self.push_info(app, "Can't open home", "No home folder is set."),
             },
             Action::ToggleHidden => self.apply_browser_event(app, BrowserEvent::ToggleHiddenFiles),
             Action::SwitchView => self.apply_browser_event(app, BrowserEvent::ToggleView),
@@ -398,7 +402,7 @@ impl ShellRuntime {
             Action::ZoomIn => self.apply_browser_event(app, BrowserEvent::ZoomIn),
             Action::ZoomOut => self.apply_browser_event(app, BrowserEvent::ZoomOut),
             Action::ReverseSort => self.apply_browser_event(app, BrowserEvent::ReverseSort),
-            other => self.push_info(app, other.label(), &format!("{} is not available yet.", other.label())),
+            other => self.push_info(app, other.label(), "Not available yet."),
         }
     }
 
@@ -409,7 +413,7 @@ impl ShellRuntime {
         let path = match self.browser.focus() {
             crate::browser::Focus::Entry { path, .. } => path.clone(),
             crate::browser::Focus::None => {
-                self.push_info(app, "Nothing selected", "Select an item to run.");
+                self.push_info(app, "Nothing to run", "Select an item first.");
                 return;
             }
         };
@@ -436,7 +440,7 @@ impl ShellRuntime {
         };
         let line = crate::terminal::paste::command_text(path, submit);
         if let Err(message) = self.terminal.write(line.as_bytes()) {
-            self.push_error(cx.app(), "Terminal", &message);
+            self.push_error(cx.app(), "Couldn't open terminal", &message);
         }
     }
 
@@ -468,11 +472,11 @@ impl ShellRuntime {
             }
             Action::OpenWith => match self.open_with_place() {
                 Some(path) => self.open_picker(cx, path),
-                None => self.push_info(app, "Select one item", "Open With needs one file."),
+                None => self.push_info(app, "Nothing to open", "Select one file first."),
             },
             Action::Properties => match self.open_with_place() {
                 Some(path) => self.open_properties(cx, crate::shell::properties::PropsTarget::Single(path)),
-                None => self.push_info(app, "Nothing selected", "This place has no properties."),
+                None => self.push_info(app, "Nothing selected", "Select a file or folder first."),
             },
             Action::MoveLeft | Action::MoveRight | Action::RangeLeft | Action::RangeRight => {
                 self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));

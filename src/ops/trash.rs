@@ -30,7 +30,7 @@ pub(super) fn run(
             Ok(())
         }
         Err(Fault::Failed(message) | Fault::Partial(message)) if target.exists() => {
-            Err(Fault::Partial(format!("{} stays in Trash; source removal failed: {message}", target.display())))
+            Err(Fault::Partial(format!("{} stays in Trash; couldn't remove the source: {message}", target.display())))
         }
         Err(error) => {
             let _ = trash::remove_info(&job.root, &claim.files_name);

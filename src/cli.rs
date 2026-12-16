@@ -59,10 +59,10 @@ pub enum ParseError {
 impl fmt::Display for ParseError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownOption(option) => write!(formatter, "unknown option '{option}'"),
-            Self::MissingOptionValue { option } => write!(formatter, "option '{option}' needs a value"),
+            Self::UnknownOption(option) => write!(formatter, "There is no option '{option}'."),
+            Self::MissingOptionValue { option } => write!(formatter, "Option '{option}' needs a value."),
             Self::UnexpectedPath { path } => {
-                write!(formatter, "unexpected path '{}'", path.to_string_lossy())
+                write!(formatter, "Unexpected path '{}'.", path.to_string_lossy())
             }
         }
     }
@@ -195,15 +195,15 @@ where
 #[must_use]
 pub fn help_text() -> String {
     format!(
-        "tfm v{} - terminal file manager\n\n\
+        "tfm v{} - file manager for the terminal\n\n\
          Usage: tfm [OPTIONS] [PATH]\n\n\
          Arguments:\n  \
            PATH  Open PATH to browse it. If PATH is a file, open its folder and select it.\n\n\
          Options:\n  \
            -h, --help        Show this help.\n  \
            -v, --version     Show the version.\n  \
-           -d, --debug       Turn on verbose diagnostics.\n  \
-           -c, --config FILE Use FILE instead of the default config.\n  \
+           -d, --debug       Show more detail while running.\n  \
+           -c, --config FILE Use FILE instead of the default settings file.\n  \
            --                Treat everything after this as a path.\n",
         env!("CARGO_PKG_VERSION")
     )

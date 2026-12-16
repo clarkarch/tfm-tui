@@ -54,7 +54,7 @@ impl DragGhost {
             self.view.visible(false);
             return;
         };
-        let label = if count == 1 { "moving 1 item".to_owned() } else { format!("moving {count} items") };
+        let label = if count == 1 { "Moving 1 item".to_owned() } else { format!("Moving {count} items") };
         // Two cells of padding and one past the pointer, so the label never
         // covers the cell it points at.
         let width = u32::try_from(label.len()).unwrap_or(u32::MAX).saturating_add(2);

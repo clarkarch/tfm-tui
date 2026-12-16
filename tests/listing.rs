@@ -214,7 +214,7 @@ fn escape_opens_the_menu_while_a_scan_is_held() -> TestResult {
     let shell = shell_with_backend(&app, &tree.target(), &loaded, tree.places(), backend.clone());
 
     let text = app.render().text();
-    assert!(text.contains("loading "), "the placeholder paints at once:\n{text}");
+    assert!(text.contains("Loading "), "the placeholder paints at once:\n{text}");
     app.press("escape");
     let menu = app.render().text();
     assert!(menu.contains("Settings"), "Escape opened the menu while the scan is held:\n{menu}");
@@ -261,7 +261,7 @@ fn a_zero_delay_paints_the_placeholder_at_once() -> TestResult {
 
     let text = app.render().text();
     let name = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
-    assert!(text.contains(&format!("loading {name}")), "the placeholder shows immediately:\n{text}");
+    assert!(text.contains(&format!("Loading {name}…")), "the placeholder shows immediately:\n{text}");
     release.send(())?;
     Ok(())
 }
@@ -276,11 +276,11 @@ fn a_delay_holds_the_placeholder_until_it_elapses() -> TestResult {
     let app = TestApp::new(120, 24);
     let _shell = shell_with_backend(&app, &tree.target(), &loaded, tree.places(), backend);
 
-    assert!(!app.render().text().contains("loading "), "the placeholder waits out the delay");
+    assert!(!app.render().text().contains("Loading "), "the placeholder waits out the delay");
     app.advance(Duration::from_millis(500));
-    assert!(!app.render().text().contains("loading "), "half the delay is still quiet");
+    assert!(!app.render().text().contains("Loading "), "half the delay is still quiet");
     app.advance(Duration::from_millis(600));
-    assert!(app.render().text().contains("loading "), "the elapsed delay paints the placeholder");
+    assert!(app.render().text().contains("Loading "), "the elapsed delay paints the placeholder");
     release.send(())?;
     Ok(())
 }

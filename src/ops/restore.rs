@@ -18,7 +18,7 @@ pub(super) fn run(
     let files = dir::open_dir(&job.root.files)?;
     check_guard(&files, &job.files_name, job.guard)?;
     let info = trash::read_info(&job.root, job.files_name.as_os_str())?;
-    let original = info.original().map_err(|()| Fault::Failed("the trash info path is invalid".to_owned()))?;
+    let original = info.original().map_err(|()| Fault::Failed("The Trash record is damaged.".to_owned()))?;
     let (parent_path, name) = split(&original)?;
     let root = dir::open_dir(Path::new("/"))?;
     dir::create_dir_all_at(&root, &parent_path)?;

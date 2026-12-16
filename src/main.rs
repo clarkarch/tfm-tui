@@ -38,7 +38,7 @@ fn main() -> ExitCode {
     let current_directory = match env::current_dir() {
         Ok(directory) => directory,
         Err(error) => {
-            eprintln!("tfm: cannot determine the current directory: {error}");
+            eprintln!("tfm: couldn't find the current folder: {error}");
             return ExitCode::FAILURE;
         }
     };

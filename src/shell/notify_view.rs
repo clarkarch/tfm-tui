@@ -279,8 +279,8 @@ impl ToastView {
         let body = Text::new(&self.app, "").selectable(false).shrink(0.0).wrap(opentui::prelude::WrapMode::None);
         let bar = Text::new(&self.app, "").selectable(false).shrink(0.0).height(1).visible(false);
         let count = Text::new(&self.app, "").selectable(false).shrink(0.0).grow(1.0).height(1);
-        let pause = Text::new(&self.app, "pause").selectable(false).shrink(0.0).mouse_pointer(MousePointer::POINTER);
-        let cancel = Text::new(&self.app, "cancel").selectable(false).shrink(0.0).mouse_pointer(MousePointer::POINTER);
+        let pause = Text::new(&self.app, "Pause").selectable(false).shrink(0.0).mouse_pointer(MousePointer::POINTER);
+        let cancel = Text::new(&self.app, "Cancel").selectable(false).shrink(0.0).mouse_pointer(MousePointer::POINTER);
         let controls = View::new(&self.app).row().height(1).gap(1).visible(false).child(&count);
         controls.child(&pause).child(&cancel);
         let content = View::new(&self.app).column().shrink(1.0).child(&title).child(&body).child(&bar).child(&controls);
@@ -426,7 +426,7 @@ impl ToastView {
                 };
                 card.count.set_text(format!("{count}{suffix}"));
                 let paused = *status == ProgressStatus::Paused;
-                card.pause.set_text(if paused { "resume" } else { "pause" });
+                card.pause.set_text(if paused { "Resume" } else { "Pause" });
                 card.pause.visible(matches!(status, ProgressStatus::Running | ProgressStatus::Paused));
                 card.cancel.visible(matches!(status, ProgressStatus::Running | ProgressStatus::Paused));
             }

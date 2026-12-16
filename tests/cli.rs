@@ -48,7 +48,7 @@ fn unknown_options_exit_with_usage_status() -> Result<(), Box<dyn std::error::Er
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(output.stdout, Vec::new());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("unknown option '--unknown-option'"));
+    assert!(stderr.contains("There is no option '--unknown-option'."));
     assert!(stderr.contains("Try 'tfm --help'."));
     Ok(())
 }
@@ -59,7 +59,7 @@ fn missing_config_values_exit_with_usage_status() -> Result<(), Box<dyn std::err
 
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("option '--config' needs a value"));
+    assert!(stderr.contains("Option '--config' needs a value."));
     Ok(())
 }
 
@@ -69,7 +69,7 @@ fn multiple_paths_exit_with_usage_status() -> Result<(), Box<dyn std::error::Err
 
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("unexpected path 'two'"));
+    assert!(stderr.contains("Unexpected path 'two'."));
     Ok(())
 }
 
@@ -83,6 +83,6 @@ fn missing_launch_paths_exit_before_starting_the_interface() -> Result<(), Box<d
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, Vec::new());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("no such file or directory"));
+    assert!(stderr.contains("Can't find"), "the missing path is explained:\n{stderr}");
     Ok(())
 }

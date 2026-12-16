@@ -13,7 +13,7 @@ pub(crate) fn path_resolved(
     if let Some(result) = runtime.resolve.settle(generation, result.clone()) {
         match result {
             Ok(location) => runtime.apply_state_event(cx, ShellEvent::CommitPathEditor { location }),
-            Err(error) => runtime.push_error(cx.app(), "Path failed", &error),
+            Err(error) => runtime.push_error(cx.app(), "Couldn't open", &error),
         }
     }
 }
@@ -23,10 +23,10 @@ pub(crate) fn saved(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, generation: u64
         let error = runtime.save.last_error().map(str::to_owned);
         let event = match result {
             Ok(()) => match error {
-                Some(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
+                Some(error) => ShellEvent::SaveFailed(format!("Settings not saved: {error}")),
                 None => ShellEvent::SaveSucceeded,
             },
-            Err(error) => ShellEvent::SaveFailed(format!("config not saved: {error}")),
+            Err(error) => ShellEvent::SaveFailed(format!("Settings not saved: {error}")),
         };
         runtime.apply_state_event(cx, event);
         if runtime.save.last_error().is_some() {

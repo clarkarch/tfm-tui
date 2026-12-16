@@ -387,7 +387,7 @@ impl Fetch {
             }
             Served::Directory(handle) => {
                 let Some(names) = child_names(&bytes) else {
-                    return self.abort("a remote directory held an unsafe name".to_owned());
+                    return self.abort("a remote folder held an unsafe name".to_owned());
                 };
                 let mut effects = vec![Effect::Entry {
                     name: pending.name.clone(),

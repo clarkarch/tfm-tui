@@ -709,7 +709,7 @@ fn a_failed_save_keeps_the_live_type_to_search_setting() -> TestResult {
     app.press("escape");
 
     let text = app.render().text();
-    assert!(text.contains("config not saved"), "the failed save is visible:\n{text}");
+    assert!(text.contains("Settings not saved"), "the failed save is visible:\n{text}");
     app.type_text("c");
     app.advance(Duration::from_millis(200));
     assert!(!app.render().text().contains("Search"), "the live setting stays off:\n{}", app.render().text());

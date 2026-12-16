@@ -69,19 +69,27 @@ pub enum ResolveError {
 impl fmt::Display for ResolveError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyPath => formatter.write_str("empty path"),
+            Self::EmptyPath => formatter.write_str("The path is empty."),
             Self::NotFound { path } => {
-                write!(formatter, "'{}': no such file or directory", crate::fs::path_display::encode_path(path))
+                write!(formatter, "Can't find '{}'.", crate::fs::path_display::encode_path(path))
             }
             Self::UnsupportedFileType { path } => {
-                write!(formatter, "'{}': not a directory or regular file", crate::fs::path_display::encode_path(path))
+                write!(
+                    formatter,
+                    "Can't open '{}': it is not a folder or file.",
+                    crate::fs::path_display::encode_path(path)
+                )
             }
             Self::Access { path, source } => {
-                write!(formatter, "'{}': {source}", crate::fs::path_display::encode_path(path))
+                write!(formatter, "Can't open '{}': {source}", crate::fs::path_display::encode_path(path))
             }
-            Self::InvalidUri { uri, source } => write!(formatter, "'{uri}': {source}"),
+            Self::InvalidUri { uri, source } => write!(formatter, "Can't open '{uri}': {source}"),
             Self::InvalidPath { path } => {
-                write!(formatter, "'{}': invalid path", crate::fs::path_display::encode_path(path))
+                write!(
+                    formatter,
+                    "Can't open '{}': the path can't be used.",
+                    crate::fs::path_display::encode_path(path)
+                )
             }
         }
     }

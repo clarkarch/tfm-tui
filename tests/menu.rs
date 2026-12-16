@@ -404,7 +404,7 @@ fn the_menu_uses_plain_titles_a_blank_row_and_raster_icons() -> TestResult {
     assert_centered_switch(&settings_frame, "Theme mode", "Dark")?;
     assert_centered_switch(&settings_frame, "UI style", "Solid")?;
     assert!(
-        settings.contains("Pick a built-in theme, or System to follow the shell."),
+        settings.contains("Pick a theme, or System to match your terminal."),
         "Settings should show the description footer:\n{settings}"
     );
     assert!(!settings.contains("Applies now."), "Settings should not show decorative notices:\n{settings}");
@@ -499,7 +499,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
             assert_text_inside(&settings, label, 20, 1, 99, 22)?;
         }
         assert_eq!(
-            settings.text().matches("Pick a built-in theme, or System to follow the shell.").count(),
+            settings.text().matches("Pick a theme, or System to match your terminal.").count(),
             1,
             "the active-row footer should stay on one line:\n{}",
             settings.text()
@@ -512,7 +512,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
             UiStyle::Solid => (5, 18),
             UiStyle::Outline => (4, 19),
         };
-        for label in ["Controls", "ctrl+q"] {
+        for label in ["Shortcuts", "ctrl+q"] {
             assert_text_inside(&help, label, 34, help_top, 85, help_bottom)?;
         }
 
@@ -551,8 +551,8 @@ fn the_settings_footer_wraps_at_the_minimum_width() -> TestResult {
 
     let frame = app.render();
     assert!(!frame.text().contains('ⓘ'), "the description marker should be a runtime image, not terminal text");
-    let (help_column, help_row) = find_text(&frame, "Choose raster images")?;
-    let (tail_column, tail_row) = find_text(&frame, "Glyph mode needs")?;
+    let (help_column, help_row) = find_text(&frame, "Choose pictures")?;
+    let (tail_column, tail_row) = find_text(&frame, "need a font that has them.")?;
     assert!(tail_row > help_row, "the footer should wrap instead of truncating:\n{}", frame.text());
     assert_eq!(tail_column, help_column, "wrapped footer lines should share the same left edge:\n{}", frame.text());
     assert!(!frame.text().contains("Applies now."), "the footer should not contain decorative notices");
@@ -576,7 +576,7 @@ fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestRe
     let bottom_content_row = bottom_border
         .checked_sub(2)
         .ok_or_else(|| io::Error::other("the Settings panel should have a bottom border and padding"))?;
-    let (_, short_row) = find_text(&frame, "Pick a built-in")?;
+    let (_, short_row) = find_text(&frame, "Pick a theme")?;
     assert_eq!(
         short_row,
         bottom_content_row,
@@ -584,7 +584,7 @@ fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestRe
         frame.text()
     );
     assert!(
-        !footer_marker_signature(&frame, "Pick a built-in")?.trim().is_empty(),
+        !footer_marker_signature(&frame, "Pick a theme")?.trim().is_empty(),
         "the marker should share the description row:\n{}",
         frame.text()
     );
@@ -600,8 +600,8 @@ fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestRe
     let bottom_content_row = bottom_border
         .checked_sub(2)
         .ok_or_else(|| io::Error::other("the Settings panel should have a bottom border and padding"))?;
-    let (first_column, first_row) = find_text(&frame, "Choose raster images")?;
-    let (last_column, last_row) = find_text(&frame, "Glyph mode needs")?;
+    let (first_column, first_row) = find_text(&frame, "Choose pictures")?;
+    let (last_column, last_row) = find_text(&frame, "need a font that has them.")?;
     assert!(
         last_row >= bottom_content_row.saturating_sub(1),
         "a wrapped description should reach the bottom of its block:\n{}",
@@ -610,12 +610,12 @@ fn the_settings_description_stays_on_the_bottom_row_and_wraps_upward() -> TestRe
     assert!(first_row < last_row, "a wrapped description should grow upward from the bottom row:\n{}", frame.text());
     assert_eq!(first_column, last_column, "wrapped footer lines should share the same left edge:\n{}", frame.text());
     assert!(
-        !footer_marker_signature(&frame, "Choose raster images")?.trim().is_empty(),
+        !footer_marker_signature(&frame, "Choose pictures")?.trim().is_empty(),
         "the marker should move up with the first wrapped line:\n{}",
         frame.text()
     );
     assert!(
-        footer_marker_signature(&frame, "Glyph mode needs")?.trim().is_empty(),
+        footer_marker_signature(&frame, "need a font that has them.")?.trim().is_empty(),
         "the marker should not remain on the lower wrapped line:\n{}",
         frame.text()
     );
@@ -682,7 +682,7 @@ fn icon_style_and_mode_change_the_live_marker() -> TestResult {
     app.press("tab");
 
     settle_icons(&app, &shell);
-    let filled = footer_marker_signature(&app.render(), "Pick a built-in theme, or System to follow the shell.")?;
+    let filled = footer_marker_signature(&app.render(), "Pick a theme, or System to match your terminal.")?;
     assert!(!filled.trim().is_empty(), "the filled marker should be visible:\n{filled}");
 
     app.press("down");
@@ -700,7 +700,7 @@ fn icon_style_and_mode_change_the_live_marker() -> TestResult {
     app.press("right");
 
     settle_icons(&app, &shell);
-    let forced = footer_marker_signature(&app.render(), "Choose raster images")?;
+    let forced = footer_marker_signature(&app.render(), "Choose pictures")?;
     assert!(forced.contains('\u{f02fd}'), "glyph mode should mount the outline information character:\n{forced}");
     Ok(())
 }
@@ -1200,7 +1200,7 @@ fn escape_in_the_terminal_does_not_open_the_menu() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("Settings"), "the terminal should keep Escape:\n{text}");
-    assert!(text.contains("terminal ·"), "the terminal should stay open:\n{text}");
+    assert!(text.contains("Terminal ·"), "the terminal should stay open:\n{text}");
     Ok(())
 }
 
@@ -1217,7 +1217,7 @@ fn hovering_a_root_item_selects_it() -> TestResult {
     app.press("enter");
 
     let text = app.render().text();
-    assert!(text.contains("Controls"), "the hovered item should activate:\n{text}");
+    assert!(text.contains("Shortcuts"), "the hovered item should activate:\n{text}");
     Ok(())
 }
 
@@ -1299,15 +1299,15 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     assert_eq!(text_background(&settings_panel, "Theme")?, OpenColor::rgb(0x16, 0x1b, 0x22));
     assert_eq!(text_foreground(&settings_panel, "Theme mode")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
     assert_eq!(text_foreground(&settings_panel, "Dark")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
-    assert_eq!(text_foreground(&settings_panel, "Pick a built-in theme")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_foreground(&settings_panel, "Pick a theme")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
 
     app.press("escape");
     app.press("escape");
     app.press("f1");
     let help = app.render();
-    assert_eq!(text_foreground(&help, "Controls")?, OpenColor::rgb(0x58, 0xa6, 0xff));
+    assert_eq!(text_foreground(&help, "Shortcuts")?, OpenColor::rgb(0x58, 0xa6, 0xff));
     assert_eq!(text_foreground(&help, "ctrl+q")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
-    assert_eq!(text_background(&help, "Controls")?, OpenColor::rgb(0x01, 0x04, 0x09));
+    assert_eq!(text_background(&help, "Shortcuts")?, OpenColor::rgb(0x01, 0x04, 0x09));
 
     app.press("escape");
     app.press("escape");
@@ -1347,14 +1347,14 @@ fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
     app.press("tab");
     app.press("right");
 
-    wait_notice(&app, "config not saved");
+    wait_notice(&app, "Settings not saved");
     let open = app.render().text();
-    assert!(open.contains("config not saved"), "the panel should show the failure:\n{open}");
+    assert!(open.contains("Settings not saved"), "the panel should show the failure:\n{open}");
     assert!(open.contains("OpenCode"), "the live theme should remain changed:\n{open}");
 
     app.press("escape");
     let closed = app.render().text();
-    assert!(closed.contains("config not saved"), "the notice should remain visible:\n{closed}");
+    assert!(closed.contains("Settings not saved"), "the notice should remain visible:\n{closed}");
     fs::remove_dir(directory)?;
     Ok(())
 }
@@ -1388,11 +1388,11 @@ fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestRe
     app.press("down");
     app.press("right");
 
-    wait_notice(&app, "config not saved");
+    wait_notice(&app, "Settings not saved");
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("config not saved"), "the panel should show the failure:\n{text}");
-    assert_eq!(last_text_foreground(&frame, "config not saved")?, OpenColor::rgb(0xf8, 0x51, 0x49));
+    assert!(text.contains("Settings not saved"), "the panel should show the failure:\n{text}");
+    assert_eq!(last_text_foreground(&frame, "Settings not saved")?, OpenColor::rgb(0xf8, 0x51, 0x49));
     assert!(text.contains("Outline"), "the live UI style should remain changed:\n{text}");
     assert_eq!(cell_at(&frame, 20, 1)?.symbol, "╭", "the live panel should remain outlined");
     fs::remove_dir(directory)?;
@@ -1413,7 +1413,7 @@ fn a_search_with_no_matches_cannot_adjust_a_setting() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("OpenCode"), "a hidden row must not adjust:\n{text}");
-    assert!(!text.contains("config not saved"), "a hidden row must not save:\n{text}");
+    assert!(!text.contains("Settings not saved"), "a hidden row must not save:\n{text}");
     Ok(())
 }
 
@@ -1426,7 +1426,7 @@ fn f1_opens_help() -> TestResult {
     app.press("f1");
 
     let text = app.render().text();
-    assert!(text.contains("Controls"), "Help should open:\n{text}");
+    assert!(text.contains("Shortcuts"), "Help should open:\n{text}");
     assert!(text.contains("ctrl+q"), "Help should list current controls:\n{text}");
     Ok(())
 }
@@ -1485,22 +1485,22 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
     app.press("tab");
     app.press("right");
 
-    wait_notice(&app, "config not saved");
+    wait_notice(&app, "Settings not saved");
     // The save failed; restore write access so cleanup can remove the tree.
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
 
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("config not saved"), "the failed save is visible:\n{text}");
+    assert!(text.contains("Settings not saved"), "the failed save is visible:\n{text}");
     // The global notice row may repeat the message at the top of the screen;
     // the panel's own error row must sit inside the panel with the footer.
     let error_inside = (1..=22).any(|y| {
         let row = frame.row(y);
-        row.find("config not saved").is_some_and(|x| x >= 20 && x + 16 <= 99)
+        row.find("Settings not saved").is_some_and(|x| x >= 20 && x + "Settings not saved".len() <= 99)
     });
     assert!(error_inside, "the panel error row stays inside the panel:\n{text}");
     assert_text_inside(&frame, "Theme mode", 20, 1, 99, 22)?;
-    assert_text_inside(&frame, "Pick a built-in theme, or System to follow the shell.", 20, 1, 99, 22)?;
+    assert_text_inside(&frame, "Pick a theme, or System to match your terminal.", 20, 1, 99, 22)?;
     let _ = fs::remove_file(&path);
     let _ = fs::remove_dir(&dir);
     Ok(())
@@ -1605,7 +1605,7 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     app.press("down");
     app.press("enter");
     let text = app.render().text();
-    assert!(!text.contains("or wheel to scroll"), "six Appearance rows fit without a hint:\n{text}");
+    assert!(!text.contains("Scroll with ↑/↓ or the wheel"), "six Appearance rows fit without a hint:\n{text}");
 
     for _ in 0..7 {
         app.press("down");
@@ -1614,18 +1614,15 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     let frame = app.render();
     let mut hint = None;
     for y in 0..24_u32 {
-        if let Some(x) = frame.row(y).find("or wheel to scroll") {
+        if let Some(x) = frame.row(y).find("Scroll with ↑/↓ or the wheel") {
             hint = Some((x, y));
         }
     }
     let (x, y) = hint.ok_or_else(|| io::Error::other("the scroll hint should be visible"))?;
-    assert!(x > 60, "the hint sits at the bottom right:\n{}", frame.text());
-    assert_eq!(
-        frame.row(y).trim(),
-        "↑/↓ or wheel to scroll",
-        "the hint owns its row below the list:\n{}",
-        frame.text()
-    );
+    let hint = "Scroll with ↑/↓ or the wheel";
+    let column = usize::from(cell_column_for_byte(&frame, y, x)?);
+    assert!(column + hint.chars().count() / 2 > 60, "the hint sits at the bottom right:\n{}", frame.text());
+    assert_eq!(frame.row(y).trim(), hint, "the hint owns its row below the list:\n{}", frame.text());
     Ok(())
 }
 
@@ -1662,7 +1659,7 @@ fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
     app.press("down");
     app.press("enter");
     let text = app.render().text();
-    assert!(!text.contains("or wheel to scroll"), "seven rows in seven slots need no hint:\n{text}");
+    assert!(!text.contains("Scroll with ↑/↓ or the wheel"), "seven rows in seven slots need no hint:\n{text}");
 
     let app2 = TestApp::new(120, 12);
     let config2 = TempConfig::new("oneover")?;
@@ -1670,7 +1667,7 @@ fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
     app2.press("escape");
     app2.press("down");
     app2.press("enter");
-    assert!(app2.render().text().contains("or wheel to scroll"), "one row over earns the hint");
+    assert!(app2.render().text().contains("Scroll with ↑/↓ or the wheel"), "one row over earns the hint");
     Ok(())
 }
 
@@ -1705,22 +1702,22 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     }
     app.press("enter");
     app.press("right");
-    wait_notice(&app, "config not saved");
+    wait_notice(&app, "Settings not saved");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
 
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("config not saved"), "the save error is visible:\n{text}");
-    assert!(text.contains("or wheel to scroll"), "the hint survives the save error:\n{text}");
+    assert!(text.contains("Settings not saved"), "the save error is visible:\n{text}");
+    assert!(text.contains("Scroll with ↑/↓ or the wheel"), "the hint survives the save error:\n{text}");
     let mut hint_row = None;
     for y in 0..13_u32 {
-        if frame.row(y).contains("or wheel to scroll") {
+        if frame.row(y).contains("Scroll with ↑/↓ or the wheel") {
             hint_row = Some(y);
         }
     }
     let y = hint_row.ok_or_else(|| io::Error::other("hint row"))?;
     let row = frame.row(y);
-    let hint = "↑/↓ or wheel to scroll";
+    let hint = "Scroll with ↑/↓ or the wheel";
     let column = row.find(hint).ok_or_else(|| io::Error::other("hint column"))?;
     assert!(column >= 24, "the hint sits inside the panel: {row:?}");
     assert!(row[column + hint.len()..].trim().is_empty(), "the hint owns the rest of its row: {row:?}");

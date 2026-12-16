@@ -58,7 +58,7 @@ impl ShellRuntime {
         self.sync_menu();
         let writer = self.writer.as_ref().map(Arc::clone);
         self.save.submit_reset(writer);
-        self.push_success(cx.app(), "Settings reset", "Every setting is back at its default.");
+        self.push_success(cx.app(), "Settings reset", "All settings are back to their defaults.");
     }
 
     pub(super) fn show_notice(&mut self, app: &App, message: String) {
@@ -373,7 +373,7 @@ impl ShellRuntime {
             Err(error) => {
                 if !self.config_watch_error {
                     self.config_watch_error = true;
-                    self.push_error(cx.app(), "Config reload failed", &error.to_string());
+                    self.push_error(cx.app(), "Couldn't load settings", &error.to_string());
                 }
             }
         }
@@ -632,8 +632,8 @@ impl ShellRuntime {
         if !changes.is_empty() {
             self.push_info(
                 cx.app(),
-                "Config reloaded",
-                &format!("{} setting{} changed on disk.", changes.len(), if changes.len() == 1 { "" } else { "s" }),
+                "Settings updated",
+                &format!("{} setting{} changed.", changes.len(), if changes.len() == 1 { "" } else { "s" }),
             );
         }
         for change in changes {

@@ -84,7 +84,7 @@ impl Consequence {
     pub const fn warning(self) -> Option<&'static str> {
         match self {
             Self::Reversible => None,
-            Self::Destructive => Some("! This cannot be undone."),
+            Self::Destructive => Some("This can't be undone."),
         }
     }
 }
@@ -271,14 +271,18 @@ impl Dialog {
     pub fn title(&self) -> String {
         match &self.kind {
             DialogKind::Confirm { title, .. } => title.clone(),
-            DialogKind::Conflict { .. } => "Replace the existing item?".to_owned(),
-            DialogKind::BulkRename { paths, .. } => format!("Rename {} items", paths.len()),
+            DialogKind::Conflict { .. } => "Replace this item?".to_owned(),
+            DialogKind::BulkRename { paths, .. } => {
+                format!("Rename {} item{}", paths.len(), if paths.len() == 1 { "" } else { "s" })
+            }
             DialogKind::Command(editor) => if editor.existing { "Edit command" } else { "New command" }.to_owned(),
-            DialogKind::Picker(_) => "Open with…".to_owned(),
-            DialogKind::ArchiveFormat(_) => "Compress To…".to_owned(),
+            DialogKind::Picker(_) => "Open With".to_owned(),
+            DialogKind::ArchiveFormat(_) => "Compress".to_owned(),
             DialogKind::Properties(properties) => match properties.target() {
                 crate::shell::properties::PropsTarget::Single(_) => "Properties".to_owned(),
-                crate::shell::properties::PropsTarget::Multi(paths) => format!("{} items selected", paths.len()),
+                crate::shell::properties::PropsTarget::Multi(paths) => {
+                    format!("{} item{} selected", paths.len(), if paths.len() == 1 { "" } else { "s" })
+                }
             },
         }
     }
@@ -410,19 +414,19 @@ impl Dialog {
             }
             DialogKind::Conflict { more, .. } => {
                 let mut rows = vec![ActionRow {
-                    label: more.then_some("this one"),
+                    label: more.then_some("This item"),
                     items: vec![
                         ActionItem::new("Replace", ActionId::Replace),
-                        ActionItem::new("Keep both", ActionId::KeepBoth),
+                        ActionItem::new("Keep Both", ActionId::KeepBoth),
                         ActionItem::new("Skip", ActionId::Skip),
                     ],
                 }];
                 if *more {
                     rows.push(ActionRow {
-                        label: Some("all remaining"),
+                        label: Some("All remaining"),
                         items: vec![
                             ActionItem::new("Replace", ActionId::ReplaceAll),
-                            ActionItem::new("Keep both", ActionId::KeepBothAll),
+                            ActionItem::new("Keep Both", ActionId::KeepBothAll),
                             ActionItem::new("Skip", ActionId::SkipAll),
                         ],
                     });
@@ -731,7 +735,7 @@ mod tests {
     #[test]
     fn a_conflict_starts_on_keep_both_and_escape_skips() {
         let dialog = Dialog::conflict("a.txt", true);
-        assert_eq!(dialog.actions()[1], "Keep both");
+        assert_eq!(dialog.actions()[1], "Keep Both");
         assert_eq!(dialog.selected(), 1);
         assert_eq!(dialog.escape_conflict(), Some(ConflictChoice::Skip));
     }

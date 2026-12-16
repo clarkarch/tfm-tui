@@ -41,7 +41,7 @@ impl fmt::Display for ConfigPathError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DefaultLocationUnavailable => {
-                formatter.write_str("cannot determine the default config location without XDG_CONFIG_HOME or HOME")
+                formatter.write_str("couldn't find the settings file: set HOME or XDG_CONFIG_HOME")
             }
         }
     }

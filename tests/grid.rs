@@ -883,7 +883,7 @@ fn open_failure_with_no_path() -> TestResult {
 
     app.advance(Duration::from_millis(220));
     let text = app.render().text();
-    assert!(text.contains("Could not open"), "the failure is reported:\n{text}");
+    assert!(text.contains("Couldn't open"), "the failure is reported:\n{text}");
     assert!(!text.contains("Opened"), "no false success is claimed:\n{text}");
     Ok(())
 }
@@ -1489,13 +1489,13 @@ fn conflict_detection_sees_enter_and_return_aliases() -> TestResult {
     // The duplicate-binding notice owns Escape until it folds, and it may
     // still be entering when the first press lands.
     for _ in 0..10 {
-        if !app.render().text().contains("Duplicate keys") {
+        if !app.render().text().contains("Duplicate shortcuts") {
             break;
         }
         app.press("escape");
         app.advance(Duration::from_millis(100));
     }
-    assert!(!app.render().text().contains("Duplicate keys"), "the duplicate toast folds");
+    assert!(!app.render().text().contains("Duplicate shortcuts"), "the duplicate toast folds");
     open_keys_rows(&app);
     for _ in 0..9 {
         app.press("down");

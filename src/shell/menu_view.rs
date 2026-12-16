@@ -615,8 +615,8 @@ impl MenuView {
                 let table = paint.context.keys().binding_table();
                 for (control, action) in self.help.controls.iter().zip(HELP_ACTIONS) {
                     let shortcuts = table.get(action);
-                    let keys = if shortcuts.is_empty() { "unbound".to_owned() } else { shortcuts.join(", ") };
-                    control.set_text(format!("{:<14}{keys}", action.label()));
+                    let keys = if shortcuts.is_empty() { "none".to_owned() } else { shortcuts.join(", ") };
+                    control.set_text(format!("{:<14} {keys}", action.label()));
                 }
             }
             MenuState::About => {
@@ -1155,7 +1155,7 @@ fn build_settings_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Set
     super::grid::attach_wheel_instant(&settings_scroll, settings_wheel_stride.clone());
     let context_view = super::context_settings_view::ContextSettingsView::new(app, proxy, theme);
     let columns = View::new(app).row().gap(2).child(&category_scroll).child(&settings_scroll);
-    let scroll_hint = Text::new(app, "↑/↓ or wheel to scroll").fg(theme.muted).truncate(true).selectable(false);
+    let scroll_hint = Text::new(app, "Scroll with ↑/↓ or the wheel").fg(theme.muted).truncate(true).selectable(false);
     let scroll_hint_row = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&scroll_hint);
     let footer = build_settings_footer(app, theme, &scroll_hint_row);
     let save_error = Text::new(app, "").fg(theme.error).selectable(false).truncate(true).visible(false);
@@ -1458,8 +1458,9 @@ const HELP_ACTIONS: [Action; 9] = [
 ];
 
 fn build_help_content(app: &App, theme: &OpenTheme) -> HelpWidgets {
-    let title = Text::new(app, "Controls").fg(theme.accent).bold().selectable(false);
-    let structural = Text::new(app, "Escape menu, Tab focus").shrink(0.0).fg(theme.muted).selectable(false);
+    let title = Text::new(app, "Shortcuts").fg(theme.accent).bold().selectable(false);
+    let structural =
+        Text::new(app, "Esc opens the menu, Tab moves focus.").shrink(0.0).fg(theme.muted).selectable(false);
     let table = crate::keys::config::KeyConfig::default().binding_table();
     let controls = HELP_ACTIONS.map(|action| {
         let keys = table.get(action).join(", ");

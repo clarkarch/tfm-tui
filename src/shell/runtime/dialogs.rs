@@ -221,7 +221,7 @@ impl ShellRuntime {
                     );
                 }
                 if let Some(editor) = dialog.editor_mut() {
-                    editor.test = Some("running...".to_owned());
+                    editor.test = Some("Running…".to_owned());
                 }
                 self.replace_dialog(cx, dialog);
             }
@@ -335,7 +335,7 @@ impl ShellRuntime {
                 let effects =
                     self.state.apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document));
                 self.apply_shell_effects(cx, effects);
-                self.push_info(cx.app(), "Command deleted", "Every layout reference was removed.");
+                self.push_info(cx.app(), "Command deleted", "Every menu was updated.");
             }
             DialogFollowup::ResetAllMenus => {
                 let count = self.state.context_settings().commands().len();
@@ -349,7 +349,11 @@ impl ShellRuntime {
                 let effects =
                     self.state.apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document));
                 self.apply_shell_effects(cx, effects);
-                self.push_info(cx.app(), "Menus reset", &format!("{count} commands removed."));
+                self.push_info(
+                    cx.app(),
+                    "Menus reset",
+                    &format!("Removed {count} command{}.", if count == 1 { "" } else { "s" }),
+                );
             }
         }
     }
@@ -444,7 +448,7 @@ impl ShellRuntime {
 
     pub(super) fn empty_trash(&mut self, cx: &mut Cx<'_>) {
         let Some(environment) = self.places_environment.as_ref() else {
-            self.push_error(cx.app(), "Empty Trash failed", "The home directory is not set.");
+            self.push_error(cx.app(), "Couldn't empty Trash", "The home folder is not set.");
             return;
         };
         let table = crate::sys::mounts::MountTable::read().unwrap_or_default();
@@ -495,26 +499,23 @@ impl ShellRuntime {
             }
             jobs.push((crate::ops::Job::Restore(job), entry, original));
         }
-        if jobs.is_empty() {
-            if unreadable > 0 {
-                let subject = if unreadable == 1 { "entry has" } else { "entries have" };
-                self.push_error(
-                    cx.app(),
-                    "Restore failed",
-                    &format!("{unreadable} trash {subject} no readable .trashinfo."),
-                );
+        let unreadable_message = (unreadable > 0).then(|| {
+            if unreadable == 1 {
+                format!("{unreadable} item has no Trash record.")
             } else {
-                self.push_info(cx.app(), "Nothing to restore", "The selection names no trash entry.");
+                format!("{unreadable} items have no Trash record.")
+            }
+        });
+        if jobs.is_empty() {
+            if let Some(message) = unreadable_message.as_deref() {
+                self.push_error(cx.app(), "Couldn't restore", message);
+            } else {
+                self.push_info(cx.app(), "Nothing to restore", "The selection has no Trash item.");
             }
             return;
         }
-        if unreadable > 0 {
-            let subject = if unreadable == 1 { "entry has" } else { "entries have" };
-            self.push_info(
-                cx.app(),
-                "Restore skipped some",
-                &format!("{unreadable} trash {subject} no readable .trashinfo."),
-            );
+        if let Some(message) = unreadable_message.as_deref() {
+            self.push_info(cx.app(), "Skipped some items", message);
         }
         self.start_job_batch(
             cx.app(),

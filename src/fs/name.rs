@@ -56,11 +56,11 @@ pub enum NameError {
 impl std::fmt::Display for NameError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::Empty => "the name is empty",
-            Self::Dot => "the name cannot be . or ..",
-            Self::Separator => "the name cannot contain /",
-            Self::Nul => "the name cannot contain NUL",
-            Self::TooLong => "the name is too long",
+            Self::Empty => "Enter a name.",
+            Self::Dot => ". and .. aren't valid names.",
+            Self::Separator => "A name can't contain /.",
+            Self::Nul => "A name can't contain a null character.",
+            Self::TooLong => "The name is too long.",
         })
     }
 }

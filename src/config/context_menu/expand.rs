@@ -104,7 +104,7 @@ pub enum ExpandError {
 impl std::fmt::Display for ExpandError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnknownPlaceholder(name) => write!(formatter, "unknown placeholder {{{name}}}"),
+            Self::UnknownPlaceholder(name) => write!(formatter, "unknown field {{{name}}}"),
             Self::UnclosedQuote => formatter.write_str("the command has an unclosed quote"),
         }
     }

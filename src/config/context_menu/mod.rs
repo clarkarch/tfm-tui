@@ -95,7 +95,7 @@ impl MenuSurface {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Files => "File items",
+            Self::Files => "Files",
             Self::Background => "Background",
             Self::Trash => "Trash",
             Self::Sidebar => "Sidebar",
@@ -395,26 +395,26 @@ impl CustomCommand {
     #[must_use]
     pub fn validate(&self) -> Option<&'static str> {
         if !valid_id(&self.id) {
-            return Some("the id needs 1 to 48 chars of a-z, 0-9, or -");
+            return Some("The id needs 1 to 48 lowercase letters, digits, or dashes.");
         }
         if self.label.is_empty() || self.label.chars().count() > MAX_LABEL {
-            return Some("the label needs 1 to 48 characters");
+            return Some("The label needs 1 to 48 characters.");
         }
         if self.run.trim().is_empty() {
-            return Some("the command is empty");
+            return Some("The command is empty.");
         }
         if !(TIMEOUT_MS_MIN..=TIMEOUT_MS_MAX).contains(&self.timeout_ms) {
-            return Some("the timeout must be 1000 to 600000 ms");
+            return Some("The timeout must be 1000 to 600000 ms.");
         }
         if self.surfaces.is_empty() {
-            return Some("choose at least one surface");
+            return Some("Choose at least one surface.");
         }
         if catalog_role(&self.icon) == "executable-file" && self.icon != "executable-file" {
-            return Some("the icon role is unknown");
+            return Some("The icon is unknown.");
         }
         for placeholder in placeholders(&self.run) {
             if !is_placeholder(placeholder) {
-                return Some("the command has an unknown placeholder");
+                return Some("The command has an unknown field.");
             }
         }
         None
@@ -866,7 +866,7 @@ impl ContextMenuSettings {
     pub fn from_toml(table: &Value) -> Self {
         let mut settings = Self::default();
         let Some(table) = table.as_table() else {
-            settings.warn("context-menu", "the section", "a table", "the context menu defaults");
+            settings.warn("context-menu", "the section", "a table", "the default menu");
             return settings;
         };
         settings.enabled = boolean(table, "enabled", true);
@@ -893,16 +893,16 @@ impl ContextMenuSettings {
         };
         for value in commands {
             let Some(command) = value.as_table() else {
-                self.warn("context-menu.command", display(value), "a table", "the row is skipped");
+                self.warn("context-menu.command", display(value), "a table", "no command");
                 continue;
             };
             let Some(id) = command.get("id").and_then(Value::as_str) else {
-                self.warn("context-menu.command", "a row", "a string id", "the row is skipped");
+                self.warn("context-menu.command", "a row", "an id", "no command");
                 continue;
             };
             if !valid_id(id) || self.commands.iter().any(|command| command.id == id) {
                 let expected = "1 to 48 lowercase letters, digits, or dashes, once";
-                self.warn(format!("context-menu.command.{id}"), id, expected, "the row is skipped");
+                self.warn(format!("context-menu.command.{id}"), id, expected, "no command");
                 continue;
             }
             let label = command.get("label").and_then(Value::as_str).unwrap_or(id).to_owned();
@@ -965,7 +965,7 @@ impl ContextMenuSettings {
                     format!("context-menu.command.{id}"),
                     "the row",
                     "a valid command",
-                    &format!("the row is skipped: {problem}"),
+                    &format!("no command ({problem})"),
                 );
                 continue;
             }
@@ -980,16 +980,16 @@ impl ContextMenuSettings {
         let mut seen: Vec<String> = Vec::new();
         for value in submenus {
             let Some(submenu) = value.as_table() else {
-                self.warn("context-menu.submenu", display(value), "a table", "the row is skipped");
+                self.warn("context-menu.submenu", display(value), "a table", "no submenu");
                 continue;
             };
             let Some(id) = submenu.get("id").and_then(Value::as_str) else {
-                self.warn("context-menu.submenu", "a row", "a string id", "the row is skipped");
+                self.warn("context-menu.submenu", "a row", "an id", "no submenu");
                 continue;
             };
             if !valid_id(id) || seen.iter().any(|seen_id| seen_id == id) {
                 let expected = "1 to 48 lowercase letters, digits, or dashes, once";
-                self.warn(format!("context-menu.submenu.{id}"), id, expected, "the row is skipped");
+                self.warn(format!("context-menu.submenu.{id}"), id, expected, "no submenu");
                 continue;
             }
             seen.push(id.to_owned());
@@ -1012,8 +1012,8 @@ impl ContextMenuSettings {
                     self.warn(
                         format!("context-menu.submenu.{id}.action"),
                         display(action),
-                        "an available command token other than customize",
-                        "the row keeps no primary action",
+                        "an available command other than Customize",
+                        "no primary action",
                     );
                 }
             }
@@ -1068,7 +1068,7 @@ impl ContextMenuSettings {
         for value in values.iter().take(max) {
             let Some(token) = value.as_str() else {
                 let setting = format!("context-menu.{where_}");
-                self.warn(setting, display(value), "a command token", "it is skipped");
+                self.warn(setting, display(value), "a command token", "nothing");
                 continue;
             };
             let entry = if token == "sep" {
@@ -1084,7 +1084,7 @@ impl ContextMenuSettings {
             };
             let Some(entry) = entry else {
                 let setting = format!("context-menu.{where_}");
-                self.warn(setting, format!("'{token}'"), "a known command token", "it is skipped");
+                self.warn(setting, format!("'{token}'"), "a known command token", "nothing");
                 continue;
             };
             if let Some(command) = entry.command()
@@ -1215,7 +1215,7 @@ fn parse_surfaces(
                 setting: setting.to_owned(),
                 value: display(item),
                 expected: "one of files, background, trash, sidebar".to_owned(),
-                fallback: "it is skipped".to_owned(),
+                fallback: "nothing".to_owned(),
             });
             continue;
         };
@@ -1224,7 +1224,7 @@ fn parse_surfaces(
                 setting: setting.to_owned(),
                 value: format!("'{token}'"),
                 expected: "one of files, background, trash, sidebar".to_owned(),
-                fallback: "it is skipped".to_owned(),
+                fallback: "nothing".to_owned(),
             });
             continue;
         };
@@ -1509,7 +1509,7 @@ mod tests {
         for surface in [MenuSurface::Files, MenuSurface::Background, MenuSurface::Trash, MenuSurface::Sidebar] {
             assert!(
                 BuiltinCommand::OpenTerminalHere.applies_to(surface),
-                "Open in Terminal is offered on {surface:?} when the target is a directory"
+                "Open Terminal Here is offered on {surface:?} when the target is a directory"
             );
         }
         assert!(BuiltinCommand::OpenInTerminal.applies_to(MenuSurface::Files));
@@ -1565,7 +1565,7 @@ mod tests {
         assert_eq!(BuiltinCommand::Open.icon(), "generic-file");
         assert_eq!(BuiltinCommand::OpenWithOther.icon(), "cog");
         assert_eq!(BuiltinCommand::Preview.icon(), "eye");
-        assert_eq!(BuiltinCommand::OpenTerminalHere.label(), "Open in Terminal");
+        assert_eq!(BuiltinCommand::OpenTerminalHere.label(), "Open Terminal Here");
         assert_eq!(BuiltinCommand::OpenTerminalHere.icon(), "terminal");
     }
 

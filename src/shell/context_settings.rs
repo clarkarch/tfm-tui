@@ -424,7 +424,7 @@ impl ContextPage {
         };
         PageChange {
             document: document.clone(),
-            notice: removed.map(|entry| format!("{} removed from the menu.", label_of(entry, document, "Divider"))),
+            notice: removed.map(|entry| format!("Removed {}.", label_of(entry, document, "Divider"))),
         }
     }
 
@@ -521,13 +521,13 @@ impl ContextPage {
             }
         }
         document.reset_surface(self.surface);
-        PageChange { document: document.clone(), notice: Some("Menu reset.".to_owned()) }
+        PageChange { document: document.clone(), notice: Some("Menu reset to defaults.".to_owned()) }
     }
 
     /// Resets every surface and removes commands.
     pub fn reset_all(&mut self, document: &mut ContextMenuSettings) -> PageChange {
         document.reset_all();
-        PageChange { document: document.clone(), notice: Some("Every menu reset.".to_owned()) }
+        PageChange { document: document.clone(), notice: Some("All menus reset to defaults.".to_owned()) }
     }
 
     /// Appends one label character to the open submenu.
@@ -585,63 +585,62 @@ impl ContextPage {
     pub fn footer(&self, document: &ContextMenuSettings) -> ContextFooter {
         let category = ContextFooter {
             label: "Right-click".to_owned(),
-            help: "Choose a surface, then add, remove, or reorder menu rows.".to_owned(),
+            help: "Pick a surface, then add, remove, or reorder rows.".to_owned(),
         };
         let Some(row) = self.focus else {
             return category;
         };
         let (label, help) = match row {
-            ContextRow::Slot(slot) => (format!("Insert at {slot}"), "Open the Add panel here.".to_owned()),
+            ContextRow::Slot(_) => ("Insert Here".to_owned(), "Open the list of rows to add.".to_owned()),
             ContextRow::ReorderTitle => (
                 if self.submenu.is_some() { "Submenu".to_owned() } else { "Right-click menu".to_owned() },
-                "The active menu rows. Space removes a row; the arrows move it.".to_owned(),
+                "The active rows. Space removes a row; ↑/↓ moves it.".to_owned(),
             ),
             ContextRow::Insert(choice) => (label_of_choice(choice, document), "Insert this row.".to_owned()),
             ContextRow::Available(InsertChoice::CustomCommand) => {
-                ("New command...".to_owned(), "Create a custom CLI command and add it here.".to_owned())
+                ("New Command…".to_owned(), "Write a command to run, then add it here.".to_owned())
             }
             ContextRow::Available(InsertChoice::Custom(id)) => (
                 label_of_choice(InsertChoice::Custom(id), document),
-                "Enter adds it; Right or Edit opens the command.".to_owned(),
+                "Enter adds it. Right or Edit opens it.".to_owned(),
             ),
             ContextRow::Available(choice) => (label_of_choice(choice, document), "Insert this row.".to_owned()),
             ContextRow::Entry { entry, .. } => {
-                (label_of(entry, document, "Divider"), "Space removes this row; ↑/↓ move it.".to_owned())
+                (label_of(entry, document, "Divider"), "Space removes this row; ↑/↓ moves it.".to_owned())
             }
             ContextRow::SubmenuLabel => (
                 self.submenu
                     .and_then(|id| document.submenu(id))
                     .map_or_else(|| "Submenu".to_owned(), |submenu| submenu.label.clone()),
-                "Type a label. Enter moves to the children.".to_owned(),
+                "Type a name. Enter moves to its rows.".to_owned(),
             ),
-            ContextRow::Back => ("Back".to_owned(), "Return to the surface layout.".to_owned()),
+            ContextRow::Back => ("Back".to_owned(), "Return to the surface rows.".to_owned()),
             ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset | ContextRow::GapBeforeResetAll => {
-                ("Gap".to_owned(), "Separates the sections and never takes focus.".to_owned())
+                ("Gap".to_owned(), "A blank separator. It never takes focus.".to_owned())
             }
-            ContextRow::Reset => ("Reset this menu".to_owned(), "Restore this surface's default rows.".to_owned()),
+            ContextRow::Reset => ("Reset This Menu".to_owned(), "Restore this surface's default rows.".to_owned()),
             ContextRow::ResetAll => {
-                ("Reset all menus".to_owned(), "Restore every layout and remove every custom command.".to_owned())
+                ("Reset All Menus…".to_owned(), "Restore every menu and remove every custom command.".to_owned())
             }
-            ContextRow::Extra(0) => {
-                ("Enable right-click menus".to_owned(), "Turn the whole menu layer on or off.".to_owned())
+            ContextRow::Extra(0) => ("Enable right-click menus".to_owned(), "Turn the menu on or off.".to_owned()),
+            ContextRow::Extra(1) => ("Show icons".to_owned(), "Show an icon on every row.".to_owned()),
+            ContextRow::Extra(2) => {
+                ("Show shortcut hints".to_owned(), "Show each row's shortcut on the right.".to_owned())
             }
-            ContextRow::Extra(1) => ("Show icons".to_owned(), "Put a semantic icon on every command row.".to_owned()),
-            ContextRow::Extra(2) => ("Show shortcut hints".to_owned(), "Right-align the live key binding.".to_owned()),
-            ContextRow::Extra(3) => (
-                "Count items in labels".to_owned(),
-                "Add the item amount to Copy, Trash, Paste, and other labels.".to_owned(),
-            ),
+            ContextRow::Extra(3) => {
+                ("Count items in labels".to_owned(), "Add the item count to labels like Copy and Paste.".to_owned())
+            }
             ContextRow::Extra(4) => {
-                ("Show target header".to_owned(), "Name the clicked target above the rows.".to_owned())
+                ("Show item header".to_owned(), "Show the clicked item's name above the rows.".to_owned())
             }
             ContextRow::Extra(5) => {
-                ("Show Customize this menu".to_owned(), "Put the editor shortcut at the bottom.".to_owned())
+                ("Show Customize row".to_owned(), "Put the editor shortcut at the bottom.".to_owned())
             }
-            ContextRow::Extra(6) => ("Type-ahead".to_owned(), "Filter rows by typed label text.".to_owned()),
-            ContextRow::Extra(7) => ("Animate reordering".to_owned(), "Slide displaced rows.".to_owned()),
+            ContextRow::Extra(6) => ("Filter as you type".to_owned(), "Narrow rows by the text you type.".to_owned()),
+            ContextRow::Extra(7) => ("Animate menu changes".to_owned(), "Slide rows when they move.".to_owned()),
             ContextRow::Extra(_) => (
-                format!("Reorder length: {} ms", document.reorder_ms()),
-                "Left and Right adjust the animation, from 0 to 400 ms.".to_owned(),
+                format!("Animation length: {} ms", document.reorder_ms()),
+                "Left and Right adjust it, from 0 to 400 ms.".to_owned(),
             ),
         };
         ContextFooter { label, help }
@@ -674,8 +673,8 @@ pub(super) fn label_of_choice(choice: InsertChoice, document: &ContextMenuSettin
     match choice {
         InsertChoice::Divider => "Divider".to_owned(),
         InsertChoice::Blank => "(blank)".to_owned(),
-        InsertChoice::Submenu => "Submenu...".to_owned(),
-        InsertChoice::CustomCommand => "New command...".to_owned(),
+        InsertChoice::Submenu => "Submenu…".to_owned(),
+        InsertChoice::CustomCommand => "New Command…".to_owned(),
         InsertChoice::Builtin(command) => builtin_label(command),
         InsertChoice::Custom(id) => {
             document.command(id).map_or_else(|| "Command".to_owned(), |command| command.label.clone())

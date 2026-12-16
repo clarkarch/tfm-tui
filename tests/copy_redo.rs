@@ -70,12 +70,20 @@ impl Drop for Tree {
     }
 }
 
-fn wait_for_batch(app: &TestApp, title: &str) -> bool {
+fn wait_for_batch(app: &TestApp, operation: &str) -> bool {
+    // A settled batch toast is a past-tense success or a failure naming the
+    // operation, so match each terminal title exactly.
+    let (done, base) = match operation {
+        "Undo" => ("Undid", "undo"),
+        "Redo" => ("Redid", "redo"),
+        other => (other, other),
+    };
+    let terminals = [done.to_owned(), format!("Couldn't {base}"), format!("Cancelled {base}")];
     app.advance(Duration::from_millis(700));
     app.wait_until(Duration::from_secs(10), || {
         app.advance(Duration::from_millis(20));
         let text = app.render().text();
-        ["complete", "failed", "cancelled"].iter().any(|end| text.contains(&format!("{title} {end}")))
+        terminals.iter().any(|end| text.contains(end))
     })
 }
 

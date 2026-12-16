@@ -363,7 +363,7 @@ impl ShellRuntime {
         self.next_clipboard = self.next_clipboard.wrapping_add(1);
         let generation = self.next_clipboard;
         self.clipboard = Some(Clipboard { paths, moving, generation });
-        self.push_info(app, &format!("{} {action}", items(count)), "Paste with ctrl+v.");
+        self.push_info(app, &format!("{} {action}", items(count)), "Press ctrl+v to paste.");
     }
 
     /// Paste the marked paths into the open folder.
@@ -379,7 +379,7 @@ impl ShellRuntime {
             return;
         };
         let Some(destination) = self.directory() else {
-            self.push_info(app, "Paste unavailable", "Paste needs a real folder.");
+            self.push_info(app, "Can't paste here", "Open a real folder first.");
             return;
         };
         let moving = clipboard.moving;
@@ -393,7 +393,7 @@ impl ShellRuntime {
             entries.push((from, target));
         }
         if entries.is_empty() {
-            self.push_info(app, "Nothing to paste", "The marked paths have no names.");
+            self.push_info(app, "Nothing to paste", "The copied items have no names.");
             return;
         }
         self.start_batch(
@@ -432,7 +432,7 @@ impl ShellRuntime {
         }
         let destination = entries.first().and_then(|(_, path)| path.parent().map(Path::to_path_buf));
         let Some(destination) = destination else {
-            self.push_info(app, "Duplicate failed", "The selection has no destination.");
+            self.push_info(app, "Can't duplicate", "The selection has no destination folder.");
             return;
         };
         self.start_batch(
@@ -450,7 +450,7 @@ impl ShellRuntime {
     /// Move the selection to the user Trash.
     pub(super) fn trash_selection(&mut self, app: &App) {
         if self.operation_place() == OperationPlace::Virtual {
-            self.push_info(app, "Trash", "Recent and Starred entries cannot be trashed.");
+            self.push_info(app, "Can't trash here", "Recent and Starred items are read-only.");
             return;
         }
         let sources = self.operation_paths(app);
@@ -471,7 +471,7 @@ impl ShellRuntime {
             if let Some(staging) = staging.take() {
                 remove_staging(&staging);
             }
-            self.push_error(app, "Trash failed", "The home directory is not set.");
+            self.push_error(app, "Couldn't trash", "The home folder is not set.");
             return;
         };
         let data_home = environment.data_home().to_path_buf();
@@ -481,7 +481,7 @@ impl ShellRuntime {
         for from in sources {
             let place = crate::fs::trash::resolve_place(&home, &table, &from);
             if matches!(place, crate::fs::trash::TrashPlace::Network) {
-                self.push_info(app, "Trash skipped", &format!("{} is on a network mount.", from.display()));
+                self.push_info(app, "Couldn't trash", &format!("{} is on a network drive.", from.display()));
                 continue;
             }
             let root = crate::fs::trash::resolve_root(&data_home, &place);
@@ -577,7 +577,7 @@ impl ShellRuntime {
     fn drop_into(&mut self, app: &App, destination: PathBuf, payload: &crate::dnd::Payload, moving: bool) {
         let is_dir = sys::stat::lstat(&destination).is_ok_and(|stat| sys::stat::is_dir(&stat));
         if !is_dir {
-            self.push_info(app, "Drops need a real folder", "Drop onto a directory.");
+            self.push_info(app, "Can't drop here", "Drop onto a folder.");
             return;
         }
         let Some((home, data_home)) = self
@@ -585,7 +585,7 @@ impl ShellRuntime {
             .as_ref()
             .map(|environment| (environment.home().to_path_buf(), environment.data_home().to_path_buf()))
         else {
-            self.push_error(app, "Move failed", "The home directory is not set.");
+            self.push_error(app, "Couldn't move", "The home folder is not set.");
             return;
         };
         let table = sys::mounts::MountTable::read().unwrap_or_default();
@@ -914,7 +914,7 @@ impl ShellRuntime {
             // Every entry was skipped, so nothing lands and no stage may be
             // left behind.
             let _ = clean_stages(std::mem::take(&mut tag.stages), false);
-            self.push_info(app, "Nothing to do", "Every entry was skipped.");
+            self.push_info(app, "Nothing to do", "Every item was skipped.");
             return;
         }
         self.submit_batch_inner(app, verb, label, unit, moving, destination, entries, None, tag);
@@ -1172,12 +1172,14 @@ impl ShellRuntime {
             return;
         };
         match outcome {
-            Outcome::Done => self.push_success(app, &format!("{label} complete"), "The command exited cleanly."),
+            Outcome::Done => self.push_success(app, &format!("Ran {label}"), "The command finished."),
             Outcome::Cancelled => self.push_info(app, &format!("{label} cancelled"), "The command was stopped."),
-            Outcome::TimedOut => self.push_error(app, &format!("{label} timed out"), "The child was killed."),
+            Outcome::TimedOut => {
+                self.push_error(app, &format!("{label} timed out"), "It ran too long and was stopped.");
+            }
             Outcome::Skipped => self.push_info(app, &format!("{label} skipped"), "Nothing changed."),
             Outcome::Partial(message) | Outcome::Failed(message) => {
-                self.push_error(app, &format!("{label} failed"), &message);
+                self.push_error(app, &format!("Couldn't run {label}"), &message);
             }
         }
     }
@@ -1241,7 +1243,7 @@ impl ShellRuntime {
                     self.apply_effect(app, effect);
                 }
             }
-            _ => self.push_error(app, "Create failed", "The placeholder could not be created."),
+            _ => self.push_error(app, "Couldn't create", "The new item could not be created."),
         }
     }
 
@@ -1320,7 +1322,7 @@ impl ShellRuntime {
                 batch.successes.push(kept);
                 batch.warnings.push(message);
             }
-            Outcome::TimedOut => batch.failures.push((path, "the operation timed out".to_owned())),
+            Outcome::TimedOut => batch.failures.push((path, "It took too long and was stopped.".to_owned())),
             Outcome::Failed(error) => {
                 batch.failures.push((path, error));
             }
@@ -1506,45 +1508,58 @@ impl ShellRuntime {
         let succeeded = batch.successes.len();
         let failed = batch.failures.len();
         let total = batch.total;
+        let (done, base) = match batch.label.as_str() {
+            "Move" => ("Moved", "move"),
+            "Copy" => ("Copied", "copy"),
+            "Duplicate" => ("Duplicated", "duplicate"),
+            "Trash" => ("Trashed", "trash"),
+            "Drop" => ("Dropped", "drop"),
+            "Rename" => ("Renamed", "rename"),
+            "Create" => ("Created", "create"),
+            "Undo" => ("Undid", "undo"),
+            "Redo" => ("Redid", "redo"),
+            "Extract" => ("Extracted", "extract"),
+            "Compress" => ("Compressed", "compress"),
+            "Delete forever" => ("Deleted", "delete"),
+            "Empty Trash" => ("Emptied", "empty"),
+            "Restore" => ("Restored", "restore"),
+            _ => ("Done", "finish"),
+        };
         let (level, outcome, title, message) = if batch.cancelled {
             (
                 Level::Info,
                 DesktopOutcome::Cancelled,
-                format!("{} cancelled", batch.label),
-                format!("{succeeded} of {} kept.", items(total)),
+                format!("Cancelled {base}"),
+                format!("Kept {succeeded} of {}.", items(total)),
             )
         } else if failed == 0 {
-            let motion = match batch.tag.policy {
-                LandingPolicy::Extracted => "extracted",
-                LandingPolicy::Compressed => "compressed",
-                LandingPolicy::Transfer if batch.moving => "moved",
-                LandingPolicy::Transfer => "copied",
-            };
-            let warning = batch.warnings.first().map_or_else(String::new, |warning| format!(" {warning}"));
-            let message = if batch.destination.as_os_str().is_empty() {
-                format!("{} completed.{warning}", items(succeeded))
-            } else {
-                format!("{} {motion} to {}.{warning}", items(succeeded), batch.destination.display())
+            let warning = batch.warnings.first().cloned().unwrap_or_default();
+            let message = match (batch.destination.as_os_str().is_empty(), warning.is_empty()) {
+                (true, true) => "All done.".to_owned(),
+                (true, false) => warning,
+                (false, true) => format!("To {}.", batch.destination.display()),
+                (false, false) => format!("To {}. {warning}", batch.destination.display()),
             };
             (
                 if batch.warnings.is_empty() { Level::Success } else { Level::Info },
                 DesktopOutcome::Done,
-                format!("{} complete", batch.label),
+                format!("{done} {}", items(succeeded)),
                 message,
             )
         } else {
             let first = batch.successes.first().map(|path| format!("{} stays; ", path.display())).unwrap_or_default();
             let (failed_path, error) =
                 batch.failures.first().cloned().unwrap_or_else(|| (PathBuf::new(), String::new()));
+            let reason =
+                if failed_path.as_os_str().is_empty() { error } else { format!("{}: {error}", failed_path.display()) };
             (
                 Level::Error,
                 DesktopOutcome::Failed,
-                format!("{} failed", batch.label),
+                format!("Couldn't {base}"),
                 format!(
-                    "{succeeded} of {} kept. {first}{}: {error}{}",
+                    "Kept {succeeded} of {}. {first}{reason}{}",
                     items(total),
-                    failed_path.display(),
-                    kept_stages.first().map_or_else(String::new, |path| format!(" Stage kept at {}.", path.display()))
+                    kept_stages.first().map_or_else(String::new, |path| format!(" Files kept at {}.", path.display()))
                 ),
             )
         };
@@ -1599,7 +1614,11 @@ impl ShellRuntime {
         if self.browser.location().is_archive().is_none() {
             return false;
         }
-        self.push_info(app, action, "Archive members are read-only. Extract the archive to change its contents.");
+        self.push_info(
+            app,
+            &format!("Can't {} here", action.to_lowercase()),
+            "Archive items are read-only. Extract the archive to change them.",
+        );
         true
     }
 
@@ -1752,12 +1771,13 @@ impl ShellRuntime {
         if self.operation_place() == OperationPlace::Real {
             return true;
         }
+        let title = format!("Can't {} here", verb.to_lowercase());
         let message = if self.operation_place() == OperationPlace::Trash {
-            format!("{verb} works only in a real folder; leave the Trash first.")
+            "Leave the Trash first.".to_owned()
         } else {
-            format!("{verb} works only in a real folder.")
+            "Open a real folder first.".to_owned()
         };
-        self.push_info(app, verb, &message);
+        self.push_info(app, &title, &message);
         false
     }
 
@@ -1767,7 +1787,7 @@ impl ShellRuntime {
             return;
         }
         if self.operation_place() != OperationPlace::Trash {
-            self.push_info(cx.app(), "Delete unavailable", "Delete forever works in Trash; this item is not trashed.");
+            self.push_info(cx.app(), "Can't delete permanently", "Open Trash first.");
             return;
         }
         let paths = self.operation_paths(cx.app());
@@ -1775,10 +1795,14 @@ impl ShellRuntime {
             self.push_info(cx.app(), "Nothing selected", "Select a file or folder first.");
             return;
         }
-        let body = if paths.len() == 1 { paths[0].display().to_string() } else { format!("{} items", paths.len()) };
+        let body = if paths.len() == 1 {
+            format!("'{}' can't be recovered.", paths[0].display())
+        } else {
+            format!("{} can't be recovered.", items(paths.len()))
+        };
         self.open_confirm(
             cx,
-            "Delete permanently?",
+            "Delete forever?",
             &body,
             crate::shell::dialog::Consequence::Destructive,
             "Delete",
@@ -1791,7 +1815,7 @@ impl ShellRuntime {
         let body = self.places_environment.as_ref().map_or_else(String::new, |environment| {
             let table = sys::mounts::MountTable::read().unwrap_or_default();
             let roots = crate::fs::trash::all_roots(environment.home(), environment.data_home(), &table);
-            format!("{} items in every trash root are removed.", crate::fs::trash::count_entries(&roots))
+            format!("This removes {} from every Trash.", items(crate::fs::trash::count_entries(&roots)))
         });
         self.open_confirm(
             cx,
@@ -1806,7 +1830,7 @@ impl ShellRuntime {
     /// Restore the trashed selection.
     pub(super) fn restore_selection(&mut self, cx: &mut Cx<'_>) {
         if self.operation_place() != OperationPlace::Trash {
-            self.push_info(cx.app(), "Restore unavailable", "Open the Trash first.");
+            self.push_info(cx.app(), "Can't restore here", "Open Trash first.");
             return;
         }
         let paths = self.operation_paths(cx.app());
@@ -1823,7 +1847,7 @@ impl ShellRuntime {
             return;
         }
         if self.operation_place() == OperationPlace::Virtual {
-            self.push_info(cx.app(), "Rename", "Recent and Starred entries cannot be renamed.");
+            self.push_info(cx.app(), "Can't rename here", "Recent and Starred items are read-only.");
             return;
         }
         let paths = self.operation_paths(cx.app());
@@ -1847,7 +1871,7 @@ impl ShellRuntime {
             return;
         }
         let Some(parent) = self.directory() else {
-            self.push_info(cx.app(), "Create unavailable", "Open a real folder first.");
+            self.push_info(cx.app(), "Can't create here", "Open a real folder first.");
             return;
         };
         let base = match kind {
@@ -1898,7 +1922,7 @@ impl ShellRuntime {
     /// Undo one batch.
     pub(super) fn undo_batch(&mut self, cx: &mut Cx<'_>) {
         let Some((batch, redo_epoch)) = self.undo_history.undo() else {
-            self.push_info(cx.app(), "Nothing to undo", "The undo history is empty.");
+            self.push_info(cx.app(), "Nothing to undo", "No step to undo.");
             return;
         };
         let generation = self.undo_history.generation();
@@ -1942,7 +1966,7 @@ impl ShellRuntime {
     /// Redo one batch.
     pub(super) fn redo_batch(&mut self, cx: &mut Cx<'_>) {
         let Some(batch) = self.undo_history.redo() else {
-            self.push_info(cx.app(), "Nothing to redo", "There is no redo step.");
+            self.push_info(cx.app(), "Nothing to redo", "No step to redo.");
             return;
         };
         let generation = self.undo_history.generation();
@@ -2038,7 +2062,7 @@ impl ShellRuntime {
         redo_epoch: u64,
     ) {
         if jobs.is_empty() {
-            self.push_info(cx.app(), "Nothing to replay", "The batch had no reversible step.");
+            self.push_info(cx.app(), "Nothing to replay", "No step can be undone.");
             return;
         }
         let count = jobs.len();
@@ -2060,6 +2084,7 @@ impl ShellRuntime {
             batch.history_generation = generation;
             batch.redo_epoch = redo_epoch;
         }
-        self.push_success(cx.app(), label, &format!("{count} steps queued."));
+        let steps = if count == 1 { "1 step".to_owned() } else { format!("{count} steps") };
+        self.push_success(cx.app(), &format!("{label} started"), &steps);
     }
 }

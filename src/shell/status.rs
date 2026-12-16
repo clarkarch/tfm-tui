@@ -64,9 +64,9 @@ impl ProgressStage {
     fn text(&self, frame: u8) -> String {
         let glyph = crate::shell::runtime::spinner_frame(frame);
         match self {
-            Self::Reading { entries, location } => format!("{glyph} reading {location}… {entries} entries"),
-            Self::Walking { visited, hits } => format!("{glyph} searching… {hits} hits, {visited} visited"),
-            Self::Stats => format!("{glyph} reading metadata…"),
+            Self::Reading { entries, location } => format!("{glyph} Reading {location}… {entries} items"),
+            Self::Walking { visited, hits } => format!("{glyph} Searching… {hits} matches in {visited} folders"),
+            Self::Stats => format!("{glyph} Reading file details…"),
         }
     }
 }
@@ -657,13 +657,13 @@ mod tests {
     fn each_progress_stage_formats_its_line() {
         assert_eq!(
             StatusMessage::Progress { stage: reading(1204, "/usr/lib"), frame: 0 }.text(),
-            "⠋ reading /usr/lib… 1204 entries"
+            "⠋ Reading /usr/lib… 1204 items"
         );
         assert_eq!(
             StatusMessage::Progress { stage: ProgressStage::Walking { visited: 4102, hits: 37 }, frame: 1 }.text(),
-            "⠙ searching… 37 hits, 4102 visited"
+            "⠙ Searching… 37 matches in 4102 folders"
         );
-        assert_eq!(StatusMessage::Progress { stage: ProgressStage::Stats, frame: 2 }.text(), "⠹ reading metadata…");
+        assert_eq!(StatusMessage::Progress { stage: ProgressStage::Stats, frame: 2 }.text(), "⠹ Reading file details…");
     }
 
     #[test]

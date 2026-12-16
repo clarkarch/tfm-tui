@@ -81,7 +81,7 @@ pub enum BuiltinCommand {
     OpenInTerminal,
     /// The header text row.
     Header,
-    /// The fallback `No actions` row.
+    /// The fallback `No Actions` row.
     NoActions,
     /// Open the menu editor.
     Customize,
@@ -190,7 +190,7 @@ impl BuiltinCommand {
             Self::SelectAll => "Select All",
             Self::OpenInNewTab => "Open in New Tab",
             Self::OpenInNewPane => "Open in New Pane",
-            Self::OpenTerminalHere => "Open in Terminal",
+            Self::OpenTerminalHere => "Open Terminal Here",
             Self::Mount => "Mount",
             Self::OpenWithDefault => "Open With Default App",
             Self::OpenWithOther => "Open With…",
@@ -198,7 +198,7 @@ impl BuiltinCommand {
             Self::RunInTerminal => "Run in Terminal",
             Self::Properties => "Properties…",
             Self::Bookmark => "Bookmark",
-            Self::Compress => "Compress To...",
+            Self::Compress => "Compress To…",
             Self::Extract => "Extract Here",
             Self::Eject => "Eject",
             Self::Disconnect => "Disconnect",
@@ -206,8 +206,8 @@ impl BuiltinCommand {
             Self::Preview => "Preview",
             Self::OpenInTerminal => "Open in Terminal",
             Self::Header => "",
-            Self::NoActions => "No actions",
-            Self::Customize => "Customize this menu...",
+            Self::NoActions => "No Actions",
+            Self::Customize => "Customize This Menu…",
         }
     }
 

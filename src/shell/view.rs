@@ -720,7 +720,7 @@ fn build_sidebar(app: &App, theme: &Theme, resolved: &ResolvedTheme) -> SidebarW
 fn build_files(app: &App, _target: &Target, theme: &Theme, resolved: &ResolvedTheme, proxy: &AppProxy) -> FileWidgets {
     let directory_bar = View::new(app).row().height(1).bg(theme.background).padding_x(1);
     let title = Text::new(app, "Files").fg(theme.muted).selectable(false);
-    let empty = Text::new(app, "File browsing is not available yet.").fg(theme.muted).selectable(false);
+    let empty = Text::new(app, "Files can't be shown yet.").fg(theme.muted).selectable(false);
     let message = build_message(app, theme);
     // A border and no fill: any box fill, even a fully transparent one,
     // unreserves the image cells it covers, so a filled marquee blanks every

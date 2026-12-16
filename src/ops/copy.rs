@@ -69,13 +69,13 @@ pub(super) fn run(
     let final_name = match job.landing {
         Landing::Unique => {
             let Some(base) = dst_name.file_name() else {
-                return Err(Fault::Failed(format!("no name in {}", dst_name.display())));
+                return Err(Fault::Failed(format!("The destination has no name: {}", dst_name.display())));
             };
             unique_name(&dst_parent, base)?
         }
         Landing::Exact => {
             let Some(base) = dst_name.file_name() else {
-                return Err(Fault::Failed(format!("no name in {}", dst_name.display())));
+                return Err(Fault::Failed(format!("The destination has no name: {}", dst_name.display())));
             };
             base.to_os_string()
         }

@@ -112,24 +112,22 @@ pub enum ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Resolve(error) => write!(formatter, "cannot resolve config location: {error}"),
+            Self::Resolve(error) => write!(formatter, "couldn't find the settings file: {error}"),
             Self::Missing { path, .. } => {
-                write!(formatter, "cannot load config {}: file does not exist", quoted_path(path))
+                write!(formatter, "couldn't load settings from {}: the file doesn't exist", quoted_path(path))
             }
             Self::NotRegularFile { path } => {
-                write!(formatter, "cannot load config {}: path is not a regular file", quoted_path(path))
+                write!(formatter, "couldn't load settings from {}: it isn't a file", quoted_path(path))
             }
             Self::Read { path, source } => {
-                write!(formatter, "cannot read config {}: {source}", quoted_path(path))
+                write!(formatter, "couldn't read settings from {}: {source}", quoted_path(path))
             }
             Self::Utf8 { path, source } => {
-                write!(formatter, "cannot read config {}: file is not valid UTF-8: {source}", quoted_path(path))
+                write!(formatter, "couldn't read settings {}: invalid UTF-8: {source}", quoted_path(path))
             }
-            Self::TooLarge { path, cap } => {
-                write!(formatter, "cannot read config {}: file is larger than {cap} bytes", quoted_path(path))
-            }
+            Self::TooLarge { path, cap } => write!(formatter, "couldn't read {}: over {cap} bytes", quoted_path(path)),
             Self::Parse { path, source } => {
-                write!(formatter, "cannot parse config {}: {source}", quoted_path(path))
+                write!(formatter, "couldn't read settings from {}: {source}", quoted_path(path))
             }
         }
     }
@@ -1526,7 +1524,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "config warning: invalid value for 'appearance.ui-style': 'outline-partial'; expected one of solid, outline; using 'solid'"
+            "settings warning: 'appearance.ui-style' = 'outline-partial' isn't valid; expected one of solid, outline. Using 'solid'."
         );
     }
 
@@ -1566,7 +1564,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "config warning: invalid value for 'appearance.transparent-bg': 'yes'; expected one of off, force; using 'off'"
+            "settings warning: 'appearance.transparent-bg' = 'yes' isn't valid; expected one of off, force. Using 'off'."
         );
     }
 
@@ -1652,7 +1650,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "config warning: invalid value for 'appearance.icon-mode': 'neon'; expected one of raster, blocks, glyph; using 'raster'"
+            "settings warning: 'appearance.icon-mode' = 'neon' isn't valid; expected one of raster, blocks, glyph. Using 'raster'."
         );
     }
 
@@ -1721,15 +1719,14 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 3);
         let messages: Vec<_> = loaded.warnings.iter().map(ToString::to_string).collect();
         assert!(messages.iter().any(|message| {
-            message.contains("invalid value for 'appearance.name': 'not-a-theme'")
-                && message.contains("using 'tokyonight'")
+            message.contains("'appearance.name' = 'not-a-theme' isn't valid") && message.contains("Using 'tokyonight'")
         }));
         assert!(messages.iter().any(|message| {
-            message.contains("invalid value for 'appearance.mode': 'blue'") && message.contains("using 'dark'")
+            message.contains("'appearance.mode' = 'blue' isn't valid") && message.contains("Using 'dark'")
         }));
         assert!(messages.iter().any(|message| {
-            message.contains("invalid value for 'appearance.bg': 'not-a-color'")
-                && message.contains("using the selected preset value")
+            message.contains("'appearance.bg' = 'not-a-color' isn't valid")
+                && message.contains("Using the selected preset value")
         }));
     }
 
@@ -1942,7 +1939,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "config warning: invalid value for 'advanced.debug-overlay-corner': 'middle'; expected one of top-left, top-right, bottom-left, bottom-right; using 'top-right'"
+            "settings warning: 'advanced.debug-overlay-corner' = 'middle' isn't valid; expected one of top-left, top-right, bottom-left, bottom-right. Using 'top-right'."
         );
         assert!(!matches!(loaded.warnings[0], ConfigWarning::UnsupportedSection { .. }));
     }
@@ -1975,7 +1972,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "config warning: invalid value for 'performance.windowed-rendering': 'yes'; expected true or false; using true"
+            "settings warning: 'performance.windowed-rendering' = 'yes' isn't valid; expected true or false. Using true."
         );
         assert!(!matches!(loaded.warnings[0], ConfigWarning::UnsupportedSection { .. }));
 
@@ -1986,7 +1983,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "config warning: invalid value for 'performance.streamed-loading': 'yes'; expected true or false; using true"
+            "settings warning: 'performance.streamed-loading' = 'yes' isn't valid; expected true or false. Using true."
         );
     }
 
@@ -2005,7 +2002,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "config warning: invalid value for 'performance.thumbnail-cache': 'sometimes'; expected one of off, memory, disk; using 'disk'"
+            "settings warning: 'performance.thumbnail-cache' = 'sometimes' isn't valid; expected one of off, memory, disk. Using 'disk'."
         );
     }
 
@@ -2023,7 +2020,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "config warning: invalid value for 'performance.icon-cache': 'sometimes'; expected one of off, memory, disk; using 'disk'"
+            "settings warning: 'performance.icon-cache' = 'sometimes' isn't valid; expected one of off, memory, disk. Using 'disk'."
         );
     }
 

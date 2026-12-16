@@ -1044,7 +1044,7 @@ mod tests {
             app.wait_until(Duration::from_secs(5), || { runtime.borrow().state.save_error().is_some() }),
             "the failure settles on the event thread"
         );
-        assert_eq!(runtime.borrow().state.save_error(), Some("config not saved: denied"));
+        assert_eq!(runtime.borrow().state.save_error(), Some("Settings not saved: denied"));
     }
 
     #[test]
@@ -1190,7 +1190,7 @@ mod tests {
             runtime.borrow().toasts.card_count(),
             runtime.borrow().toasts.debug_card()
         );
-        assert!(app.render().text().contains("Path failed"));
+        assert!(app.render().text().contains("Couldn't open"));
     }
 
     #[test]
@@ -3513,7 +3513,7 @@ mod tests {
         assert!(app.wait_until(Duration::from_secs(5), || !copy.exists()), "undo removes the copy");
         app.advance(Duration::from_millis(100));
         let text = app.render().text();
-        assert!(text.contains("completed."), "an empty destination says completed:\n{text}");
+        assert!(text.contains("All done."), "an empty destination says done:\n{text}");
         assert!(!text.contains("moved to ."), "no empty path is named:\n{text}");
     }
 
@@ -3566,10 +3566,10 @@ mod tests {
             .collect();
         let completion = messages
             .iter()
-            .find(|(title, _)| title.contains("complete"))
+            .find(|(title, _)| title.starts_with("Moved "))
             .map(|(title, message)| format!("{title}: {message}"));
         let completion = completion.expect("the batch reports a completion");
-        assert!(completion.contains("30 items moved"), "the count never doubles: {completion}");
+        assert!(completion.contains("Moved 30 items"), "the count never doubles: {completion}");
         assert!(!completion.contains("60 items"), "no member is counted twice: {completion}");
     }
 
@@ -4629,7 +4629,7 @@ mod tests {
         let runtime = thumbnail_runtime(&app, &tree);
         let _ = app.render();
         let file = dnd_press(&app, &runtime, 1, Modifiers::CTRL);
-        assert!(!app.render().text().contains("moving 1 item"), "no ghost before the threshold");
+        assert!(!app.render().text().contains("Moving 1 item"), "no ghost before the threshold");
         let trip = (file.0.saturating_add(4), file.1);
         pointer(
             &app,
@@ -4637,9 +4637,9 @@ mod tests {
             trip,
             Modifiers::CTRL,
         );
-        assert!(app.render().text().contains("moving 1 item"), "the ghost follows the trip");
+        assert!(app.render().text().contains("Moving 1 item"), "the ghost follows the trip");
         pointer(&app, opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), trip, Modifiers::CTRL);
-        assert!(!app.render().text().contains("moving 1 item"), "the release hides it");
+        assert!(!app.render().text().contains("Moving 1 item"), "the release hides it");
     }
 
     #[test]
@@ -4650,9 +4650,9 @@ mod tests {
         let _ = dnd_session(&app, &runtime, 1);
         let folder = row_cell(&app, &runtime, 0);
         dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", folder.0, folder.1)));
-        assert!(app.render().text().contains("moving 1 item"), "the terminal self hover paints it");
+        assert!(app.render().text().contains("Moving 1 item"), "the terminal self hover paints it");
         dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", folder.0, folder.1)));
-        assert!(!app.render().text().contains("moving 1 item"), "the drop hides it");
+        assert!(!app.render().text().contains("Moving 1 item"), "the drop hides it");
     }
 
     #[test]
@@ -4833,11 +4833,11 @@ mod tests {
         let _ = dnd_session(&app, &runtime, 1);
         dnd_reply(&app, &dnd_frame("t=E;OK"));
         assert_eq!(dnd_frames(&app).len(), 0);
-        assert!(!app.render().text().contains("Drag failed"));
+        assert!(!app.render().text().contains("Couldn't drop"));
 
         dnd_reply(&app, &dnd_frame("t=E;ENOENT"));
         app.advance(Duration::from_millis(50));
-        assert!(app.render().text().contains("Drag failed"));
+        assert!(app.render().text().contains("Couldn't drop"));
         assert!(!runtime.borrow().dnd.is_session_live());
     }
 
@@ -4990,7 +4990,7 @@ mod tests {
         assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=1;text/uri-list"), dnd_frame("t=r:o=0")]);
         assert!(frame_index(&dnd_frames(&app), b"\x1b]72;t=r:x=").is_none());
         app.advance(Duration::from_millis(50));
-        assert!(app.render().text().contains("Drops need a real"));
+        assert!(app.render().text().contains("Can't drop here"));
     }
 
     #[test]
