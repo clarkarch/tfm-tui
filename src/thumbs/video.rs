@@ -12,6 +12,8 @@
 //! - A timeout is distinct from a decode failure, so only the latter retries
 //!   at zero seconds.
 //! - A successful run returns the first frame's PNG bytes, capped at 16 MiB.
+//! - Only keyframes decode, so the returned frame is a full frame and can be
+//!   earlier than the seek point.
 
 use super::ThumbnailBox;
 use crate::sys::proc;
@@ -70,7 +72,7 @@ pub fn find_ffmpeg_from(configured: Option<OsString>, path: Option<OsString>) ->
 #[must_use]
 pub fn video_argv(path: &Path, target: ThumbnailBox, seconds: u8) -> Vec<OsString> {
     let scale = format!("scale={}:{}:force_original_aspect_ratio=decrease", target.width(), target.height());
-    ["-hide_banner", "-loglevel", "error", "-nostdin", "-ss", &seconds.to_string(), "-i"]
+    ["-hide_banner", "-loglevel", "error", "-nostdin", "-ss", &seconds.to_string(), "-skip_frame", "nokey", "-i"]
         .into_iter()
         .map(OsString::from)
         .chain(std::iter::once(path.as_os_str().to_owned()))
@@ -151,9 +153,13 @@ mod tests {
     fn the_argv_carries_the_seek_bounds_and_scale() {
         let argv = video_argv(Path::new("clip.mp4"), ThumbnailBox::clamped(16, 9), 1);
         let text: Vec<String> = argv.iter().map(|item| item.to_string_lossy().into_owned()).collect();
-        assert!(text.contains(&"-ss".to_owned()));
-        assert!(text.contains(&"1".to_owned()));
-        assert!(text.contains(&"clip.mp4".to_owned()));
+        let input = text.iter().position(|item| item == "clip.mp4").expect("the input path is present");
+        let seek = text.iter().position(|item| item == "-ss").expect("the seek is present");
+        let skip = text.iter().position(|item| item == "-skip_frame").expect("the keyframe filter is present");
+        assert!(seek < input, "the seek is an input option");
+        assert_eq!(text.get(seek + 1).map(String::as_str), Some("1"));
+        assert!(skip < input, "the keyframe filter is an input option");
+        assert_eq!(text.get(skip + 1).map(String::as_str), Some("nokey"));
         assert!(text.iter().any(|item| item.starts_with("scale=16:9")));
         assert_eq!(text.last().map(String::as_str), Some("pipe:1"));
     }

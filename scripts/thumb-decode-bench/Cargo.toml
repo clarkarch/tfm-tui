@@ -1,0 +1,14 @@
+[package]
+name = "tfm-thumb-decode-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff", "ico", "bmp"] }
+jpeg-decoder = "0.3.2"
+resvg = "0.51.0"
+webp = "0.3.1"
+zune-core = "0.5"
+zune-jpeg = "0.5.17"
+zune-png = "0.5.3"

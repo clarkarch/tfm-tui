@@ -9,3 +9,4 @@ __pycache__/
 !.github/
 !.gitignore
 /scripts/async-benchmark/target
+/scripts/thumb-decode-bench/target

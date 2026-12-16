@@ -1,20 +1,35 @@
-//! In-process image decoding into bounded, oriented, aspect-fitted pixels.
+//! In-process raster and SVG decoding into bounded, oriented, aspect-fitted
+//! pixels.
 //!
 //! ## Invariants
 //!
 //! - The decoder caps both source sides and its allocation.
 //! - EXIF orientation is applied before the raster is resized.
-//! - Output keeps the source aspect and never upscales.
+//! - Raster and SVG output keep the source aspect. `thumbnail` has no
+//!   no-upscale guard, so a source smaller than the box is scaled up.
+//! - An SVG never resolves an external `<image href>`; embedded data URIs are
+//!   allowed.
 //! - A failed decode is a typed error, never a partial buffer.
 
 use super::{MAX_ALLOC, MAX_SIDE, ThumbnailBox, ThumbnailPixels};
 use image::metadata::Orientation;
 use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader, Limits, RgbImage};
+use resvg::{tiny_skia, usvg};
 use std::io::Cursor;
 
 /// Whether one buffer starts like a JPEG.
 fn is_jpeg(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+}
+
+/// Whether one buffer starts like an SVG document.
+fn is_svg(bytes: &[u8]) -> bool {
+    let rest = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes).trim_ascii_start();
+    if !rest.starts_with(b"<") {
+        return false;
+    }
+    let head = rest.get(..rest.len().min(4096)).unwrap_or(rest);
+    head.windows(4).any(|window| window == b"<svg")
 }
 
 /// Why one source could not be decoded.
@@ -57,7 +72,53 @@ pub fn decode(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels, Dec
             Err(error) => return Err(error),
         }
     }
+    if is_svg(bytes) {
+        return decode_svg(bytes, target);
+    }
     decode_generic(bytes, target)
+}
+
+/// Render one SVG document into straight-alpha RGBA inside `target`.
+///
+/// External `<image href>` strings are never resolved: the resolver returns
+/// nothing instead of opening the referenced path. Embedded data URIs still
+/// decode through the default data resolver.
+fn decode_svg(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels, DecodeError> {
+    let options = usvg::Options { resources_dir: None, ..usvg::Options::default() };
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            ..usvg::ImageHrefResolver::default()
+        },
+    };
+    let tree = usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|_| DecodeError::Unsupported)?;
+    let source = tree.size();
+    let (width, height, scale) = svg_fit(source.width(), source.height(), target)?;
+    if u64::from(width).saturating_mul(u64::from(height)).saturating_mul(4) > MAX_ALLOC {
+        return Err(DecodeError::TooLarge);
+    }
+    let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or(DecodeError::Allocation)?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    ThumbnailPixels::from_rgba(width, height, pixmap.take_demultiplied()).map_err(|_| DecodeError::Allocation)
+}
+
+/// The contain-fit output size and uniform scale for one SVG.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "the fitted sides are finite, non-negative, and clamped to the box"
+)]
+fn svg_fit(width: f32, height: f32, target: ThumbnailBox) -> Result<(u32, u32, f32), DecodeError> {
+    let width = f64::from(width);
+    let height = f64::from(height);
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err(DecodeError::Unsupported);
+    }
+    let scale = f64::min(f64::from(target.width()) / width, f64::from(target.height()) / height);
+    let fitted_width = u32::try_from((width * scale).round().max(1.0) as u64).unwrap_or(MAX_SIDE).clamp(1, MAX_SIDE);
+    let fitted_height = u32::try_from((height * scale).round().max(1.0) as u64).unwrap_or(MAX_SIDE).clamp(1, MAX_SIDE);
+    Ok((fitted_width, fitted_height, scale as f32))
 }
 
 fn decode_jpeg(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels, DecodeError> {
@@ -208,5 +269,67 @@ mod tests {
         let bytes = png(super::MAX_SIDE + 1, 2, None);
         let outcome = decode(&bytes, ThumbnailBox::clamped(8, 8));
         assert_eq!(outcome, Err(DecodeError::TooLarge), "{outcome:?}");
+    }
+
+    fn svg(width: u32, height: u32, body: &str) -> Vec<u8> {
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">{body}</svg>"#)
+            .into_bytes()
+    }
+
+    #[test]
+    fn an_svg_keeps_its_aspect_inside_the_box() {
+        let bytes = svg(40, 10, r##"<rect width="40" height="10" fill="#ff0000"/>"##);
+        let pixels = decode(&bytes, ThumbnailBox::clamped(20, 20)).expect("the svg renders");
+        assert_eq!((pixels.width(), pixels.height()), (20, 5));
+        assert!(
+            pixels.bytes().chunks_exact(4).any(|pixel| pixel.get(3).is_some_and(|alpha| *alpha > 0)),
+            "the rect paints opaque pixels"
+        );
+    }
+
+    #[test]
+    fn a_malformed_svg_is_unsupported() {
+        assert_eq!(decode(b"<svg><rect", ThumbnailBox::clamped(4, 4)), Err(DecodeError::Unsupported));
+    }
+
+    #[test]
+    fn an_svg_external_href_is_not_read() {
+        let root = std::env::temp_dir().join(format!("tfm-svg-href-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let referenced = root.join("embedded.png");
+        std::fs::write(&referenced, png(4, 4, None)).expect("the fixture writes");
+
+        let document = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image href="{}" width="8" height="8"/></svg>"#,
+            referenced.display()
+        );
+        let pixels = decode(document.as_bytes(), ThumbnailBox::clamped(8, 8)).expect("the svg renders");
+        assert!(
+            pixels.bytes().chunks_exact(4).all(|pixel| pixel.get(3) == Some(&0)),
+            "the referenced file is never read"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_deeply_nested_svg_is_refused() {
+        let depth = 1100;
+        let mut body = String::new();
+        for _ in 0..depth {
+            body.push_str("<g>");
+        }
+        for _ in 0..depth {
+            body.push_str("</g>");
+        }
+        let bytes = svg(8, 8, &body);
+        assert_eq!(decode(&bytes, ThumbnailBox::clamped(8, 8)), Err(DecodeError::Unsupported));
+    }
+
+    #[test]
+    fn a_tall_narrow_svg_lands_at_the_box_height() {
+        let bytes = svg(10, 100, r##"<rect width="10" height="100" fill="#00ff00"/>"##);
+        let pixels = decode(&bytes, ThumbnailBox::clamped(20, 20)).expect("the svg renders");
+        assert_eq!((pixels.width(), pixels.height()), (2, 20));
     }
 }

@@ -32,6 +32,7 @@ bzip2 = "0.6.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 sevenz-rust2 = { version = "0.24.2", default-features = false, features = ["aes256", "bzip2", "ppmd", "util", "compress"] }
 rar-reader = "0.1.0"
+resvg = { version = "0.51.0", default-features = false, features = ["raster-images"] }
 
 [[example]]
 name = "icon-benchmark"

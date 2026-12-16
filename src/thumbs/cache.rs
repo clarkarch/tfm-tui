@@ -143,6 +143,7 @@ fn hash_key(key: &ThumbnailKey) -> u64 {
     hash.feed(match key.kind() {
         ThumbnailKind::Image => b"image",
         ThumbnailKind::Video => b"video",
+        ThumbnailKind::Svg => b"svg",
     });
     hash.feed(key.size().to_le_bytes().as_slice());
     hash.feed(key.pixels().width().to_le_bytes().as_slice());

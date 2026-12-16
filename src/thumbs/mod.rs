@@ -1,8 +1,8 @@
 //! Thumbnail eligibility, keys, and decoded pixel results.
 //!
-//! A thumbnail is a small raster of one eligible image or video. The domain
-//! never owns a slot or an `OpenTUI` image; the shell runtime owns the slot
-//! owners and the grid and list adapters mount the pixels.
+//! A thumbnail is a small raster of one eligible image, video, or SVG. The
+//! domain never owns a slot or an `OpenTUI` image; the shell runtime owns the
+//! slot owners and the grid and list adapters mount the pixels.
 //!
 //! ## States
 //!
@@ -56,7 +56,7 @@
 //! - The worker re-stats a file before keying it, so a changed file is not
 //!   served from its old pixels.
 //! - A directory, a forced-glyph or text-only terminal, a disabled toggle, and
-//!   a missing `ffmpeg` never enqueue work.
+//!   a missing `ffmpeg` for a video never enqueue work.
 //! - A recently modified file waits out a short cool-off before it rasterizes.
 
 pub mod cache;
@@ -73,7 +73,7 @@ pub use crate::cache::UnknownCacheMode;
 use std::time::{Duration, SystemTime};
 
 /// The decoder identity. Bump it when decode output changes.
-pub const DECODER_VERSION: u32 = 1;
+pub const DECODER_VERSION: u32 = 2;
 
 /// How long a just-modified file waits before it rasterizes.
 pub const COOL_OFF: Duration = Duration::from_millis(750);
@@ -93,6 +93,7 @@ pub const THUMBNAIL_FILE_CAP_DEFAULT: u16 = 25;
 
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "tif", "tiff", "ico", "bmp"];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "mov", "avi", "m4v", "mpg", "mpeg", "ogv", "wmv", "flv"];
+const SVG_EXTENSIONS: &[&str] = &["svg"];
 
 /// The kind of work a thumbnail request performs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -101,6 +102,8 @@ pub enum ThumbnailKind {
     Image,
     /// Extract one frame with the system `ffmpeg`.
     Video,
+    /// Render the file with `resvg`.
+    Svg,
 }
 
 impl ThumbnailKind {
@@ -112,6 +115,8 @@ impl ThumbnailKind {
             Some(Self::Image)
         } else if VIDEO_EXTENSIONS.contains(&extension.as_str()) {
             Some(Self::Video)
+        } else if SVG_EXTENSIONS.contains(&extension.as_str()) {
+            Some(Self::Svg)
         } else {
             None
         }
@@ -473,6 +478,7 @@ mod tests {
     fn extension_kinds_are_case_insensitive_and_bounded() {
         assert_eq!(kind_for_path(&PathBuf::from("a.PNG")), Some(ThumbnailKind::Image));
         assert_eq!(kind_for_path(&PathBuf::from("clip.MKV")), Some(ThumbnailKind::Video));
+        assert_eq!(kind_for_path(&PathBuf::from("logo.SVG")), Some(ThumbnailKind::Svg));
         assert_eq!(kind_for_path(&PathBuf::from("notes.txt")), None);
         assert_eq!(kind_for_path(&PathBuf::from("noext")), None);
     }
@@ -524,6 +530,7 @@ mod tests {
         let mut without = policy();
         without.ffmpeg = false;
         assert_eq!(shape_eligible(&entry("a.png", EntryKind::File, Some(10)), without), Some(ThumbnailKind::Image));
+        assert_eq!(shape_eligible(&entry("a.svg", EntryKind::File, Some(10)), without), Some(ThumbnailKind::Svg));
         assert_eq!(shape_eligible(&entry("a.mp4", EntryKind::File, Some(10)), without), None);
         assert_eq!(shape_eligible(&entry("a.mp4", EntryKind::File, Some(10)), policy()), Some(ThumbnailKind::Video));
     }

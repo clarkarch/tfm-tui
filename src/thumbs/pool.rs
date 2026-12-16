@@ -303,7 +303,7 @@ fn process_decode(
     // Video extraction is I/O, so it stays on this worker. Only the frame
     // decode below reaches the CPU pool.
     let bytes = match request.kind {
-        ThumbnailKind::Image => read_source(&request.path, request.cap_bytes),
+        ThumbnailKind::Image | ThumbnailKind::Svg => read_source(&request.path, request.cap_bytes),
         ThumbnailKind::Video => ffmpeg.and_then(|ffmpeg| {
             video::extract(ffmpeg, &request.path, request.box_pixels, video::VIDEO_DEADLINE)
                 .map_err(|error| error.reason().to_owned())
