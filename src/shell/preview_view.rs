@@ -26,9 +26,10 @@ use crate::icons::runtime::{IconRenderRequest, IconRuntime, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::icons::{IconRecipe, IconSettings};
 use crate::theme::{Color as ThemeColor, ResolvedTheme};
+use opentui::input::{MouseButton, MouseEventKind};
 use opentui::prelude::{
-    Align, App, BorderStyle, Color, Container, Length, Markdown, ScrollAction, ScrollBox, Sides, Span, Style, Text,
-    Theme, View, Widget, WrapMode,
+    Align, App, BorderStyle, Color, Container, Length, Markdown, MousePointer, ScrollAction, ScrollBox, Sides, Span,
+    Style, Text, Theme, View, Widget, WrapMode,
 };
 use opentui::syntax::SyntaxTheme;
 use opentui::widget::MarkdownColors;
@@ -167,6 +168,23 @@ impl ThinBar {
         self.paint();
     }
 
+    /// The scroll offset that centers the thumb on one bar column, or `None`
+    /// when nothing overflows.
+    fn offset_for(&self, column: f64) -> Option<f64> {
+        let state = self.state.get();
+        if state.width == 0 || state.widest <= state.width {
+            return None;
+        }
+        let width = f64::from(state.width);
+        let thumb = (width * width / f64::from(state.widest)).max(1.0).min(width);
+        let travel = width - thumb;
+        let max = f64::from(state.widest) - width;
+        if travel <= 0.0 || max <= 0.0 {
+            return None;
+        }
+        Some(max * ((column - thumb / 2.0) / travel).clamp(0.0, 1.0))
+    }
+
     /// Take new thumb and track colors, then repaint.
     fn recolor(&self, thumb: Color, track: Color) {
         let mut state = self.state.get();
@@ -223,6 +241,22 @@ impl PreviewView {
         // replaces it and follows every scroll source through this listener.
         let scroll =
             scroll.scrollbar_axes(false, true).on_scroll(move |_cx, event| bar_for_scroll.scrolled(event.position.0));
+        let bar_for_mouse = bar.clone();
+        let scroll_for_bar = scroll.clone();
+        let text_for_bar = bar.text.clone();
+        // The native slider was draggable; give the thin bar the same: a press
+        // or drag centers the thumb on the column under the pointer.
+        bar.text.mouse_pointer(MousePointer::POINTER).on_mouse(move |_cx, event| {
+            if !matches!(event.kind, MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left))
+            {
+                return;
+            }
+            let column = f64::from(event.x) - f64::from(text_for_bar.rect().left);
+            if let Some(x) = bar_for_mouse.offset_for(column) {
+                scroll_for_bar.scroll_to(x, scroll_for_bar.scroll_position().1);
+                bar_for_mouse.scrolled(x);
+            }
+        });
         let message = Text::new(app, "No preview.").fg(theme.muted).wrap(WrapMode::Word).selectable(false);
         let image = IconView::new(app, 1, 1);
         let body =
@@ -821,6 +855,21 @@ mod tests {
         (0..frame.width)
             .find(|&x| frame.cell(x, row).is_some_and(|cell| cell.symbol == "▄" && cell.fg == thumb))
             .expect("the thumb paints")
+    }
+
+    #[test]
+    fn the_thin_bar_maps_a_column_to_a_scroll_offset() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let long = Code::new(&app).set_code("x".repeat(400));
+        let numbers = LineNumbers::new(&app, &long);
+        view.show_text(&app, &long, &numbers);
+        lay_out(&mut view, 0);
+        let start = view.bar.offset_for(0.0).expect("the bar has a range");
+        let middle = view.bar.offset_for(19.0).expect("the bar has a range");
+        let end = view.bar.offset_for(38.0).expect("the bar has a range");
+        assert_eq!(start, 0.0, "the first column is the start");
+        assert!(middle > start && end > middle, "the offset grows with the column");
     }
 
     #[test]
