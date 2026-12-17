@@ -1801,31 +1801,56 @@ fn the_preview_starts_closed_and_f3_opens_it() -> TestResult {
     let app = TestApp::new(120, 24);
     let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
-    assert!(!app.render().text().contains("No preview."), "the preview starts closed");
+    assert!(!starts_at(&app.render(), 81, 0, "No preview."), "the preview starts closed");
 
     app.press("f3");
     let frame = app.render();
-    assert!(frame.text().contains("No preview."), "f3 opens the preview");
-    assert_eq!(find(&frame, "Preview")?.0, 81, "the default width is 40 cells plus padding");
+    assert!(starts_at(&frame, 81, 0, "No preview."), "f3 opens the preview:\n{}", frame.text());
 
     app.press("f3");
-    assert!(!app.render().text().contains("No preview."), "f3 closes it again");
+    assert!(!starts_at(&app.render(), 81, 0, "No preview."), "f3 closes it again");
     Ok(())
 }
 
 #[test]
 fn the_preview_width_config_moves_the_pane() -> TestResult {
     let tree = three_entries("previewwidth")?;
-    let (_cfg, config) = config_file("previewwidth-cfg", "[preview]\npreview-width = 60\npreview-enabled = true\n")?;
+    let (_cfg, config) = config_file(
+        "previewwidth-cfg",
+        "[preview]\npreview-width = 60\npreview-enabled = true\nfolder-summary = true\n",
+    )?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
 
+    // The preview read is debounced and runs on its worker, so settle it
+    // before asserting on its body.
+    for _ in 0..50 {
+        app.advance(Duration::from_millis(10));
+        let _ = app.render();
+        if starts_at(&app.render(), 62, 0, "3 items") {
+            return Ok(());
+        }
+    }
     let frame = app.render();
-    assert!(frame.text().contains("No preview."), "the enabled setting starts it open");
-    assert_eq!(find(&frame, "Preview")?.0, 61, "the configured width applies plus padding");
+    assert!(
+        starts_at(&frame, 62, 0, "3 items"),
+        "the configured width applies plus padding; found at {:?}:\n{}",
+        find(&frame, "3 items"),
+        frame.text()
+    );
     Ok(())
+}
+
+/// Whether `needle` starts exactly at one cell, cell by cell.
+fn starts_at(frame: &Capture, x: u32, y: u32, needle: &str) -> bool {
+    needle.char_indices().all(|(index, character)| {
+        let Ok(offset) = u32::try_from(index) else {
+            return false;
+        };
+        frame.cell(x.saturating_add(offset), y).is_some_and(|cell| cell.symbol == character.to_string())
+    })
 }
 
 /// Write `count` plain files named `f000.txt` onward.

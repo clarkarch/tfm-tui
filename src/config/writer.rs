@@ -86,6 +86,24 @@ pub enum ConfigChange {
     PreviewWidth(u16),
     /// Change whether the preview starts open.
     PreviewEnabled(bool),
+    /// Change how preview code wraps.
+    PreviewWrap(crate::browser::geometry::WrapMode),
+    /// Change whether the preview code gutter is shown.
+    PreviewLineNumbers(bool),
+    /// Change what the preview header shows.
+    PreviewInfo(super::preview::InfoMode),
+    /// Change whether the preview header details line is shown.
+    PreviewInfoDetails(bool),
+    /// Change whether the preview header divider is shown.
+    PreviewDivider(bool),
+    /// Change how a folder preview shows its entries.
+    PreviewFolderStyle(super::preview::FolderStyle),
+    /// Change whether the counts above a folder tree are shown.
+    PreviewFolderSummary(bool),
+    /// Change the branch connector style of a folder tree.
+    PreviewTreeStyle(super::preview::TreeStyle),
+    /// Change whether folder preview entries show their icon.
+    PreviewFolderIcons(bool),
     /// Change the terminal drawer height.
     TerminalHeight(u16),
     /// Change whether the drawer sits inside the file view.
@@ -208,6 +226,15 @@ impl ConfigChange {
             Self::WheelStep(_) => ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep),
             Self::PreviewWidth(_) => ConfigKey::Preview(super::schema::PreviewKey::Width),
             Self::PreviewEnabled(_) => ConfigKey::Preview(super::schema::PreviewKey::Enabled),
+            Self::PreviewWrap(_) => ConfigKey::Preview(super::schema::PreviewKey::Wrap),
+            Self::PreviewLineNumbers(_) => ConfigKey::Preview(super::schema::PreviewKey::LineNumbers),
+            Self::PreviewInfo(_) => ConfigKey::Preview(super::schema::PreviewKey::Info),
+            Self::PreviewInfoDetails(_) => ConfigKey::Preview(super::schema::PreviewKey::InfoDetails),
+            Self::PreviewDivider(_) => ConfigKey::Preview(super::schema::PreviewKey::Divider),
+            Self::PreviewFolderStyle(_) => ConfigKey::Preview(super::schema::PreviewKey::FolderStyle),
+            Self::PreviewFolderSummary(_) => ConfigKey::Preview(super::schema::PreviewKey::FolderSummary),
+            Self::PreviewTreeStyle(_) => ConfigKey::Preview(super::schema::PreviewKey::TreeStyle),
+            Self::PreviewFolderIcons(_) => ConfigKey::Preview(super::schema::PreviewKey::FolderIcons),
             Self::TerminalHeight(_) => ConfigKey::Terminal(super::schema::TerminalKey::Height),
             Self::TerminalInsideFileView(_) => ConfigKey::Terminal(super::schema::TerminalKey::InsideFileView),
             Self::TerminalScrollbackMb(_) => ConfigKey::Terminal(super::schema::TerminalKey::ScrollbackMb),
@@ -268,6 +295,10 @@ impl ConfigChange {
             Self::StatusBarPosition(value) => Some(value.as_str()),
             Self::NotificationDesktop(value) => Some(value.as_str()),
             Self::DebugOverlayCorner(value) => Some(value.as_str()),
+            Self::PreviewInfo(value) => Some(value.as_str()),
+            Self::PreviewFolderStyle(value) => Some(value.as_str()),
+            Self::PreviewTreeStyle(value) => Some(value.as_str()),
+            Self::PreviewWrap(value) => Some(value.as_str()),
             Self::ContextMenuDocument(_)
             | Self::ThemeName(_)
             | Self::ThemeMode(_)
@@ -296,6 +327,11 @@ impl ConfigChange {
             | Self::WheelStep(_)
             | Self::PreviewWidth(_)
             | Self::PreviewEnabled(_)
+            | Self::PreviewLineNumbers(_)
+            | Self::PreviewInfoDetails(_)
+            | Self::PreviewDivider(_)
+            | Self::PreviewFolderSummary(_)
+            | Self::PreviewFolderIcons(_)
             | Self::TypeToSearch(_)
             | Self::SearchArrowNavigation(_)
             | Self::RecursiveSearch(_)
@@ -353,6 +389,11 @@ impl ConfigChange {
             }
             Self::ContextMenuDocument(document) => Value::Table(document.to_toml()),
             Self::PreviewEnabled(enabled)
+            | Self::PreviewLineNumbers(enabled)
+            | Self::PreviewInfoDetails(enabled)
+            | Self::PreviewDivider(enabled)
+            | Self::PreviewFolderSummary(enabled)
+            | Self::PreviewFolderIcons(enabled)
             | Self::SidebarSectionTitles(enabled)
             | Self::SidebarFolderIcons(enabled)
             | Self::SidebarShowRecent(enabled)
@@ -409,7 +450,11 @@ impl ConfigChange {
             | Self::StatusBarClick(_)
             | Self::StatusBarPosition(_)
             | Self::NotificationDesktop(_)
-            | Self::DebugOverlayCorner(_) => {
+            | Self::DebugOverlayCorner(_)
+            | Self::PreviewInfo(_)
+            | Self::PreviewFolderStyle(_)
+            | Self::PreviewTreeStyle(_)
+            | Self::PreviewWrap(_) => {
                 self.status_string().map_or(Value::String(String::new()), |text| Value::String(text.to_owned()))
             }
         }

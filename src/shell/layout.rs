@@ -193,6 +193,34 @@ impl ShellLayout {
         (width, height)
     }
 
+    /// The usable preview content size for the body after the header.
+    ///
+    /// Subtracts the region chrome, a workspace-wide terminal drawer, and the
+    /// live header row count, so a details line or a hidden header changes the
+    /// body exactly as the plan says.
+    #[must_use]
+    pub(crate) fn preview_content_size(
+        self,
+        viewport: ShellViewport,
+        terminal: TerminalSpace,
+        ui_style: UiStyle,
+        header_rows: u16,
+    ) -> (u16, u16) {
+        let (horizontal_chrome, vertical_chrome) = match ui_style {
+            UiStyle::Solid => (2, 0),
+            UiStyle::Outline => (4, 2),
+        };
+        let terminal_rows = if terminal.takes_workspace_rows() { self.terminal_height } else { 0 };
+        let width = self.preview_width.saturating_sub(horizontal_chrome);
+        let height = viewport
+            .height
+            .saturating_sub(GLOBAL_CHROME_ROWS)
+            .saturating_sub(terminal_rows)
+            .saturating_sub(vertical_chrome)
+            .saturating_sub(header_rows);
+        (width, height)
+    }
+
     /// The status bar's usable text width for one padding.
     ///
     /// The bar spans the file area inside its border but outside its padding,
@@ -812,6 +840,37 @@ mod tests {
 
         let (_, with_terminal) = layout.file_content_size(viewport, true, UiStyle::Solid, 0);
         assert_eq!(with_terminal, height - layout.terminal_height());
+    }
+
+    #[test]
+    fn preview_content_subtracts_chrome_header_and_a_workspace_drawer() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
+        );
+
+        let (width, height) = layout.preview_content_size(viewport, TerminalSpace::Closed, UiStyle::Solid, 2);
+        assert_eq!(width, 40 - 2, "the pane padding");
+        assert_eq!(height, 24 - 1 - 2, "the notice row and the header");
+
+        let (outline_width, outline_height) =
+            layout.preview_content_size(viewport, TerminalSpace::Closed, UiStyle::Outline, 2);
+        assert_eq!(outline_width, width - 2, "the Outline border");
+        assert_eq!(outline_height, height - 2);
+
+        let (_, with_terminal) =
+            layout.preview_content_size(viewport, TerminalSpace::WorkspaceDrawer, UiStyle::Solid, 2);
+        assert_eq!(with_terminal, height - layout.terminal_height());
+
+        let (_, inside) = layout.preview_content_size(viewport, TerminalSpace::InsideFileView, UiStyle::Solid, 2);
+        assert_eq!(inside, height, "an inside drawer takes no preview rows");
+
+        let (_, bare) = layout.preview_content_size(viewport, TerminalSpace::Closed, UiStyle::Solid, 0);
+        assert_eq!(bare, height + 2, "a hidden header gives its rows to the body");
     }
 
     #[test]

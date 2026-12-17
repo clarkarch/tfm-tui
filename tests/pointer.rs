@@ -140,7 +140,7 @@ fn file_entries_are_targets_in_both_views() -> TestResult {
     // The preview pane only takes focus, so it keeps the arrow.
     app.press("f3");
     let frame = app.render();
-    assert!(frame.text().contains("Preview"), "the preview should be open:\n{}", frame.text());
+    assert!(frame.text().contains("No preview."), "the preview should be open:\n{}", frame.text());
     app.hover(110, 10);
     assert_eq!(app.app().mouse_pointer(), MousePointer::DEFAULT, "the preview stays plain");
     Ok(())

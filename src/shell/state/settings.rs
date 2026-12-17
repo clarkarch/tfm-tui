@@ -32,6 +32,15 @@ settings_getters! {
         thumbnail_cache: crate::thumbs::CacheMode,
         icon_cache: crate::thumbs::CacheMode,
         archive_index_cache: crate::thumbs::CacheMode,
+        preview_wrap: crate::browser::geometry::WrapMode,
+        preview_line_numbers: bool,
+        preview_info: crate::config::preview::InfoMode,
+        preview_info_details: bool,
+        preview_divider: bool,
+        preview_folder_style: crate::config::preview::FolderStyle,
+        preview_folder_summary: bool,
+        preview_tree_style: crate::config::preview::TreeStyle,
+        preview_folder_icons: bool,
     }
 }
 
@@ -143,6 +152,15 @@ impl ShellState {
             self.terminal.clone(),
             self.preview_width,
             self.preview_open,
+            self.preview_wrap,
+            self.preview_line_numbers,
+            self.preview_info,
+            self.preview_info_details,
+            self.preview_divider,
+            self.preview_folder_style,
+            self.preview_folder_summary,
+            self.preview_tree_style,
+            self.preview_folder_icons,
             self.type_to_search,
             self.search_arrow_navigation,
             self.recursive_search,
@@ -204,6 +222,15 @@ impl ShellState {
             ConfigChange::LoadingDelayMs(ms) => self.loading_delay_ms = *ms,
             ConfigChange::WheelStep(step) => self.wheel_step = *step,
             ConfigChange::PreviewWidth(width) => self.preview_width = *width,
+            ConfigChange::PreviewWrap(mode) => self.preview_wrap = *mode,
+            ConfigChange::PreviewLineNumbers(enabled) => self.preview_line_numbers = *enabled,
+            ConfigChange::PreviewInfo(mode) => self.preview_info = *mode,
+            ConfigChange::PreviewInfoDetails(enabled) => self.preview_info_details = *enabled,
+            ConfigChange::PreviewDivider(enabled) => self.preview_divider = *enabled,
+            ConfigChange::PreviewFolderStyle(style) => self.preview_folder_style = *style,
+            ConfigChange::PreviewFolderSummary(enabled) => self.preview_folder_summary = *enabled,
+            ConfigChange::PreviewTreeStyle(style) => self.preview_tree_style = *style,
+            ConfigChange::PreviewFolderIcons(enabled) => self.preview_folder_icons = *enabled,
             ConfigChange::TerminalHeight(_)
             | ConfigChange::TerminalInsideFileView(_)
             | ConfigChange::TerminalScrollbackMb(_)
@@ -492,6 +519,15 @@ impl ShellState {
         self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
         self.preview_open = false;
         self.preview_width = crate::config::PREVIEW_WIDTH_DEFAULT;
+        self.preview_wrap = crate::browser::geometry::WrapMode::None;
+        self.preview_line_numbers = false;
+        self.preview_info = crate::config::preview::InfoMode::None;
+        self.preview_info_details = false;
+        self.preview_divider = false;
+        self.preview_folder_style = crate::config::preview::FolderStyle::Tree;
+        self.preview_folder_summary = false;
+        self.preview_tree_style = crate::config::preview::TreeStyle::Line;
+        self.preview_folder_icons = true;
         self.terminal = crate::config::TerminalSettings::default();
         self.file_view = preset.browser_view();
         self.type_to_search = !preset.disables_type_to_search();
@@ -548,6 +584,15 @@ impl ShellState {
             ConfigChange::WheelStep(self.wheel_step),
             ConfigChange::PreviewWidth(self.preview_width),
             ConfigChange::PreviewEnabled(self.preview_open),
+            ConfigChange::PreviewWrap(self.preview_wrap),
+            ConfigChange::PreviewLineNumbers(self.preview_line_numbers),
+            ConfigChange::PreviewInfo(self.preview_info),
+            ConfigChange::PreviewInfoDetails(self.preview_info_details),
+            ConfigChange::PreviewDivider(self.preview_divider),
+            ConfigChange::PreviewFolderStyle(self.preview_folder_style),
+            ConfigChange::PreviewFolderSummary(self.preview_folder_summary),
+            ConfigChange::PreviewTreeStyle(self.preview_tree_style),
+            ConfigChange::PreviewFolderIcons(self.preview_folder_icons),
             ConfigChange::TerminalHeight(self.terminal.height()),
             ConfigChange::TerminalInsideFileView(self.terminal.inside_file_view()),
             ConfigChange::TerminalScrollbackMb(self.terminal.scrollback_mb()),

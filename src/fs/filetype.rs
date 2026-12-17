@@ -266,6 +266,15 @@ pub fn mime_category(extension: &str) -> Option<&'static str> {
     Some(label)
 }
 
+/// The known file category of one extension, case-insensitively.
+///
+/// This is the one extension table, shared by the icon classifier and the
+/// preview's text-like decision so they never disagree.
+#[must_use]
+pub fn category_of(extension: &str) -> Option<FileCategory> {
+    known_category(&extension.to_ascii_lowercase())
+}
+
 fn known_category(extension: &str) -> Option<FileCategory> {
     let category = if IMAGE_EXTENSIONS.contains(&extension) {
         FileCategory::Image

@@ -16,6 +16,7 @@ pub mod launch;
 pub mod notify;
 pub mod ops;
 pub mod places;
+pub mod preview;
 pub mod shell;
 pub mod sys;
 pub mod terminal;

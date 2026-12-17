@@ -1,0 +1,435 @@
+//! Observable tests for the preview domain invariants.
+
+use super::folder::read_folder;
+use super::read::{PrivilegedRead, read_file};
+use super::{
+    BINARY_PROBE, ContentKey, FOLDER_CAP, FolderEntry, FolderEntryKind, InfoMode, MediaKind, PreviewContent, TEXT_HEAD,
+    code_filetype, header_rows, is_markdown, is_text_like, media_kind,
+};
+use crate::config::preview::{FolderStyle, TreeStyle};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct TempTree {
+    root: PathBuf,
+}
+
+impl TempTree {
+    fn new() -> Self {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tfm-preview-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("the temporary directory should be created");
+        Self { root }
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+}
+
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+struct NoPrivilege;
+
+impl PrivilegedRead for NoPrivilege {
+    fn read(&self, _path: &Path, _cap: usize) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+struct FakePrivilege(Vec<u8>);
+
+impl PrivilegedRead for FakePrivilege {
+    fn read(&self, _path: &Path, cap: usize) -> Option<Vec<u8>> {
+        Some(self.0.iter().copied().take(cap).collect())
+    }
+}
+
+#[test]
+fn markdown_is_decided_by_extension_only() {
+    assert!(is_markdown(Path::new("notes.md")));
+    assert!(is_markdown(Path::new("NOTES.MARKDOWN")));
+    assert!(is_markdown(Path::new("page.mdx")));
+    assert!(!is_markdown(Path::new("notes.txt")));
+    assert!(!is_markdown(Path::new("md")));
+}
+
+#[test]
+fn media_kind_uses_the_thumbnail_extension_table() {
+    assert_eq!(media_kind(Path::new("a.png")), Some(MediaKind::Image));
+    assert_eq!(media_kind(Path::new("a.svg")), Some(MediaKind::Image));
+    assert_eq!(media_kind(Path::new("a.mp4")), Some(MediaKind::Video));
+    assert_eq!(media_kind(Path::new("a.txt")), None);
+    assert_eq!(media_kind(Path::new("noext")), None);
+}
+
+#[test]
+fn a_known_binary_category_is_not_text_like() {
+    assert!(is_text_like(Path::new("main.rs")), "code is text");
+    assert!(is_text_like(Path::new("notes.md")));
+    assert!(is_text_like(Path::new("plainfile")), "an extensionless file is probed");
+    assert!(!is_text_like(Path::new("a.png")));
+    assert!(!is_text_like(Path::new("a.mp4")));
+    assert!(!is_text_like(Path::new("a.zip")));
+    assert!(!is_text_like(Path::new("a.pdf")));
+}
+
+#[test]
+fn the_code_filetype_comes_from_the_fork_table() {
+    assert_eq!(code_filetype(Path::new("main.rs")), Some("rust"));
+    assert_eq!(code_filetype(Path::new("README")), None);
+}
+
+#[test]
+fn the_content_key_names_every_changing_input() {
+    let base = ContentKey::new(PathBuf::from("a.txt"), Some(Duration::from_secs(1)), 10, 100);
+    assert_eq!(base, base.clone());
+    assert_ne!(base, ContentKey::new(PathBuf::from("b.txt"), Some(Duration::from_secs(1)), 10, 100));
+    assert_ne!(base, ContentKey::new(PathBuf::from("a.txt"), Some(Duration::from_secs(2)), 10, 100));
+    assert_ne!(base, ContentKey::new(PathBuf::from("a.txt"), Some(Duration::from_secs(1)), 11, 100));
+    assert_ne!(base, ContentKey::new(PathBuf::from("a.txt"), Some(Duration::from_secs(1)), 10, 101));
+    assert_eq!(base.path(), Path::new("a.txt"));
+    assert_eq!(base.cap(), 100);
+}
+
+#[test]
+fn info_none_hides_every_header_row() {
+    assert_eq!(header_rows(InfoMode::None, true, true), 0);
+    assert_eq!(header_rows(InfoMode::Name, false, true), 2);
+    assert_eq!(header_rows(InfoMode::Name, false, false), 1);
+    assert_eq!(header_rows(InfoMode::Path, true, true), 3);
+    assert_eq!(header_rows(InfoMode::Both, true, true), 4);
+}
+
+#[test]
+fn the_reader_caps_and_reports_truncation() {
+    let tree = TempTree::new();
+    let path = tree.join("big.txt");
+    std::fs::write(&path, vec![b'x'; TEXT_HEAD + 50]).expect("the file should be written");
+    let (key, content) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    assert_eq!(key.size(), u64::try_from(TEXT_HEAD + 50).expect("small"));
+    let PreviewContent::Text { head } = content else {
+        panic!("the file is text");
+    };
+    assert!(head.truncated);
+    assert_eq!(head.text.len(), TEXT_HEAD);
+}
+
+#[test]
+fn a_nul_byte_in_the_probe_prefix_is_binary() {
+    let tree = TempTree::new();
+    let path = tree.join("small.png.bin");
+    let mut bytes = vec![b'a'; BINARY_PROBE - 1];
+    bytes.push(0);
+    std::fs::write(&path, bytes).expect("the file should be written");
+    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    assert_eq!(content, PreviewContent::Binary);
+}
+
+#[test]
+fn invalid_utf8_decodes_lossily_instead_of_failing() {
+    let tree = TempTree::new();
+    let path = tree.join("latin1.txt");
+    std::fs::write(&path, [b'h', b'i', 0xff, 0xfe]).expect("the file should be written");
+    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    let PreviewContent::Text { head } = content else {
+        panic!("the bytes are text");
+    };
+    assert!(head.text.starts_with("hi"));
+    assert!(head.text.contains('\u{fffd}'));
+}
+
+#[test]
+fn an_empty_file_is_empty() {
+    let tree = TempTree::new();
+    let path = tree.join("empty.txt");
+    std::fs::write(&path, b"").expect("the file should be written");
+    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    assert_eq!(content, PreviewContent::Empty);
+}
+
+#[test]
+fn a_missing_file_is_unreadable_quietly() {
+    let tree = TempTree::new();
+    let (key, content) = read_file(&tree.join("gone.txt"), TEXT_HEAD, &NoPrivilege);
+    assert_eq!(key.path(), tree.join("gone.txt"));
+    let PreviewContent::Unreadable { reason } = content else {
+        panic!("a missing file is unreadable");
+    };
+    assert_eq!(reason, "The file is gone.");
+}
+
+#[test]
+fn an_archive_member_is_never_opened() {
+    let path = Path::new("archive:///tmp/a.zip!/member.txt");
+    let (_, content) = read_file(path, TEXT_HEAD, &NoPrivilege);
+    let PreviewContent::Unreadable { reason } = content else {
+        panic!("an archive member is not a file");
+    };
+    assert!(reason.contains("Archive members"));
+}
+
+#[test]
+fn a_markdown_file_settles_as_markdown() {
+    let tree = TempTree::new();
+    let path = tree.join("notes.md");
+    std::fs::write(&path, "# Title\n\nBody\n").expect("the file should be written");
+    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    let PreviewContent::Markdown { text, truncated } = content else {
+        panic!("markdown is rendered as markdown");
+    };
+    assert!(text.starts_with("# Title"));
+    assert!(!truncated);
+}
+
+#[test]
+fn a_denied_open_uses_one_quiet_privileged_read() {
+    if crate::sys::proc::uid() == 0 {
+        return;
+    }
+    let tree = TempTree::new();
+    let path = tree.join("secret.txt");
+    std::fs::write(&path, b"secret").expect("the file should be written");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("the mode should set");
+
+    let (_, content) = read_file(&path, TEXT_HEAD, &FakePrivilege(b"secret".to_vec()));
+    let PreviewContent::Text { head } = content else {
+        panic!("the privileged read settles as text");
+    };
+    assert_eq!(head.text, "secret");
+
+    let (_, denied) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    assert_eq!(denied, PreviewContent::Unreadable { reason: "Permission denied.".to_owned() });
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("the mode restores");
+}
+
+#[test]
+fn a_folder_read_counts_sorts_and_projects() {
+    let tree = TempTree::new();
+    let folder = tree.join("folder");
+    std::fs::create_dir_all(folder.join("sub")).expect("the folder should create");
+    std::fs::write(folder.join("b.txt"), b"b").expect("the file should write");
+    std::fs::write(folder.join(".hidden"), b"h").expect("the file should write");
+    std::fs::write(folder.join("sub/one"), b"1").expect("the file should write");
+    std::fs::write(folder.join("sub/two"), b"2").expect("the file should write");
+
+    let preview = read_folder(&folder, FOLDER_CAP).expect("the folder should read");
+    assert_eq!(preview.summary.total, 3);
+    assert_eq!(preview.summary.folders, 1);
+    assert_eq!(preview.summary.files, 2);
+    assert_eq!(preview.summary.hidden, 1);
+    assert!(!preview.summary.capped);
+
+    let first = preview.entries.first().expect("an entry");
+    assert_eq!(first.name, "sub");
+    let FolderEntryKind::Folder { children, capped } = &first.kind else {
+        panic!("sub is a folder");
+    };
+    assert_eq!(children.len(), 2, "the children are read");
+    assert!(!capped);
+
+    let tree_lines = preview.lines(FolderStyle::Tree, TreeStyle::Line);
+    let list_lines = preview.lines(FolderStyle::List, TreeStyle::Line);
+    assert!(tree_lines.len() > list_lines.len(), "the tree shows nested entries and the list does not");
+    assert!(tree_lines.first().is_some_and(|line| line.text.starts_with("├─ sub/")));
+    assert!(tree_lines.iter().any(|line| line.text.starts_with("│  ├─ ")), "children are indented: {tree_lines:?}");
+    assert!(tree_lines.last().is_some_and(|line| line.text.starts_with("└─")));
+    assert!(!list_lines.first().is_some_and(|line| line.text.contains("─")));
+}
+
+#[test]
+fn a_tree_stops_at_its_depth_limit() {
+    let tree = TempTree::new();
+    let folder = tree.join("deep");
+    std::fs::create_dir_all(folder.join("a/b/c")).expect("the folder should create");
+    std::fs::write(folder.join("a/b/c/d"), b"d").expect("the file should write");
+
+    let preview = read_folder(&folder, FOLDER_CAP).expect("the folder should read");
+    let text = preview
+        .lines(FolderStyle::Tree, TreeStyle::Line)
+        .into_iter()
+        .map(|line| line.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("a/"), "{text}");
+    assert!(text.contains("b/"), "{text}");
+    assert!(text.contains("c/"), "{text}");
+    assert!(!text.contains("d"), "the fourth level is past the cap: {text}");
+}
+
+#[test]
+fn a_tree_shares_one_entry_budget() {
+    let tree = TempTree::new();
+    let folder = tree.join("budget");
+    std::fs::create_dir_all(folder.join("sub/inner")).expect("the folder should create");
+    for index in 0..10 {
+        std::fs::write(folder.join("sub").join(format!("f{index}")), b"x").expect("the file should write");
+        std::fs::write(folder.join("sub/inner").join(format!("g{index}")), b"y").expect("the file should write");
+    }
+
+    let preview = read_folder(&folder, 5).expect("the folder should read");
+    fn count(entries: &[FolderEntry]) -> usize {
+        entries
+            .iter()
+            .map(|entry| {
+                1 + match &entry.kind {
+                    FolderEntryKind::Folder { children, .. } => count(children),
+                    FolderEntryKind::File => 0,
+                }
+            })
+            .sum()
+    }
+    assert!(count(&preview.entries) <= 5, "the whole tree stays in the budget");
+}
+
+#[test]
+fn a_folder_read_stops_at_its_cap() {
+    let tree = TempTree::new();
+    let folder = tree.join("many");
+    std::fs::create_dir_all(&folder).expect("the folder should create");
+    for index in 0..5 {
+        std::fs::write(folder.join(format!("f{index}")), b"x").expect("the file should write");
+    }
+    let preview = read_folder(&folder, 2).expect("the folder should read");
+    assert!(preview.summary.capped);
+    assert_eq!(preview.summary.total, 2);
+    assert_eq!(preview.entries.len(), 2);
+    assert_eq!(preview.summary.folders, 0);
+}
+
+#[test]
+fn a_missing_folder_is_an_error() {
+    let tree = TempTree::new();
+    assert!(read_folder(&tree.join("nope"), FOLDER_CAP).is_err());
+}
+
+fn folder(name: &str, children: Vec<FolderEntry>) -> FolderEntry {
+    FolderEntry { name: name.to_owned(), kind: FolderEntryKind::Folder { children, capped: false } }
+}
+
+fn file(name: &str) -> FolderEntry {
+    FolderEntry { name: name.to_owned(), kind: FolderEntryKind::File }
+}
+
+fn project(entries: Vec<FolderEntry>, tree: TreeStyle) -> String {
+    let preview = super::FolderPreview { summary: super::FolderSummary::default(), entries };
+    let mut text = String::from("my-app\n");
+    let lines: Vec<String> = preview.lines(FolderStyle::Tree, tree).into_iter().map(|line| line.text).collect();
+    text.push_str(&lines.join("\n"));
+    text
+}
+
+#[test]
+fn the_rounded_projection_matches_the_plan_fixture() {
+    let entries = vec![
+        folder("public", vec![file("favicon.ico"), file("robots.txt")]),
+        folder("src", vec![folder("components", vec![file("Button.tsx"), file("Navbar.tsx")]), file("App.tsx")]),
+    ];
+    let expected = "\
+my-app
+╭─ public/
+│  ╭─ favicon.ico
+│  ╰─ robots.txt
+╰─ src/
+   ╭─ components/
+   │  ╭─ Button.tsx
+   │  ╰─ Navbar.tsx
+   ╰─ App.tsx";
+    assert_eq!(project(entries, TreeStyle::Rounded), expected);
+}
+
+#[test]
+fn the_hybrid_projection_matches_the_plan_fixture() {
+    let entries = vec![
+        file("package.json"),
+        folder("public", vec![file("favicon.ico"), file("robots.txt")]),
+        file("README.md"),
+        folder(
+            "src",
+            vec![
+                file("App.tsx"),
+                folder("components", vec![file("Button.tsx"), file("Footer.tsx"), file("Navbar.tsx")]),
+                file("index.css"),
+                file("main.tsx"),
+                folder("pages", vec![file("About.tsx"), file("Home.tsx")]),
+            ],
+        ),
+    ];
+    let expected = "\
+my-app
+╭── package.json
+├── public/
+│   ╭── favicon.ico
+│   ╰── robots.txt
+├── README.md
+╰── src/
+    ╭── App.tsx
+    ├── components/
+    │   ╭── Button.tsx
+    │   ├── Footer.tsx
+    │   ╰── Navbar.tsx
+    ├── index.css
+    ├── main.tsx
+    ╰── pages/
+        ╭── About.tsx
+        ╰── Home.tsx";
+    assert_eq!(project(entries, TreeStyle::Hybrid), expected);
+}
+
+#[test]
+fn the_ascii_projection_matches_the_plan_fixture() {
+    let entries = vec![
+        folder("public", vec![file("favicon.ico"), file("robots.txt")]),
+        folder("src", vec![folder("components", vec![file("Button.tsx"), file("Navbar.tsx")]), file("App.tsx")]),
+    ];
+    let expected = "\
+my-app
+|-- public/
+|   |-- favicon.ico
+|   `-- robots.txt
+`-- src/
+    |-- components/
+    |   |-- Button.tsx
+    |   `-- Navbar.tsx
+    `-- App.tsx";
+    assert_eq!(project(entries, TreeStyle::Ascii), expected);
+}
+
+#[test]
+fn the_folder_summary_is_optional_and_owns_the_separator() {
+    let preview = super::FolderPreview {
+        summary: super::FolderSummary { total: 2, folders: 1, files: 1, hidden: 1, capped: true },
+        entries: vec![folder("src", Vec::new()), file("a.txt")],
+    };
+    assert!(preview.summary_lines(false).is_empty(), "off leaves the tree on row zero");
+    let lines = preview.summary_lines(true);
+    assert_eq!(lines[0], "2 items · 1 folder · 1 file");
+    assert_eq!(lines[1], "1 hidden item");
+    assert_eq!(lines[2], format!("Stopped at {FOLDER_CAP} entries."));
+    assert_eq!(lines[3], "", "the blank separator belongs to the summary");
+}
+
+#[test]
+fn every_tree_style_projects_the_same_entries_in_the_same_order() {
+    let entries = || {
+        vec![folder("src", vec![folder("components", vec![file("Button.tsx")]), file("App.tsx")]), file("README.md")]
+    };
+    let shape = |tree: TreeStyle| -> Vec<(String, u16, bool)> {
+        let preview = super::FolderPreview { summary: super::FolderSummary::default(), entries: entries() };
+        preview.lines(FolderStyle::Tree, tree).into_iter().map(|line| (line.name, line.depth, line.folder)).collect()
+    };
+    let line = shape(TreeStyle::Line);
+    assert_eq!(line.iter().map(|(_, depth, _)| *depth).collect::<Vec<_>>(), vec![0, 1, 2, 1, 0]);
+    for tree in [TreeStyle::Rounded, TreeStyle::Hybrid, TreeStyle::Ascii] {
+        assert_eq!(shape(tree), line, "{tree:?} keeps the same entries and order");
+    }
+}

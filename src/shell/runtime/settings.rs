@@ -214,6 +214,18 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
+            ConfigChange::PreviewWrap(_)
+            | ConfigChange::PreviewLineNumbers(_)
+            | ConfigChange::PreviewInfo(_)
+            | ConfigChange::PreviewInfoDetails(_)
+            | ConfigChange::PreviewDivider(_)
+            | ConfigChange::PreviewFolderStyle(_)
+            | ConfigChange::PreviewFolderSummary(_)
+            | ConfigChange::PreviewTreeStyle(_)
+            | ConfigChange::PreviewFolderIcons(_) => {
+                self.refresh_preview(cx.app());
+                self.sync_menu();
+            }
             ConfigChange::StatusBarEnabled(_)
             | ConfigChange::StatusBarPadding(_)
             | ConfigChange::StatusBarPosition(_)
@@ -517,12 +529,7 @@ impl ShellRuntime {
             changes.push(ConfigChange::SmoothScrollMs(config.behavior.smooth_scroll_ms()));
         }
 
-        if self.state.preview_width() != config.preview.width() {
-            changes.push(ConfigChange::PreviewWidth(config.preview.width()));
-        }
-        if self.state.preview_open() != config.preview.enabled() {
-            changes.push(ConfigChange::PreviewEnabled(config.preview.enabled()));
-        }
+        changes.extend(super::preview::config_changes(&self.state, config));
 
         let status = self.state.status_bar();
         if status.enabled() != config.status_bar.enabled() {

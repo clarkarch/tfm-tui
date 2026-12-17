@@ -544,6 +544,15 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             preview: super::preview::PreviewSettings::new(
                 preview.width.unwrap_or(crate::config::PREVIEW_WIDTH_DEFAULT),
                 preview.enabled.unwrap_or_default(),
+                preview.wrap.unwrap_or_default(),
+                preview.line_numbers.unwrap_or(false),
+                preview.info.unwrap_or_default(),
+                preview.info_details.unwrap_or_default(),
+                preview.divider.unwrap_or(false),
+                preview.folder_style.unwrap_or_default(),
+                preview.folder_summary.unwrap_or(false),
+                preview.tree_style.unwrap_or_default(),
+                preview.folder_icons.unwrap_or(true),
             ),
             terminal: super::terminal::TerminalSettings::new(
                 terminal.height.unwrap_or(crate::config::TERMINAL_HEIGHT_DEFAULT),
@@ -652,6 +661,15 @@ struct BehaviorLoading {
 struct PreviewLoading {
     width: Option<u16>,
     enabled: Option<bool>,
+    wrap: Option<crate::browser::geometry::WrapMode>,
+    line_numbers: Option<bool>,
+    info: Option<super::preview::InfoMode>,
+    info_details: Option<bool>,
+    divider: Option<bool>,
+    folder_style: Option<super::preview::FolderStyle>,
+    folder_summary: Option<bool>,
+    tree_style: Option<super::preview::TreeStyle>,
+    folder_icons: Option<bool>,
 }
 
 /// The embedded-terminal settings still being loaded from `[terminal]`.
@@ -1007,7 +1025,19 @@ fn apply_preview(
                     preview.width = Some(size);
                 }
             }
-            Ok(SettingValue::Boolean(enabled)) => preview.enabled = Some(enabled),
+            Ok(SettingValue::Boolean(enabled)) => match config_key {
+                ConfigKey::Preview(super::schema::PreviewKey::Enabled) => preview.enabled = Some(enabled),
+                ConfigKey::Preview(super::schema::PreviewKey::LineNumbers) => preview.line_numbers = Some(enabled),
+                ConfigKey::Preview(super::schema::PreviewKey::InfoDetails) => preview.info_details = Some(enabled),
+                ConfigKey::Preview(super::schema::PreviewKey::Divider) => preview.divider = Some(enabled),
+                ConfigKey::Preview(super::schema::PreviewKey::FolderSummary) => preview.folder_summary = Some(enabled),
+                ConfigKey::Preview(super::schema::PreviewKey::FolderIcons) => preview.folder_icons = Some(enabled),
+                _ => {}
+            },
+            Ok(SettingValue::Wrap(mode)) => preview.wrap = Some(mode),
+            Ok(SettingValue::InfoMode(mode)) => preview.info = Some(mode),
+            Ok(SettingValue::FolderStyle(style)) => preview.folder_style = Some(style),
+            Ok(SettingValue::TreeStyle(style)) => preview.tree_style = Some(style),
             Ok(_) => {}
             Err(error) => warnings.push(ConfigWarning::InvalidValue {
                 setting,

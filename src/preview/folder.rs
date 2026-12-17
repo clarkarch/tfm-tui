@@ -1,0 +1,335 @@
+//! The capped folder read shared by both folder styles.
+//!
+//! ## States
+//!
+//! One read moves through `Open` (a directory handle), `Scanning` (names read
+//! one page at a time), and `Done` (a summary plus the kept entries). A kept
+//! folder entry owns its own nested entries, read the same way, down to
+//! [`TREE_DEPTH`].
+//!
+//! ## Invariants
+//!
+//! - One shared entry budget bounds the whole tree, so a deep folder cannot
+//!   outgrow a flat one.
+//! - The top-level scan stops at `cap` entries and reports `capped`.
+//! - `total` is the kept top-level entry count, `folders + files == total`.
+//! - `hidden` counts dot-prefixed names among the kept top-level entries.
+//! - Siblings are folders first, then by case-insensitive name.
+//! - A folder entry reports `capped` when its children hit the budget or the
+//!   depth limit.
+//! - A child read failure marks that folder capped; it never fails the whole
+//!   preview.
+//! - A failed top-level open returns the error and no partial summary.
+
+use crate::sys::dir::{DirectoryStream, open_dir, open_dir_at};
+use crate::sys::stat::{is_dir, stat_at};
+use rustix::fd::OwnedFd;
+use rustix::fs::FileType;
+use rustix::io::Errno;
+use std::path::Path;
+
+/// The most folder levels a tree expands: the top level plus two.
+pub const TREE_DEPTH: u8 = 3;
+
+/// One entry in a folder preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderEntry {
+    /// The entry name.
+    pub name: String,
+    /// What the entry is.
+    pub kind: FolderEntryKind,
+}
+
+/// The kind of one folder entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderEntryKind {
+    /// A folder with its nested entries.
+    Folder {
+        /// The kept children, already sorted.
+        children: Vec<FolderEntry>,
+        /// Whether the children stopped at the depth or entry cap.
+        capped: bool,
+    },
+    /// A regular entry.
+    File,
+}
+
+/// Aggregate counts for one folder preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FolderSummary {
+    /// Every kept top-level entry.
+    pub total: usize,
+    /// Kept top-level folders.
+    pub folders: usize,
+    /// Kept top-level files.
+    pub files: usize,
+    /// Dot-prefixed names among the kept top-level entries.
+    pub hidden: usize,
+    /// Whether the top-level scan hit its cap with entries left.
+    pub capped: bool,
+}
+
+/// One settled folder read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderPreview {
+    /// The aggregate counts.
+    pub summary: FolderSummary,
+    /// The kept top-level entries, folders first.
+    pub entries: Vec<FolderEntry>,
+}
+
+impl FolderPreview {
+    /// Project the same entries as a nested tree or a flat top-level list.
+    ///
+    /// The tree shows every kept entry once; the list shows only the top
+    /// level. A style change never repeats the read.
+    #[must_use]
+    pub fn lines(
+        &self,
+        style: crate::config::preview::FolderStyle,
+        tree: crate::config::preview::TreeStyle,
+    ) -> Vec<FolderLine> {
+        match style {
+            crate::config::preview::FolderStyle::Tree => {
+                let mut lines = Vec::new();
+                tree_lines(&self.entries, &mut String::new(), &mut lines, connectors(tree), 0);
+                lines
+            }
+            crate::config::preview::FolderStyle::List => self
+                .entries
+                .iter()
+                .map(|entry| FolderLine {
+                    text: entry.name.clone(),
+                    label: entry.name.clone(),
+                    folder: entry.is_folder(),
+                    name: entry.name.clone(),
+                    prefix: String::new(),
+                    depth: 0,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl FolderPreview {
+    /// The muted count lines above a tree, or nothing when the summary is off.
+    ///
+    /// The blank separator belongs to the summary, so with it off the tree
+    /// starts on the first body row.
+    #[must_use]
+    pub fn summary_lines(&self, show: bool) -> Vec<String> {
+        if !show {
+            return Vec::new();
+        }
+        let summary = self.summary;
+        let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
+        let mut lines = vec![format!(
+            "{} · {} · {}",
+            plural(summary.total, "item", "items"),
+            plural(summary.folders, "folder", "folders"),
+            plural(summary.files, "file", "files")
+        )];
+        if summary.hidden > 0 {
+            lines.push(plural(summary.hidden, "hidden item", "hidden items"));
+        }
+        if summary.capped {
+            lines.push(format!("Stopped at {} entries.", crate::preview::FOLDER_CAP));
+        }
+        if !self.entries.is_empty() {
+            lines.push(String::new());
+        }
+        lines
+    }
+}
+
+/// One projected folder row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderLine {
+    /// The row text, branch glyphs included in tree style.
+    pub text: String,
+    /// The label after the branch glyphs: the name, folder marker and cap mark.
+    pub label: String,
+    /// Whether the row names a folder.
+    pub folder: bool,
+    /// The bare entry name, without branch glyphs or the folder marker.
+    pub name: String,
+    /// The indentation and branch glyphs before the name, empty in list style.
+    pub prefix: String,
+    /// The nesting depth, zero for the top level.
+    pub depth: u16,
+}
+
+/// The branch strings one tree style draws.
+#[derive(Debug, Clone, Copy)]
+struct Connectors {
+    first: &'static str,
+    middle: &'static str,
+    last: &'static str,
+    keep: &'static str,
+    drop: &'static str,
+}
+
+/// The connector set for one tree style.
+const fn connectors(style: crate::config::preview::TreeStyle) -> Connectors {
+    use crate::config::preview::TreeStyle;
+    match style {
+        TreeStyle::Line => {
+            Connectors { first: "├─ ", middle: "├─ ", last: "└─ ", keep: "│  ", drop: "   " }
+        }
+        TreeStyle::Rounded => {
+            Connectors { first: "╭─ ", middle: "├─ ", last: "╰─ ", keep: "│  ", drop: "   " }
+        }
+        TreeStyle::Hybrid => {
+            Connectors { first: "╭── ", middle: "├── ", last: "╰── ", keep: "│   ", drop: "    " }
+        }
+        TreeStyle::Ascii => Connectors { first: "|-- ", middle: "|-- ", last: "`-- ", keep: "|   ", drop: "    " },
+    }
+}
+
+impl FolderEntry {
+    /// Whether this entry is a folder.
+    #[must_use]
+    pub const fn is_folder(&self) -> bool {
+        matches!(self.kind, FolderEntryKind::Folder { .. })
+    }
+}
+
+/// Append one level of entries with branch glyphs, recursing into folders.
+fn tree_lines(
+    entries: &[FolderEntry],
+    prefix: &mut String,
+    lines: &mut Vec<FolderLine>,
+    connectors: Connectors,
+    depth: u16,
+) {
+    let last = entries.len().saturating_sub(1);
+    for (index, entry) in entries.iter().enumerate() {
+        let final_entry = index == last;
+        let branch = if final_entry {
+            connectors.last
+        } else if index == 0 {
+            connectors.first
+        } else {
+            connectors.middle
+        };
+        let label = match &entry.kind {
+            FolderEntryKind::Folder { capped: true, .. } => format!("{}/ …", entry.name),
+            FolderEntryKind::Folder { capped: false, .. } => format!("{}/", entry.name),
+            FolderEntryKind::File => entry.name.clone(),
+        };
+        let branch_text = format!("{prefix}{branch}");
+        lines.push(FolderLine {
+            text: format!("{branch_text}{label}"),
+            label,
+            folder: entry.is_folder(),
+            name: entry.name.clone(),
+            prefix: branch_text,
+            depth,
+        });
+        if let FolderEntryKind::Folder { children, .. } = &entry.kind
+            && !children.is_empty()
+        {
+            let saved = prefix.len();
+            prefix.push_str(if final_entry { connectors.drop } else { connectors.keep });
+            tree_lines(children, prefix, lines, connectors, depth.saturating_add(1));
+            prefix.truncate(saved);
+        }
+    }
+}
+
+/// Read one folder as a bounded tree.
+///
+/// # Errors
+///
+/// The error of the failing top-level open or `getdents`.
+pub fn read_folder(path: &Path, cap: usize) -> Result<FolderPreview, Errno> {
+    let fd = open_dir(path)?;
+    let mut summary = FolderSummary::default();
+    let mut budget = cap;
+    let (entries, capped) = scan(fd, cap, TREE_DEPTH, &mut budget, Some(&mut summary))?;
+    summary.capped = capped;
+    Ok(FolderPreview { summary, entries })
+}
+
+/// Scan one directory handle, then recurse into its folders within `budget`.
+///
+/// `max` bounds this level; `budget` is shared by the whole tree and drops by
+/// one for every kept entry at any level.
+fn scan(
+    fd: OwnedFd,
+    max: usize,
+    depth: u8,
+    budget: &mut usize,
+    mut summary: Option<&mut FolderSummary>,
+) -> Result<(Vec<FolderEntry>, bool), Errno> {
+    let mut stream = DirectoryStream::from_fd(fd);
+    // Read one past the cap so "there are more" is known without reading them all.
+    let mut names = Vec::new();
+    while names.len() <= max {
+        let mut page = Vec::new();
+        let done = stream.next_page(max.saturating_add(1).saturating_sub(names.len()), &mut page)?;
+        names.extend(page);
+        if done {
+            break;
+        }
+    }
+    let mut capped = names.len() > max;
+    names.truncate(max);
+
+    let mut entries = Vec::with_capacity(names.len());
+    for entry in &names {
+        if *budget == 0 {
+            capped = true;
+            break;
+        }
+        *budget = budget.saturating_sub(1);
+        let name = entry.name().to_string_lossy().into_owned();
+        let file_type = entry.file_type();
+        let folder = file_type.is_dir()
+            || (file_type == FileType::Unknown
+                && stat_at(stream.as_fd(), Path::new(&name)).is_ok_and(|stat| is_dir(&stat)));
+        if let Some(summary) = summary.as_deref_mut() {
+            summary.total = summary.total.saturating_add(1);
+            if name.starts_with('.') {
+                summary.hidden = summary.hidden.saturating_add(1);
+            }
+            if folder {
+                summary.folders = summary.folders.saturating_add(1);
+            } else {
+                summary.files = summary.files.saturating_add(1);
+            }
+        }
+        let kind = if folder {
+            let (children, child_capped) = read_children(stream.as_fd(), &name, depth, budget);
+            FolderEntryKind::Folder { children, capped: child_capped }
+        } else {
+            FolderEntryKind::File
+        };
+        entries.push(FolderEntry { name, kind });
+    }
+    entries.sort_by(compare);
+    Ok((entries, capped))
+}
+
+/// Read one child folder within the shared budget.
+fn read_children(parent: &OwnedFd, name: &str, depth: u8, budget: &mut usize) -> (Vec<FolderEntry>, bool) {
+    if depth <= 1 || *budget == 0 {
+        return (Vec::new(), true);
+    }
+    let Ok(child) = open_dir_at(parent, Path::new(name)) else {
+        return (Vec::new(), true);
+    };
+    match scan(child, *budget, depth - 1, budget, None) {
+        Ok((children, capped)) => (children, capped),
+        Err(_) => (Vec::new(), true),
+    }
+}
+
+/// Folders first, then by case-insensitive name, then by exact name.
+fn compare(left: &FolderEntry, right: &FolderEntry) -> std::cmp::Ordering {
+    right
+        .is_folder()
+        .cmp(&left.is_folder())
+        .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+        .then_with(|| left.name.cmp(&right.name))
+}

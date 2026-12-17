@@ -47,6 +47,45 @@ pub(super) fn reports_graphics(support: GraphicsSupport) -> bool {
     }
 }
 
+/// Classify one folder tree entry into an icon recipe.
+///
+/// A folder resolves its plain identity role; a file goes through the shared
+/// file classifier and falls back to the generic file glyph.
+#[allow(clippy::fn_params_excessive_bools, reason = "the entry kind and the folder surface are independent facts")]
+pub(super) fn classify_entry(
+    catalog: &crate::icons::catalog::Catalog,
+    name: &str,
+    folder: bool,
+    folder_surface: bool,
+    icons: crate::icons::IconSettings,
+) -> Option<crate::icons::IconRecipe> {
+    use crate::fs::listing::{EntryAccess, EntryKind};
+    use crate::icons::IconRecipe;
+    let style = icons.style();
+    if folder {
+        let role_id = crate::icons::folder::folder_role(
+            crate::icons::FolderKind::Plain,
+            EntryAccess::Unknown,
+            false,
+            folder_surface,
+        );
+        let role = catalog.role(role_id).ok()?;
+        let codepoint = catalog.glyph(role).ok()?.codepoint(style);
+        return Some(IconRecipe::Glyph { role: role.clone(), codepoint, style });
+    }
+    match crate::fs::filetype::FileClassifier::new(catalog)
+        .classify(name, EntryKind::File, EntryAccess::Unknown, None, folder_surface, style, false)
+        .ok()?
+    {
+        recipe @ IconRecipe::Glyph { .. } => Some(recipe),
+        IconRecipe::ProceduralFile { .. } => {
+            let role = catalog.role("generic-file").ok()?;
+            let codepoint = catalog.glyph(role).ok()?.codepoint(style);
+            Some(IconRecipe::Glyph { role: role.clone(), codepoint, style })
+        }
+    }
+}
+
 impl ShellRuntime {
     /// Settle protocol presentation and repaint every icon surface once.
     ///
@@ -114,6 +153,14 @@ impl ShellRuntime {
         self.repaint_icon_surfaces(app);
     }
 
+    /// Present the mounted folder preview rows' icons through the runtime.
+    pub(super) fn present_preview_icons(&mut self) {
+        let resolved = self.published_theme;
+        let background = self.resting_icon_base(resolved.surface_raised);
+        let settings = self.state.icons();
+        self.view.preview_mut().present_folder_icons(&mut self.icon_runtime, settings, resolved.text_base, background);
+    }
+
     /// Re-present every icon surface after a metrics, theme, or setting change.
     pub(super) fn repaint_icon_surfaces(&mut self, app: &App) {
         self.refresh_graphics_support(app);
@@ -127,6 +174,9 @@ impl ShellRuntime {
         // Dialogs own a close icon and settle outside the workspace surface,
         // so they need the same re-sync as every other icon owner.
         self.sync_dialog(app);
+        // A settled raster reaches the preview rows through the same pass; the
+        // runtime cache makes re-presenting unchanged recipes cheap.
+        self.present_preview_icons();
         let settings = self.state.icons();
         self.view.sync_terminal_close(&mut self.icon_runtime, settings);
         self.toasts.invalidate();

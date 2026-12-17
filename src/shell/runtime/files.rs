@@ -401,6 +401,9 @@ impl ShellRuntime {
         let width = shell_layout.status_content_width(viewport, self.state.ui_style(), settings.padding());
         let (label, align, tone) = self.status.line(app, &summary, settings, width);
         self.view.set_status(label, align, tone);
+        self.layout_preview(shell_layout);
+        self.sync_preview(app);
+        self.paint_preview_info();
         self.sync_sidebar(app);
     }
 

@@ -179,6 +179,12 @@ impl DirectoryStream {
         Self { fd, buffer: Vec::new(), pending: Vec::new(), done: false }
     }
 
+    /// The open directory handle, for `*at` calls on the same directory.
+    #[must_use]
+    pub fn as_fd(&self) -> &OwnedFd {
+        &self.fd
+    }
+
     /// Appends at most `max` names to `out`, and returns whether the directory
     /// is exhausted.
     ///

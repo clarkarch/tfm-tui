@@ -148,7 +148,7 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
     assert!(text.contains(&base), "the launch directory crumb is on the frame:\n{text}");
     assert!(text.contains("Root"), "the breadcrumb base is on the frame:\n{text}");
     assert!(!text.contains("Sort"), "the sort control is icon-only:\n{text}");
-    let preview_column = row_column(&frame, 0, "Preview").expect("the preview title is on the bar row");
+    let preview_column = row_column(&frame, 0, "No preview.").expect("the preview body starts on the bar row");
     let tools_column = rightmost_before(&frame, preview_column).expect("the tools should be painted on the bar row");
     assert!(
         tools_column + 2 <= preview_column,
@@ -157,7 +157,7 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
     assert!(text.contains("Home"), "the sidebar places are on the frame:\n{text}");
     assert!(text.contains("This Device"), "the devices group is on the frame:\n{text}");
     assert!(text.contains("0 selected"), "the file area is on the frame:\n{text}");
-    assert!(text.contains("Preview"), "the preview is on the frame:\n{text}");
+    assert!(text.contains("No preview."), "the preview is on the frame:\n{text}");
     assert!(text.contains("0 selected"), "the status is on the frame:\n{text}");
 }
 
@@ -207,13 +207,13 @@ fn a_resize_updates_the_visible_regions() {
     let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     app.press("f3");
-    assert!(app.render().text().contains("Preview"));
+    assert!(app.render().text().contains("No preview."));
 
     app.resize(50, 20);
 
     let text = app.render().text();
     assert!(!text.contains("This Device"), "the sidebar is hidden:\n{text}");
-    assert!(!text.contains("Preview"), "the preview is hidden:\n{text}");
+    assert!(!text.contains("No preview."), "the preview is hidden:\n{text}");
 }
 
 #[test]
@@ -306,9 +306,9 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     assert_eq!(updated.cell(24, 0).expect("the file canvas remains in place").bg, OpenColor::rgb(0x0d, 0x11, 0x18));
     assert_eq!(updated.cell(0, 0).expect("the sidebar surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
     assert_eq!(updated.cell(88, 0).expect("the preview surface remains in place").bg, OpenColor::rgb(0x01, 0x04, 0x09));
-    let preview_column = row_column(&updated, 0, "Preview").expect("the Preview title should remain visible");
-    let preview_title = updated.cell(preview_column, 0).expect("the title has a cell");
-    assert_eq!(preview_title.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    let preview_column = row_column(&updated, 0, "No preview.").expect("the preview body should remain visible");
+    let preview_text = updated.cell(preview_column, 0).expect("the preview text has a cell");
+    assert_eq!(preview_text.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
     // The Home label starts after padding, the two-cell icon slot, and the
     // gap. Icon fallback glyphs are multi-byte, so a byte offset is not a
     // column here.
@@ -368,9 +368,9 @@ fn changing_the_mode_recolors_existing_widgets() {
         updated.cell(88, 0).expect("the preview surface starts after the file area").bg,
         OpenColor::rgb(0xd5, 0xd6, 0xdb)
     );
-    let preview_column = row_column(&updated, 0, "Preview").expect("the Preview title should remain visible");
-    let preview_title = updated.cell(preview_column, 0).expect("the title has a cell");
-    assert_eq!(preview_title.fg, OpenColor::rgb(0x89, 0x90, 0xa3));
+    let preview_column = row_column(&updated, 0, "No preview.").expect("the preview body should remain visible");
+    let preview_text = updated.cell(preview_column, 0).expect("the preview text has a cell");
+    assert_eq!(preview_text.fg, OpenColor::rgb(0x89, 0x90, 0xa3));
 }
 
 #[test]

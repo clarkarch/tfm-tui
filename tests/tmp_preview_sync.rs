@@ -79,7 +79,10 @@ fn preview_toggle_resyncs_tile_geometry() -> TestResult {
     println!("before mounted x={x_before} counts={before_counts:?}");
     println!("after  mounted x={x_after} counts={after_counts:?}");
     println!("AFTER FRAME:\n{}", after.text());
-    assert_eq!(x_before, x_after, "probe");
+    assert!(
+        x_after != x_before,
+        "opening the preview re-syncs the file area geometry, so the tile moves: {x_before} -> {x_after}"
+    );
     Ok(())
 }
 

@@ -197,12 +197,23 @@ pub(super) enum ThumbnailSettle {
         /// The slot index.
         index: u32,
     },
+    /// Mount pixels into the preview pane.
+    Preview {
+        /// The final cache key.
+        key: ThumbnailKey,
+        /// The pixels.
+        pixels: Arc<ThumbnailPixels>,
+        /// The generation.
+        generation: u64,
+    },
+    /// The preview decode failed, so its icon stays.
+    PreviewFailed,
 }
 
 /// The live thumbnail owners and shared decode machinery.
 #[allow(clippy::struct_excessive_bools, reason = "each bool is one independent live policy flag")]
 pub(crate) struct ThumbnailState {
-    owners: BTreeMap<(ViewMode, u32), Owner>,
+    owners: BTreeMap<ThumbnailSlot, Owner>,
     next_token: u64,
     enabled: bool,
     uses_glyphs: bool,
@@ -457,8 +468,28 @@ impl ThumbnailState {
         generation: u64,
         priority: ThumbnailPriority,
     ) -> ThumbnailDecision {
-        let slot = (view, index);
-        let slot_id = ThumbnailSlot { view, index };
+        self.decide_slot(ThumbnailSlot::file(view, index), entry, cells, generation, priority)
+    }
+
+    /// Decide what the preview pane should paint, ranked above the grid backlog.
+    pub(crate) fn decide_preview(&mut self, entry: &Entry, cells: (u16, u16), generation: u64) -> ThumbnailDecision {
+        self.decide_slot(ThumbnailSlot::Preview, entry, cells, generation, ThumbnailPriority::Window)
+    }
+
+    /// Drop the preview owner, cancelling a pending decode.
+    pub(crate) fn clear_preview_slot(&mut self) {
+        self.owners.remove(&ThumbnailSlot::Preview);
+    }
+
+    fn decide_slot(
+        &mut self,
+        slot_id: ThumbnailSlot,
+        entry: &Entry,
+        cells: (u16, u16),
+        generation: u64,
+        priority: ThumbnailPriority,
+    ) -> ThumbnailDecision {
+        let slot = slot_id;
         let Some(kind) = shape_eligible(entry, self.policy()) else {
             self.owners.remove(&slot);
             return ThumbnailDecision::Icon;
@@ -592,7 +623,7 @@ impl ThumbnailState {
         _generation: u64,
         priority: ThumbnailPriority,
     ) {
-        let live = match self.owners.get(&(slot.view, slot.index)) {
+        let live = match self.owners.get(&slot) {
             Some(Owner::Pending(pending)) if pending.token == token => pending.live(),
             _ => Live::new(SlotToken::new()),
         };
@@ -617,7 +648,7 @@ impl ThumbnailState {
 
     /// Accept one worker result while its owner still matches.
     pub(super) fn settle(&mut self, result: &ThumbnailResult) -> Option<ThumbnailSettle> {
-        let slot = (result.slot.view, result.slot.index);
+        let slot = result.slot;
         let target = match self.owners.get(&slot) {
             Some(Owner::Pending(pending))
                 if pending.token == result.token
@@ -631,25 +662,34 @@ impl ThumbnailState {
             }
             _ => return None,
         };
-        let (view, index) = slot;
         let generation = target.generation;
-        match &result.outcome {
-            ThumbnailOutcome::Ready { key: final_key, pixels } => {
+        match (&slot, &result.outcome) {
+            (ThumbnailSlot::File { view, index }, ThumbnailOutcome::Ready { key: final_key, pixels }) => {
                 let held = (self.cache_mode == CacheMode::Off).then(|| Arc::clone(pixels));
                 self.owners
                     .insert(slot, Owner::Ready(Ready { target: target.clone(), key: final_key.clone(), pixels: held }));
                 Some(ThumbnailSettle::Ready {
-                    view,
-                    index,
+                    view: *view,
+                    index: *index,
                     key: final_key.clone(),
                     plan: target.plan,
                     pixels: Arc::clone(pixels),
                     generation,
                 })
             }
-            ThumbnailOutcome::Failed { sentinel } => {
+            (ThumbnailSlot::File { view, index }, ThumbnailOutcome::Failed { sentinel }) => {
                 self.owners.insert(slot, Owner::Failed(Failed { target, sentinel: sentinel.clone() }));
-                Some(ThumbnailSettle::Failed { view, index })
+                Some(ThumbnailSettle::Failed { view: *view, index: *index })
+            }
+            (ThumbnailSlot::Preview, ThumbnailOutcome::Ready { key: final_key, pixels }) => {
+                let held = (self.cache_mode == CacheMode::Off).then(|| Arc::clone(pixels));
+                self.owners
+                    .insert(slot, Owner::Ready(Ready { target: target.clone(), key: final_key.clone(), pixels: held }));
+                Some(ThumbnailSettle::Preview { key: final_key.clone(), pixels: Arc::clone(pixels), generation })
+            }
+            (ThumbnailSlot::Preview, ThumbnailOutcome::Failed { sentinel }) => {
+                self.owners.insert(slot, Owner::Failed(Failed { target, sentinel: sentinel.clone() }));
+                Some(ThumbnailSettle::PreviewFailed)
             }
         }
     }
@@ -748,6 +788,10 @@ impl ShellRuntime {
                 let _ = (view, index);
                 self.sync_file_area(app);
             }
+            ThumbnailSettle::Preview { key, pixels, generation } => {
+                self.preview_thumbnail_ready(&key, &pixels, generation);
+            }
+            ThumbnailSettle::PreviewFailed => self.preview_thumbnail_failed(),
         }
     }
 }
@@ -795,14 +839,14 @@ mod tests {
     }
 
     fn pending_token(state: &ThumbnailState, view: ViewMode, index: u32) -> u64 {
-        match state.owners.get(&(view, index)) {
+        match state.owners.get(&ThumbnailSlot::file(view, index)) {
             Some(super::Owner::Pending(pending)) => pending.token,
             _ => 0,
         }
     }
 
     fn pending_plan(state: &ThumbnailState, view: ViewMode, index: u32) -> Option<ThumbnailPlan> {
-        match state.owners.get(&(view, index)) {
+        match state.owners.get(&ThumbnailSlot::file(view, index)) {
             Some(super::Owner::Pending(pending)) => Some(pending.target.plan.clone()),
             _ => None,
         }
@@ -816,12 +860,10 @@ mod tests {
         outcome: ThumbnailOutcome,
     ) -> ThumbnailResult {
         let slot = state.owners.iter().find_map(|(slot, owner)| match owner {
-            super::Owner::Pending(pending) if pending.token == token => {
-                Some(ThumbnailSlot { view: slot.0, index: slot.1 })
-            }
+            super::Owner::Pending(pending) if pending.token == token => Some(*slot),
             _ => None,
         });
-        let slot = slot.unwrap_or(ThumbnailSlot { view: ViewMode::List, index: 0 });
+        let slot = slot.unwrap_or(ThumbnailSlot::file(ViewMode::List, 0));
         ThumbnailResult {
             token,
             slot,
@@ -853,7 +895,7 @@ mod tests {
         ));
         assert_eq!(state.owner_count(), 1);
         assert_eq!(state.pending_count(), 1);
-        let Some(super::Owner::Pending(pending)) = state.owners.get(&(ViewMode::Grid, 0)) else {
+        let Some(super::Owner::Pending(pending)) = state.owners.get(&ThumbnailSlot::file(ViewMode::Grid, 0)) else {
             panic!("the owner is pending");
         };
         assert_eq!(pending.target.box_pixels, box_pixels());
@@ -1146,7 +1188,7 @@ mod tests {
         let _ = state.decide(ViewMode::List, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
         let token = pending_token(&state, ViewMode::List, 0);
         let settled = result(&state, token, &entry, ThumbnailPlan::Shape, ready(&entry));
-        if let Some(super::Owner::Pending(pending)) = state.owners.get(&(ViewMode::List, 0)) {
+        if let Some(super::Owner::Pending(pending)) = state.owners.get(&ThumbnailSlot::file(ViewMode::List, 0)) {
             pending.cancel.cancel();
         }
         assert!(state.settle(&settled).is_none());

@@ -98,6 +98,15 @@ show-devices = true                # Show drives in the sidebar.
 # Preview pane settings.
 preview-width = 40                 # Preview pane width in cells, from 20 to 80.
 preview-enabled = false            # Start with the preview pane open. F3 toggles it any time.
+wrap = "none"                      # Wrap preview code and Markdown fences by character or word, or keep one line.
+line-numbers = false               # Show the line-number gutter beside code.
+info = "none"                      # Show the name, the path, both, or no header at all.
+info-details = false               # Add a muted kind, size, and modified line under the header.
+divider = false                    # Draw a rule under the header. Ignored when the header is off.
+folder-style = "tree"              # Show a folder preview as a tree with counts or as a flat list.
+folder-summary = false             # Show the counts above a folder tree.
+tree-style = "line"                # Choose the branch connectors of a folder tree.
+folder-icons = true                # Show an icon beside each folder preview entry.
 
 [terminal]
 # Embedded terminal settings.

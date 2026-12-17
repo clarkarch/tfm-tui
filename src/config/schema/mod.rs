@@ -11,8 +11,8 @@ use crate::browser::geometry::{
 };
 use crate::browser::{SortDirection, SortMode};
 use crate::config::{
-    DOUBLE_CLICK_MS_RANGE, PREVIEW_WIDTH_RANGE, SIDEBAR_WIDTH_RANGE, STATUS_PADDING_RANGE, TRANSIENT_MS_RANGE,
-    WHEEL_STEP_RANGE,
+    DOUBLE_CLICK_MS_RANGE, FolderStyle, InfoMode, SIDEBAR_WIDTH_RANGE, STATUS_PADDING_RANGE, TRANSIENT_MS_RANGE,
+    TreeStyle, WHEEL_STEP_RANGE,
 };
 use crate::icons::{IconMode, IconStyle, IconTransparency};
 use crate::keys::action::Action;
@@ -21,12 +21,14 @@ use crate::theme::{Color, ThemeMode, ThemeName, ThemeOverrides};
 use toml::Value;
 
 mod performance;
+mod preview;
 
 pub use performance::PerformanceKey;
 use performance::{
     ARCHIVE_INDEX_CACHE_SPEC, ICON_CACHE_SPEC, STREAMED_LOADING_SPEC, THUMBNAIL_CACHE_SPEC, THUMBNAIL_FILE_CAP_SPEC,
     THUMBNAILS_SPEC, WINDOWED_RENDERING_SPEC, validate_performance,
 };
+pub use preview::PreviewKey;
 
 /// One supported config setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,15 +143,6 @@ pub enum SidebarKey {
     ShowBookmarks,
     /// Whether devices are shown.
     ShowDevices,
-}
-
-/// One preview pane setting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreviewKey {
-    /// The preview width in cells.
-    Width,
-    /// Whether the preview starts open.
-    Enabled,
 }
 
 /// One embedded-terminal setting.
@@ -392,6 +385,12 @@ pub enum SettingKind {
     DesktopNoticePolicy,
     /// A debug overlay corner.
     OverlayCorner,
+    /// What the preview header shows.
+    InfoMode,
+    /// How a folder preview shows its entries.
+    FolderStyle,
+    /// The branch connector style of a folder tree.
+    TreeStyle,
     /// A named keymap preset.
     KeymapPreset,
     /// A list of shortcut strings.
@@ -1070,34 +1069,6 @@ const TERMINAL_SHELL_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const PREVIEW_WIDTH_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Preview(PreviewKey::Width),
-    section: "preview",
-    toml_key: "preview-width",
-    kind: SettingKind::Integer,
-    label: "Preview width",
-    category: SettingsCategory::Preview,
-    default_text: "40",
-    help: "Preview pane width in cells, from 20 to 80.",
-    tradeoff: None,
-    presentation: SettingsPresentation::Choice,
-    gate: None,
-};
-
-const PREVIEW_ENABLED_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Preview(PreviewKey::Enabled),
-    section: "preview",
-    toml_key: "preview-enabled",
-    kind: SettingKind::Boolean,
-    label: "Preview on by default",
-    category: SettingsCategory::Preview,
-    default_text: "false",
-    help: "Start with the preview pane open. F3 toggles it any time.",
-    tradeoff: None,
-    presentation: SettingsPresentation::Choice,
-    gate: None,
-};
-
 const STATUS_BAR_ENABLED_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::StatusBar(StatusBarKey::Enabled),
     section: "status-bar",
@@ -1632,104 +1603,114 @@ fn binding_spec(action: Action) -> SettingSpec {
     }
 }
 
+/// The fixed schema table, kept in static memory instead of a stack array.
+static BASE_SPECS: &[SettingSpec] = &[
+    THEME_NAME_SPEC,
+    THEME_MODE_SPEC,
+    UI_STYLE_SPEC,
+    TRANSPARENT_BG_SPEC,
+    ICON_STYLE_SPEC,
+    ICON_TRANSPARENCY_SPEC,
+    ICON_MODE_SPEC,
+    THUMBNAIL_FIT_SPEC,
+    FILE_VIEW_VIEW_SPEC,
+    FILE_VIEW_SHOW_HIDDEN_SPEC,
+    FILE_VIEW_SORT_SPEC,
+    FILE_VIEW_SORT_DIRECTION_SPEC,
+    FILE_VIEW_ZOOM_SPEC,
+    FILE_VIEW_WRAP_SPEC,
+    FILE_VIEW_TRUNCATE_SPEC,
+    FILE_VIEW_TILE_WIDTH_SPEC,
+    FILE_VIEW_TILE_HEIGHT_SPEC,
+    FILE_VIEW_GAP_SPEC,
+    FILE_VIEW_ICON_SIZE_SPEC,
+    FILE_VIEW_LIST_ROW_HEIGHT_SPEC,
+    FILE_TYPE_TO_SEARCH_SPEC,
+    FILE_SEARCH_ARROW_NAVIGATION_SPEC,
+    FILE_RECURSIVE_SEARCH_SPEC,
+    FILE_MATCH_HIGHLIGHT_SPEC,
+    FILE_HIDDEN_FOLDER_MUTED_SPEC,
+    FILE_FOLDER_ICONS_SPEC,
+    SIDEBAR_WIDTH_SPEC,
+    SIDEBAR_SECTION_TITLES_SPEC,
+    SIDEBAR_TITLE_SPEC,
+    SIDEBAR_FOLDER_ICONS_SPEC,
+    SIDEBAR_TITLE_POSITION_SPEC,
+    SIDEBAR_SHOW_RECENT_SPEC,
+    SIDEBAR_SHOW_STARRED_SPEC,
+    SIDEBAR_SHOW_TRASH_SPEC,
+    SIDEBAR_SHOW_USER_DIRS_SPEC,
+    SIDEBAR_SHOW_BOOKMARKS_SPEC,
+    SIDEBAR_SHOW_DEVICES_SPEC,
+    preview::WIDTH_SPEC,
+    preview::ENABLED_SPEC,
+    preview::WRAP_SPEC,
+    preview::LINE_NUMBERS_SPEC,
+    preview::INFO_SPEC,
+    preview::INFO_DETAILS_SPEC,
+    preview::DIVIDER_SPEC,
+    preview::FOLDER_STYLE_SPEC,
+    preview::FOLDER_SUMMARY_SPEC,
+    preview::TREE_STYLE_SPEC,
+    preview::FOLDER_ICONS_SPEC,
+    TERMINAL_HEIGHT_SPEC,
+    TERMINAL_INSIDE_FILE_VIEW_SPEC,
+    TERMINAL_SCROLLBACK_SPEC,
+    TERMINAL_THEME_SYNC_SPEC,
+    TERMINAL_KEEP_ON_EXIT_SPEC,
+    TERMINAL_PASTE_ON_DROP_SPEC,
+    TERMINAL_OPEN_AT_HOME_SPEC,
+    TERMINAL_SHELL_SPEC,
+    STATUS_BAR_ENABLED_SPEC,
+    STATUS_BAR_ALIGN_SPEC,
+    STATUS_BAR_PADDING_SPEC,
+    STATUS_BAR_SURFACE_SPEC,
+    STATUS_BAR_COUNT_SPEC,
+    STATUS_BAR_SHOW_SIZE_SPEC,
+    STATUS_BAR_SIZE_FORMAT_SPEC,
+    STATUS_BAR_SHOW_HIDDEN_SPEC,
+    STATUS_BAR_SHOW_BREAKDOWN_SPEC,
+    STATUS_BAR_SHOW_SORT_SPEC,
+    STATUS_BAR_SHOW_VIEW_SPEC,
+    STATUS_BAR_CLICK_SPEC,
+    STATUS_BAR_POSITION_SPEC,
+    STATUS_BAR_TRANSIENT_SPEC,
+    STATUS_BAR_TRANSIENT_MS_SPEC,
+    STATUS_BAR_TRANSIENT_NAVIGATION_SPEC,
+    DOUBLE_CLICK_MS_SPEC,
+    DRAG_THRESHOLD_CELLS_SPEC,
+    LOADING_DELAY_MS_SPEC,
+    WHEEL_STEP_SPEC,
+    SMOOTH_SCROLLING_SPEC,
+    SMOOTH_SCROLL_MS_SPEC,
+    NOTIFICATION_DURATION_SPEC,
+    NOTIFICATION_DESKTOP_SPEC,
+    NOTIFICATION_ANIMATION_SPEC,
+    KEYMAP_PRESET_SPEC,
+    CONTEXT_ENABLED_SPEC,
+    CONTEXT_SHOW_ICONS_SPEC,
+    CONTEXT_SHOW_SHORTCUTS_SPEC,
+    CONTEXT_LABEL_COUNTS_SPEC,
+    CONTEXT_SHOW_HEADER_SPEC,
+    CONTEXT_SHOW_CUSTOMIZE_SPEC,
+    CONTEXT_TYPE_AHEAD_SPEC,
+    CONTEXT_ANIMATE_REORDER_SPEC,
+    CONTEXT_REORDER_MS_SPEC,
+    WINDOWED_RENDERING_SPEC,
+    STREAMED_LOADING_SPEC,
+    THUMBNAILS_SPEC,
+    THUMBNAIL_FILE_CAP_SPEC,
+    THUMBNAIL_CACHE_SPEC,
+    ICON_CACHE_SPEC,
+    ARCHIVE_INDEX_CACHE_SPEC,
+    DEBUG_OVERLAY_SPEC,
+    DEBUG_OVERLAY_CORNER_SPEC,
+];
+
 /// Visit every supported setting in schema order.
+#[allow(clippy::too_many_lines, reason = "one ordered table is the schema's single source of truth")]
 pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
-    [
-        THEME_NAME_SPEC,
-        THEME_MODE_SPEC,
-        UI_STYLE_SPEC,
-        TRANSPARENT_BG_SPEC,
-        ICON_STYLE_SPEC,
-        ICON_TRANSPARENCY_SPEC,
-        ICON_MODE_SPEC,
-        THUMBNAIL_FIT_SPEC,
-        FILE_VIEW_VIEW_SPEC,
-        FILE_VIEW_SHOW_HIDDEN_SPEC,
-        FILE_VIEW_SORT_SPEC,
-        FILE_VIEW_SORT_DIRECTION_SPEC,
-        FILE_VIEW_ZOOM_SPEC,
-        FILE_VIEW_WRAP_SPEC,
-        FILE_VIEW_TRUNCATE_SPEC,
-        FILE_VIEW_TILE_WIDTH_SPEC,
-        FILE_VIEW_TILE_HEIGHT_SPEC,
-        FILE_VIEW_GAP_SPEC,
-        FILE_VIEW_ICON_SIZE_SPEC,
-        FILE_VIEW_LIST_ROW_HEIGHT_SPEC,
-        FILE_TYPE_TO_SEARCH_SPEC,
-        FILE_SEARCH_ARROW_NAVIGATION_SPEC,
-        FILE_RECURSIVE_SEARCH_SPEC,
-        FILE_MATCH_HIGHLIGHT_SPEC,
-        FILE_HIDDEN_FOLDER_MUTED_SPEC,
-        FILE_FOLDER_ICONS_SPEC,
-        SIDEBAR_WIDTH_SPEC,
-        SIDEBAR_SECTION_TITLES_SPEC,
-        SIDEBAR_TITLE_SPEC,
-        SIDEBAR_FOLDER_ICONS_SPEC,
-        SIDEBAR_TITLE_POSITION_SPEC,
-        SIDEBAR_SHOW_RECENT_SPEC,
-        SIDEBAR_SHOW_STARRED_SPEC,
-        SIDEBAR_SHOW_TRASH_SPEC,
-        SIDEBAR_SHOW_USER_DIRS_SPEC,
-        SIDEBAR_SHOW_BOOKMARKS_SPEC,
-        SIDEBAR_SHOW_DEVICES_SPEC,
-        PREVIEW_WIDTH_SPEC,
-        PREVIEW_ENABLED_SPEC,
-        TERMINAL_HEIGHT_SPEC,
-        TERMINAL_INSIDE_FILE_VIEW_SPEC,
-        TERMINAL_SCROLLBACK_SPEC,
-        TERMINAL_THEME_SYNC_SPEC,
-        TERMINAL_KEEP_ON_EXIT_SPEC,
-        TERMINAL_PASTE_ON_DROP_SPEC,
-        TERMINAL_OPEN_AT_HOME_SPEC,
-        TERMINAL_SHELL_SPEC,
-        STATUS_BAR_ENABLED_SPEC,
-        STATUS_BAR_ALIGN_SPEC,
-        STATUS_BAR_PADDING_SPEC,
-        STATUS_BAR_SURFACE_SPEC,
-        STATUS_BAR_COUNT_SPEC,
-        STATUS_BAR_SHOW_SIZE_SPEC,
-        STATUS_BAR_SIZE_FORMAT_SPEC,
-        STATUS_BAR_SHOW_HIDDEN_SPEC,
-        STATUS_BAR_SHOW_BREAKDOWN_SPEC,
-        STATUS_BAR_SHOW_SORT_SPEC,
-        STATUS_BAR_SHOW_VIEW_SPEC,
-        STATUS_BAR_CLICK_SPEC,
-        STATUS_BAR_POSITION_SPEC,
-        STATUS_BAR_TRANSIENT_SPEC,
-        STATUS_BAR_TRANSIENT_MS_SPEC,
-        STATUS_BAR_TRANSIENT_NAVIGATION_SPEC,
-        DOUBLE_CLICK_MS_SPEC,
-        DRAG_THRESHOLD_CELLS_SPEC,
-        LOADING_DELAY_MS_SPEC,
-        WHEEL_STEP_SPEC,
-        SMOOTH_SCROLLING_SPEC,
-        SMOOTH_SCROLL_MS_SPEC,
-        NOTIFICATION_DURATION_SPEC,
-        NOTIFICATION_DESKTOP_SPEC,
-        NOTIFICATION_ANIMATION_SPEC,
-        KEYMAP_PRESET_SPEC,
-        CONTEXT_ENABLED_SPEC,
-        CONTEXT_SHOW_ICONS_SPEC,
-        CONTEXT_SHOW_SHORTCUTS_SPEC,
-        CONTEXT_LABEL_COUNTS_SPEC,
-        CONTEXT_SHOW_HEADER_SPEC,
-        CONTEXT_SHOW_CUSTOMIZE_SPEC,
-        CONTEXT_TYPE_AHEAD_SPEC,
-        CONTEXT_ANIMATE_REORDER_SPEC,
-        CONTEXT_REORDER_MS_SPEC,
-        WINDOWED_RENDERING_SPEC,
-        STREAMED_LOADING_SPEC,
-        THUMBNAILS_SPEC,
-        THUMBNAIL_FILE_CAP_SPEC,
-        THUMBNAIL_CACHE_SPEC,
-        ICON_CACHE_SPEC,
-        ARCHIVE_INDEX_CACHE_SPEC,
-        DEBUG_OVERLAY_SPEC,
-        DEBUG_OVERLAY_CORNER_SPEC,
-    ]
-    .into_iter()
-    .chain(ThemeOverrides::keys().map(override_spec))
-    .chain(Action::all().map(binding_spec))
+    BASE_SPECS.iter().copied().chain(ThemeOverrides::keys().map(override_spec)).chain(Action::all().map(binding_spec))
 }
 
 /// Visit every setting that the Settings panel can show.
@@ -1853,15 +1834,7 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
         ConfigKey::FileView(browser_key) => validate_browser(browser_key, value),
         ConfigKey::Behavior(behavior_key) => validate_behavior(behavior_key, value),
         ConfigKey::Terminal(terminal_key) => validate_terminal(terminal_key, value),
-        ConfigKey::Preview(PreviewKey::Width) => {
-            validate_size(value, PREVIEW_WIDTH_RANGE, ValidationError::preview_width)
-        }
-        ConfigKey::Preview(PreviewKey::Enabled) => {
-            let Some(enabled) = value.as_bool() else {
-                return Err(ValidationError::preview_enabled());
-            };
-            Ok(SettingValue::Boolean(enabled))
-        }
+        ConfigKey::Preview(preview_key) => preview::validate(preview_key, value),
         ConfigKey::StatusBar(status_key) => validate_status_bar(status_key, value),
         ConfigKey::Advanced(advanced_key) => validate_advanced(advanced_key, value),
         ConfigKey::Performance(performance_key) => validate_performance(performance_key, value),
@@ -2332,6 +2305,12 @@ pub enum SettingValue {
     DesktopNoticePolicy(DesktopNoticePolicy),
     /// A validated debug overlay corner.
     OverlayCorner(OverlayCorner),
+    /// A validated preview header mode.
+    InfoMode(InfoMode),
+    /// A validated folder preview style.
+    FolderStyle(FolderStyle),
+    /// A validated folder tree connector style.
+    TreeStyle(TreeStyle),
     /// A validated boolean.
     Boolean(bool),
     /// A validated integer size.
@@ -2468,14 +2447,6 @@ impl ValidationError {
 
     fn browser_icon_size() -> Self {
         Self { expected: "an integer from 1 to 8", fallback: "3" }
-    }
-
-    fn preview_width() -> Self {
-        Self { expected: "an integer from 20 to 80", fallback: "40" }
-    }
-
-    fn preview_enabled() -> Self {
-        Self { expected: "true or false", fallback: "false" }
     }
 
     fn wheel_step() -> Self {
@@ -2701,7 +2672,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 196);
+        assert_eq!(rows.len(), 205);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2737,7 +2708,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 84);
+        assert_eq!(rows.len(), 93);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2772,68 +2743,77 @@ mod tests {
 
         assert_eq!(rows[31].label, "Preview width");
         assert_eq!(rows[32].label, "Preview on by default");
-        assert_eq!(rows[33].label, "Height");
-        assert_eq!(rows[34].label, "Inside file view");
-        assert_eq!(rows[35].label, "Scrollback");
-        assert_eq!(rows[36].label, "Theme sync");
-        assert_eq!(rows[37].label, "Keep on exit");
-        assert_eq!(rows[38].label, "Paste on drop");
-        assert_eq!(rows[39].label, "Open at home");
-        assert_eq!(rows[40].label, "Status bar");
-        assert_eq!(rows[41].label, "Alignment");
-        assert_eq!(rows[42].label, "Padding");
-        assert_eq!(rows[43].label, "Surface");
-        assert_eq!(rows[44].label, "Count");
-        assert_eq!(rows[45].label, "Show size");
-        assert_eq!(rows[46].label, "Size format");
-        assert_eq!(rows[47].label, "Show hidden count");
-        assert_eq!(rows[48].label, "Show breakdown");
-        assert_eq!(rows[49].label, "Show sort");
-        assert_eq!(rows[50].label, "Show view");
-        assert_eq!(rows[51].label, "Click action");
-        assert_eq!(rows[52].label, "Position");
-        assert_eq!(rows[53].label, "Transient messages");
-        assert_eq!(rows[54].label, "Transient duration");
-        assert_eq!(rows[55].label, "Navigation messages");
-        assert_eq!(rows[56].label, "Double-click window");
-        assert_eq!(rows[57].label, "Drag threshold");
-        assert_eq!(rows[58].label, "Loading delay");
-        assert_eq!(rows[59].label, "Wheel step");
-        assert_eq!(rows[60].label, "Smooth scrolling");
-        assert_eq!(rows[61].label, "Smooth scroll duration");
-        assert_eq!(rows[62].label, "Toast duration");
-        assert_eq!(rows[63].label, "Desktop notifications");
-        assert_eq!(rows[64].label, "Toast animation");
-        assert_eq!(rows[65].label, "Keymap preset");
-        assert_eq!(rows[66].label, "Right-click menus");
-        assert_eq!(rows[67].label, "Show icons");
-        assert_eq!(rows[68].label, "Show shortcut hints");
-        assert_eq!(rows[69].label, "Count items in labels");
-        assert_eq!(rows[70].label, "Show target header");
-        assert_eq!(rows[71].label, "Show Customize row");
-        assert_eq!(rows[72].label, "Type-ahead");
-        assert_eq!(rows[73].label, "Animate reordering");
-        assert_eq!(rows[74].label, "Reorder length");
-        assert_eq!(rows[75].label, "Windowed rendering");
-        assert_eq!(rows[76].label, "Streamed loading");
-        assert_eq!(rows[77].label, "Thumbnails");
-        assert_eq!(rows[78].label, "Thumbnail file cap");
-        assert_eq!(rows[79].label, "Thumbnail cache");
-        assert_eq!(rows[80].label, "Icon cache");
-        assert_eq!(rows[81].label, "Archive index cache");
-        assert_eq!(rows[82].label, "Debug overlay");
-        assert_eq!(rows[83].label, "Corner");
+        assert_eq!(rows[33].label, "Preview wrap");
+        assert_eq!(rows[34].label, "Line numbers");
+        assert_eq!(rows[35].label, "Header");
+        assert_eq!(rows[36].label, "Header details");
+        assert_eq!(rows[37].label, "Header divider");
+        assert_eq!(rows[38].label, "Folder style");
+        assert_eq!(rows[39].label, "Folder summary");
+        assert_eq!(rows[40].label, "Tree style");
+        assert_eq!(rows[41].label, "Folder icons");
+        assert_eq!(rows[42].label, "Height");
+        assert_eq!(rows[43].label, "Inside file view");
+        assert_eq!(rows[44].label, "Scrollback");
+        assert_eq!(rows[45].label, "Theme sync");
+        assert_eq!(rows[46].label, "Keep on exit");
+        assert_eq!(rows[47].label, "Paste on drop");
+        assert_eq!(rows[48].label, "Open at home");
+        assert_eq!(rows[49].label, "Status bar");
+        assert_eq!(rows[50].label, "Alignment");
+        assert_eq!(rows[51].label, "Padding");
+        assert_eq!(rows[52].label, "Surface");
+        assert_eq!(rows[53].label, "Count");
+        assert_eq!(rows[54].label, "Show size");
+        assert_eq!(rows[55].label, "Size format");
+        assert_eq!(rows[56].label, "Show hidden count");
+        assert_eq!(rows[57].label, "Show breakdown");
+        assert_eq!(rows[58].label, "Show sort");
+        assert_eq!(rows[59].label, "Show view");
+        assert_eq!(rows[60].label, "Click action");
+        assert_eq!(rows[61].label, "Position");
+        assert_eq!(rows[62].label, "Transient messages");
+        assert_eq!(rows[63].label, "Transient duration");
+        assert_eq!(rows[64].label, "Navigation messages");
+        assert_eq!(rows[65].label, "Double-click window");
+        assert_eq!(rows[66].label, "Drag threshold");
+        assert_eq!(rows[67].label, "Loading delay");
+        assert_eq!(rows[68].label, "Wheel step");
+        assert_eq!(rows[69].label, "Smooth scrolling");
+        assert_eq!(rows[70].label, "Smooth scroll duration");
+        assert_eq!(rows[71].label, "Toast duration");
+        assert_eq!(rows[72].label, "Desktop notifications");
+        assert_eq!(rows[73].label, "Toast animation");
+        assert_eq!(rows[74].label, "Keymap preset");
+        assert_eq!(rows[75].label, "Right-click menus");
+        assert_eq!(rows[76].label, "Show icons");
+        assert_eq!(rows[77].label, "Show shortcut hints");
+        assert_eq!(rows[78].label, "Count items in labels");
+        assert_eq!(rows[79].label, "Show target header");
+        assert_eq!(rows[80].label, "Show Customize row");
+        assert_eq!(rows[81].label, "Type-ahead");
+        assert_eq!(rows[82].label, "Animate reordering");
+        assert_eq!(rows[83].label, "Reorder length");
+        assert_eq!(rows[84].label, "Windowed rendering");
+        assert_eq!(rows[85].label, "Streamed loading");
+        assert_eq!(rows[86].label, "Thumbnails");
+        assert_eq!(rows[87].label, "Thumbnail file cap");
+        assert_eq!(rows[88].label, "Thumbnail cache");
+        assert_eq!(rows[89].label, "Icon cache");
+        assert_eq!(rows[90].label, "Archive index cache");
+        assert_eq!(rows[91].label, "Debug overlay");
+        assert_eq!(rows[92].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..20].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[20..31].iter().all(|row| row.category == SettingsCategory::Sidebar));
-        assert!(rows[31..33].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[33..40].iter().all(|row| row.category == SettingsCategory::Terminal));
-        assert!(rows[40..56].iter().all(|row| row.category == SettingsCategory::StatusBar));
-        assert!(rows[56..65].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[65].category, SettingsCategory::Keys);
-        assert!(rows[66..75].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[75..82].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[82..84].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[31..42].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[42..49].iter().all(|row| row.category == SettingsCategory::Terminal));
+        assert!(rows[49..65].iter().all(|row| row.category == SettingsCategory::StatusBar));
+        assert!(rows[65..74].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[74].category, SettingsCategory::Keys);
+        assert!(rows[75..84].iter().all(|row| row.category == SettingsCategory::ContextMenu));
+        assert!(rows[84..91].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[91..93].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             7,
@@ -2850,40 +2830,40 @@ mod tests {
         assert_eq!(rows[18].help, "Dim dotfiles and their icons.");
         assert_eq!(rows[19].help, "Show identity, lock, and link artwork on folder tiles.");
         assert_eq!(rows[23].help, "Show the icon for each user folder.");
-        assert_eq!(rows[62].help, "Milliseconds a toast stays, from 1000 to 10000.");
-        assert_eq!(rows[63].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
-        assert_eq!(rows[64].help, "Slide and fade toasts, and reflow the stack with motion.");
-        assert_eq!(rows[66].help, "Open the menu on right click.");
-        assert_eq!(rows[75].help, "Draw only the visible rows plus a few more.");
-        assert_eq!(rows[76].help, "Show files and search results page by page as they arrive.");
+        assert_eq!(rows[71].help, "Milliseconds a toast stays, from 1000 to 10000.");
+        assert_eq!(rows[72].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
+        assert_eq!(rows[73].help, "Slide and fade toasts, and reflow the stack with motion.");
+        assert_eq!(rows[75].help, "Open the menu on right click.");
+        assert_eq!(rows[84].help, "Draw only the visible rows plus a few more.");
+        assert_eq!(rows[85].help, "Show files and search results page by page as they arrive.");
         assert_eq!(
-            rows[58].help,
+            rows[67].help,
             "Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing."
         );
-        assert_eq!(rows[60].help, "Glide wheel notches and focus reveals instead of jumping.");
-        assert_eq!(rows[61].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[77].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[78].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[79].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[80].help, "Keep drawn icons off, in memory, or on disk across restarts.");
-        assert_eq!(rows[81].help, "Keep a browsed archive's file list off or in memory.");
-        assert_eq!(rows[82].help, "Show frame statistics. Redraws once a second while idle.");
-        assert_eq!(rows[83].help, "Choose where the panel sits.");
-        assert!(rows[60].tradeoff.is_some());
-        assert!(rows[61].tradeoff.is_some());
-        assert!(rows[62].tradeoff.is_some());
-        assert!(rows[63].tradeoff.is_some());
-        assert!(rows[64].tradeoff.is_some());
-        assert!(rows[65].tradeoff.is_some());
-        assert!(rows[75].tradeoff.is_some());
-        assert!(rows[76].tradeoff.is_some());
-        assert!(rows[77].tradeoff.is_some());
-        assert!(rows[78].tradeoff.is_some());
-        assert!(rows[79].tradeoff.is_some());
-        assert!(rows[80].tradeoff.is_some());
-        assert!(rows[81].tradeoff.is_some());
-        assert!(rows[82].tradeoff.is_some());
-        assert!(rows[83].tradeoff.is_none());
+        assert_eq!(rows[69].help, "Glide wheel notches and focus reveals instead of jumping.");
+        assert_eq!(rows[70].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
+        assert_eq!(rows[86].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[87].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[88].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[89].help, "Keep drawn icons off, in memory, or on disk across restarts.");
+        assert_eq!(rows[90].help, "Keep a browsed archive's file list off or in memory.");
+        assert_eq!(rows[91].help, "Show frame statistics. Redraws once a second while idle.");
+        assert_eq!(rows[92].help, "Choose where the panel sits.");
+        assert!(rows[69].tradeoff.is_some());
+        assert!(rows[70].tradeoff.is_some());
+        assert!(rows[71].tradeoff.is_some());
+        assert!(rows[72].tradeoff.is_some());
+        assert!(rows[73].tradeoff.is_some());
+        assert!(rows[74].tradeoff.is_some());
+        assert!(rows[84].tradeoff.is_some());
+        assert!(rows[85].tradeoff.is_some());
+        assert!(rows[86].tradeoff.is_some());
+        assert!(rows[87].tradeoff.is_some());
+        assert!(rows[88].tradeoff.is_some());
+        assert!(rows[89].tradeoff.is_some());
+        assert!(rows[90].tradeoff.is_some());
+        assert!(rows[91].tradeoff.is_some());
+        assert!(rows[92].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());

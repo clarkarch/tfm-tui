@@ -76,7 +76,7 @@ pub use performance::{
     THUMBNAIL_CACHE_DEFAULT, THUMBNAIL_FILE_CAP_DEFAULT_MIB, THUMBNAIL_FILE_CAP_RANGE, THUMBNAILS_DEFAULT,
     WINDOWED_RENDERING_DEFAULT,
 };
-pub use preview::{PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings};
+pub use preview::{FolderStyle, InfoMode, PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings, TreeStyle};
 pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, SidebarTitle, TitlePosition};
 pub use status_bar::{
     Alignment, BarPosition, CountStyle, STATUS_PADDING_DEFAULT, STATUS_PADDING_RANGE, SizeFormat, StatusBarSettings,

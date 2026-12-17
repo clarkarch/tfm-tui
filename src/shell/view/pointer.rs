@@ -35,7 +35,7 @@ impl ShellView {
 
     /// Whether one cell sits inside the preview pane.
     pub(crate) fn preview_contains_point(&self, column: u16, row: u16) -> bool {
-        self.preview.is_visible() && point_inside(self.preview.rect(), column, row)
+        self.preview.root().is_visible() && point_inside(self.preview.root().rect(), column, row)
     }
 }
 

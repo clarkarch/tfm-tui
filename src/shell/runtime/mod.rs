@@ -49,6 +49,7 @@ mod navigation;
 mod notify_ops;
 mod picker;
 mod places;
+mod preview;
 mod properties;
 mod resolve;
 mod save;
@@ -204,6 +205,7 @@ struct ShellRuntime {
     published_theme: ResolvedTheme,
     icon_runtime: IconRuntime,
     thumbs: ThumbnailState,
+    preview: preview::PreviewState,
     writer: Option<Arc<ConfigWriter>>,
     save: SaveState,
     /// The armed live-config poll.
@@ -426,6 +428,8 @@ impl ShellRuntime {
                 dispatch::view::spinner_tick(self, cx.app());
             }
             RuntimeEvent::ThumbnailSettled(result) => dispatch::view::thumbnail_settled(self, cx.app(), result),
+            RuntimeEvent::PreviewDue { generation } => self.preview_due(cx.app(), *generation),
+            RuntimeEvent::PreviewSettled(outcome) => self.preview_settled(cx.app(), outcome),
             RuntimeEvent::RasterSettled(result) => dispatch::view::raster_settled(self, cx.app(), result),
             RuntimeEvent::DiskSettled(result) => dispatch::view::disk_settled(self, cx.app(), result),
             RuntimeEvent::ProtocolSettled => self.settle_protocol(cx.app()),
@@ -595,6 +599,7 @@ impl ShellRuntime {
             }
         }
         self.thumbs.shutdown();
+        self.preview.shutdown();
         self.icon_runtime.shutdown();
         self.resolve.shutdown();
         self.save.flush();

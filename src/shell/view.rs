@@ -3,6 +3,7 @@
 mod pointer;
 
 use super::layout::ShellLayout;
+use super::preview_view::PreviewView;
 use super::runtime::RuntimeEvent;
 use super::sidebar_title::SidebarTitleView;
 use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
@@ -135,9 +136,7 @@ pub(crate) struct ShellView {
     workspace: View,
     sidebar: SidebarWidgets,
     files: FileWidgets,
-    preview: View,
-    preview_title: Text,
-    preview_empty: Text,
+    preview: PreviewView,
     terminal: View,
     terminal_header: View,
     terminal_title: Text,
@@ -187,20 +186,15 @@ impl ShellView {
         let sidebar = build_sidebar(app, &theme, &resolved);
         let files = build_files(app, target, &theme, &resolved, proxy);
 
-        let preview_title = Text::new(app, "Preview").fg(theme.muted).selectable(false);
-        let preview_empty = Text::new(app, "No preview.").fg(theme.muted).selectable(false);
-        let preview = View::new(app)
-            .column()
-            .width(32)
-            .bg(theme.surface)
-            .padding_x(1)
-            .gap(1)
-            .focusable(true)
-            .child(&preview_title)
-            .child(&preview_empty);
+        let preview = PreviewView::new(app, theme, resolved);
 
-        let workspace =
-            View::new(app).row().grow(1.0).bg(theme.background).child(&sidebar.root).child(&files.root).child(&preview);
+        let workspace = View::new(app)
+            .row()
+            .grow(1.0)
+            .bg(theme.background)
+            .child(&sidebar.root)
+            .child(&files.root)
+            .child(preview.root());
 
         let terminal_title = Text::new(app, "Terminal").fg(theme.muted).selectable(false).grow(1.0);
         let mut terminal_close_icon = IconView::new(app, TERMINAL_CLOSE_SLOT.width(), TERMINAL_CLOSE_SLOT.height());
@@ -245,7 +239,7 @@ impl ShellView {
         }
         root.add(ghost.widget());
 
-        pointer::attach_click_handlers(&sidebar.root, &files.root, &preview, &terminal, proxy);
+        pointer::attach_click_handlers(&sidebar.root, &files.root, preview.root(), &terminal, proxy);
 
         let mut view = Self {
             root,
@@ -255,8 +249,6 @@ impl ShellView {
             sidebar,
             files,
             preview,
-            preview_title,
-            preview_empty,
             terminal,
             terminal_header,
             terminal_title,
@@ -302,8 +294,8 @@ impl ShellView {
         self.ghost.apply_theme(&theme);
         self.files.message.caption.fg(theme.muted);
         self.files.message.detail.fg(theme.muted);
-        self.preview_title.fg(theme.muted);
-        self.preview_empty.fg(theme.muted);
+        self.preview.set_resolved_theme(self.resolved);
+        self.preview.apply_theme(theme);
         self.terminal_title.fg(theme.muted);
         self.apply_status_style();
         self.apply_surface_style();
@@ -366,7 +358,7 @@ impl ShellView {
         self.files.directory_bar.bg(file_surface);
         self.files.body.bg(file_surface);
         self.apply_status_style();
-        self.preview.bg(chrome).border_color(self.theme.border).border(BorderStyle::Rounded).border_sides(border_sides);
+        self.preview.apply_surface(chrome, self.theme.border, border_sides);
         self.terminal
             .bg(chrome)
             .border_color(self.theme.border)
@@ -384,7 +376,7 @@ impl ShellView {
     /// Apply responsive region sizes and visibility.
     pub(crate) fn apply_layout(&self, layout: ShellLayout) {
         self.sidebar.root.visible(layout.shows_sidebar()).width(layout.sidebar_width());
-        self.preview.visible(layout.shows_preview()).width(layout.preview_width());
+        self.preview.root().visible(layout.shows_preview()).width(layout.preview_width());
         self.terminal.height(layout.terminal_height());
     }
 
@@ -548,6 +540,11 @@ impl ShellView {
         self.files.message.icon.presentation()
     }
 
+    /// The mounted preview pane, for body and image changes.
+    pub(crate) fn preview_mut(&mut self) -> &mut PreviewView {
+        &mut self.preview
+    }
+
     /// Mount the top-bar widgets inside the directory bar.
     pub(crate) fn mount_top_bar(&mut self, bar: &View) {
         self.files.directory_bar.clear();
@@ -681,7 +678,7 @@ impl ShellView {
         match target {
             FocusTarget::Workspace(WorkspaceRegion::Sidebar) => self.sidebar.root.focus(),
             FocusTarget::Workspace(WorkspaceRegion::Files) => self.files.root.focus(),
-            FocusTarget::Workspace(WorkspaceRegion::Preview) => self.preview.focus(),
+            FocusTarget::Workspace(WorkspaceRegion::Preview) => self.preview.root().focus(),
             FocusTarget::Terminal
             | FocusTarget::Menu
             | FocusTarget::Toolbar

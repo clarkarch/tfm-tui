@@ -85,6 +85,12 @@ impl ShellState {
     pub(crate) const fn preview_width(&self) -> u16 {
         self.preview_width
     }
+
+    /// The header rows the preview body must leave.
+    #[must_use]
+    pub(crate) const fn preview_header_rows(&self) -> u16 {
+        crate::preview::header_rows(self.preview_info, self.preview_info_details, self.preview_divider)
+    }
     /// The debug overlay state.
     #[must_use]
     pub(crate) const fn overlay(&self) -> &OverlayState {

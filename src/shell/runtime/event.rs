@@ -338,6 +338,13 @@ pub(crate) enum RuntimeEvent {
     },
     /// One thumbnail worker settled.
     ThumbnailSettled(crate::thumbs::pool::ThumbnailResult),
+    /// The preview debounce came due.
+    PreviewDue {
+        /// The stamped generation.
+        generation: u64,
+    },
+    /// One preview read settled.
+    PreviewSettled(Box<crate::preview::PreviewOutcome>),
     /// One icon raster worker settled.
     RasterSettled(crate::icons::runtime::RasterResult),
     /// One icon disk probe or persist settled.

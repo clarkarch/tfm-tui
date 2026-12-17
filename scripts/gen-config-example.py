@@ -7,7 +7,9 @@ Description comments sit on the setting line, aligned to one column.
 """
 import re
 
-schema = open('src/config/schema/mod.rs').read() + open('src/config/schema/performance.rs').read()
+schema = (open('src/config/schema/mod.rs').read()
+          + open('src/config/schema/performance.rs').read()
+          + open('src/config/schema/preview.rs').read())
 specs = []
 for m in re.finditer(r'const (\w+_SPEC): SettingSpec = SettingSpec \{(.*?)\n\};', schema, re.S):
     body = m.group(2)

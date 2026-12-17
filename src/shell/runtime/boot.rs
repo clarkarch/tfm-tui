@@ -171,6 +171,7 @@ impl ShellRuntime {
             published_theme: resolved,
             icon_runtime,
             thumbs,
+            preview: super::preview::PreviewState::new(),
             writer,
             save,
             config_watch: None,

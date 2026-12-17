@@ -249,6 +249,13 @@ impl ShellRuntime {
             }
             return true;
         }
+        // The preview owns its scrolling while it has focus.
+        if focus == FocusTarget::Workspace(WorkspaceRegion::Preview)
+            && let Some(scroll) = super::preview::scroll_action(action)
+        {
+            self.scroll_preview(scroll);
+            return true;
+        }
         // History and toolbar actions work from the file region; history also
         // works while a toolbar control owns focus, superseding it.
         match action {

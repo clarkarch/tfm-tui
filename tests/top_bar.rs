@@ -605,7 +605,7 @@ fn a_preview_open_resize_keeps_the_bar_in_the_file_region() -> TestResult {
 
     let frame = app.render();
     let (crumb_x, _) = find(&frame, "Root")?;
-    let (preview_x, _) = find(&frame, "Preview")?;
+    let (preview_x, _) = find(&frame, "No preview.")?;
     assert!(crumb_x < preview_x, "the bar stays left of the preview: {crumb_x} < {preview_x}");
     let (sort_x, _) = sort_cell_before(&frame, u32::from(preview_x))?;
     assert!(sort_x < preview_x, "the sort control stays in the file region: {sort_x}");

@@ -265,13 +265,27 @@ impl ThumbnailKey {
 /// One decoded thumbnail's straight-alpha RGBA pixels.
 pub type ThumbnailPixels = RgbaPixels;
 
-/// One thumbnail slot identity: a file view and its mounted index.
+/// One thumbnail slot identity: a file view and its mounted index, or the
+/// single preview pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ThumbnailSlot {
-    /// The owning view.
-    pub view: crate::browser::ViewMode,
-    /// The mounted index inside that view.
-    pub index: u32,
+pub enum ThumbnailSlot {
+    /// One mounted row or tile.
+    File {
+        /// The owning view.
+        view: crate::browser::ViewMode,
+        /// The mounted index inside that view.
+        index: u32,
+    },
+    /// The one preview pane, ranked above the grid backlog.
+    Preview,
+}
+
+impl ThumbnailSlot {
+    /// Build one file-view slot.
+    #[must_use]
+    pub const fn file(view: crate::browser::ViewMode, index: u32) -> Self {
+        Self::File { view, index }
+    }
 }
 
 /// The live conditions that decide whether a thumbnail may be requested.
