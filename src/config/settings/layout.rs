@@ -182,6 +182,10 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::PreviewFolderIcons(!context.preview_folder_icons()),
             }),
+            SettingsRowId::PreviewTreeConnectorColor => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::PreviewTreeConnectorColor(!context.preview_tree_connector_color()),
+            }),
             SettingsRowId::TypeToSearch => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::TypeToSearch(!context.type_to_search()),

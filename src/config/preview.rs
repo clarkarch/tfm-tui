@@ -161,6 +161,7 @@ pub struct PreviewSettings {
     folder_style: FolderStyle,
     folder_summary: bool,
     tree_style: TreeStyle,
+    tree_connector_color: bool,
     folder_icons: bool,
 }
 
@@ -177,6 +178,7 @@ impl Default for PreviewSettings {
             folder_style: FolderStyle::Tree,
             folder_summary: false,
             tree_style: TreeStyle::Line,
+            tree_connector_color: false,
             folder_icons: true,
         }
     }
@@ -198,6 +200,7 @@ impl PreviewSettings {
         folder_style: FolderStyle,
         folder_summary: bool,
         tree_style: TreeStyle,
+        tree_connector_color: bool,
         folder_icons: bool,
     ) -> Self {
         Self {
@@ -211,6 +214,7 @@ impl PreviewSettings {
             folder_style,
             folder_summary,
             tree_style,
+            tree_connector_color,
             folder_icons,
         }
     }
@@ -275,6 +279,12 @@ impl PreviewSettings {
         self.tree_style
     }
 
+    /// Whether folder tree branch connectors take their entry's color.
+    #[must_use]
+    pub const fn tree_connector_color(self) -> bool {
+        self.tree_connector_color
+    }
+
     /// Whether folder preview entries show their icon.
     #[must_use]
     pub const fn folder_icons(self) -> bool {
@@ -301,6 +311,7 @@ mod tests {
         assert_eq!(settings.folder_style(), FolderStyle::Tree);
         assert!(!settings.folder_summary(), "the counts above a folder tree start off");
         assert_eq!(settings.tree_style(), TreeStyle::Line);
+        assert!(!settings.tree_connector_color(), "branch connectors start muted");
         assert!(settings.folder_icons(), "entry icons start on");
         assert_eq!(
             crate::preview::header_rows(settings.info(), settings.info_details(), settings.divider()),
@@ -328,6 +339,7 @@ mod tests {
             FolderStyle::Tree,
             false,
             TreeStyle::Line,
+            false,
             true,
         );
         assert_eq!(crate::preview::header_rows(settings.info(), settings.info_details(), settings.divider()), 0);
@@ -362,6 +374,7 @@ mod tests {
             FolderStyle::Tree,
             false,
             TreeStyle::Line,
+            false,
             true,
         )
     }

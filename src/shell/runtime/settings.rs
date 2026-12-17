@@ -222,6 +222,7 @@ impl ShellRuntime {
             | ConfigChange::PreviewFolderStyle(_)
             | ConfigChange::PreviewFolderSummary(_)
             | ConfigChange::PreviewTreeStyle(_)
+            | ConfigChange::PreviewTreeConnectorColor(_)
             | ConfigChange::PreviewFolderIcons(_) => {
                 self.refresh_preview(cx.app());
                 self.sync_menu();

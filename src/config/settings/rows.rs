@@ -84,6 +84,7 @@ impl SettingsModel {
                 PreviewKey::FolderStyle => SettingsRowId::PreviewFolderStyle,
                 PreviewKey::FolderSummary => SettingsRowId::PreviewFolderSummary,
                 PreviewKey::TreeStyle => SettingsRowId::PreviewTreeStyle,
+                PreviewKey::TreeConnectorColor => SettingsRowId::PreviewTreeConnectorColor,
                 PreviewKey::FolderIcons => SettingsRowId::PreviewFolderIcons,
             },
             ConfigKey::StatusBar(status_key) => match status_key {
@@ -194,6 +195,7 @@ impl SettingsModel {
             SettingsRowId::PreviewFolderStyle => context.preview_folder_style().label().to_owned(),
             SettingsRowId::PreviewFolderSummary => on_off(context.preview_folder_summary()),
             SettingsRowId::PreviewTreeStyle => context.preview_tree_style().label().to_owned(),
+            SettingsRowId::PreviewTreeConnectorColor => on_off(context.preview_tree_connector_color()),
             SettingsRowId::PreviewFolderIcons => on_off(context.preview_folder_icons()),
             SettingsRowId::TypeToSearch => on_off(context.type_to_search()),
             SettingsRowId::SearchArrowNavigation => on_off(context.search_arrow_navigation()),

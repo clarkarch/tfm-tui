@@ -115,6 +115,8 @@ pub(crate) struct PreviewView {
     header_rows: u16,
     wrap: WrapMode,
     body_width: u16,
+    /// Whether branch connectors take their entry's color.
+    tree_connector_color: bool,
     /// The widest mounted line in cells, measured when the body applies.
     widest: u16,
 }
@@ -167,6 +169,7 @@ impl PreviewView {
             header_rows: PREVIEW_HEADER_ROWS,
             wrap: WrapMode::None,
             body_width: 0,
+            tree_connector_color: false,
             widest: 0,
         }
     }
@@ -224,13 +227,17 @@ impl PreviewView {
     }
 
     /// Mount folder rows, each with an optional fixed 2x1 icon slot.
-    pub(crate) fn show_folder_rows(&mut self, app: &App, rows: &[FolderRowSpec]) {
+    ///
+    /// `tree_connector_color` decides whether branch glyphs take their entry's
+    /// color or stay muted.
+    pub(crate) fn show_folder_rows(&mut self, app: &App, rows: &[FolderRowSpec], tree_connector_color: bool) {
         self.reset_body();
+        self.tree_connector_color = tree_connector_color;
         let mut mounted = Vec::with_capacity(rows.len());
         for spec in rows {
             let color = to_open_color(self.row_color(spec.tone));
             let prefix = Text::new(app, spec.prefix.clone()).selectable(false).wrap(WrapMode::None);
-            prefix.fg(color);
+            prefix.fg(to_open_color(self.prefix_color(spec.tone)));
             let label = Text::new(app, spec.text.clone()).selectable(false);
             label.fg(color);
             let icon = spec.recipe.as_ref().map(|_| IconView::new(app, 2, 1));
@@ -264,6 +271,13 @@ impl PreviewView {
             FolderTone::Folder => self.resolved.accent,
             FolderTone::File => self.resolved.text_base,
         }
+    }
+
+    /// The branch-connector color for one folder-row tone.
+    ///
+    /// Connectors stay muted unless the tree connector color setting is on.
+    fn prefix_color(&self, tone: FolderTone) -> ThemeColor {
+        if self.tree_connector_color { self.row_color(tone) } else { self.resolved.text_muted }
     }
 
     /// Present every mounted folder-row icon through the shared runtime.
@@ -451,9 +465,8 @@ impl PreviewView {
             }
             Body::Folder { rows } => {
                 for row in rows {
-                    let color = to_open_color(self.row_color(row.tone));
-                    row.prefix.fg(color);
-                    row.label.fg(color);
+                    row.prefix.fg(to_open_color(self.prefix_color(row.tone)));
+                    row.label.fg(to_open_color(self.row_color(row.tone)));
                 }
             }
             Body::Empty | Body::Message | Body::Image => {}
@@ -944,9 +957,28 @@ mod tests {
                 recipe: None,
             },
         ];
-        view.show_folder_rows(&app, &rows);
+        view.show_folder_rows(&app, &rows, false);
         let _ = app.render();
         assert_eq!(view.body_kind(), "folder");
+    }
+
+    #[test]
+    fn connectors_stay_muted_until_the_color_setting_is_on() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let rows = [FolderRowSpec {
+            prefix: "├─ ".to_owned(),
+            text: "src/".to_owned(),
+            tone: FolderTone::Folder,
+            recipe: None,
+        }];
+
+        view.show_folder_rows(&app, &rows, false);
+        assert_eq!(view.prefix_color(FolderTone::Folder), view.resolved.text_muted, "off keeps connectors muted");
+        assert_eq!(view.row_color(FolderTone::Folder), view.resolved.accent, "the label keeps its tone");
+
+        view.show_folder_rows(&app, &rows, true);
+        assert_eq!(view.prefix_color(FolderTone::Folder), view.resolved.accent, "on follows the entry tone");
     }
 
     #[test]
@@ -970,7 +1002,7 @@ mod tests {
                 recipe: None,
             },
         ];
-        view.show_folder_rows(&app, &rows);
+        view.show_folder_rows(&app, &rows, false);
         assert_eq!(view.folder_icon_count(), 1, "only a row with a recipe gets a slot");
     }
 
@@ -988,7 +1020,7 @@ mod tests {
                 category: crate::icons::FileCategory::Code,
             }),
         }];
-        view.show_folder_rows(&app, &rows);
+        view.show_folder_rows(&app, &rows, false);
         lay_out(&mut view, 0);
         app.root().add(view.root());
         let _ = app.render();
@@ -1043,7 +1075,7 @@ mod tests {
             FolderRowSpec { prefix: String::new(), text: "└─ ".to_owned(), tone: FolderTone::File, recipe: None },
             FolderRowSpec { prefix: String::new(), text: "y".repeat(200), tone: FolderTone::File, recipe: None },
         ];
-        view.show_folder_rows(&app, &rows);
+        view.show_folder_rows(&app, &rows, false);
         lay_out(&mut view, 0);
         app.root().add(view.root());
         let _ = app.render();
@@ -1104,7 +1136,7 @@ mod tests {
             tone: FolderTone::Folder,
             recipe: None,
         }];
-        view.show_folder_rows(&app, &rows);
+        view.show_folder_rows(&app, &rows, true);
         lay_out(&mut view, 0);
         app.root().add(view.root());
         let before = cell_with_symbol(&app.render(), "¶").fg;

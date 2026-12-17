@@ -485,6 +485,7 @@ impl StatusBarSettings {
             | ConfigChange::PreviewFolderStyle(_)
             | ConfigChange::PreviewFolderSummary(_)
             | ConfigChange::PreviewTreeStyle(_)
+            | ConfigChange::PreviewTreeConnectorColor(_)
             | ConfigChange::PreviewFolderIcons(_)
             | ConfigChange::TypeToSearch(_)
             | ConfigChange::SearchArrowNavigation(_)

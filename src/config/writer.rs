@@ -102,6 +102,8 @@ pub enum ConfigChange {
     PreviewFolderSummary(bool),
     /// Change the branch connector style of a folder tree.
     PreviewTreeStyle(super::preview::TreeStyle),
+    /// Change whether folder tree branch connectors take their entry's color.
+    PreviewTreeConnectorColor(bool),
     /// Change whether folder preview entries show their icon.
     PreviewFolderIcons(bool),
     /// Change the terminal drawer height.
@@ -234,6 +236,7 @@ impl ConfigChange {
             Self::PreviewFolderStyle(_) => ConfigKey::Preview(super::schema::PreviewKey::FolderStyle),
             Self::PreviewFolderSummary(_) => ConfigKey::Preview(super::schema::PreviewKey::FolderSummary),
             Self::PreviewTreeStyle(_) => ConfigKey::Preview(super::schema::PreviewKey::TreeStyle),
+            Self::PreviewTreeConnectorColor(_) => ConfigKey::Preview(super::schema::PreviewKey::TreeConnectorColor),
             Self::PreviewFolderIcons(_) => ConfigKey::Preview(super::schema::PreviewKey::FolderIcons),
             Self::TerminalHeight(_) => ConfigKey::Terminal(super::schema::TerminalKey::Height),
             Self::TerminalInsideFileView(_) => ConfigKey::Terminal(super::schema::TerminalKey::InsideFileView),
@@ -331,6 +334,7 @@ impl ConfigChange {
             | Self::PreviewInfoDetails(_)
             | Self::PreviewDivider(_)
             | Self::PreviewFolderSummary(_)
+            | Self::PreviewTreeConnectorColor(_)
             | Self::PreviewFolderIcons(_)
             | Self::TypeToSearch(_)
             | Self::SearchArrowNavigation(_)
@@ -393,6 +397,7 @@ impl ConfigChange {
             | Self::PreviewInfoDetails(enabled)
             | Self::PreviewDivider(enabled)
             | Self::PreviewFolderSummary(enabled)
+            | Self::PreviewTreeConnectorColor(enabled)
             | Self::PreviewFolderIcons(enabled)
             | Self::SidebarSectionTitles(enabled)
             | Self::SidebarFolderIcons(enabled)

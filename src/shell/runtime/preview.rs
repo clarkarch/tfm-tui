@@ -245,6 +245,9 @@ pub(super) fn config_changes(
     if state.preview_tree_style() != config.preview.tree_style() {
         changes.push(ConfigChange::PreviewTreeStyle(config.preview.tree_style()));
     }
+    if state.preview_tree_connector_color() != config.preview.tree_connector_color() {
+        changes.push(ConfigChange::PreviewTreeConnectorColor(config.preview.tree_connector_color()));
+    }
     if state.preview_folder_icons() != config.preview.folder_icons() {
         changes.push(ConfigChange::PreviewFolderIcons(config.preview.folder_icons()));
     }
@@ -468,7 +471,7 @@ impl ShellRuntime {
                 recipe,
             });
         }
-        self.view.preview_mut().show_folder_rows(app, &rows);
+        self.view.preview_mut().show_folder_rows(app, &rows, self.state.preview_tree_connector_color());
         self.preview.mounted = Some(Mounted::Folder(key.clone()));
         self.view.preview_mut().reset_scroll();
         self.present_preview_icons();

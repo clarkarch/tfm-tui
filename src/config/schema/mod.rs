@@ -1652,6 +1652,7 @@ static BASE_SPECS: &[SettingSpec] = &[
     preview::FOLDER_STYLE_SPEC,
     preview::FOLDER_SUMMARY_SPEC,
     preview::TREE_STYLE_SPEC,
+    preview::TREE_CONNECTOR_COLOR_SPEC,
     preview::FOLDER_ICONS_SPEC,
     TERMINAL_HEIGHT_SPEC,
     TERMINAL_INSIDE_FILE_VIEW_SPEC,
@@ -2672,7 +2673,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 205);
+        assert_eq!(rows.len(), 206);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2708,7 +2709,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 93);
+        assert_eq!(rows.len(), 94);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2751,69 +2752,70 @@ mod tests {
         assert_eq!(rows[38].label, "Folder style");
         assert_eq!(rows[39].label, "Folder summary");
         assert_eq!(rows[40].label, "Tree style");
-        assert_eq!(rows[41].label, "Folder icons");
-        assert_eq!(rows[42].label, "Height");
-        assert_eq!(rows[43].label, "Inside file view");
-        assert_eq!(rows[44].label, "Scrollback");
-        assert_eq!(rows[45].label, "Theme sync");
-        assert_eq!(rows[46].label, "Keep on exit");
-        assert_eq!(rows[47].label, "Paste on drop");
-        assert_eq!(rows[48].label, "Open at home");
-        assert_eq!(rows[49].label, "Status bar");
-        assert_eq!(rows[50].label, "Alignment");
-        assert_eq!(rows[51].label, "Padding");
-        assert_eq!(rows[52].label, "Surface");
-        assert_eq!(rows[53].label, "Count");
-        assert_eq!(rows[54].label, "Show size");
-        assert_eq!(rows[55].label, "Size format");
-        assert_eq!(rows[56].label, "Show hidden count");
-        assert_eq!(rows[57].label, "Show breakdown");
-        assert_eq!(rows[58].label, "Show sort");
-        assert_eq!(rows[59].label, "Show view");
-        assert_eq!(rows[60].label, "Click action");
-        assert_eq!(rows[61].label, "Position");
-        assert_eq!(rows[62].label, "Transient messages");
-        assert_eq!(rows[63].label, "Transient duration");
-        assert_eq!(rows[64].label, "Navigation messages");
-        assert_eq!(rows[65].label, "Double-click window");
-        assert_eq!(rows[66].label, "Drag threshold");
-        assert_eq!(rows[67].label, "Loading delay");
-        assert_eq!(rows[68].label, "Wheel step");
-        assert_eq!(rows[69].label, "Smooth scrolling");
-        assert_eq!(rows[70].label, "Smooth scroll duration");
-        assert_eq!(rows[71].label, "Toast duration");
-        assert_eq!(rows[72].label, "Desktop notifications");
-        assert_eq!(rows[73].label, "Toast animation");
-        assert_eq!(rows[74].label, "Keymap preset");
-        assert_eq!(rows[75].label, "Right-click menus");
-        assert_eq!(rows[76].label, "Show icons");
-        assert_eq!(rows[77].label, "Show shortcut hints");
-        assert_eq!(rows[78].label, "Count items in labels");
-        assert_eq!(rows[79].label, "Show target header");
-        assert_eq!(rows[80].label, "Show Customize row");
-        assert_eq!(rows[81].label, "Type-ahead");
-        assert_eq!(rows[82].label, "Animate reordering");
-        assert_eq!(rows[83].label, "Reorder length");
-        assert_eq!(rows[84].label, "Windowed rendering");
-        assert_eq!(rows[85].label, "Streamed loading");
-        assert_eq!(rows[86].label, "Thumbnails");
-        assert_eq!(rows[87].label, "Thumbnail file cap");
-        assert_eq!(rows[88].label, "Thumbnail cache");
-        assert_eq!(rows[89].label, "Icon cache");
-        assert_eq!(rows[90].label, "Archive index cache");
-        assert_eq!(rows[91].label, "Debug overlay");
-        assert_eq!(rows[92].label, "Corner");
+        assert_eq!(rows[41].label, "Tree connector color");
+        assert_eq!(rows[42].label, "Folder icons");
+        assert_eq!(rows[43].label, "Height");
+        assert_eq!(rows[44].label, "Inside file view");
+        assert_eq!(rows[45].label, "Scrollback");
+        assert_eq!(rows[46].label, "Theme sync");
+        assert_eq!(rows[47].label, "Keep on exit");
+        assert_eq!(rows[48].label, "Paste on drop");
+        assert_eq!(rows[49].label, "Open at home");
+        assert_eq!(rows[50].label, "Status bar");
+        assert_eq!(rows[51].label, "Alignment");
+        assert_eq!(rows[52].label, "Padding");
+        assert_eq!(rows[53].label, "Surface");
+        assert_eq!(rows[54].label, "Count");
+        assert_eq!(rows[55].label, "Show size");
+        assert_eq!(rows[56].label, "Size format");
+        assert_eq!(rows[57].label, "Show hidden count");
+        assert_eq!(rows[58].label, "Show breakdown");
+        assert_eq!(rows[59].label, "Show sort");
+        assert_eq!(rows[60].label, "Show view");
+        assert_eq!(rows[61].label, "Click action");
+        assert_eq!(rows[62].label, "Position");
+        assert_eq!(rows[63].label, "Transient messages");
+        assert_eq!(rows[64].label, "Transient duration");
+        assert_eq!(rows[65].label, "Navigation messages");
+        assert_eq!(rows[66].label, "Double-click window");
+        assert_eq!(rows[67].label, "Drag threshold");
+        assert_eq!(rows[68].label, "Loading delay");
+        assert_eq!(rows[69].label, "Wheel step");
+        assert_eq!(rows[70].label, "Smooth scrolling");
+        assert_eq!(rows[71].label, "Smooth scroll duration");
+        assert_eq!(rows[72].label, "Toast duration");
+        assert_eq!(rows[73].label, "Desktop notifications");
+        assert_eq!(rows[74].label, "Toast animation");
+        assert_eq!(rows[75].label, "Keymap preset");
+        assert_eq!(rows[76].label, "Right-click menus");
+        assert_eq!(rows[77].label, "Show icons");
+        assert_eq!(rows[78].label, "Show shortcut hints");
+        assert_eq!(rows[79].label, "Count items in labels");
+        assert_eq!(rows[80].label, "Show target header");
+        assert_eq!(rows[81].label, "Show Customize row");
+        assert_eq!(rows[82].label, "Type-ahead");
+        assert_eq!(rows[83].label, "Animate reordering");
+        assert_eq!(rows[84].label, "Reorder length");
+        assert_eq!(rows[85].label, "Windowed rendering");
+        assert_eq!(rows[86].label, "Streamed loading");
+        assert_eq!(rows[87].label, "Thumbnails");
+        assert_eq!(rows[88].label, "Thumbnail file cap");
+        assert_eq!(rows[89].label, "Thumbnail cache");
+        assert_eq!(rows[90].label, "Icon cache");
+        assert_eq!(rows[91].label, "Archive index cache");
+        assert_eq!(rows[92].label, "Debug overlay");
+        assert_eq!(rows[93].label, "Corner");
         assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[7..20].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[20..31].iter().all(|row| row.category == SettingsCategory::Sidebar));
-        assert!(rows[31..42].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[42..49].iter().all(|row| row.category == SettingsCategory::Terminal));
-        assert!(rows[49..65].iter().all(|row| row.category == SettingsCategory::StatusBar));
-        assert!(rows[65..74].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert_eq!(rows[74].category, SettingsCategory::Keys);
-        assert!(rows[75..84].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[84..91].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[91..93].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[31..43].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[43..50].iter().all(|row| row.category == SettingsCategory::Terminal));
+        assert!(rows[50..66].iter().all(|row| row.category == SettingsCategory::StatusBar));
+        assert!(rows[66..75].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert_eq!(rows[75].category, SettingsCategory::Keys);
+        assert!(rows[76..85].iter().all(|row| row.category == SettingsCategory::ContextMenu));
+        assert!(rows[85..92].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[92..94].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             7,
@@ -2830,32 +2832,31 @@ mod tests {
         assert_eq!(rows[18].help, "Dim dotfiles and their icons.");
         assert_eq!(rows[19].help, "Show identity, lock, and link artwork on folder tiles.");
         assert_eq!(rows[23].help, "Show the icon for each user folder.");
-        assert_eq!(rows[71].help, "Milliseconds a toast stays, from 1000 to 10000.");
-        assert_eq!(rows[72].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
-        assert_eq!(rows[73].help, "Slide and fade toasts, and reflow the stack with motion.");
-        assert_eq!(rows[75].help, "Open the menu on right click.");
-        assert_eq!(rows[84].help, "Draw only the visible rows plus a few more.");
-        assert_eq!(rows[85].help, "Show files and search results page by page as they arrive.");
+        assert_eq!(rows[72].help, "Milliseconds a toast stays, from 1000 to 10000.");
+        assert_eq!(rows[73].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
+        assert_eq!(rows[74].help, "Slide and fade toasts, and reflow the stack with motion.");
+        assert_eq!(rows[76].help, "Open the menu on right click.");
+        assert_eq!(rows[85].help, "Draw only the visible rows plus a few more.");
+        assert_eq!(rows[86].help, "Show files and search results page by page as they arrive.");
         assert_eq!(
-            rows[67].help,
+            rows[68].help,
             "Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing."
         );
-        assert_eq!(rows[69].help, "Glide wheel notches and focus reveals instead of jumping.");
-        assert_eq!(rows[70].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[86].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[87].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[88].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[89].help, "Keep drawn icons off, in memory, or on disk across restarts.");
-        assert_eq!(rows[90].help, "Keep a browsed archive's file list off or in memory.");
-        assert_eq!(rows[91].help, "Show frame statistics. Redraws once a second while idle.");
-        assert_eq!(rows[92].help, "Choose where the panel sits.");
-        assert!(rows[69].tradeoff.is_some());
+        assert_eq!(rows[70].help, "Glide wheel notches and focus reveals instead of jumping.");
+        assert_eq!(rows[71].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
+        assert_eq!(rows[87].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[88].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[89].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[90].help, "Keep drawn icons off, in memory, or on disk across restarts.");
+        assert_eq!(rows[91].help, "Keep a browsed archive's file list off or in memory.");
+        assert_eq!(rows[92].help, "Show frame statistics. Redraws once a second while idle.");
+        assert_eq!(rows[93].help, "Choose where the panel sits.");
         assert!(rows[70].tradeoff.is_some());
         assert!(rows[71].tradeoff.is_some());
         assert!(rows[72].tradeoff.is_some());
         assert!(rows[73].tradeoff.is_some());
         assert!(rows[74].tradeoff.is_some());
-        assert!(rows[84].tradeoff.is_some());
+        assert!(rows[75].tradeoff.is_some());
         assert!(rows[85].tradeoff.is_some());
         assert!(rows[86].tradeoff.is_some());
         assert!(rows[87].tradeoff.is_some());
@@ -2863,7 +2864,8 @@ mod tests {
         assert!(rows[89].tradeoff.is_some());
         assert!(rows[90].tradeoff.is_some());
         assert!(rows[91].tradeoff.is_some());
-        assert!(rows[92].tradeoff.is_none());
+        assert!(rows[92].tradeoff.is_some());
+        assert!(rows[93].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[6].tradeoff.is_none());

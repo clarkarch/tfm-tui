@@ -106,6 +106,7 @@ divider = false                    # Draw a rule under the header. Ignored when 
 folder-style = "tree"              # Show a folder preview as a tree with counts or as a flat list.
 folder-summary = false             # Show the counts above a folder tree.
 tree-style = "line"                # Choose the branch connectors of a folder tree.
+tree-connector-color = false       # Color a folder tree's branch connectors like their entry. Off keeps them muted.
 folder-icons = true                # Show an icon beside each folder preview entry.
 
 [terminal]

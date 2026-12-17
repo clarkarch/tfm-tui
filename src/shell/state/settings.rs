@@ -40,6 +40,7 @@ settings_getters! {
         preview_folder_style: crate::config::preview::FolderStyle,
         preview_folder_summary: bool,
         preview_tree_style: crate::config::preview::TreeStyle,
+        preview_tree_connector_color: bool,
         preview_folder_icons: bool,
     }
 }
@@ -160,6 +161,7 @@ impl ShellState {
             self.preview_folder_style,
             self.preview_folder_summary,
             self.preview_tree_style,
+            self.preview_tree_connector_color,
             self.preview_folder_icons,
             self.type_to_search,
             self.search_arrow_navigation,
@@ -230,6 +232,7 @@ impl ShellState {
             ConfigChange::PreviewFolderStyle(style) => self.preview_folder_style = *style,
             ConfigChange::PreviewFolderSummary(enabled) => self.preview_folder_summary = *enabled,
             ConfigChange::PreviewTreeStyle(style) => self.preview_tree_style = *style,
+            ConfigChange::PreviewTreeConnectorColor(enabled) => self.preview_tree_connector_color = *enabled,
             ConfigChange::PreviewFolderIcons(enabled) => self.preview_folder_icons = *enabled,
             ConfigChange::TerminalHeight(_)
             | ConfigChange::TerminalInsideFileView(_)
@@ -527,6 +530,7 @@ impl ShellState {
         self.preview_folder_style = crate::config::preview::FolderStyle::Tree;
         self.preview_folder_summary = false;
         self.preview_tree_style = crate::config::preview::TreeStyle::Line;
+        self.preview_tree_connector_color = false;
         self.preview_folder_icons = true;
         self.terminal = crate::config::TerminalSettings::default();
         self.file_view = preset.browser_view();
@@ -592,6 +596,7 @@ impl ShellState {
             ConfigChange::PreviewFolderStyle(self.preview_folder_style),
             ConfigChange::PreviewFolderSummary(self.preview_folder_summary),
             ConfigChange::PreviewTreeStyle(self.preview_tree_style),
+            ConfigChange::PreviewTreeConnectorColor(self.preview_tree_connector_color),
             ConfigChange::PreviewFolderIcons(self.preview_folder_icons),
             ConfigChange::TerminalHeight(self.terminal.height()),
             ConfigChange::TerminalInsideFileView(self.terminal.inside_file_view()),

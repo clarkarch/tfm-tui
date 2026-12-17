@@ -552,6 +552,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 preview.folder_style.unwrap_or_default(),
                 preview.folder_summary.unwrap_or(false),
                 preview.tree_style.unwrap_or_default(),
+                preview.tree_connector_color.unwrap_or(false),
                 preview.folder_icons.unwrap_or(true),
             ),
             terminal: super::terminal::TerminalSettings::new(
@@ -669,6 +670,7 @@ struct PreviewLoading {
     folder_style: Option<super::preview::FolderStyle>,
     folder_summary: Option<bool>,
     tree_style: Option<super::preview::TreeStyle>,
+    tree_connector_color: Option<bool>,
     folder_icons: Option<bool>,
 }
 
@@ -1031,6 +1033,9 @@ fn apply_preview(
                 ConfigKey::Preview(super::schema::PreviewKey::InfoDetails) => preview.info_details = Some(enabled),
                 ConfigKey::Preview(super::schema::PreviewKey::Divider) => preview.divider = Some(enabled),
                 ConfigKey::Preview(super::schema::PreviewKey::FolderSummary) => preview.folder_summary = Some(enabled),
+                ConfigKey::Preview(super::schema::PreviewKey::TreeConnectorColor) => {
+                    preview.tree_connector_color = Some(enabled);
+                }
                 ConfigKey::Preview(super::schema::PreviewKey::FolderIcons) => preview.folder_icons = Some(enabled),
                 _ => {}
             },

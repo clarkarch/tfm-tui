@@ -2952,6 +2952,18 @@ mod tests {
         let text = app.render().text();
         assert!(text.contains("alpha.txt") && text.contains("beta.txt"), "the same entries stay:\n{text}");
         assert_eq!(runtime.borrow_mut().view.preview_mut().body_kind(), "folder");
+
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::PreviewTreeConnectorColor(true));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_preview(&app);
+        let _ = app.render();
+        let recolored = {
+            let runtime = runtime.borrow();
+            (runtime.preview.generation(), runtime.preview.content_key().cloned())
+        };
+        assert_eq!(before, recolored, "a connector color change re-projects without a read");
     }
 
     #[test]

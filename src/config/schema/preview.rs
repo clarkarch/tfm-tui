@@ -28,6 +28,8 @@ pub enum PreviewKey {
     FolderSummary,
     /// The branch connector style of a folder tree.
     TreeStyle,
+    /// Whether folder tree branch connectors take their entry's color.
+    TreeConnectorColor,
     /// Whether folder preview entries show their icon.
     FolderIcons,
 }
@@ -172,6 +174,20 @@ pub(super) const TREE_STYLE_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+pub(super) const TREE_CONNECTOR_COLOR_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Preview(PreviewKey::TreeConnectorColor),
+    section: "preview",
+    toml_key: "tree-connector-color",
+    kind: SettingKind::Boolean,
+    label: "Tree connector color",
+    category: SettingsCategory::Preview,
+    default_text: "false",
+    help: "Color a folder tree's branch connectors like their entry. Off keeps them muted.",
+    tradeoff: None,
+    presentation: super::SettingsPresentation::Choice,
+    gate: None,
+};
+
 pub(super) const FOLDER_ICONS_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Preview(PreviewKey::FolderIcons),
     section: "preview",
@@ -193,7 +209,7 @@ pub(super) fn validate(key: PreviewKey, value: &Value) -> Result<SettingValue, V
         PreviewKey::Enabled | PreviewKey::InfoDetails | PreviewKey::LineNumbers | PreviewKey::Divider => {
             preview_flag(value, false)
         }
-        PreviewKey::FolderSummary => preview_flag(value, false),
+        PreviewKey::FolderSummary | PreviewKey::TreeConnectorColor => preview_flag(value, false),
         PreviewKey::FolderIcons => preview_flag(value, true),
         PreviewKey::TreeStyle => {
             let Some(text) = value.as_str() else {
