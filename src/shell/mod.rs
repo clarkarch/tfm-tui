@@ -86,6 +86,7 @@ mod nested_menu;
 mod notify_view;
 mod overlay;
 pub(crate) mod picker;
+mod preview_bar;
 mod preview_view;
 mod probe;
 pub(crate) mod properties;
