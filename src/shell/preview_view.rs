@@ -27,11 +27,13 @@ use crate::icons::view::IconView;
 use crate::icons::{IconRecipe, IconSettings};
 use crate::theme::{Color as ThemeColor, ResolvedTheme};
 use opentui::prelude::{
-    Align, App, BorderStyle, Color, Container, Length, Markdown, ScrollAction, ScrollBox, Sides, Style, Text, Theme,
-    View, Widget, WrapMode,
+    Align, App, BorderStyle, Color, Container, Length, Markdown, ScrollAction, ScrollBox, Sides, Span, Style, Text,
+    Theme, View, Widget, WrapMode,
 };
 use opentui::syntax::SyntaxTheme;
 use opentui::widget::MarkdownColors;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The default header row count for `info = name` plus the divider.
 pub(crate) const PREVIEW_HEADER_ROWS: u16 = 2;
@@ -105,6 +107,7 @@ pub(crate) struct PreviewView {
     rule: View,
     body: View,
     scroll: ScrollBox,
+    bar: ThinBar,
     message: Text,
     image: IconView,
     theme: Theme,
@@ -115,6 +118,89 @@ pub(crate) struct PreviewView {
     body_width: u16,
     /// The widest mounted line in cells, measured when the body applies.
     widest: u16,
+}
+
+/// One half-cell horizontal scrollbar that mirrors the body scroller.
+///
+/// The native horizontal slider paints a full-cell block, so it stays hidden
+/// and this row of `▄` glyphs stands in: a track span and a thumb span whose
+/// position follows every scroll source through [`ScrollBox::on_scroll`].
+#[derive(Clone)]
+struct ThinBar {
+    text: Text,
+    state: Rc<Cell<BarState>>,
+}
+
+/// The inputs one bar paint needs, shared with the scroll listener.
+#[derive(Clone, Copy)]
+struct BarState {
+    width: u16,
+    widest: u16,
+    scroll: f64,
+    thumb: Color,
+    track: Color,
+}
+
+impl ThinBar {
+    /// Build the hidden bar row for one theme.
+    fn new(app: &App, theme: Theme) -> Self {
+        let text = Text::new(app, "").wrap(WrapMode::None).selectable(false);
+        text.visible(false);
+        let state = BarState { width: 0, widest: 0, scroll: 0.0, thumb: theme.thumb, track: theme.track };
+        Self { text, state: Rc::new(Cell::new(state)) }
+    }
+
+    /// Record the body width and the widest mounted line, then repaint.
+    fn measure(&self, width: u16, widest: u16) {
+        let mut state = self.state.get();
+        state.width = width;
+        state.widest = widest;
+        self.state.set(state);
+        self.paint();
+    }
+
+    /// Record one new horizontal scroll offset, then repaint.
+    fn scrolled(&self, x: f64) {
+        let mut state = self.state.get();
+        state.scroll = x;
+        self.state.set(state);
+        self.paint();
+    }
+
+    /// Take new thumb and track colors, then repaint.
+    fn recolor(&self, thumb: Color, track: Color) {
+        let mut state = self.state.get();
+        state.thumb = thumb;
+        state.track = track;
+        self.state.set(state);
+        self.paint();
+    }
+
+    /// Repaint the `▄` row: hidden when nothing overflows, else a track with a
+    /// proportional thumb at the scroll offset.
+    fn paint(&self) {
+        let state = self.state.get();
+        if state.width == 0 || state.widest <= state.width {
+            self.text.visible(false);
+            self.text.set_text("");
+            return;
+        }
+        self.text.visible(true);
+        let (width, widest) = (usize::from(state.width), usize::from(state.widest));
+        let max = f64::from(state.widest) - f64::from(state.width);
+        let scroll = state.scroll.clamp(0.0, max);
+        let thumb = (width * width / widest).clamp(1, width);
+        let travel = width - thumb;
+        let start = usize::from(crate::shell::layout::screen_cell(
+            scroll / max * f64::from(u16::try_from(travel).unwrap_or(state.width)),
+        ));
+        let span = |count: usize, color: Color| Span::styled("▄".repeat(count), Style::new().fg(color));
+        self.text.set_text(vec![
+            span(start, state.track),
+            span(thumb, state.thumb),
+            span(width - start - thumb, state.track),
+        ]);
+    }
 }
 
 impl PreviewView {
@@ -131,9 +217,16 @@ impl PreviewView {
         let scroll = ScrollBox::new(app).grow(1.0);
         scroll.scrollbar_colors(theme.thumb, theme.track);
         scroll.visible(false);
+        let bar = ThinBar::new(app, theme);
+        let bar_for_scroll = bar.clone();
+        // The native horizontal slider is a full-cell block; the thin bar
+        // replaces it and follows every scroll source through this listener.
+        let scroll =
+            scroll.scrollbar_axes(false, true).on_scroll(move |_cx, event| bar_for_scroll.scrolled(event.position.0));
         let message = Text::new(app, "No preview.").fg(theme.muted).wrap(WrapMode::Word).selectable(false);
         let image = IconView::new(app, 1, 1);
-        let body = View::new(app).column().grow(1.0).child(&scroll).child(image.slot()).child(&message);
+        let body =
+            View::new(app).column().grow(1.0).child(&scroll).child(&bar.text).child(image.slot()).child(&message);
         image.slot().visible(false);
 
         let root =
@@ -148,6 +241,7 @@ impl PreviewView {
             rule,
             body,
             scroll,
+            bar,
             message,
             image,
             theme,
@@ -315,6 +409,8 @@ impl PreviewView {
         self.scroll.visible(false);
         self.image.slot().visible(false);
         self.message.visible(false);
+        self.widest = 0;
+        self.bar.measure(self.body_width, 0);
     }
 
     /// The line-number toggle for the mounted text, if any.
@@ -384,6 +480,7 @@ impl PreviewView {
             Body::Empty | Body::Message | Body::Image => {}
         }
         self.widest = widest;
+        self.bar.measure(self.body_width, widest);
         self.apply_scroll_axes();
     }
 
@@ -396,11 +493,13 @@ impl PreviewView {
     /// Route one scroll action to the persistent body scroller.
     pub(crate) fn scroll(&self, action: ScrollAction) {
         self.scroll.perform(action);
+        self.bar.scrolled(self.scroll.scroll_position().0);
     }
 
     /// Scroll the body back to the top for a new content key.
     pub(crate) fn reset_scroll(&self) {
         self.scroll.scroll_to(0.0, 0.0);
+        self.bar.scrolled(0.0);
     }
 
     /// Restyle the mounted body and chrome from one resolved theme.
@@ -412,6 +511,7 @@ impl PreviewView {
         self.rule.border_color(theme.border);
         self.message.fg(theme.muted);
         self.scroll.scrollbar_colors(theme.thumb, theme.track);
+        self.bar.recolor(theme.thumb, theme.track);
         self.restyle_body();
     }
 
@@ -494,6 +594,7 @@ impl PreviewView {
             }
         }
         self.widest = widest;
+        self.bar.measure(width, widest);
         self.apply_scroll_axes();
     }
 
@@ -710,6 +811,40 @@ mod tests {
                 })
             })
             .expect("the symbol paints")
+    }
+
+    /// The first column of the thin bar's thumb.
+    fn thin_thumb_start(frame: &Capture, thumb: opentui::prelude::Color) -> u32 {
+        let row = (0..frame.height)
+            .find(|&y| (0..frame.width).any(|x| frame.cell(x, y).is_some_and(|cell| cell.symbol == "▄")))
+            .expect("the thin bar paints");
+        (0..frame.width)
+            .find(|&x| frame.cell(x, row).is_some_and(|cell| cell.symbol == "▄" && cell.fg == thumb))
+            .expect("the thumb paints")
+    }
+
+    #[test]
+    fn the_thin_bar_follows_the_horizontal_scroll_and_hides_when_everything_fits() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let long = Code::new(&app).set_code("x".repeat(400));
+        let numbers = LineNumbers::new(&app, &long);
+        view.show_text(&app, &long, &numbers);
+        lay_out(&mut view, 0);
+        app.root().add(view.root());
+        let thumb = app.theme().thumb;
+        let first = thin_thumb_start(&app.render(), thumb);
+        for _ in 0..80 {
+            view.scroll(ScrollAction::Right);
+        }
+        let _ = app.render();
+        assert!(thin_thumb_start(&app.render(), thumb) > first, "the thumb follows the scroll offset");
+
+        let short = Code::new(&app).set_code("short");
+        let numbers = LineNumbers::new(&app, &short);
+        view.show_text(&app, &short, &numbers);
+        let _ = app.render();
+        assert!(view.bar.text.text().is_empty(), "a line that fits hides the thin bar");
     }
 
     #[test]
