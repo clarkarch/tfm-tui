@@ -22,6 +22,8 @@
 //! - Archive members are never compression sources.
 //! - A stage is only handed to the landing batch after its extraction job
 //!   settled successfully.
+//! - Opening a member runs the same extraction prelude as `f7`, so the landing
+//!   registers the same undo step.
 //! - The UI thread reads stage directory names, never archive bytes.
 
 use super::ShellRuntime;
@@ -116,7 +118,7 @@ impl ShellRuntime {
     }
 
     /// Submit one extraction prelude for the given archives.
-    fn start_extract_batch(
+    pub(super) fn start_extract_batch(
         &mut self,
         app: &App,
         archives: Vec<PathBuf>,

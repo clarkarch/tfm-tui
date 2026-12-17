@@ -205,6 +205,7 @@ impl ShellLayout {
         terminal: TerminalSpace,
         ui_style: UiStyle,
         header_rows: u16,
+        notice_rows: u16,
     ) -> (u16, u16) {
         let (horizontal_chrome, vertical_chrome) = match ui_style {
             UiStyle::Solid => (2, 0),
@@ -214,7 +215,7 @@ impl ShellLayout {
         let width = self.preview_width.saturating_sub(horizontal_chrome);
         let height = viewport
             .height
-            .saturating_sub(GLOBAL_CHROME_ROWS)
+            .saturating_sub(notice_rows)
             .saturating_sub(terminal_rows)
             .saturating_sub(vertical_chrome)
             .saturating_sub(header_rows);
@@ -853,23 +854,23 @@ mod tests {
             crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
-        let (width, height) = layout.preview_content_size(viewport, TerminalSpace::Closed, UiStyle::Solid, 2);
+        let (width, height) = layout.preview_content_size(viewport, TerminalSpace::Closed, UiStyle::Solid, 2, 1);
         assert_eq!(width, 40 - 2, "the pane padding");
         assert_eq!(height, 24 - 1 - 2, "the notice row and the header");
 
         let (outline_width, outline_height) =
-            layout.preview_content_size(viewport, TerminalSpace::Closed, UiStyle::Outline, 2);
+            layout.preview_content_size(viewport, TerminalSpace::Closed, UiStyle::Outline, 2, 1);
         assert_eq!(outline_width, width - 2, "the Outline border");
         assert_eq!(outline_height, height - 2);
 
         let (_, with_terminal) =
-            layout.preview_content_size(viewport, TerminalSpace::WorkspaceDrawer, UiStyle::Solid, 2);
+            layout.preview_content_size(viewport, TerminalSpace::WorkspaceDrawer, UiStyle::Solid, 2, 1);
         assert_eq!(with_terminal, height - layout.terminal_height());
 
-        let (_, inside) = layout.preview_content_size(viewport, TerminalSpace::InsideFileView, UiStyle::Solid, 2);
+        let (_, inside) = layout.preview_content_size(viewport, TerminalSpace::InsideFileView, UiStyle::Solid, 2, 1);
         assert_eq!(inside, height, "an inside drawer takes no preview rows");
 
-        let (_, bare) = layout.preview_content_size(viewport, TerminalSpace::Closed, UiStyle::Solid, 0);
+        let (_, bare) = layout.preview_content_size(viewport, TerminalSpace::Closed, UiStyle::Solid, 0, 1);
         assert_eq!(bare, height + 2, "a hidden header gives its rows to the body");
     }
 

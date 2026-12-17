@@ -15,6 +15,7 @@ pub(super) mod listing;
 pub(super) mod menu;
 pub(super) mod notify;
 pub(super) mod places;
+pub(super) mod route;
 pub(super) mod search;
 pub(super) mod status;
 pub(super) mod terminal;

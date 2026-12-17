@@ -669,6 +669,14 @@ impl ShellView {
         }
     }
 
+    /// The rows the notice takes right now: one while it shows, none otherwise.
+    ///
+    /// The layout math subtracts a notice row, so the preview region asks for
+    /// the real count to fill the workspace when the row is hidden.
+    pub(crate) fn notice_rows(&self) -> u16 {
+        u16::from(self.notice.is_shown())
+    }
+
     /// Move native focus and update the focus adapter.
     ///
     /// Region focus has no color cue: the workspace reads as one surface.
@@ -857,6 +865,38 @@ mod tests {
 
     fn expected_rows(height: u16) -> u16 {
         crate::config::TERMINAL_HEIGHT_DEFAULT.min(height.saturating_sub(3)).max(1)
+    }
+
+    #[test]
+    fn the_preview_reaches_the_workspace_bottom() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
+        );
+        view.apply_layout(layout);
+        let notice_rows = view.notice_rows();
+        view.preview_mut().apply_layout(
+            layout,
+            viewport,
+            crate::shell::layout::TerminalSpace::Closed,
+            UiStyle::Solid,
+            2,
+            notice_rows,
+        );
+        let _ = app.render();
+        let workspace = view.workspace.rect();
+        let preview = view.preview.root().rect();
+        assert_eq!(
+            preview.top + preview.height,
+            workspace.top + workspace.height,
+            "the preview fills to the workspace bottom instead of leaving a row"
+        );
     }
 
     #[test]

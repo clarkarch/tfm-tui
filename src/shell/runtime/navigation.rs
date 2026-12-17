@@ -5,10 +5,11 @@
 //! History replay never records a new visit.
 //!
 //! Open is tfm-first: the browser opens a directory in process and only a file
-//! reaches the desktop. A tfm-owned viewer claims a file by emitting its own
-//! effect before `OpenFile`, so archive preview and the other in-process views
-//! override the system handler. [`ShellRuntime::open_in_default_app`] is the
-//! one system hand-off, also used by the `Open With Default App` menu row.
+//! reaches the desktop. A file member inside an archive is copied out through
+//! the staged extraction landing instead of being opened as a real path, and
+//! the other in-process views claim a file by emitting their own effect before
+//! `OpenFile`. [`ShellRuntime::open_in_default_app`] is the one system
+//! hand-off, also used by the `Open With Default App` menu row.
 
 use super::ShellRuntime;
 use crate::browser::history::{History, HistoryEffect, HistoryEvent};
@@ -523,11 +524,8 @@ impl ShellRuntime {
             BrowserEffect::Navigate { location, selected } => self.navigate_fresh(app, location, selected),
             BrowserEffect::OpenFile { path } => self.open_in_default_app(app, &path),
             BrowserEffect::OpenArchiveMember { archive, member } => {
-                self.push_info(
-                    app,
-                    "Can't open this yet",
-                    &format!("Extract {} to open {}.", archive.display(), member.display()),
-                );
+                let destination = archive.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+                self.start_extract_batch(app, vec![archive], destination, &crate::ops::ExtractMembers::One(member));
             }
             BrowserEffect::CannotOpen { path } => {
                 self.push_error(

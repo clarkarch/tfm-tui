@@ -80,7 +80,7 @@ use crate::icons::runtime::{GraphicsSupport, IconRuntime};
 use crate::keys::config::KeyConfig;
 use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
-use crate::notify::{Effect as ToastEffect, NotificationApi, ToastDraft, ToastId};
+use crate::notify::{NotificationApi, ToastDraft, ToastId};
 use crate::ops::{Engine, EventSink as OpEventSink};
 use crate::places::{PlacesEnvironment, PlacesState};
 pub(crate) use crate::shell::state::menu_settings::selected_settings_row;
@@ -88,11 +88,11 @@ use crate::theme::{ResolvedTheme, TerminalThemeInput, ThemeController, ThemeEven
 use crate::work::WorkPool;
 use opentui::app::ProxyError;
 use opentui::app::TimerId;
-use opentui::prelude::{App, AppProxy, Cx};
+use opentui::prelude::{App, AppProxy};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// The runtime event enum, one owner of every accepted message.
 pub(crate) use event::RuntimeEvent;
@@ -317,258 +317,6 @@ struct ShellRuntime {
 }
 
 impl ShellRuntime {
-    #[allow(clippy::too_many_lines, reason = "one exhaustive router over every runtime event")]
-    fn handle(&mut self, cx: &mut Cx<'_>, event: &RuntimeEvent) {
-        match event {
-            RuntimeEvent::Theme(event) => dispatch::theme::handle(self, cx, event),
-            RuntimeEvent::State(event) => dispatch::input::state(self, cx, event),
-            RuntimeEvent::Action(action) => dispatch::input::action(self, cx, *action),
-            RuntimeEvent::KeyChange(change) => dispatch::input::key_change(self, cx, change),
-            RuntimeEvent::CapturePress(shortcut) => dispatch::input::capture_press(self, cx, shortcut),
-            RuntimeEvent::Capture(event) => dispatch::input::capture(self, cx, event),
-            RuntimeEvent::FileHover(index) => dispatch::files::hover(self, cx, *index),
-            RuntimeEvent::FileViewScrolled(view) => dispatch::files::view_scrolled(self, cx, *view),
-            RuntimeEvent::FileEmptyClick => dispatch::files::empty_click(self, cx),
-            RuntimeEvent::FilePress { index, modifiers, column, row } => {
-                dispatch::gesture::press(self, cx, *index, *modifiers, *column, *row);
-            }
-            RuntimeEvent::FileDrag { column, row } => dispatch::gesture::drag(self, cx, *column, *row),
-            RuntimeEvent::FileRelease { column, row } => dispatch::gesture::release(self, cx, *column, *row),
-            RuntimeEvent::BackgroundPress { column, row } => {
-                dispatch::gesture::background_press(self, cx, *column, *row);
-            }
-            RuntimeEvent::RegionPress { column, row } => dispatch::gesture::region_press(self, cx, *column, *row),
-            RuntimeEvent::BackgroundDrag { column, row } => dispatch::gesture::background_drag(self, cx, *column, *row),
-            RuntimeEvent::BackgroundRelease { column, row } => {
-                dispatch::gesture::background_release(self, cx, *column, *row);
-            }
-            RuntimeEvent::GestureCancel => dispatch::gesture::cancel(self, cx),
-            RuntimeEvent::DndReply(reply) => dnd::reply(self, cx, reply),
-            RuntimeEvent::DndTimer { token } => dnd::timer(self, cx, *token),
-            RuntimeEvent::DragEdgeScroll => dispatch::gesture::edge_scroll(self, cx),
-            RuntimeEvent::RemoteTimer { token } => dnd_remote::timeout(self, cx.app(), *token),
-            RuntimeEvent::ContextClick { index, column, row } => {
-                dispatch::context::click(self, cx, *index, *column, *row);
-            }
-            RuntimeEvent::ContextEmptyClick { column, row } => {
-                dispatch::context::empty_click(self, cx, *column, *row);
-            }
-            RuntimeEvent::ContextPlaceClick { index, column, row } => {
-                dispatch::context::place_click(self, cx, *index, *column, *row);
-            }
-            RuntimeEvent::CloseContextMenu => dispatch::context::close(self, cx),
-            RuntimeEvent::ContextRetarget { column, row } => dispatch::context::retarget(self, cx, *column, *row),
-            RuntimeEvent::ContextPassThrough { column, row, modifiers } => {
-                dispatch::context::passthrough(self, cx, *column, *row, *modifiers);
-            }
-            RuntimeEvent::ContextMenuMove(direction) => dispatch::context::menu_move(self, cx, *direction),
-            RuntimeEvent::ContextMenuHover { area, index } => {
-                dispatch::context::menu_hover(self, cx, *area, *index);
-            }
-            RuntimeEvent::ContextMenuType(character) => dispatch::context::menu_type(self, cx, *character),
-            RuntimeEvent::ContextMenuBackspace => dispatch::context::menu_backspace(self, cx),
-            RuntimeEvent::ContextMenuEscape => dispatch::context::menu_escape(self, cx),
-            RuntimeEvent::ContextMenuActivate { area, index } => {
-                dispatch::context::menu_activate(self, cx, *area, *index);
-            }
-            RuntimeEvent::ContextMenuOpenSelected => dispatch::context::menu_open_selected(self, cx),
-            RuntimeEvent::ContextMenuCloseSubmenu => dispatch::context::menu_close_submenu(self, cx),
-            RuntimeEvent::DialogMove(direction) => dispatch::dialog::move_cursor(self, cx, *direction),
-            RuntimeEvent::DialogFocus(down) => dispatch::dialog::focus(self, cx, *down),
-            RuntimeEvent::DialogText { field, value } => dispatch::dialog::text(self, cx, *field, value),
-            RuntimeEvent::DialogType(character) => dispatch::dialog::type_char(self, cx, *character),
-            RuntimeEvent::DialogBackspace => dispatch::dialog::backspace(self, cx),
-            RuntimeEvent::DialogActivate(index) => dispatch::dialog::activate(self, cx, *index),
-            RuntimeEvent::DialogEscape => dispatch::dialog::escape(self, cx),
-            RuntimeEvent::ChoiceQuery(value) => dispatch::dialog::choice_query(self, cx, value),
-            RuntimeEvent::ChoiceRetry => dispatch::dialog::choice_retry(self, cx),
-            RuntimeEvent::PickerApps { generation, outcome } => {
-                dispatch::dialog::picker_apps(self, cx, *generation, outcome.clone());
-            }
-            RuntimeEvent::DialogStem(stem) => dispatch::dialog::stem(self, cx, stem),
-            RuntimeEvent::DialogStyle(style) => dispatch::dialog::style(self, cx, *style),
-            RuntimeEvent::DialogCycleStyle(backwards) => dispatch::dialog::cycle_style(self, cx, *backwards),
-            RuntimeEvent::DialogCopy => dispatch::dialog::copy(self, cx),
-            RuntimeEvent::OpenCommandEditor(id) => dispatch::dialog::open_command_editor(self, cx, *id),
-            RuntimeEvent::CommandTested { generation, output } => {
-                dispatch::dialog::command_tested(self, cx, *generation, output);
-            }
-            RuntimeEvent::InlineCopy => dispatch::inline::copy(self, cx),
-            RuntimeEvent::InlineChanged(draft) => dispatch::inline::changed(self, cx, draft),
-            RuntimeEvent::InlineType(character) => dispatch::inline::type_char(self, cx, *character),
-            RuntimeEvent::InlineBackspace => dispatch::inline::backspace(self, cx),
-            RuntimeEvent::InlinePaste(text) => dispatch::inline::paste(self, cx, text),
-            RuntimeEvent::StatusBarClick => dispatch::status::click(self, cx),
-            RuntimeEvent::StatusBarTransientExpired { generation } => {
-                dispatch::status::bar_transient_expired(self, cx.app(), *generation);
-            }
-
-            RuntimeEvent::PlaceClick { index } => dispatch::places::click(self, cx, *index),
-            RuntimeEvent::PlaceHover(key) => dispatch::places::hover(self, cx, key.as_ref()),
-            RuntimeEvent::DevicesProbed { generation, outcome } => {
-                dispatch::places::devices_probed(self, cx, *generation, outcome);
-            }
-            RuntimeEvent::OpenMenu(source) => dispatch::menu::open(self, cx, *source),
-            RuntimeEvent::MenuKey(key) => dispatch::menu::key(self, cx, *key),
-            RuntimeEvent::TerminalResized { width, height } => dispatch::terminal::resized(self, cx, *width, *height),
-            RuntimeEvent::PixelResolution { width, height } => {
-                dispatch::terminal::pixel_resolution(self, cx, *width, *height);
-            }
-            RuntimeEvent::TopBarClick(click) => dispatch::topbar::click(self, cx, click.clone()),
-            RuntimeEvent::SortRightClick => dispatch::topbar::sort_right_click(self, cx),
-            RuntimeEvent::TopBarHover { target, hovered } => {
-                dispatch::topbar::hover(self, cx, *target, *hovered);
-            }
-            RuntimeEvent::ToolbarChanged(value) => dispatch::topbar::toolbar_changed(self, cx, value),
-            RuntimeEvent::ToolbarSubmit(value) => dispatch::topbar::toolbar_submit(self, cx, value),
-            RuntimeEvent::SearchTyped(character) => dispatch::search::type_char(self, cx, *character),
-            RuntimeEvent::SearchSubmit => dispatch::search::submit(self, cx),
-            RuntimeEvent::SpinnerTick => {
-                dispatch::status::tick_progress(self, cx.app(), self.spinner_frame);
-                dispatch::view::spinner_tick(self, cx.app());
-            }
-            RuntimeEvent::ThumbnailSettled(result) => dispatch::view::thumbnail_settled(self, cx.app(), result),
-            RuntimeEvent::PreviewDue { generation } => self.preview_due(cx.app(), *generation),
-            RuntimeEvent::PreviewSettled(outcome) => self.preview_settled(cx.app(), outcome),
-            RuntimeEvent::RasterSettled(result) => dispatch::view::raster_settled(self, cx.app(), result),
-            RuntimeEvent::DiskSettled(result) => dispatch::view::disk_settled(self, cx.app(), result),
-            RuntimeEvent::ProtocolSettled => self.settle_protocol(cx.app()),
-            RuntimeEvent::ProtocolDeadline => self.protocol_deadline(cx.app()),
-            RuntimeEvent::PathResolved { generation, result } => {
-                dispatch::config::path_resolved(self, cx, *generation, result);
-            }
-            RuntimeEvent::ConfigSaved { generation, result } => {
-                dispatch::config::saved(self, cx, *generation, result);
-            }
-            RuntimeEvent::ConfigWatch => dispatch::config::watch(self, cx),
-            RuntimeEvent::ConfigRetry => dispatch::config::retry(self, cx),
-            RuntimeEvent::SearchDue { generation } => dispatch::search::due(self, cx, *generation),
-            RuntimeEvent::FilterRanked { generation, listing_generation, paths } => {
-                dispatch::search::filter_ranked(self, cx, *generation, *listing_generation, paths);
-            }
-            RuntimeEvent::SearchBatch { generation, hits, visited } => {
-                dispatch::search::batch(self, cx, *generation, hits.clone(), *visited);
-            }
-            RuntimeEvent::SearchSettled { generation, outcome } => {
-                dispatch::search::settled(self, cx, *generation, outcome);
-            }
-            RuntimeEvent::ListingBatch { generation, entries, done } => {
-                dispatch::listing::listing_batch(self, cx, *generation, entries, *done);
-            }
-            RuntimeEvent::ListingFailed { generation, error } => {
-                dispatch::listing::listing_failed(self, cx, *generation, error);
-            }
-            RuntimeEvent::LoadingPlaceholderDue { generation } => {
-                dispatch::listing::loading_placeholder_due(self, cx, *generation);
-            }
-            RuntimeEvent::StatsDue { generation } => dispatch::listing::stats_due(self, cx, *generation),
-            RuntimeEvent::StatsSettled { generation, updates, full } => {
-                dispatch::listing::stats_settled(self, cx, *generation, updates, *full);
-            }
-            RuntimeEvent::ToastPush(draft) => dispatch::notify::push(self, cx.app(), draft.clone()),
-            RuntimeEvent::ToastProgressStart { verb, unit, total, control } => {
-                dispatch::notify::progress_start(self, cx.app(), verb.clone(), *unit, *total, Arc::clone(control));
-            }
-            RuntimeEvent::ToastDismiss(id) => dispatch::notify::dismiss(self, cx.app(), *id),
-            RuntimeEvent::ToastDismissAll => dispatch::notify::dismiss_all(self, cx.app()),
-            RuntimeEvent::ToastDismissNewest => dispatch::notify::dismiss_newest(self, cx.app()),
-            RuntimeEvent::ToastHover { id, hovered } => dispatch::notify::hover(self, cx.app(), *id, *hovered),
-            RuntimeEvent::ToastClick(id) => dispatch::notify::click(self, cx.app(), *id),
-            RuntimeEvent::ToastExpire { id, generation } => {
-                dispatch::notify::expire(self, cx.app(), *id, *generation);
-            }
-            RuntimeEvent::ToastCollapse { id, generation } => {
-                dispatch::notify::collapse(self, cx.app(), *id, *generation);
-            }
-            RuntimeEvent::ToastFadeFinished { id, token } => {
-                dispatch::notify::fade_finished(self, cx.app(), *id, *token);
-            }
-            RuntimeEvent::ToastProgress { id, action } => dispatch::notify::progress(self, cx.app(), *id, *action),
-            RuntimeEvent::TerminalFocus(focused) => dispatch::window::terminal_focus(self, cx.app(), *focused),
-            RuntimeEvent::TerminalExited { id, status } => dispatch::terminal::exited(self, cx, *id, *status),
-            RuntimeEvent::TerminalPaneFocus => dispatch::terminal::pane_focus(self, cx),
-            RuntimeEvent::Op(event) => dispatch::notify::op(self, cx.app(), event),
-            RuntimeEvent::OpToastDue { batch, generation } => {
-                dispatch::notify::op_toast_due(self, cx.app(), *batch, *generation);
-            }
-            RuntimeEvent::PropsChoice(choice) => dispatch::dialog::props_choice(self, cx, *choice),
-            RuntimeEvent::PropsSettled { generation, outcome } => {
-                dispatch::dialog::props_settled(self, cx, *generation, outcome.clone());
-            }
-        }
-    }
-
-    fn sync_toasts(&mut self, app: &App) {
-        if self.toasts.revision() == self.notify.model().revision() {
-            return;
-        }
-        let (width, height) = app.size();
-        let resolved = self.published_theme;
-        let animation = self.state.notifications().animation();
-        let icons = self.state.icons();
-        self.toasts.sync(self.notify.model(), (width, height), &mut self.icon_runtime, icons, &resolved, animation);
-        self.toast_gate.set(self.notify.is_visible());
-    }
-
-    fn apply_toast_effects(&mut self, app: &App, effects: Vec<ToastEffect>) {
-        let mut sync = false;
-        for effect in effects {
-            match effect {
-                ToastEffect::Sync | ToastEffect::OverflowChanged => sync = true,
-                ToastEffect::ArmExpiry { id, generation, after_ms } => {
-                    if let Some((timer, _, _)) = self.toast_expiry.remove(&id) {
-                        app.cancel_timer(timer);
-                    }
-                    let proxy = self.proxy.clone();
-                    let timer = app.set_timeout(Duration::from_millis(after_ms), move |_| {
-                        let _ = proxy.send(RuntimeEvent::ToastExpire { id, generation });
-                    });
-                    self.toast_expiry.insert(id, (timer, Instant::now() + Duration::from_millis(after_ms), generation));
-                }
-                ToastEffect::CancelExpiry(id) => {
-                    if let Some((timer, _, _)) = self.toast_expiry.remove(&id) {
-                        app.cancel_timer(timer);
-                    }
-                }
-                ToastEffect::ArmCollapse { id, generation, after_ms } => {
-                    if let Some((timer, _)) = self.toast_collapse.remove(&id) {
-                        app.cancel_timer(timer);
-                    }
-                    let proxy = self.proxy.clone();
-                    let timer = app.set_timeout(Duration::from_millis(after_ms), move |_| {
-                        let _ = proxy.send(RuntimeEvent::ToastCollapse { id, generation });
-                    });
-                    self.toast_collapse.insert(id, (timer, generation));
-                }
-                ToastEffect::CancelCollapse(id) => {
-                    if let Some((timer, _)) = self.toast_collapse.remove(&id) {
-                        app.cancel_timer(timer);
-                    }
-                }
-                ToastEffect::Fade { id, token, animated } => {
-                    if let Some((timer, _, _)) = self.toast_expiry.remove(&id) {
-                        app.cancel_timer(timer);
-                    }
-                    if let Some((timer, _)) = self.toast_collapse.remove(&id) {
-                        app.cancel_timer(timer);
-                    }
-                    self.toasts.fade(id, token, animated);
-                }
-                ToastEffect::Removed(id) => self.toasts.remove(id),
-                ToastEffect::DesktopNotice { title, message } => {
-                    if let Ok(mut sent) = self.desktop_sent.lock() {
-                        sent.push(message.clone());
-                    }
-                    let _ = app.notify(&message, Some(&title));
-                }
-            }
-        }
-        if sync {
-            self.sync_toasts(app);
-        }
-        self.toast_gate.set(self.notify.is_visible());
-    }
-
     /// Stop every worker and wait for the pending save before the app ends.
     fn shutdown_work(&mut self, app: &App) {
         if self.shut_down {
@@ -639,75 +387,6 @@ impl ShellRuntime {
             FocusTarget::InlineEdit => 8,
         };
         self.focus.store(code, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    fn apply_state_event(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {
-        if matches!(event, ShellEvent::OpenPathEditor { .. } | ShellEvent::CancelPathEditor | ShellEvent::CloseToolbar)
-        {
-            self.resolve.invalidate();
-        }
-        if matches!(event, ShellEvent::ResetContextAll) {
-            self.pending_dialog = Some(dialogs::DialogFollowup::ResetAllMenus);
-        }
-        let effects = self.state.transition(event);
-        self.apply_shell_effects(cx, effects);
-    }
-
-    fn apply_shell_effects(&mut self, cx: &mut Cx<'_>, effects: Vec<ShellEffect>) {
-        for effect in effects {
-            match effect {
-                ShellEffect::Quit => effects::quit::quit(self, cx),
-                ShellEffect::SettingChanged { settings, change } => {
-                    self.apply_setting_change(cx, settings, &change, true);
-                }
-                ShellEffect::ResetSettings(changes) => self.reset_settings(cx, &changes),
-                ShellEffect::ConfigChanged(change) => {
-                    if matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_)) {
-                        self.reload_bindings(cx.app());
-                    }
-                    self.save_config(&change);
-                }
-                other => self.apply_effect(cx.app(), other),
-            }
-        }
-        self.capture_gate.sync(self.state.capture());
-        self.gesture_gate.sync(self.dnd.owns_pointer());
-        self.type_search_gate.sync(self.state.type_to_search());
-        self.search_arrow_gate.sync(self.state.search_arrow_navigation());
-    }
-
-    fn apply_effect(&mut self, app: &App, effect: ShellEffect) {
-        match effect {
-            ShellEffect::Focus(target) => effects::focus::focus(self, app, target),
-            ShellEffect::ContextMenuChanged => effects::context::changed(self, app),
-            ShellEffect::ContextMenuClosed => effects::context::closed(self, app),
-            ShellEffect::ContextPageChanged => effects::menu::page_changed(self, app),
-            ShellEffect::DialogChanged => effects::dialog::changed(self, app),
-            ShellEffect::InlineEditChanged => effects::inline::changed(self, app),
-            ShellEffect::InlineEditClosed => effects::inline::closed(self, app),
-            ShellEffect::InlineSubmitted { edit, target } => effects::inline::submitted(self, app, &edit, target),
-            ShellEffect::InlineCancelled { placeholder } => effects::inline::cancelled(self, app, &placeholder),
-            ShellEffect::DialogClosed => effects::dialog::closed(self, app),
-            ShellEffect::OpenCommandEditor(id) => effects::dialog::open_command_editor(self, app, id),
-            ShellEffect::OpenDialog(dialog) => effects::dialog::open(self, app, dialog),
-            ShellEffect::Layout => effects::layout::apply(self, app),
-            ShellEffect::TerminalVisibility(visible) => effects::layout::terminal_visibility(self, app, visible),
-            ShellEffect::Notice(notice) => effects::notice::set(self, app, notice.as_ref()),
-            ShellEffect::DebugOverlay { visible, corner } => effects::overlay::apply(self, app, visible, corner),
-            ShellEffect::MenuChanged => effects::menu::changed(self, app),
-            ShellEffect::ToolbarChanged => effects::toolbar::changed(self, app),
-            ShellEffect::SortChosen(mode) => effects::files::sort_chosen(self, app, mode),
-            ShellEffect::NavigatePath(location) => effects::navigation::navigate(self, app, location),
-            ShellEffect::ClearCache => effects::settings::clear_cache(self, app),
-            // ResetSettings and ConfigChanged are handled where the Cx is
-            // available; they never reach this widget-only path.
-            ShellEffect::ResetSettings(changes) => effects::settings::reset(self, app, changes),
-            ShellEffect::ConfigChanged(change) => effects::settings::config_changed(self, app, change),
-            ShellEffect::SettingChanged { settings, change } => {
-                effects::settings::setting_changed(self, app, settings, change);
-            }
-            ShellEffect::Quit => effects::quit::deferred(self, app),
-        }
     }
 }
 
@@ -975,6 +654,29 @@ mod tests {
             "the icon rasters settle"
         );
         let _ = app.render();
+    }
+
+    /// Open the preview pane and run the layout effect that follows it.
+    fn open_preview(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) {
+        let effects = runtime.borrow_mut().state.transition(ShellEvent::TogglePreview);
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(app, effect);
+        }
+    }
+
+    /// Wait for the preview body to mount one kind, returning the last kind seen.
+    fn wait_preview_body(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>, kind: &str) -> &'static str {
+        let mut last = "empty";
+        for _ in 0..1000 {
+            let _ = app.render();
+            app.advance(Duration::from_millis(10));
+            last = runtime.borrow_mut().view.preview_mut().body_kind();
+            if last == kind {
+                return last;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        last
     }
 
     /// A save processor that holds every job until the test releases it.
@@ -3212,6 +2914,74 @@ mod tests {
         assert_eq!(runtime.borrow().grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
         assert_eq!(runtime.borrow().thumbs.ready_count(), 1, "no re-plan replaced the ready owner");
         assert_eq!(runtime.borrow().thumbs.enqueued(), enqueued, "the scrim did not re-enqueue the decode");
+    }
+
+    #[test]
+    fn a_preview_tree_style_change_reprojects_the_mounted_folder_without_a_read() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::create_dir(tree.root.join("sub")).expect("the subfolder is created");
+        std::fs::write(tree.root.join("sub/alpha.txt"), b"a").expect("the entry writes");
+        std::fs::write(tree.root.join("sub/beta.txt"), b"b").expect("the entry writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        open_preview(&app, &runtime);
+        assert_eq!(wait_preview_body(&app, &runtime, "folder"), "folder", "the folder preview mounts");
+
+        let before = {
+            let runtime = runtime.borrow();
+            (runtime.preview.generation(), runtime.preview.content_key().cloned())
+        };
+        let text = app.render().text();
+        assert!(text.contains("alpha.txt") && text.contains("beta.txt"), "the folder rows mount:\n{text}");
+
+        let effects = runtime
+            .borrow_mut()
+            .state
+            .apply_config_change(ConfigChange::PreviewTreeStyle(crate::config::preview::TreeStyle::Rounded));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_preview(&app);
+        let _ = app.render();
+
+        let after = {
+            let runtime = runtime.borrow();
+            (runtime.preview.generation(), runtime.preview.content_key().cloned())
+        };
+        assert_eq!(before, after, "a style change re-projects the cached folder without a read");
+        let text = app.render().text();
+        assert!(text.contains("alpha.txt") && text.contains("beta.txt"), "the same entries stay:\n{text}");
+        assert_eq!(runtime.borrow_mut().view.preview_mut().body_kind(), "folder");
+    }
+
+    #[test]
+    fn a_preview_settle_after_a_failed_thumbnail_repaints_instead_of_matching_a_stale_key() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("photo.png"), thumbnail_png()).expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::FocusFirst);
+        open_preview(&app, &runtime);
+        assert_eq!(wait_preview_body(&app, &runtime, "image"), "image", "the image preview mounts");
+
+        let (generation, key) = {
+            let runtime = runtime.borrow();
+            (runtime.preview.generation(), runtime.preview.content_key().cloned().expect("the image read is cached"))
+        };
+        runtime.borrow_mut().preview_thumbnail_failed();
+        assert_eq!(runtime.borrow_mut().view.preview_mut().body_kind(), "message");
+
+        let outcome = crate::preview::PreviewOutcome {
+            generation,
+            key,
+            content: crate::preview::PreviewContent::Markdown { text: "# settled".to_owned(), truncated: false },
+        };
+        runtime.borrow_mut().preview_settled(&app, &outcome);
+        assert_eq!(
+            runtime.borrow_mut().view.preview_mut().body_kind(),
+            "markdown",
+            "the settle after a thumbnail failure repaints instead of matching a stale mounted key"
+        );
     }
 
     #[test]
@@ -6064,6 +5834,41 @@ mod tests {
         );
         assert_eq!(std::fs::read(tree.root.join("member.txt")).expect("the member"), b"hello");
         assert!(zip.is_file(), "the archive is untouched");
+    }
+
+    #[test]
+    fn opening_a_member_copies_it_out_and_undo_removes_it() {
+        use crate::keys::action::Action;
+        use crate::shell::runtime::RuntimeEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_test_zip(&zip, &[("inner/member.txt", b"hello")]);
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().navigate_fresh(&app, Location::archive(zip.clone(), PathBuf::from("inner")), None);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || matches!(
+                runtime.borrow().browser.phase(),
+                crate::browser::Phase::Ready { .. }
+            )),
+            "the archive lists"
+        );
+        let member_uri = PathBuf::from(crate::fs::archive::scheme::format(&zip, Path::new("inner/member.txt")));
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Click { path: member_uri });
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::OpenFocused);
+        assert!(
+            app.wait_until(Duration::from_secs(10), || tree.root.join("member.txt").is_file()),
+            "opening a member copies it out beside the archive"
+        );
+        assert!(app.wait_until(Duration::from_secs(10), || runtime.borrow().batches.is_empty()));
+        assert_eq!(std::fs::read(tree.root.join("member.txt")).expect("the member"), b"hello");
+
+        let _ = app.proxy().send(RuntimeEvent::Action(Action::Undo));
+        assert!(
+            app.wait_until(Duration::from_secs(10), || !tree.root.join("member.txt").exists()),
+            "undo removes the copied-out member"
+        );
     }
 
     #[test]

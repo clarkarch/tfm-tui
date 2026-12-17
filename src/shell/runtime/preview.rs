@@ -4,7 +4,8 @@
 //!
 //! A target is `None`, one folder, or one file. The mounted body is `Empty`,
 //! `Text`, `Markdown`, `Folder`, `Image`, or `Message`, each stamped with the
-//! content key it shows.
+//! content key it shows. A notice that stands for no content leaves it
+//! unstamped, so a later settle still repaints.
 //!
 //! ## Events
 //!
@@ -45,6 +46,8 @@ const DEBOUNCE: Duration = Duration::from_millis(60);
 struct PreviewJob {
     generation: u64,
     target: crate::preview::PreviewTarget,
+    /// The archive index cache shared with the browser, when the backend has one.
+    archives: Option<Arc<crate::fs::archive::ArchiveIndexCache>>,
     proxy: AppProxy,
 }
 
@@ -108,6 +111,18 @@ impl PreviewState {
         generation == self.generation
     }
 
+    /// The current generation, for a mounted runtime test.
+    #[cfg(test)]
+    pub(super) const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The newest read's key, for a mounted runtime test.
+    #[cfg(test)]
+    pub(super) fn content_key(&self) -> Option<&ContentKey> {
+        self.content.as_ref().map(|(key, _)| key)
+    }
+
     /// Accept one settle: stamp the cache and decide whether to mount.
     fn accept(&mut self, outcome: &crate::preview::PreviewOutcome) -> Settle {
         if !self.accepts(outcome.generation) {
@@ -160,13 +175,19 @@ fn resolve_target(
 }
 
 /// Read one target on the worker.
-fn read_target(target: &crate::preview::PreviewTarget) -> (ContentKey, crate::preview::PreviewContent) {
+fn read_target(
+    target: &crate::preview::PreviewTarget,
+    archives: Option<&crate::fs::archive::ArchiveIndexCache>,
+) -> (ContentKey, crate::preview::PreviewContent) {
     use crate::preview::{PreviewContent, PreviewTarget, SudoRead, TEXT_HEAD, read_file};
     match target {
         PreviewTarget::None => {
             (ContentKey::unstat(Path::new(""), 0), PreviewContent::Unreadable { reason: "No selection.".to_owned() })
         }
-        PreviewTarget::File(path) => read_file(path, TEXT_HEAD, &SudoRead),
+        PreviewTarget::File(path) => read_file(path, TEXT_HEAD, &SudoRead, archives),
+        PreviewTarget::Folder(path) if crate::fs::archive::scheme::is_archive_address(path) => {
+            read_file(path, TEXT_HEAD, &SudoRead, archives)
+        }
         PreviewTarget::Folder(path) => match crate::sys::stat::lstat(path) {
             Ok(stat) => {
                 let key = ContentKey::from_stat(path, &stat, FOLDER_CAP);
@@ -233,7 +254,7 @@ pub(super) fn config_changes(
 #[allow(clippy::needless_pass_by_value, reason = "the work pool processor takes the job by value")]
 fn processor(job: PreviewJob) {
     let generation = job.generation;
-    let (key, content) = read_target(&job.target);
+    let (key, content) = read_target(&job.target, job.archives.as_deref());
     let _ = job.proxy.send(RuntimeEvent::PreviewSettled(Box::new(crate::preview::PreviewOutcome {
         generation,
         key,
@@ -301,7 +322,7 @@ impl ShellRuntime {
         }
         if self.preview.target.is_none() {
             if changed || self.preview.mounted.is_none() {
-                self.mount_preview_message(app, "No preview.");
+                self.mount_preview_notice("No preview.", None);
             }
             return;
         }
@@ -352,7 +373,8 @@ impl ShellRuntime {
             return;
         }
         self.preview.timer = None;
-        let job = PreviewJob { generation, target: self.preview.target.clone(), proxy: self.proxy.clone() };
+        let archives = self.listing_backend.archive_cache();
+        let job = PreviewJob { generation, target: self.preview.target.clone(), archives, proxy: self.proxy.clone() };
         let pool = self.preview_pool();
         pool.enqueue(job, Priority::Visible(0), Duration::ZERO);
     }
@@ -413,9 +435,9 @@ impl ShellRuntime {
                 self.preview.mounted = Some(Mounted::Image(key.clone()));
                 self.request_preview_thumbnail();
             }
-            PreviewContent::Binary => self.mount_preview_message_key(app, key, "Binary file"),
-            PreviewContent::Empty => self.mount_preview_message_key(app, key, "Empty file"),
-            PreviewContent::Unreadable { reason } => self.mount_preview_message_key(app, key, reason),
+            PreviewContent::Binary => self.mount_preview_message_key(key, "Binary file"),
+            PreviewContent::Empty => self.mount_preview_message_key(key, "Empty file"),
+            PreviewContent::Unreadable { reason } => self.mount_preview_message_key(key, reason),
         }
     }
 
@@ -452,16 +474,20 @@ impl ShellRuntime {
         self.present_preview_icons();
     }
 
-    /// Paint one message and stamp it.
-    fn mount_preview_message_key(&mut self, app: &App, key: &ContentKey, text: &str) {
-        self.mount_preview_message(app, text);
-        self.preview.mounted = Some(Mounted::Message(key.clone()));
+    /// Paint one message and stamp its key.
+    fn mount_preview_message_key(&mut self, key: &ContentKey, text: &str) {
+        self.mount_preview_notice(text, Some(key));
     }
 
-    /// Paint one message without stamping.
-    fn mount_preview_message(&mut self, _app: &App, text: &str) {
+    /// Paint one notice and stamp the mounted body.
+    ///
+    /// A notice that stands in for content carries that content's key. One
+    /// with no target or no key leaves the body unstamped, so a later settle
+    /// still repaints instead of matching a stale key.
+    fn mount_preview_notice(&mut self, text: &str, key: Option<&ContentKey>) {
         self.view.preview_mut().show_message(text);
         self.view.preview_mut().reset_scroll();
+        self.preview.mounted = key.map(|key| Mounted::Message(key.clone()));
     }
 
     /// Ask the thumbnail owner table for the preview raster.
@@ -491,7 +517,10 @@ impl ShellRuntime {
                 self.preview_thumbnail_ready(&key, &pixels, generation);
             }
             ThumbnailDecision::Pending { .. } => {}
-            ThumbnailDecision::Icon => self.view.preview_mut().show_message("No image preview."),
+            ThumbnailDecision::Icon => {
+                let key = self.preview.mounted.as_ref().map(|mounted| mounted.key().clone());
+                self.mount_preview_notice("No image preview.", key.as_ref());
+            }
         }
     }
 
@@ -510,6 +539,7 @@ impl ShellRuntime {
             self.state.terminal_space(),
             self.state.ui_style(),
             self.state.preview_header_rows(),
+            self.view.notice_rows(),
         )
     }
 
@@ -533,9 +563,12 @@ impl ShellRuntime {
     }
 
     /// One preview thumbnail failed; say so instead of leaving a blank slot.
+    ///
+    /// The failure carries no content key, so the notice leaves the body
+    /// unstamped and a later settle for the same key repaints.
     pub(super) fn preview_thumbnail_failed(&mut self) {
         self.preview.thumbnail = None;
-        self.view.preview_mut().show_message("No image preview.");
+        self.mount_preview_notice("No image preview.", None);
     }
 
     /// Repaint the header and the mounted body after a settings change.
@@ -598,12 +631,14 @@ impl ShellRuntime {
     /// Apply the region size and header budget to the mounted preview.
     pub(super) fn layout_preview(&mut self, layout: ShellLayout) {
         let header = self.state.preview_header_rows();
+        let notice = self.view.notice_rows();
         self.view.preview_mut().apply_layout(
             layout,
             self.state.viewport(),
             self.state.terminal_space(),
             self.state.ui_style(),
             header,
+            notice,
         );
         // A changed cell box re-plans a mounted image, and nothing else.
         let cells = self.preview_body_size();
@@ -624,10 +659,11 @@ impl ShellRuntime {
 fn markdown_with_wrap(app: &App, text: &str, wrap: crate::browser::geometry::WrapMode) -> opentui::widget::Markdown {
     use opentui::prelude::Widget;
     let native = preview_wrap(wrap);
-    let mut markdown = opentui::widget::Markdown::new(app).table_options(opentui::widget::MarkdownTableOptions {
-        wrap: Some(native),
-        ..opentui::widget::MarkdownTableOptions::default()
-    });
+    let mut markdown =
+        opentui::widget::Markdown::new(app).prose_wrap(native).table_options(opentui::widget::MarkdownTableOptions {
+            wrap: Some(native),
+            ..opentui::widget::MarkdownTableOptions::default()
+        });
     for language in fence_languages(text) {
         markdown = markdown.code_block_renderer(&language, move |block| {
             Some(

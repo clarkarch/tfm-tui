@@ -150,6 +150,12 @@ impl ArchiveIndex {
         self.members.iter()
     }
 
+    /// The metadata of one indexed member, if it exists.
+    #[must_use]
+    pub fn member(&self, path: &Path) -> Option<&MemberMeta> {
+        self.members.get(path)
+    }
+
     /// The direct children of `dir`, in path order.
     ///
     /// One `BTreeMap` range over the directory's byte prefix means only that

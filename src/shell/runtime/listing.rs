@@ -85,6 +85,12 @@ pub trait ListingBackend: Send + Sync + 'static {
     ///
     /// A backend without an archive cache keeps the no-op default.
     fn set_archive_cache_mode(&self, _mode: crate::cache::CacheMode) {}
+
+    /// The archive index cache shared with preview reads, when this backend
+    /// has one.
+    fn archive_cache(&self) -> Option<Arc<ArchiveIndexCache>> {
+        None
+    }
 }
 
 /// The production backend over `rustix`.
@@ -173,6 +179,10 @@ impl ListingBackend for SystemListingBackend {
 
     fn set_archive_cache_mode(&self, mode: crate::cache::CacheMode) {
         self.archive_cache.set_mode(mode);
+    }
+
+    fn archive_cache(&self) -> Option<Arc<ArchiveIndexCache>> {
+        Some(Arc::clone(&self.archive_cache))
     }
 }
 

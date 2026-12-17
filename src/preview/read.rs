@@ -7,24 +7,41 @@
 //!
 //! ## Invariants
 //!
-//! - An `archive://` member is never opened.
+//! - An `archive://` member is never opened as a file: it is resolved through
+//!   the archive index and streamed through the archive reader.
+//! - An archive directory is projected from the index, never opened as a
+//!   directory.
+//! - An image or video member stays a message: the thumbnail pipeline is path
+//!   based.
 //! - Only `ACCESS` or `PERM` tries the privileged read, and only once.
 //! - The head is capped and decoded lossily.
 //! - A NUL byte in the probe prefix is binary; an empty head is empty.
-//! - A failed privileged read returns the original quiet reason.
+//! - Truncation comes from the read's probe, never from comparing lengths, so
+//!   an exactly-cap file is complete on every path.
+//! - A privileged read keeps its head whenever bytes were read, even when the
+//!   child then fails: a writer larger than the cap dies of SIGPIPE. A failed
+//!   status only drops an empty read, and only then returns the quiet reason.
+//! - Every spawned child is reaped.
 
-use super::{BINARY_PROBE, ContentKey, PreviewContent, TextHead, is_markdown, media_kind};
-use crate::sys::file::read_capped;
+use super::{BINARY_PROBE, ContentKey, FOLDER_CAP, PreviewContent, TextHead, folder, is_markdown, media_kind};
+use crate::fs::archive::index::MemberKind;
+use crate::fs::archive::member::{MemberChunk, MemberData, Selection};
+use crate::fs::archive::reader::{ArchiveError, open_archive};
+use crate::fs::archive::{ArchiveIndexCache, index_for, scheme};
+use crate::sys::file::{CappedRead, read_capped};
 use rustix::io::Errno;
 use std::path::Path;
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One quiet, non-interactive privileged read.
 ///
 /// The real implementation runs `sudo -n`, which never prompts. Tests inject a
 /// fake so a denied open can be exercised without privilege.
 pub trait PrivilegedRead {
-    /// Read at most `cap` bytes, or return `None` when privilege is unavailable.
-    fn read(&self, path: &Path, cap: usize) -> Option<Vec<u8>>;
+    /// Read at most `cap` bytes and report whether the cap truncated the file,
+    /// or return `None` when privilege is unavailable.
+    fn read(&self, path: &Path, cap: usize) -> Option<CappedRead>;
 }
 
 /// The production privileged read: `sudo -n -- cat PATH`.
@@ -36,9 +53,9 @@ pub trait PrivilegedRead {
 pub struct SudoRead;
 
 impl PrivilegedRead for SudoRead {
-    fn read(&self, path: &Path, cap: usize) -> Option<Vec<u8>> {
+    fn read(&self, path: &Path, cap: usize) -> Option<CappedRead> {
         use std::process::{Command, Stdio};
-        let child = Command::new("sudo")
+        let mut child = Command::new("sudo")
             .arg("-n")
             .arg("--")
             .arg("cat")
@@ -49,28 +66,49 @@ impl PrivilegedRead for SudoRead {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let mut child = child;
-        let stdout = child.stdout.take()?;
-        let result = read_capped(&stdout, cap).ok();
-        drop(stdout);
-        let status = child.wait().ok()?;
-        if !status.success() {
-            return None;
-        }
-        result.map(|read| read.bytes)
+        read_child_head(&mut child, cap)
+    }
+}
+
+/// Read the capped head of a child's standard output and reap the child.
+///
+/// The read end is dropped before waiting, so a writer larger than the cap sees
+/// the closed pipe and dies of SIGPIPE; that non-success status is not a read
+/// failure, so a head with bytes is kept. Only an empty read with a failed
+/// status yields `None`, as when sudo refuses. A read error kills and reaps the
+/// child.
+pub(super) fn read_child_head(child: &mut Child, cap: usize) -> Option<CappedRead> {
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let read = read_capped(&stdout, cap);
+    drop(stdout);
+    if let Ok(read) = read {
+        let success = child.wait().is_ok_and(|status| status.success());
+        if success || !read.bytes.is_empty() { Some(read) } else { None }
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        None
     }
 }
 
 /// Read one file into a settled preview answer and its content key.
 ///
 /// The key comes from one `stat` that follows a final link; a failed stat
-/// still yields a path-only key so the runtime can match the settle.
-pub fn read_file(path: &Path, cap: usize, privileged: &dyn PrivilegedRead) -> (ContentKey, PreviewContent) {
-    if crate::fs::archive::scheme::is_archive_address(path) {
-        return (
-            ContentKey::unstat(path, cap),
-            PreviewContent::Unreadable { reason: "Archive members aren't previewed here.".to_owned() },
-        );
+/// still yields a path-only key so the runtime can match the settle. An
+/// `archive://` address takes the archive path instead: `archives` resolves its
+/// member index, and nothing on that path opens the address as a file.
+pub fn read_file(
+    path: &Path,
+    cap: usize,
+    privileged: &dyn PrivilegedRead,
+    archives: Option<&ArchiveIndexCache>,
+) -> (ContentKey, PreviewContent) {
+    if scheme::is_archive_address(path) {
+        return read_archive_address(path, cap, archives);
     }
     // Follow a final link: the key names the content this preview shows.
     let stat = match crate::sys::stat::stat(path) {
@@ -97,6 +135,115 @@ pub fn read_file(path: &Path, cap: usize, privileged: &dyn PrivilegedRead) -> (C
         Err(reason) => return (key, PreviewContent::Unreadable { reason }),
     };
     let (bytes, truncated) = bytes;
+    settle_text(path, key, &bytes, truncated)
+}
+
+/// Settle one archive address through the member index.
+///
+/// The address is never stat'd or opened as a file. A directory target is
+/// projected from the index; a file member is streamed for at most `cap` bytes
+/// through the archive reader, then decided like any other head.
+fn read_archive_address(
+    address: &Path,
+    cap: usize,
+    archives: Option<&ArchiveIndexCache>,
+) -> (ContentKey, PreviewContent) {
+    let unreadable =
+        |reason: &str| (ContentKey::unstat(address, cap), PreviewContent::Unreadable { reason: reason.to_owned() });
+    let Some(archives) = archives else {
+        return unreadable("Archive previews aren't available.");
+    };
+    let Some(text) = address.to_str() else {
+        return unreadable("This archive address can't be read.");
+    };
+    let Ok((file, inner)) = scheme::parse(text) else {
+        return unreadable("This archive address is malformed.");
+    };
+    let index = match index_for(&file, &AtomicBool::new(false), archives) {
+        Ok(index) => index,
+        Err(error) => return unreadable(archive_reason(&error)),
+    };
+    let identity = index.identity();
+    let meta = index.member(&inner);
+    let size = meta.and_then(|meta| meta.size).unwrap_or(identity.size);
+    let modified = meta
+        .and_then(|meta| meta.modified)
+        .or(identity.modified)
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+    if index.has_dir(&inner) {
+        let key = ContentKey::new(address.to_path_buf(), modified, size, FOLDER_CAP);
+        let folder = folder::read_archive_folder(&index, &inner, FOLDER_CAP);
+        return (key, PreviewContent::Folder(folder));
+    }
+    let key = ContentKey::new(address.to_path_buf(), modified, size, cap);
+    let Some(meta) = meta else {
+        return (key, PreviewContent::Unreadable { reason: "The item is gone.".to_owned() });
+    };
+    if meta.kind == MemberKind::Directory {
+        return (key, PreviewContent::Unreadable { reason: "This is a folder.".to_owned() });
+    }
+    if media_kind(&inner).is_some() {
+        return (key, PreviewContent::Unreadable { reason: "Media inside archives isn't previewed.".to_owned() });
+    }
+    if !super::is_text_like(&inner) {
+        return (key, PreviewContent::Binary);
+    }
+    let mut source = match open_archive(&file) {
+        Ok(source) => source,
+        Err(error) => return (key, PreviewContent::Unreadable { reason: archive_reason(&error).to_owned() }),
+    };
+    match stream_member_head(source.as_mut(), &inner, cap) {
+        Ok((bytes, truncated)) => settle_text(&inner, key, &bytes, truncated),
+        Err(error) => (key, PreviewContent::Unreadable { reason: archive_reason(&error).to_owned() }),
+    }
+}
+
+/// Stream at most `cap` bytes of one member, reporting whether more followed.
+///
+/// The pass stops itself after one byte past the cap by setting its own cancel
+/// flag, so a huge member is never decoded past the head. A cancellation after
+/// that stop is the stop, not a failure. A selection that delivers no member
+/// header is [`ArchiveError::NoSuchFolder`], which the caller settles as gone.
+fn stream_member_head<S: MemberData + ?Sized>(
+    source: &mut S,
+    member: &Path,
+    cap: usize,
+) -> Result<(Vec<u8>, bool), ArchiveError> {
+    let selection = Selection::Only(std::iter::once(member.to_path_buf()).collect());
+    let cancel = AtomicBool::new(false);
+    let limit = cap.saturating_add(1);
+    let mut head = Vec::new();
+    let mut found = false;
+    let result = source.read_selected(&selection, &cancel, &mut |chunk| {
+        match chunk {
+            MemberChunk::Member(_) => found = true,
+            MemberChunk::Data(bytes) => {
+                let room = limit.saturating_sub(head.len());
+                let take = bytes.len().min(room);
+                head.extend_from_slice(bytes.get(..take).unwrap_or(bytes));
+                if take < bytes.len() || head.len() >= limit {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            MemberChunk::End => {}
+        }
+        Ok(())
+    });
+    match result {
+        Ok(_) => {}
+        Err(ArchiveError::Cancelled) if head.len() >= limit => {}
+        Err(error) => return Err(error),
+    }
+    if !found {
+        return Err(ArchiveError::NoSuchFolder);
+    }
+    let truncated = head.len() > cap;
+    head.truncate(cap);
+    Ok((head, truncated))
+}
+
+/// Decide one capped head: empty, binary, Markdown, or plain text.
+fn settle_text(path: &Path, key: ContentKey, bytes: &[u8], truncated: bool) -> (ContentKey, PreviewContent) {
     if bytes.is_empty() {
         return (key, PreviewContent::Empty);
     }
@@ -104,11 +251,27 @@ pub fn read_file(path: &Path, cap: usize, privileged: &dyn PrivilegedRead) -> (C
     if bytes.get(..probe).is_some_and(|head| head.contains(&0)) {
         return (key, PreviewContent::Binary);
     }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = String::from_utf8_lossy(bytes).into_owned();
     if is_markdown(path) {
         (key, PreviewContent::Markdown { text, truncated })
     } else {
         (key, PreviewContent::Text { head: TextHead { text, truncated } })
+    }
+}
+
+/// One short reason for an archive read failure.
+fn archive_reason(error: &ArchiveError) -> &'static str {
+    match error {
+        ArchiveError::Open(_) => "The archive can't be opened.",
+        ArchiveError::Io(_) | ArchiveError::SourceChanged => "The archive can't be read.",
+        ArchiveError::NotArchive => "This is not a browsable archive.",
+        ArchiveError::Unsupported => "This archive format can't be previewed.",
+        ArchiveError::Encrypted => "This archive is encrypted.",
+        ArchiveError::Corrupt => "This archive is damaged.",
+        ArchiveError::TooLarge => "This archive is too large.",
+        ArchiveError::NoSuchFolder => "The item is gone.",
+        ArchiveError::Tool | ArchiveError::ToolMissing => "The archive tool failed.",
+        ArchiveError::Cancelled => "The preview was superseded.",
     }
 }
 
@@ -120,10 +283,7 @@ fn open_head(path: &Path, cap: usize, privileged: &dyn PrivilegedRead) -> Result
             Ok((read.bytes, read.truncated))
         }
         Err(Errno::ACCESS | Errno::PERM) => match privileged.read(path, cap) {
-            Some(bytes) => {
-                let truncated = bytes.len() >= cap;
-                Ok((bytes, truncated))
-            }
+            Some(read) => Ok((read.bytes, read.truncated)),
             None => Err("Permission denied.".to_owned()),
         },
         Err(error) => Err(quiet_reason(error)),

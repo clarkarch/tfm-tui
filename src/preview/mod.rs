@@ -18,13 +18,16 @@
 //! - The head is decoded lossily, so invalid UTF-8 never fails a preview.
 //! - A NUL byte in the first [`BINARY_PROBE`] bytes means binary.
 //! - Markdown is decided by extension only.
-//! - An `archive://` member is never opened as a file.
+//! - An `archive://` member is never opened as a file: the archive index and
+//!   reader resolve it. An archive folder projects from that index, and media
+//!   inside an archive stays a message because thumbnails are path based.
 //! - A folder tree shares one entry budget and stops at its depth cap, saying
 //!   so per folder; siblings are folders first, then by name.
 //! - The folder style changes only the rendering of the same entries.
 
 pub mod folder;
 pub mod read;
+pub mod syntax;
 
 use crate::config::preview::InfoMode;
 use crate::fs::filetype;

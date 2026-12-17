@@ -1,0 +1,258 @@
+//! The schema-key to row-id map and every row's current value text.
+
+use super::{
+    SettingsContext, SettingsModel, SettingsRow, SettingsRowId,
+    labels::{mode_label, theme_label},
+    on_off, performance,
+};
+use crate::config::schema::{
+    AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, NotificationKey, PreviewKey, SettingSpec,
+    SidebarKey, StatusBarKey, TerminalKey,
+};
+use crate::keys::presets::KeymapPreset;
+
+impl SettingsModel {
+    #[allow(clippy::too_many_lines, reason = "one exhaustive row map keeps every key in one place")]
+    pub(super) fn row_for(&self, spec: SettingSpec, context: &SettingsContext) -> Option<SettingsRow> {
+        let id = match spec.key {
+            ConfigKey::ThemeName => SettingsRowId::ThemeName,
+            ConfigKey::ThemeMode => SettingsRowId::ThemeMode,
+            ConfigKey::UiStyle => SettingsRowId::UiStyle,
+            ConfigKey::TransparentBg => SettingsRowId::TransparentBg,
+            ConfigKey::IconStyle => SettingsRowId::IconStyle,
+            ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => {
+                return None;
+            }
+            ConfigKey::IconMode => SettingsRowId::IconMode,
+            ConfigKey::ThumbnailFit => SettingsRowId::ThumbnailFit,
+            ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
+                SidebarKey::Width => SettingsRowId::SidebarWidth,
+                SidebarKey::Title => SettingsRowId::SidebarTitle,
+                SidebarKey::SectionTitles => SettingsRowId::SectionTitles,
+                SidebarKey::FolderIcons => SettingsRowId::SidebarFolderIcons,
+                SidebarKey::TitlePosition => SettingsRowId::TitlePosition,
+                SidebarKey::ShowRecent => SettingsRowId::ShowRecent,
+                SidebarKey::ShowStarred => SettingsRowId::ShowStarred,
+                SidebarKey::ShowTrash => SettingsRowId::ShowTrash,
+                SidebarKey::ShowUserDirs => SettingsRowId::ShowUserDirs,
+                SidebarKey::ShowBookmarks => SettingsRowId::ShowBookmarks,
+                SidebarKey::ShowDevices => SettingsRowId::ShowDevices,
+            },
+            ConfigKey::Notification(notification_key) => match notification_key {
+                NotificationKey::DurationMs => SettingsRowId::NotificationDurationMs,
+                NotificationKey::Animation => SettingsRowId::NotificationAnimation,
+                NotificationKey::Desktop => SettingsRowId::NotificationDesktop,
+            },
+            ConfigKey::KeymapPreset => SettingsRowId::KeymapPreset,
+            ConfigKey::FileView(browser_key) => match browser_key {
+                FileViewKey::TileWidth => SettingsRowId::TileWidth,
+                FileViewKey::TileHeight => SettingsRowId::TileHeight,
+                FileViewKey::Gap => SettingsRowId::Gap,
+                FileViewKey::IconSize => SettingsRowId::IconSize,
+                FileViewKey::ListRowHeight => SettingsRowId::ListRowHeight,
+                FileViewKey::Wrap => SettingsRowId::Wrap,
+                FileViewKey::TruncatePosition => SettingsRowId::TruncatePosition,
+                FileViewKey::TypeToSearch => SettingsRowId::TypeToSearch,
+                FileViewKey::SearchArrowNavigation => SettingsRowId::SearchArrowNavigation,
+                FileViewKey::RecursiveSearch => SettingsRowId::RecursiveSearch,
+                FileViewKey::MatchHighlight => SettingsRowId::MatchHighlight,
+                FileViewKey::HiddenMuted => SettingsRowId::HiddenMuted,
+                FileViewKey::FolderIcons => SettingsRowId::FolderIcons,
+                FileViewKey::View
+                | FileViewKey::ShowHidden
+                | FileViewKey::Sort
+                | FileViewKey::SortDirection
+                | FileViewKey::Zoom => return None,
+            },
+            ConfigKey::Behavior(behavior_key) => match behavior_key {
+                BehaviorKey::DoubleClickMs => SettingsRowId::DoubleClickMs,
+                BehaviorKey::DragThresholdCells => SettingsRowId::DragThresholdCells,
+                BehaviorKey::LoadingDelayMs => SettingsRowId::LoadingDelayMs,
+                BehaviorKey::WheelStep => SettingsRowId::WheelStep,
+                BehaviorKey::SmoothScrolling => SettingsRowId::SmoothScrolling,
+                BehaviorKey::SmoothScrollMs => SettingsRowId::SmoothScrollMs,
+            },
+            ConfigKey::Terminal(terminal_key) => SettingsRowId::Terminal(terminal_key),
+            ConfigKey::Preview(preview_key) => match preview_key {
+                PreviewKey::Width => SettingsRowId::PreviewWidth,
+                PreviewKey::Enabled => SettingsRowId::PreviewEnabled,
+                PreviewKey::Wrap => SettingsRowId::PreviewWrap,
+                PreviewKey::LineNumbers => SettingsRowId::PreviewLineNumbers,
+                PreviewKey::Info => SettingsRowId::PreviewInfo,
+                PreviewKey::InfoDetails => SettingsRowId::PreviewInfoDetails,
+                PreviewKey::Divider => SettingsRowId::PreviewDivider,
+                PreviewKey::FolderStyle => SettingsRowId::PreviewFolderStyle,
+                PreviewKey::FolderSummary => SettingsRowId::PreviewFolderSummary,
+                PreviewKey::TreeStyle => SettingsRowId::PreviewTreeStyle,
+                PreviewKey::FolderIcons => SettingsRowId::PreviewFolderIcons,
+            },
+            ConfigKey::StatusBar(status_key) => match status_key {
+                StatusBarKey::Enabled => SettingsRowId::StatusEnabled,
+                StatusBarKey::Align => SettingsRowId::StatusAlign,
+                StatusBarKey::Padding => SettingsRowId::StatusPadding,
+                StatusBarKey::Surface => SettingsRowId::StatusSurface,
+                StatusBarKey::Count => SettingsRowId::StatusCount,
+                StatusBarKey::ShowSize => SettingsRowId::StatusShowSize,
+                StatusBarKey::SizeFormat => SettingsRowId::StatusSizeFormat,
+                StatusBarKey::ShowHidden => SettingsRowId::StatusShowHidden,
+                StatusBarKey::ShowBreakdown => SettingsRowId::StatusShowBreakdown,
+                StatusBarKey::ShowSort => SettingsRowId::StatusShowSort,
+                StatusBarKey::ShowView => SettingsRowId::StatusShowView,
+                StatusBarKey::Click => SettingsRowId::StatusClick,
+                StatusBarKey::Position => SettingsRowId::StatusPosition,
+                StatusBarKey::Transient => SettingsRowId::StatusTransient,
+                StatusBarKey::TransientMs => SettingsRowId::StatusTransientMs,
+                StatusBarKey::TransientNavigation => SettingsRowId::StatusTransientNavigation,
+            },
+            ConfigKey::Advanced(advanced_key) => match advanced_key {
+                AdvancedKey::DebugOverlay => SettingsRowId::DebugOverlay,
+                AdvancedKey::DebugOverlayCorner => SettingsRowId::DebugOverlayCorner,
+            },
+            ConfigKey::Performance(performance_key) => performance::row_id(performance_key),
+            ConfigKey::ContextMenu(context_key) => match context_key {
+                ContextMenuKey::Enabled => SettingsRowId::ContextEnabled,
+                ContextMenuKey::ShowIcons => SettingsRowId::ContextShowIcons,
+                ContextMenuKey::ShowShortcuts => SettingsRowId::ContextShowShortcuts,
+                ContextMenuKey::LabelCounts => SettingsRowId::ContextLabelCounts,
+                ContextMenuKey::ShowHeader => SettingsRowId::ContextShowHeader,
+                ContextMenuKey::ShowCustomizeRow => SettingsRowId::ContextShowCustomizeRow,
+                ContextMenuKey::TypeAhead => SettingsRowId::ContextTypeAhead,
+                ContextMenuKey::AnimateReorder => SettingsRowId::ContextAnimateReorder,
+                ContextMenuKey::ReorderMs => SettingsRowId::ContextReorderMs,
+            },
+        };
+        let value = self.row_value(id, context);
+        Some(SettingsRow {
+            id,
+            category: spec.category,
+            label: spec.label,
+            help: spec.help,
+            tradeoff: spec.tradeoff,
+            value,
+        })
+    }
+
+    /// The current human-readable value for one row.
+    #[allow(clippy::too_many_lines, reason = "one exhaustive value map keeps every row in one place")]
+    pub(super) fn row_value(&self, id: SettingsRowId, context: &SettingsContext) -> String {
+        match id {
+            SettingsRowId::ThemeName => theme_label(self.settings.name()),
+            SettingsRowId::ThemeMode => mode_label(self.settings.mode()),
+            SettingsRowId::UiStyle => context.ui_style.label().to_owned(),
+            SettingsRowId::TransparentBg => context.transparent_bg.label().to_owned(),
+            SettingsRowId::IconStyle => context.icons.style().label().to_owned(),
+            SettingsRowId::IconMode => context.icons.mode().label().to_owned(),
+            SettingsRowId::ThumbnailFit => context.thumbnail_fit().label().to_owned(),
+            SettingsRowId::TileWidth => format!("{} cells", context.layout().tile_width()),
+            SettingsRowId::Gap => format!("{} cells", context.layout().gap()),
+            SettingsRowId::TileHeight => format!("{} cells", context.layout().tile_height()),
+            SettingsRowId::IconSize => format!("{} cells", context.layout().icon_size()),
+            SettingsRowId::ListRowHeight => format!("{} cells", context.layout().list_row_height()),
+            SettingsRowId::Wrap => context.layout().wrap().label().to_owned(),
+            SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
+            SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
+            SettingsRowId::SidebarTitle => context.sidebar().title().label().to_owned(),
+            SettingsRowId::SectionTitles => on_off(context.sidebar().section_titles()),
+            SettingsRowId::SidebarFolderIcons => on_off(context.sidebar().folder_icons()),
+            SettingsRowId::TitlePosition => context.sidebar().title_position().label().to_owned(),
+            SettingsRowId::ShowRecent => on_off(context.sidebar().visibility().recent()),
+            SettingsRowId::ShowStarred => on_off(context.sidebar().visibility().starred()),
+            SettingsRowId::ShowTrash => on_off(context.sidebar().visibility().trash()),
+            SettingsRowId::ShowUserDirs => on_off(context.sidebar().visibility().user_dirs()),
+            SettingsRowId::ShowBookmarks => on_off(context.sidebar().visibility().bookmarks()),
+            SettingsRowId::ShowDevices => on_off(context.sidebar().visibility().devices()),
+            SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
+            SettingsRowId::DragThresholdCells => format!("{} cells", context.drag_threshold_cells()),
+            SettingsRowId::LoadingDelayMs => format!("{} ms", context.loading_delay_ms()),
+            SettingsRowId::WheelStep => match context.view() {
+                crate::config::BrowserView::Grid => format!("{} cells", context.wheel_step()),
+                crate::config::BrowserView::List => format!("{} rows", context.wheel_step()),
+            },
+            SettingsRowId::Terminal(key) => match key {
+                TerminalKey::Height => format!("{} rows", context.terminal().height()),
+                TerminalKey::InsideFileView => on_off(context.terminal().inside_file_view()),
+                TerminalKey::ScrollbackMb => format!("{} MiB", context.terminal().scrollback_mb()),
+                TerminalKey::ThemeSync => on_off(context.terminal().theme_sync()),
+                TerminalKey::KeepOpenOnExit => on_off(context.terminal().keep_open_on_exit()),
+                TerminalKey::PasteOnDrop => on_off(context.terminal().paste_on_drop()),
+                TerminalKey::OpenAtHome => on_off(context.terminal().open_at_home()),
+                TerminalKey::Shell => {
+                    if context.terminal().shell().is_empty() {
+                        "$SHELL".to_owned()
+                    } else {
+                        context.terminal().shell().to_owned()
+                    }
+                }
+            },
+            SettingsRowId::PreviewWidth => format!("{} cells", context.preview_width()),
+            SettingsRowId::PreviewEnabled => on_off(context.preview_enabled()),
+            SettingsRowId::PreviewWrap => context.preview_wrap().label().to_owned(),
+            SettingsRowId::PreviewLineNumbers => on_off(context.preview_line_numbers()),
+            SettingsRowId::PreviewInfo => context.preview_info().label().to_owned(),
+            SettingsRowId::PreviewInfoDetails => on_off(context.preview_info_details()),
+            SettingsRowId::PreviewDivider => on_off(context.preview_divider()),
+            SettingsRowId::PreviewFolderStyle => context.preview_folder_style().label().to_owned(),
+            SettingsRowId::PreviewFolderSummary => on_off(context.preview_folder_summary()),
+            SettingsRowId::PreviewTreeStyle => context.preview_tree_style().label().to_owned(),
+            SettingsRowId::PreviewFolderIcons => on_off(context.preview_folder_icons()),
+            SettingsRowId::TypeToSearch => on_off(context.type_to_search()),
+            SettingsRowId::SearchArrowNavigation => on_off(context.search_arrow_navigation()),
+            SettingsRowId::RecursiveSearch => on_off(context.recursive_search()),
+            SettingsRowId::MatchHighlight => on_off(context.match_highlight()),
+            SettingsRowId::HiddenMuted => on_off(context.hidden_muted()),
+            SettingsRowId::FolderIcons => on_off(context.folder_icons()),
+            SettingsRowId::StatusEnabled => on_off(context.status_bar().enabled()),
+            SettingsRowId::StatusAlign => context.status_bar().align().label().to_owned(),
+            SettingsRowId::StatusPadding => format!("{} cells", context.status_bar().padding()),
+            SettingsRowId::StatusSurface => context.status_bar().surface().label().to_owned(),
+            SettingsRowId::StatusCount => context.status_bar().count().label().to_owned(),
+            SettingsRowId::StatusShowSize => on_off(context.status_bar().show_size()),
+            SettingsRowId::StatusSizeFormat => context.status_bar().size_format().label().to_owned(),
+            SettingsRowId::StatusShowHidden => on_off(context.status_bar().show_hidden()),
+            SettingsRowId::StatusShowBreakdown => on_off(context.status_bar().show_breakdown()),
+            SettingsRowId::StatusShowSort => on_off(context.status_bar().show_sort()),
+            SettingsRowId::StatusShowView => on_off(context.status_bar().show_view()),
+            SettingsRowId::StatusClick => context.status_bar().click().label().to_owned(),
+            SettingsRowId::StatusPosition => context.status_bar().position().label().to_owned(),
+            SettingsRowId::StatusTransient => on_off(context.status_bar().transient()),
+            SettingsRowId::StatusTransientMs => format!("{} ms", context.status_bar().transient_ms()),
+            SettingsRowId::StatusTransientNavigation => on_off(context.status_bar().transient_navigation()),
+            SettingsRowId::DebugOverlay => on_off(context.overlay_visible()),
+            SettingsRowId::DebugOverlayCorner => context.overlay_corner().label().to_owned(),
+            SettingsRowId::WindowedRendering
+            | SettingsRowId::StreamedLoading
+            | SettingsRowId::Thumbnails
+            | SettingsRowId::ThumbnailFileCap
+            | SettingsRowId::ThumbnailCache
+            | SettingsRowId::IconCache
+            | SettingsRowId::ArchiveIndexCache => performance::row_value(id, context),
+            SettingsRowId::SmoothScrolling => on_off(context.smooth_scrolling()),
+            SettingsRowId::SmoothScrollMs => {
+                if context.smooth_scroll_ms() == 0 {
+                    "Instant".to_owned()
+                } else {
+                    format!("{} ms", context.smooth_scroll_ms())
+                }
+            }
+            SettingsRowId::NotificationDurationMs => format!("{} ms", context.notifications().duration().get()),
+            SettingsRowId::NotificationDesktop => context.notifications().desktop().label().to_owned(),
+            SettingsRowId::NotificationAnimation => on_off(context.notifications().animation()),
+            SettingsRowId::ContextEnabled => on_off(context.context_menu().enabled()),
+            SettingsRowId::ContextShowIcons => on_off(context.context_menu().show_icons()),
+            SettingsRowId::ContextShowShortcuts => on_off(context.context_menu().show_shortcuts()),
+            SettingsRowId::ContextLabelCounts => on_off(context.context_menu().label_counts()),
+            SettingsRowId::ContextShowHeader => on_off(context.context_menu().show_header()),
+            SettingsRowId::ContextShowCustomizeRow => on_off(context.context_menu().show_customize_row()),
+            SettingsRowId::ContextTypeAhead => on_off(context.context_menu().type_ahead()),
+            SettingsRowId::ContextAnimateReorder => on_off(context.context_menu().animate_reorder()),
+            SettingsRowId::ContextReorderMs => format!("{} ms", context.context_menu().reorder_ms()),
+            // Reset, clear, and binding rows are built by their own modules;
+            // this arm only keeps the match exhaustive over every row id.
+            SettingsRowId::ResetDefaults | SettingsRowId::ClearCache | SettingsRowId::Binding(_) => String::new(),
+            SettingsRowId::KeymapPreset => match context.keys().preset() {
+                KeymapPreset::Tfm => "Tfm".to_owned(),
+                KeymapPreset::Yazi => "Yazi".to_owned(),
+            },
+        }
+    }
+}

@@ -20,7 +20,10 @@
 //! - A child read failure marks that folder capped; it never fails the whole
 //!   preview.
 //! - A failed top-level open returns the error and no partial summary.
+//! - An archive folder projects the member index's children and never opens a
+//!   real directory.
 
+use crate::fs::archive::index::{ArchiveIndex, MemberKind};
 use crate::sys::dir::{DirectoryStream, open_dir, open_dir_at};
 use crate::sys::stat::{is_dir, stat_at};
 use rustix::fd::OwnedFd;
@@ -251,6 +254,59 @@ pub fn read_folder(path: &Path, cap: usize) -> Result<FolderPreview, Errno> {
     Ok(FolderPreview { summary, entries })
 }
 
+/// Project one directory inside an archive from its member index.
+///
+/// This is the folder read for a synthetic archive address: it visits the
+/// index's direct children under the same shared entry budget and depth cap as
+/// a real scan, and never opens a directory or stats a member.
+#[must_use]
+pub fn read_archive_folder(index: &ArchiveIndex, dir: &Path, cap: usize) -> FolderPreview {
+    let mut summary = FolderSummary::default();
+    let mut budget = cap;
+    let (entries, capped) = project_archive(index, dir, cap, TREE_DEPTH, &mut budget, Some(&mut summary));
+    summary.capped = capped;
+    FolderPreview { summary, entries }
+}
+
+/// Project one index directory, then recurse into its folders within `budget`.
+fn project_archive(
+    index: &ArchiveIndex,
+    dir: &Path,
+    max: usize,
+    depth: u8,
+    budget: &mut usize,
+    mut summary: Option<&mut FolderSummary>,
+) -> (Vec<FolderEntry>, bool) {
+    let children = index.children(dir);
+    let mut capped = children.len() > max;
+    let mut entries = Vec::with_capacity(children.len().min(max));
+    for child in children.into_iter().take(max) {
+        if *budget == 0 {
+            capped = true;
+            break;
+        }
+        *budget = budget.saturating_sub(1);
+        let name = child.name.to_string_lossy().into_owned();
+        let folder = child.meta.kind == MemberKind::Directory;
+        if let Some(summary) = summary.as_deref_mut() {
+            count_entry(summary, &name, folder);
+        }
+        let kind = if folder {
+            let (children, child_capped) = if depth <= 1 || *budget == 0 {
+                (Vec::new(), true)
+            } else {
+                project_archive(index, &child.path, *budget, depth - 1, budget, None)
+            };
+            FolderEntryKind::Folder { children, capped: child_capped }
+        } else {
+            FolderEntryKind::File
+        };
+        entries.push(FolderEntry { name, kind });
+    }
+    entries.sort_by(compare);
+    (entries, capped)
+}
+
 /// Scan one directory handle, then recurse into its folders within `budget`.
 ///
 /// `max` bounds this level; `budget` is shared by the whole tree and drops by
@@ -289,15 +345,7 @@ fn scan(
             || (file_type == FileType::Unknown
                 && stat_at(stream.as_fd(), Path::new(&name)).is_ok_and(|stat| is_dir(&stat)));
         if let Some(summary) = summary.as_deref_mut() {
-            summary.total = summary.total.saturating_add(1);
-            if name.starts_with('.') {
-                summary.hidden = summary.hidden.saturating_add(1);
-            }
-            if folder {
-                summary.folders = summary.folders.saturating_add(1);
-            } else {
-                summary.files = summary.files.saturating_add(1);
-            }
+            count_entry(summary, &name, folder);
         }
         let kind = if folder {
             let (children, child_capped) = read_children(stream.as_fd(), &name, depth, budget);
@@ -322,6 +370,19 @@ fn read_children(parent: &OwnedFd, name: &str, depth: u8, budget: &mut usize) ->
     match scan(child, *budget, depth - 1, budget, None) {
         Ok((children, capped)) => (children, capped),
         Err(_) => (Vec::new(), true),
+    }
+}
+
+/// Add one kept top-level entry to the summary.
+fn count_entry(summary: &mut FolderSummary, name: &str, folder: bool) {
+    summary.total = summary.total.saturating_add(1);
+    if name.starts_with('.') {
+        summary.hidden = summary.hidden.saturating_add(1);
+    }
+    if folder {
+        summary.folders = summary.folders.saturating_add(1);
+    } else {
+        summary.files = summary.files.saturating_add(1);
     }
 }
 

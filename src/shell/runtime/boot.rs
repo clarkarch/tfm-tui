@@ -36,6 +36,9 @@ impl ShellRuntime {
             devices_probe,
             listing_backend,
         } = startup;
+        // Extra preview grammars register lazily; each query compiles the first
+        // time a preview shows its language, never here at boot.
+        crate::preview::syntax::register();
         let state = ShellState::new_with_settings(
             super::super::layout::ShellViewport { width: app.size().0, height: app.size().1 },
             ui,

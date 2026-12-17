@@ -1,13 +1,15 @@
 //! Observable tests for the preview domain invariants.
 
 use super::folder::read_folder;
-use super::read::{PrivilegedRead, read_file};
+use super::read::{PrivilegedRead, read_child_head, read_file};
 use super::{
     BINARY_PROBE, ContentKey, FOLDER_CAP, FolderEntry, FolderEntryKind, InfoMode, MediaKind, PreviewContent, TEXT_HEAD,
-    code_filetype, header_rows, is_markdown, is_text_like, media_kind,
+    TextHead, code_filetype, header_rows, is_markdown, is_text_like, media_kind,
 };
 use crate::config::preview::{FolderStyle, TreeStyle};
+use crate::sys::file::CappedRead;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -39,7 +41,7 @@ impl Drop for TempTree {
 struct NoPrivilege;
 
 impl PrivilegedRead for NoPrivilege {
-    fn read(&self, _path: &Path, _cap: usize) -> Option<Vec<u8>> {
+    fn read(&self, _path: &Path, _cap: usize) -> Option<CappedRead> {
         None
     }
 }
@@ -47,9 +49,64 @@ impl PrivilegedRead for NoPrivilege {
 struct FakePrivilege(Vec<u8>);
 
 impl PrivilegedRead for FakePrivilege {
-    fn read(&self, _path: &Path, cap: usize) -> Option<Vec<u8>> {
-        Some(self.0.iter().copied().take(cap).collect())
+    fn read(&self, _path: &Path, cap: usize) -> Option<CappedRead> {
+        Some(CappedRead { bytes: self.0.iter().copied().take(cap).collect(), truncated: self.0.len() > cap })
     }
+}
+
+/// Write one uncompressed tar with the given members.
+fn tar_archive(tree: &TempTree, name: &str, members: &[(&str, &[u8])]) -> PathBuf {
+    let path = tree.join(name);
+    let file = std::fs::File::create(&path).expect("the tar file");
+    let mut builder = tar::Builder::new(file);
+    for (member, data) in members {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(u64::try_from(data.len()).expect("a size"));
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, *member, *data).expect("the member");
+    }
+    builder.finish().expect("the tar finishes");
+    path
+}
+
+/// One archive address for an inner path.
+fn archive_address(archive: &Path, inner: &str) -> PathBuf {
+    PathBuf::from(crate::fs::archive::scheme::format(archive, Path::new(inner)))
+}
+
+/// Spawn one shell program with piped stdout, as the privileged read does.
+fn spawn_head(program: &str) -> Child {
+    Command::new("sh")
+        .arg("-c")
+        .arg(program)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the test program should spawn")
+}
+
+#[test]
+fn a_child_larger_than_the_cap_yields_a_truncated_head_not_none() {
+    let mut child = spawn_head("head -c 200000 /dev/zero");
+    let read = read_child_head(&mut child, 4096).expect("a capped head survives the child's SIGPIPE");
+    assert_eq!(read.bytes.len(), 4096);
+    assert!(read.truncated);
+}
+
+#[test]
+fn a_child_of_exactly_the_cap_reports_complete() {
+    let mut child = spawn_head("head -c 4096 /dev/zero");
+    let read = read_child_head(&mut child, 4096).expect("the child's output is readable");
+    assert_eq!(read.bytes.len(), 4096);
+    assert!(!read.truncated, "the probe found end of file, so the read is complete");
+}
+
+#[test]
+fn a_failing_child_with_no_output_yields_none() {
+    let mut child = spawn_head("exit 1");
+    assert!(read_child_head(&mut child, 4096).is_none());
 }
 
 #[test]
@@ -113,7 +170,7 @@ fn the_reader_caps_and_reports_truncation() {
     let tree = TempTree::new();
     let path = tree.join("big.txt");
     std::fs::write(&path, vec![b'x'; TEXT_HEAD + 50]).expect("the file should be written");
-    let (key, content) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    let (key, content) = read_file(&path, TEXT_HEAD, &NoPrivilege, None);
     assert_eq!(key.size(), u64::try_from(TEXT_HEAD + 50).expect("small"));
     let PreviewContent::Text { head } = content else {
         panic!("the file is text");
@@ -129,7 +186,7 @@ fn a_nul_byte_in_the_probe_prefix_is_binary() {
     let mut bytes = vec![b'a'; BINARY_PROBE - 1];
     bytes.push(0);
     std::fs::write(&path, bytes).expect("the file should be written");
-    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege, None);
     assert_eq!(content, PreviewContent::Binary);
 }
 
@@ -138,7 +195,7 @@ fn invalid_utf8_decodes_lossily_instead_of_failing() {
     let tree = TempTree::new();
     let path = tree.join("latin1.txt");
     std::fs::write(&path, [b'h', b'i', 0xff, 0xfe]).expect("the file should be written");
-    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege, None);
     let PreviewContent::Text { head } = content else {
         panic!("the bytes are text");
     };
@@ -151,14 +208,14 @@ fn an_empty_file_is_empty() {
     let tree = TempTree::new();
     let path = tree.join("empty.txt");
     std::fs::write(&path, b"").expect("the file should be written");
-    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege, None);
     assert_eq!(content, PreviewContent::Empty);
 }
 
 #[test]
 fn a_missing_file_is_unreadable_quietly() {
     let tree = TempTree::new();
-    let (key, content) = read_file(&tree.join("gone.txt"), TEXT_HEAD, &NoPrivilege);
+    let (key, content) = read_file(&tree.join("gone.txt"), TEXT_HEAD, &NoPrivilege, None);
     assert_eq!(key.path(), tree.join("gone.txt"));
     let PreviewContent::Unreadable { reason } = content else {
         panic!("a missing file is unreadable");
@@ -167,13 +224,87 @@ fn a_missing_file_is_unreadable_quietly() {
 }
 
 #[test]
-fn an_archive_member_is_never_opened() {
+fn an_archive_member_without_an_index_is_unreadable() {
     let path = Path::new("archive:///tmp/a.zip!/member.txt");
-    let (_, content) = read_file(path, TEXT_HEAD, &NoPrivilege);
+    let (_, content) = read_file(path, TEXT_HEAD, &NoPrivilege, None);
     let PreviewContent::Unreadable { reason } = content else {
         panic!("an archive member is not a file");
     };
-    assert!(reason.contains("Archive members"));
+    assert!(reason.contains("Archive previews"));
+}
+
+#[test]
+fn archive_file_members_settle_as_text_markdown_and_binary() {
+    let tree = TempTree::new();
+    let archive = tar_archive(
+        &tree,
+        "members.tar",
+        &[("notes.txt", b"hello\n"), ("readme.md", b"# Title\n"), ("blob.bin", b"a\0b")],
+    );
+    let cache = crate::fs::archive::ArchiveIndexCache::default();
+    let read = |inner: &str| {
+        let address = archive_address(&archive, inner);
+        read_file(&address, TEXT_HEAD, &NoPrivilege, Some(&cache)).1
+    };
+    assert_eq!(
+        read("notes.txt"),
+        PreviewContent::Text { head: TextHead { text: "hello\n".to_owned(), truncated: false } }
+    );
+    assert!(
+        matches!(read("readme.md"), PreviewContent::Markdown { text, truncated: false } if text == "# Title\n"),
+        "a Markdown member renders as Markdown"
+    );
+    assert_eq!(read("blob.bin"), PreviewContent::Binary, "the NUL probe still decides");
+}
+
+#[test]
+fn an_archive_directory_projects_its_children() {
+    let tree = TempTree::new();
+    let archive = tar_archive(&tree, "folder.tar", &[("dir/a.txt", b"a"), ("dir/sub/b.md", b"# b"), ("top.txt", b"t")]);
+    let cache = crate::fs::archive::ArchiveIndexCache::default();
+    let address = archive_address(&archive, "dir");
+    let (_, content) = read_file(&address, TEXT_HEAD, &NoPrivilege, Some(&cache));
+    let PreviewContent::Folder(folder) = content else {
+        panic!("an archive directory projects a folder");
+    };
+    assert_eq!(folder.summary.total, 2);
+    assert_eq!(folder.summary.folders, 1);
+    assert_eq!(folder.summary.files, 1);
+    let names: Vec<&str> = folder.entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, vec!["sub", "a.txt"], "folders first, then by name");
+    let FolderEntryKind::Folder { children, .. } = &folder.entries[0].kind else {
+        panic!("sub is a folder");
+    };
+    assert_eq!(children.len(), 1, "the nested child is projected within the budget");
+    assert_eq!(children[0].name, "b.md");
+}
+
+#[test]
+fn media_inside_an_archive_stays_a_message() {
+    let tree = TempTree::new();
+    let archive = tar_archive(&tree, "media.tar", &[("image.png", b"\x89PNG\r\n")]);
+    let cache = crate::fs::archive::ArchiveIndexCache::default();
+    let address = archive_address(&archive, "image.png");
+    let (_, content) = read_file(&address, TEXT_HEAD, &NoPrivilege, Some(&cache));
+    let PreviewContent::Unreadable { reason } = content else {
+        panic!("an image member is a message");
+    };
+    assert!(reason.contains("Media inside archives"), "{reason}");
+}
+
+#[test]
+fn an_archive_member_head_stops_at_the_cap() {
+    let tree = TempTree::new();
+    let big = vec![b'x'; TEXT_HEAD + 50];
+    let archive = tar_archive(&tree, "big.tar", &[("big.txt", &big)]);
+    let cache = crate::fs::archive::ArchiveIndexCache::default();
+    let address = archive_address(&archive, "big.txt");
+    let (_, content) = read_file(&address, TEXT_HEAD, &NoPrivilege, Some(&cache));
+    let PreviewContent::Text { head } = content else {
+        panic!("a big text member is text");
+    };
+    assert!(head.truncated);
+    assert_eq!(head.text.len(), TEXT_HEAD);
 }
 
 #[test]
@@ -181,7 +312,7 @@ fn a_markdown_file_settles_as_markdown() {
     let tree = TempTree::new();
     let path = tree.join("notes.md");
     std::fs::write(&path, "# Title\n\nBody\n").expect("the file should be written");
-    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    let (_, content) = read_file(&path, TEXT_HEAD, &NoPrivilege, None);
     let PreviewContent::Markdown { text, truncated } = content else {
         panic!("markdown is rendered as markdown");
     };
@@ -200,13 +331,13 @@ fn a_denied_open_uses_one_quiet_privileged_read() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("the mode should set");
 
-    let (_, content) = read_file(&path, TEXT_HEAD, &FakePrivilege(b"secret".to_vec()));
+    let (_, content) = read_file(&path, TEXT_HEAD, &FakePrivilege(b"secret".to_vec()), None);
     let PreviewContent::Text { head } = content else {
         panic!("the privileged read settles as text");
     };
     assert_eq!(head.text, "secret");
 
-    let (_, denied) = read_file(&path, TEXT_HEAD, &NoPrivilege);
+    let (_, denied) = read_file(&path, TEXT_HEAD, &NoPrivilege, None);
     assert_eq!(denied, PreviewContent::Unreadable { reason: "Permission denied.".to_owned() });
 
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("the mode restores");

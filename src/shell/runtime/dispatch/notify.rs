@@ -1,12 +1,12 @@
 //! Toast pushes, timers, pointer input, and operation events.
 
-use super::super::ShellRuntime;
-use crate::notify::{HoldReason, ProgressEvent, ToastDraft, ToastId, ToastKind};
+use super::super::{RuntimeEvent, ShellRuntime};
+use crate::notify::{Effect as ToastEffect, HoldReason, ProgressEvent, ToastDraft, ToastId, ToastKind};
 use crate::ops::OpEvent;
 use crate::shell::notify_view::ProgressAction;
 use opentui::prelude::App;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(crate) fn push(runtime: &mut ShellRuntime, app: &App, draft: ToastDraft) {
     let (width, height) = app.size();
@@ -153,4 +153,77 @@ pub(crate) fn op(runtime: &mut ShellRuntime, app: &App, event: &OpEvent) {
 
 pub(crate) fn op_toast_due(runtime: &mut ShellRuntime, app: &App, batch: u64, generation: u64) {
     runtime.handle_op_toast_due(app, batch, generation);
+}
+
+impl ShellRuntime {
+    pub(in crate::shell::runtime) fn sync_toasts(&mut self, app: &App) {
+        if self.toasts.revision() == self.notify.model().revision() {
+            return;
+        }
+        let (width, height) = app.size();
+        let resolved = self.published_theme;
+        let animation = self.state.notifications().animation();
+        let icons = self.state.icons();
+        self.toasts.sync(self.notify.model(), (width, height), &mut self.icon_runtime, icons, &resolved, animation);
+        self.toast_gate.set(self.notify.is_visible());
+    }
+
+    pub(in crate::shell::runtime) fn apply_toast_effects(&mut self, app: &App, effects: Vec<ToastEffect>) {
+        let mut sync = false;
+        for effect in effects {
+            match effect {
+                ToastEffect::Sync | ToastEffect::OverflowChanged => sync = true,
+                ToastEffect::ArmExpiry { id, generation, after_ms } => {
+                    if let Some((timer, _, _)) = self.toast_expiry.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                    let proxy = self.proxy.clone();
+                    let timer = app.set_timeout(Duration::from_millis(after_ms), move |_| {
+                        let _ = proxy.send(RuntimeEvent::ToastExpire { id, generation });
+                    });
+                    self.toast_expiry.insert(id, (timer, Instant::now() + Duration::from_millis(after_ms), generation));
+                }
+                ToastEffect::CancelExpiry(id) => {
+                    if let Some((timer, _, _)) = self.toast_expiry.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                }
+                ToastEffect::ArmCollapse { id, generation, after_ms } => {
+                    if let Some((timer, _)) = self.toast_collapse.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                    let proxy = self.proxy.clone();
+                    let timer = app.set_timeout(Duration::from_millis(after_ms), move |_| {
+                        let _ = proxy.send(RuntimeEvent::ToastCollapse { id, generation });
+                    });
+                    self.toast_collapse.insert(id, (timer, generation));
+                }
+                ToastEffect::CancelCollapse(id) => {
+                    if let Some((timer, _)) = self.toast_collapse.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                }
+                ToastEffect::Fade { id, token, animated } => {
+                    if let Some((timer, _, _)) = self.toast_expiry.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                    if let Some((timer, _)) = self.toast_collapse.remove(&id) {
+                        app.cancel_timer(timer);
+                    }
+                    self.toasts.fade(id, token, animated);
+                }
+                ToastEffect::Removed(id) => self.toasts.remove(id),
+                ToastEffect::DesktopNotice { title, message } => {
+                    if let Ok(mut sent) = self.desktop_sent.lock() {
+                        sent.push(message.clone());
+                    }
+                    let _ = app.notify(&message, Some(&title));
+                }
+            }
+        }
+        if sync {
+            self.sync_toasts(app);
+        }
+        self.toast_gate.set(self.notify.is_visible());
+    }
 }

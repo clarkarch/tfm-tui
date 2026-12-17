@@ -199,6 +199,7 @@ impl PreviewView {
         self.scroll.visible(true);
         self.mounted = Body::Text { code: code.clone(), numbers: numbers.clone() };
         self.apply_wrap(app);
+        self.restyle_body();
     }
 
     /// Mount a Markdown body.
@@ -208,6 +209,7 @@ impl PreviewView {
         self.scroll.visible(true);
         self.mounted = Body::Markdown { markdown: markdown.clone() };
         self.apply_wrap(app);
+        self.restyle_body();
     }
 
     /// Mount folder rows, each with an optional fixed 2x1 icon slot.
@@ -410,6 +412,15 @@ impl PreviewView {
         self.rule.border_color(theme.border);
         self.message.fg(theme.muted);
         self.scroll.scrollbar_colors(theme.thumb, theme.track);
+        self.restyle_body();
+    }
+
+    /// Recolor the mounted body from the current theme and resolved palette.
+    ///
+    /// Every `show_*` mounts a fresh widget, so it calls this too: otherwise a
+    /// body mounted after the last theme publish keeps the widget defaults
+    /// until the next theme change.
+    fn restyle_body(&mut self) {
         let resolved = self.resolved;
         match &self.mounted {
             Body::Text { code, numbers } => {
@@ -419,11 +430,13 @@ impl PreviewView {
             }
             Body::Markdown { markdown } => {
                 let syntax = syntax_theme(&resolved);
-                markdown.colors(MarkdownColors::from_theme(&theme)).syntax_theme(syntax);
+                markdown.colors(MarkdownColors::from_theme(&self.theme)).syntax_theme(syntax);
             }
             Body::Folder { rows } => {
                 for row in rows {
-                    row.label.fg(to_open_color(self.row_color(row.tone)));
+                    let color = to_open_color(self.row_color(row.tone));
+                    row.prefix.fg(color);
+                    row.label.fg(color);
                 }
             }
             Body::Empty | Body::Message | Body::Image => {}
@@ -435,7 +448,8 @@ impl PreviewView {
         self.resolved = resolved;
     }
 
-    /// Apply the region size, visibility, and header row budget.
+    /// Apply the region size, visibility, header row budget, and the rows the
+    /// shell notice actually takes.
     pub(crate) fn apply_layout(
         &mut self,
         layout: ShellLayout,
@@ -443,8 +457,9 @@ impl PreviewView {
         terminal: TerminalSpace,
         ui_style: crate::config::UiStyle,
         header_rows: u16,
+        notice_rows: u16,
     ) {
-        let (width, height) = layout.preview_content_size(viewport, terminal, ui_style, header_rows);
+        let (width, height) = layout.preview_content_size(viewport, terminal, ui_style, header_rows, notice_rows);
         let vertical_chrome = match ui_style {
             crate::config::UiStyle::Solid => 0,
             crate::config::UiStyle::Outline => 2,
@@ -456,6 +471,7 @@ impl PreviewView {
         self.image.reserve_thumbnail_slot(width.max(1), height.max(1));
         self.body.width(width);
         self.body_width = width;
+        let mut widest = self.widest;
         if self.wrap != WrapMode::None {
             match &self.mounted {
                 Body::Text { numbers, .. } => {
@@ -468,9 +484,16 @@ impl PreviewView {
                         row.label.width(Length::Cells(f32::from(width.saturating_sub(icon).saturating_sub(prefix))));
                     }
                 }
-                Body::Empty | Body::Message | Body::Markdown { .. } | Body::Image => {}
+                // Markdown wraps at the viewport, so a resize must move its
+                // width with the body instead of leaving the old one behind.
+                Body::Markdown { markdown } => {
+                    widest = width.max(1);
+                    markdown.width(Length::Cells(f32::from(widest)));
+                }
+                Body::Empty | Body::Message | Body::Image => {}
             }
         }
+        self.widest = widest;
         self.apply_scroll_axes();
     }
 
@@ -579,17 +602,64 @@ fn expand_tabs(line: &str, tab_width: u32, measure: &dyn Fn(&str) -> u32) -> Str
 /// Build the syntax palette from the resolved theme's syntax colors.
 fn syntax_theme(resolved: &ResolvedTheme) -> SyntaxTheme {
     let fg = |color: crate::theme::Color| Style::new().fg(to_open_color(color));
+    let bold = |color: crate::theme::Color| fg(color).bold();
+    let italic = |color: crate::theme::Color| fg(color).italic();
     SyntaxTheme::new()
-        .style("keyword", fg(resolved.syntax_keyword).bold())
+        // Uncaptured text keeps the pane's normal text color instead of the
+        // terminal default, which is what made mixed captures look patchy.
+        .style("default", fg(resolved.text_base))
+        .style("comment", italic(resolved.syntax_comment))
+        .style("comment.documentation", italic(resolved.syntax_comment))
+        .style("keyword", fg(resolved.syntax_keyword))
+        .style("keyword.function", fg(resolved.syntax_function))
+        .style("keyword.operator", fg(resolved.syntax_operator))
+        .style("keyword.import", fg(resolved.syntax_keyword))
+        .style("keyword.directive", fg(resolved.syntax_keyword))
+        .style("conditional", fg(resolved.syntax_keyword))
+        .style("repeat", fg(resolved.syntax_keyword))
+        .style("include", fg(resolved.syntax_keyword))
+        .style("exception", fg(resolved.syntax_keyword))
         .style("string", fg(resolved.syntax_string))
-        .style("comment", fg(resolved.syntax_comment).italic())
+        .style("string.escape", fg(resolved.syntax_operator))
+        .style("string.special", fg(resolved.syntax_type))
         .style("number", fg(resolved.syntax_number))
+        .style("constant", fg(resolved.syntax_number))
+        .style("constant.builtin", fg(resolved.syntax_number))
+        .style("boolean", fg(resolved.syntax_number))
         .style("type", fg(resolved.syntax_type))
+        .style("type.builtin", fg(resolved.syntax_type))
+        .style("type.qualifier", fg(resolved.syntax_keyword))
+        .style("attribute", fg(resolved.syntax_type))
+        .style("label", fg(resolved.syntax_type))
+        .style("namespace", fg(resolved.syntax_type))
+        .style("tag", fg(resolved.syntax_type))
         .style("function", fg(resolved.syntax_function))
+        .style("function.method", fg(resolved.syntax_function))
+        .style("function.macro", fg(resolved.syntax_function))
+        .style("constructor", fg(resolved.syntax_function))
         .style("property", fg(resolved.syntax_property))
+        .style("field", fg(resolved.syntax_property))
         .style("variable", fg(resolved.syntax_variable))
+        .style("variable.parameter", fg(resolved.syntax_variable))
+        .style("variable.builtin", fg(resolved.syntax_property))
         .style("operator", fg(resolved.syntax_operator))
         .style("punctuation", fg(resolved.syntax_punctuation))
+        .style("punctuation.bracket", fg(resolved.text_muted))
+        .style("punctuation.delimiter", fg(resolved.text_muted))
+        // Markdown's own grammar uses text.* and markup.* names.
+        .style("text.title", bold(resolved.accent))
+        .style("text.literal", fg(resolved.syntax_string))
+        .style("text.reference", fg(resolved.syntax_operator))
+        .style("text.emphasis", italic(resolved.text_base))
+        .style("text.strong", bold(resolved.text_base))
+        .style("text.uri", fg(resolved.syntax_operator))
+        .style("text.raw", fg(resolved.syntax_string))
+        .style("markup.heading", bold(resolved.accent))
+        .style("markup.bold", bold(resolved.text_base))
+        .style("markup.italic", italic(resolved.text_base))
+        .style("markup.raw", fg(resolved.syntax_string))
+        .style("markup.link", fg(resolved.syntax_operator))
+        .style("markup.list", fg(resolved.syntax_keyword))
 }
 
 #[cfg(test)]
@@ -597,9 +667,9 @@ mod tests {
     use super::{FolderRowSpec, FolderTone, InfoPaint, PreviewView};
     use crate::browser::geometry::WrapMode;
     use crate::icons::IconRecipe;
-    use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
+    use crate::theme::{TerminalThemeInput, ThemeOverrides, ThemeSettings, resolve};
     use opentui::prelude::{Container, ScrollAction, Widget};
-    use opentui::testing::TestApp;
+    use opentui::testing::{Capture, TestApp};
     use opentui::widget::{Code, LineNumbers};
 
     fn build(app: &TestApp) -> PreviewView {
@@ -609,21 +679,37 @@ mod tests {
         PreviewView::new(app, app.theme(), resolved)
     }
 
-    fn lay_out(view: &mut PreviewView, header_rows: u16) {
+    fn lay_out_at(view: &mut PreviewView, header_rows: u16, preview_width: u16) {
         let viewport = crate::shell::layout::ShellViewport { width: 120, height: 24 };
         view.apply_layout(
             crate::shell::layout::ShellLayout::calculate(
                 viewport,
                 24,
                 true,
-                40,
+                preview_width,
                 crate::config::TERMINAL_HEIGHT_DEFAULT,
             ),
             viewport,
             crate::shell::layout::TerminalSpace::Closed,
             crate::config::UiStyle::Solid,
             header_rows,
+            1,
         );
+    }
+
+    fn lay_out(view: &mut PreviewView, header_rows: u16) {
+        lay_out_at(view, header_rows, 40);
+    }
+
+    fn cell_with_symbol<'a>(frame: &'a Capture, symbol: &str) -> &'a opentui::testing::Cell {
+        (0..frame.height)
+            .find_map(|y| {
+                (0..frame.width).find_map(|x| {
+                    let cell = frame.cell(x, y)?;
+                    (cell.symbol == symbol).then_some(cell)
+                })
+            })
+            .expect("the symbol paints")
     }
 
     #[test]
@@ -673,6 +759,23 @@ mod tests {
         let frame = app.render();
         assert!(frame.text().contains("fn main()"), "the code column paints, not only the gutter:\n{}", frame.text());
         assert!(frame.text().contains("token"), "the line paints whole:\n{}", frame.text());
+    }
+
+    #[test]
+    fn a_mounted_code_body_is_highlighted_without_a_theme_change() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let code = Code::new(&app).set_code("fn main() {}").filetype(Some("rust"));
+        let numbers = LineNumbers::new(&app, &code);
+        view.show_text(&app, &code, &numbers);
+        lay_out(&mut view, 0);
+        app.root().add(view.root());
+        let frame = app.render();
+        assert_eq!(
+            cell_with_symbol(&frame, "f").fg,
+            crate::shell::theme_adapter::to_open_color(view.resolved.syntax_keyword),
+            "the keyword takes its capture style on first mount, not only after a theme change"
+        );
     }
 
     #[test]
@@ -837,6 +940,51 @@ mod tests {
         view.set_wrap(&app, WrapMode::Word);
         let _ = app.render();
         assert!(markdown.rect().width < unwrapped, "wrapping narrows the Markdown to the viewport");
+    }
+
+    #[test]
+    fn a_wrapped_markdown_body_follows_the_body_width_on_resize() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let markdown = opentui::widget::Markdown::new(&app).set_markdown("alpha ".repeat(40));
+        view.show_markdown(&app, &markdown);
+        lay_out(&mut view, 0);
+        view.set_wrap(&app, WrapMode::Word);
+        app.root().add(view.root());
+        let _ = app.render();
+        let narrow = markdown.rect().width;
+
+        lay_out_at(&mut view, 0, 60);
+        let _ = app.render();
+        assert_eq!(markdown.rect().width, narrow + 20.0, "a wrapped Markdown follows the wider body");
+    }
+
+    #[test]
+    fn a_theme_change_recolors_the_folder_row_prefix() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let rows = [FolderRowSpec {
+            prefix: "¶ ".to_owned(),
+            text: "src/".to_owned(),
+            tone: FolderTone::Folder,
+            recipe: None,
+        }];
+        view.show_folder_rows(&app, &rows);
+        lay_out(&mut view, 0);
+        app.root().add(view.root());
+        let before = cell_with_symbol(&app.render(), "¶").fg;
+
+        let mut overrides = ThemeOverrides::default();
+        overrides.set("accent", crate::theme::Color::from_rgb(0xff, 0x00, 0x88)).expect("accent is a flat override");
+        let mut settings = ThemeSettings::default();
+        settings.set_overrides(overrides);
+        let resolved = *resolve(&settings, &TerminalThemeInput::new()).expect("the changed theme resolves").theme();
+        view.set_resolved_theme(resolved);
+        view.apply_theme(app.theme());
+
+        let after = cell_with_symbol(&app.render(), "¶").fg;
+        assert_ne!(after, before, "the prefix follows the changed accent");
+        assert_eq!(after, super::to_open_color(resolved.accent), "the prefix takes its row tone");
     }
 
     #[test]
