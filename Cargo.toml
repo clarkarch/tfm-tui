@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+# The low-level comparison harness needs rustix's clock API; off by default.
+lowlevel-benchmark = ["rustix/time"]
+
 [dependencies]
 # We keep upstream's crate names, so Rust code still imports `opentui`. Swapping
 # forks changes the source, not our imports. The fork includes the native Linux
@@ -139,3 +143,8 @@ unwrap_used = "deny"
 [[example]]
 name = "hash-probe"
 path = "scripts/hash-probe.rs"
+
+[[example]]
+name = "lowlevel-benchmark"
+path = "scripts/lowlevel-benchmark.rs"
+required-features = ["lowlevel-benchmark"]
