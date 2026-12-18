@@ -1,23 +1,14 @@
-//! Key capture, action routing, and binding reloads.
+//! Key capture and the framework gates in front of action routing.
 //!
 //! Capture and toolbar routing run before the workspace because they are
 //! modal: a capture owns every key, an open toolbar control owns every key.
-//! Workspace actions then route by focused region, so a sidebar focus never
-//! reaches a file-area action.
+//! The routed actions themselves live in [`super::actions`].
 
-use super::ShellRuntime;
-use super::files::MoveDirection;
-use super::notify_ops::OperationPlace;
-use super::terminal::TerminalHost;
 use super::{MenuKey, RuntimeEvent};
-use crate::browser::{Event as BrowserEvent, FocusMove};
-use crate::fs::location::Location;
 use crate::keys::action::Action;
 use crate::keys::capture::{CaptureEvent, CaptureState};
-use crate::keys::presets::canonical_shortcut;
-use crate::places;
 use crate::shell::menu_view::{MenuInputAdapter, menu_key};
-use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
+use crate::shell::state::{FocusTarget, ShellEvent};
 use crate::shell::top_bar::{ToolbarInputAdapter, sort_move_for_key};
 use crate::shell::view::ShellFocusAdapter;
 use opentui::input::KeyEventKind;
@@ -166,336 +157,6 @@ impl CaptureGate {
     }
 }
 
-impl ShellRuntime {
-    /// Reload the keymap layer and publish the live app-level shortcuts.
-    pub(super) fn reload_bindings(&mut self, app: &App) {
-        let table = self.state.key_config().binding_table();
-        let errors = self.keybindings.reload(&app.proxy(), &table);
-        self.state
-            .set_binding_errors(errors.into_iter().map(|error| (error.action(), error.message().to_owned())).collect());
-        let app_keys = table
-            .entries()
-            .filter(|(action, _)| action.is_app_level())
-            .flat_map(|(action, shortcuts)| {
-                shortcuts.iter().filter_map(move |shortcut| canonical_shortcut(shortcut).map(|s| (s, action)))
-            })
-            .collect();
-        self.menu.set_app_keys(app_keys);
-        let nav = table
-            .entries()
-            .filter(|(action, _)| {
-                matches!(
-                    action,
-                    Action::MoveUp | Action::MoveDown | Action::MoveLeft | Action::MoveRight | Action::Open
-                )
-            })
-            .flat_map(|(action, shortcuts)| {
-                shortcuts.iter().filter_map(move |shortcut| canonical_shortcut(shortcut).map(|s| (s, action)))
-            })
-            .collect();
-        self.dialog_gate.set_nav(nav);
-        let duplicates = table.conflicts();
-        if !duplicates.is_empty() {
-            self.push_info(
-                app,
-                &format!("Duplicate shortcuts: the first shortcut wins for {}.", duplicates.join("; ")),
-            );
-        }
-    }
-
-    pub(super) fn dispatch_action(&mut self, cx: &mut Cx<'_>, action: Action) {
-        if let Some(menu) = self.state.context_menu().cloned() {
-            if let Some(command) = builtin_for_action(action) {
-                let targets = menu.targets().clone();
-                for effect in self.state.transition(ShellEvent::CloseContextMenu) {
-                    self.apply_effect(cx.app(), effect);
-                }
-                self.run_context_builtin(cx, command, &targets);
-                return;
-            }
-            if action == Action::Quit {
-                super::effects::quit::quit(self, cx);
-                return;
-            }
-        }
-        let focus = self.state.focus_target();
-        if self.dispatch_contextual(cx, action, focus) {
-            return;
-        }
-        if !action.is_app_level() {
-            match focus {
-                FocusTarget::Workspace(WorkspaceRegion::Files) => {}
-                FocusTarget::Toolbar
-                    if self.state.toolbar_mode() == Some(&crate::shell::state::ToolbarMode::Search) => {}
-                FocusTarget::Workspace(WorkspaceRegion::Sidebar) => {
-                    self.dispatch_sidebar_action(cx, action);
-                    return;
-                }
-                _ => return,
-            }
-        }
-        self.dispatch_file_action(cx, action);
-    }
-
-    /// Route the actions that have their own focus rule. Returns whether the
-    /// action was handled here.
-    fn dispatch_contextual(&mut self, cx: &mut Cx<'_>, action: Action, focus: FocusTarget) -> bool {
-        let app = cx.app();
-        // Reloading places works from any workspace region, not just the grid.
-        if action == Action::ReloadPlaces {
-            if matches!(focus, FocusTarget::Workspace(_)) {
-                self.reload_places(app);
-            }
-            return true;
-        }
-        // The preview owns its scrolling while it has focus.
-        if focus == FocusTarget::Workspace(WorkspaceRegion::Preview)
-            && let Some(scroll) = super::preview::scroll_action(action)
-        {
-            self.scroll_preview(scroll);
-            return true;
-        }
-        // History and toolbar actions work from the file region; history also
-        // works while a toolbar control owns focus, superseding it.
-        match action {
-            Action::HistoryBack => {
-                if matches!(focus, FocusTarget::Workspace(WorkspaceRegion::Files) | FocusTarget::Toolbar) {
-                    self.navigate_history(app, false);
-                }
-            }
-            Action::HistoryForward => {
-                if matches!(focus, FocusTarget::Workspace(WorkspaceRegion::Files) | FocusTarget::Toolbar) {
-                    self.navigate_history(app, true);
-                }
-            }
-            Action::PathEditor => {
-                if focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
-                    let draft = self.browser.location().label();
-                    self.apply_state_event(cx, ShellEvent::OpenPathEditor { draft });
-                }
-            }
-            Action::Sort => {
-                if focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
-                    let selected = self.browser.preferences().sort;
-                    self.apply_state_event(cx, ShellEvent::OpenSortMenu { selected });
-                }
-            }
-            Action::Search => {
-                let search_box = self.state.toolbar_mode() == Some(&crate::shell::state::ToolbarMode::Search);
-                if focus.accepts_type_search() {
-                    if search_box {
-                        self.close_search(cx);
-                    } else {
-                        let recursive = self.state.recursive_search();
-                        self.open_search(cx, String::new(), recursive);
-                    }
-                } else if focus == FocusTarget::Toolbar && search_box {
-                    self.close_search(cx);
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    /// Focus the first entry when the listing has no focus at all.
-    ///
-    /// Launch, a sidebar navigation, and an empty-area click all leave the
-    /// listing unfocused on purpose. A file action that needs an entry calls
-    /// this first instead of showing a highlight before the user touched one.
-    fn seed_file_focus(&mut self, app: &App) {
-        if matches!(self.browser.focus(), crate::browser::Focus::None) {
-            self.apply_browser_event(app, crate::browser::Event::FocusFirst);
-        }
-    }
-
-    /// Route one action while the file area owns focus.
-    fn dispatch_file_action(&mut self, cx: &mut Cx<'_>, action: Action) {
-        let app = cx.app();
-        // A launch or an empty-area click leaves the listing unfocused. The
-        // entry actions seed the first entry so they have something to act on.
-        if matches!(action, Action::Open | Action::ToggleSelection) {
-            self.seed_file_focus(app);
-        }
-        match action {
-            Action::Quit => super::effects::quit::quit(self, cx),
-            Action::Menu | Action::Help => {
-                let source =
-                    if action == Action::Help { super::MenuOpenSource::Help } else { super::MenuOpenSource::Escape };
-                let settings = self.theme.request().settings();
-                self.apply_state_event(cx, ShellEvent::OpenMenu { source, settings });
-            }
-            Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
-            Action::RunInTerminal => self.run_in_terminal(cx),
-            Action::TogglePreview => self.apply_state_event(cx, ShellEvent::TogglePreview),
-            Action::DebugOverlay => self.apply_state_event(cx, ShellEvent::ToggleDebugOverlay),
-            Action::MoveUp => self.dispatch_move(app, MoveDirection::Up, false),
-            Action::MoveDown => self.dispatch_move(app, MoveDirection::Down, false),
-            Action::MoveLeft => self.dispatch_move(app, MoveDirection::Left, false),
-            Action::MoveRight => self.dispatch_move(app, MoveDirection::Right, false),
-            Action::MoveFirst => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::First)),
-            Action::MoveLast => self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::Last)),
-            Action::PageUp => {
-                let count = self.page_size();
-                self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::ByCount { count, backwards: true }));
-            }
-            Action::PageDown => {
-                let count = self.page_size();
-                self.apply_browser_event(app, BrowserEvent::MoveFocus(FocusMove::ByCount { count, backwards: false }));
-            }
-            Action::RangeUp => self.dispatch_move(app, MoveDirection::Up, true),
-            Action::RangeDown => self.dispatch_move(app, MoveDirection::Down, true),
-            Action::RangeLeft => self.dispatch_move(app, MoveDirection::Left, true),
-            Action::RangeRight => self.dispatch_move(app, MoveDirection::Right, true),
-            Action::RangeFirst => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::First)),
-            Action::RangeLast => self.apply_browser_event(app, BrowserEvent::ExtendFocus(FocusMove::Last)),
-            Action::Open => self.apply_browser_event(app, BrowserEvent::OpenFocused),
-            Action::OpenWith => match self.open_with_target() {
-                Some(path) => self.open_picker(cx, path),
-                None => self.push_info(app, "Select one file first."),
-            },
-            Action::Properties => match self.props_target() {
-                Some(target) => self.open_properties(cx, target),
-                None => self.push_info(app, "Select a file or folder first."),
-            },
-            Action::Copy => self.mark_clipboard(app, false),
-            Action::Cut => self.mark_clipboard(app, true),
-            Action::Paste => self.paste_clipboard(app),
-            Action::Duplicate => self.duplicate_selection(app),
-            Action::Trash => self.trash_or_delete(cx),
-            Action::DeleteForever => {
-                if self.refuse_archive_write(app, "Delete") {
-                    return;
-                }
-                if self.operation_place() == OperationPlace::Trash {
-                    self.delete_forever_selection(cx);
-                } else {
-                    self.push_info(app, "Can't delete permanently: open the Trash first.");
-                }
-            }
-            Action::EmptyTrash => self.empty_trash_confirm(cx),
-            Action::Restore => {
-                if self.operation_place() == OperationPlace::Trash {
-                    self.restore_selection(cx);
-                } else {
-                    self.push_info(app, "Can't restore: open the Trash first.");
-                }
-            }
-            Action::Rename => {
-                if self.operation_place() == OperationPlace::Trash {
-                    self.restore_selection(cx);
-                } else {
-                    self.rename_selection(cx);
-                }
-            }
-            Action::NewFile => self.create_inline(cx, crate::shell::inline_edit::CreateKind::File),
-            Action::NewFolder => self.create_inline(cx, crate::shell::inline_edit::CreateKind::Folder),
-            Action::ExtractHere => self.extract_action(cx),
-            Action::CompressTo => self.compress_action(cx),
-            Action::Undo => self.undo_batch(cx),
-            Action::Redo => self.redo_batch(cx),
-            Action::ToggleSelection => self.apply_browser_event(app, BrowserEvent::ToggleSelection),
-            Action::SelectAll => self.apply_browser_event(app, BrowserEvent::SelectAll),
-            Action::InvertSelection => self.apply_browser_event(app, BrowserEvent::InvertSelection),
-            Action::Parent => self.apply_browser_event(app, BrowserEvent::GoToParent),
-            Action::Home => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
-                Some(home) => self.navigate_fresh(app, Location::Directory(home), None),
-                None => self.push_info(app, "Can't open home: no home folder is set."),
-            },
-            Action::ToggleHidden => self.apply_browser_event(app, BrowserEvent::ToggleHiddenFiles),
-            Action::SwitchView => self.apply_browser_event(app, BrowserEvent::ToggleView),
-            Action::RefreshListing => self.apply_browser_event(app, BrowserEvent::Refresh),
-            Action::ZoomIn => self.apply_browser_event(app, BrowserEvent::ZoomIn),
-            Action::ZoomOut => self.apply_browser_event(app, BrowserEvent::ZoomOut),
-            Action::ReverseSort => self.apply_browser_event(app, BrowserEvent::ReverseSort),
-            other => self.push_info(app, &format!("{} isn't available yet.", other.label())),
-        }
-    }
-
-    /// Open the drawer at the focused item's parent and type its quoted path.
-    fn run_in_terminal(&mut self, cx: &mut Cx<'_>) {
-        let app = cx.app();
-        self.seed_file_focus(app);
-        let path = match self.browser.focus() {
-            crate::browser::Focus::Entry { path, .. } => path.clone(),
-            crate::browser::Focus::None => {
-                self.push_info(app, "Select an item first.");
-                return;
-            }
-        };
-        self.open_terminal(cx, TerminalIntent::Run(&path));
-    }
-
-    /// Open the drawer, reusing a live shell, then act on the path.
-    ///
-    /// The path is absolute, so a reused shell does not need to start in the
-    /// item's parent. Only a drawer with no live shell is closed and reopened.
-    pub(super) fn open_terminal(&mut self, cx: &mut Cx<'_>, intent: TerminalIntent<'_>) {
-        if self.state.terminal_open() && self.terminal.is_open() {
-            self.apply_state_event(cx, ShellEvent::FocusTerminal);
-        } else {
-            if self.state.terminal_open() {
-                self.apply_state_event(cx, ShellEvent::CloseTerminal);
-            }
-            self.apply_state_event(cx, ShellEvent::ToggleTerminal);
-        }
-        let (path, submit) = match intent {
-            TerminalIntent::Open => return,
-            TerminalIntent::Paste(path) => (path, false),
-            TerminalIntent::Run(path) => (path, true),
-        };
-        let line = crate::terminal::paste::command_text(path, submit);
-        if let Err(message) = self.terminal.write(line.as_bytes()) {
-            self.push_error(cx.app(), &format!("Couldn't open the terminal: {}", super::notify_ops::ended(&message)));
-        }
-    }
-
-    /// Route one action while the sidebar owns focus.
-    ///
-    /// The shared movement bindings steer the place cursor; left and right
-    /// hand focus back to the file area. Selection-only actions are consumed
-    /// as no-ops: the sidebar has no selection model.
-    fn dispatch_sidebar_action(&mut self, cx: &mut Cx<'_>, action: Action) {
-        let app = cx.app();
-        let movement = match action {
-            Action::MoveUp | Action::RangeUp => Some(places::MoveCursor::Previous),
-            Action::MoveDown | Action::RangeDown => Some(places::MoveCursor::Next),
-            Action::MoveFirst | Action::RangeFirst => Some(places::MoveCursor::First),
-            Action::MoveLast | Action::RangeLast => Some(places::MoveCursor::Last),
-            Action::PageUp => Some(places::MoveCursor::Page { count: self.sidebar_page_size(), backwards: true }),
-            Action::PageDown => Some(places::MoveCursor::Page { count: self.sidebar_page_size(), backwards: false }),
-            _ => None,
-        };
-        if let Some(movement) = movement {
-            let effects = self.places.transition(places::Event::Move(movement));
-            self.apply_places_effects(app, effects);
-            return;
-        }
-        match action {
-            Action::Open => {
-                let effects = self.places.transition(places::Event::Activate);
-                self.apply_places_effects(app, effects);
-            }
-            Action::OpenWith => match self.open_with_place() {
-                Some(path) => self.open_picker(cx, path),
-                None => self.push_info(app, "Select one file first."),
-            },
-            Action::Properties => match self.open_with_place() {
-                Some(path) => self.open_properties(cx, crate::shell::properties::PropsTarget::Single(path)),
-                None => self.push_info(app, "Select a file or folder first."),
-            },
-            Action::MoveLeft | Action::MoveRight | Action::RangeLeft | Action::RangeRight => {
-                self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
-                // A place click left the listing unfocused. Handing the keyboard
-                // to the file area seeds its first entry so the file keys have a
-                // start, while a click on empty space keeps it unfocused.
-                self.seed_file_focus(app);
-            }
-            _ => {}
-        }
-    }
-}
-
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -634,6 +295,8 @@ pub(super) fn install_input_handlers(
                     && let Some(direction) = match key_dialog.action(&stroke) {
                         Some(Action::MoveUp) => Some(crate::shell::dialog::Move::Up),
                         Some(Action::MoveDown) => Some(crate::shell::dialog::Move::Down),
+                        Some(Action::PageUp) => Some(crate::shell::dialog::Move::PageUp),
+                        Some(Action::PageDown) => Some(crate::shell::dialog::Move::PageDown),
                         _ => None,
                     }
                 {
@@ -676,6 +339,12 @@ pub(super) fn install_input_handlers(
                     }
                     Action::MoveRight => {
                         let _ = key_proxy.send(RuntimeEvent::DialogMove(crate::shell::dialog::Move::Right));
+                    }
+                    Action::PageUp => {
+                        let _ = key_proxy.send(RuntimeEvent::DialogMove(crate::shell::dialog::Move::PageUp));
+                    }
+                    Action::PageDown => {
+                        let _ = key_proxy.send(RuntimeEvent::DialogMove(crate::shell::dialog::Move::PageDown));
                     }
                     Action::Open => {
                         let _ = key_proxy.send(RuntimeEvent::DialogActivate(usize::MAX));
@@ -907,26 +576,6 @@ fn handle_toolbar_key(
         cx.prevent_default();
     }
     true
-}
-
-fn builtin_for_action(action: Action) -> Option<crate::config::BuiltinCommand> {
-    use crate::config::BuiltinCommand;
-    Some(match action {
-        Action::Open => BuiltinCommand::Open,
-        Action::Copy => BuiltinCommand::Copy,
-        Action::Cut => BuiltinCommand::Cut,
-        Action::Paste => BuiltinCommand::Paste,
-        Action::Duplicate => BuiltinCommand::Duplicate,
-        Action::Rename => BuiltinCommand::Rename,
-        Action::Trash => BuiltinCommand::Trash,
-        Action::Restore => BuiltinCommand::Restore,
-        Action::DeleteForever => BuiltinCommand::DeleteForever,
-        Action::EmptyTrash => BuiltinCommand::EmptyTrash,
-        Action::NewFile => BuiltinCommand::NewFile,
-        Action::NewFolder => BuiltinCommand::NewFolder,
-        Action::SelectAll => BuiltinCommand::SelectAll,
-        _ => return None,
-    })
 }
 
 fn capture_repeat_ignored(kind: KeyEventKind) -> bool {

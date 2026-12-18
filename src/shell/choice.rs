@@ -22,6 +22,10 @@ pub trait ChoiceItem {
     fn matches(&self, needle: &str) -> bool;
 }
 
+/// The widest row count one choice body paints, shared by the page step and
+/// the mounted window.
+pub const CHOICE_ROWS: usize = 12;
+
 /// The first visible row, so a cursor never scrolls out of a window.
 #[must_use]
 pub fn window_start(selected: Option<usize>, total: usize, rows: usize) -> usize {
@@ -93,6 +97,16 @@ impl<T: ChoiceItem> ChoiceList<T> {
         self.selected = None;
     }
 
+    /// Replaces the filter with a ranked refill and drops the cursor.
+    ///
+    /// `rank` scores one item against the lowercase needle; a `None` filters it
+    /// out. Equal scores keep item order.
+    pub fn set_filter_ranked(&mut self, filter: String, rank: impl Fn(&T, &str) -> Option<i64>) {
+        self.filter = filter;
+        self.refill_ranked(&rank);
+        self.selected = None;
+    }
+
     /// The cursor as an index into `visible`.
     #[must_use]
     pub const fn selected_visible(&self) -> Option<usize> {
@@ -139,8 +153,29 @@ impl<T: ChoiceItem> ChoiceList<T> {
         };
     }
 
+    /// Moves the cursor one window at a time, clamped.
+    ///
+    /// A missing cursor selects the first row going down or the last going up.
+    pub fn move_page(&mut self, down: bool) {
+        let len = self.visible.len();
+        if len == 0 {
+            self.selected = None;
+            return;
+        }
+        self.selected = match self.selected {
+            None => Some(if down { 0 } else { len - 1 }),
+            Some(current) if down => Some(current.saturating_add(CHOICE_ROWS).min(len - 1)),
+            Some(current) => Some(current.saturating_sub(CHOICE_ROWS)),
+        };
+    }
+
+    /// The lowercase filter the refills match against.
+    fn needle(&self) -> String {
+        self.filter.to_lowercase()
+    }
+
     fn refill(&mut self) {
-        let needle = self.filter.to_lowercase();
+        let needle = self.needle();
         self.visible = self
             .items
             .iter()
@@ -148,6 +183,19 @@ impl<T: ChoiceItem> ChoiceList<T> {
             .filter(|(_, item)| needle.is_empty() || item.matches(&needle))
             .map(|(index, _)| index)
             .collect();
+    }
+
+    fn refill_ranked(&mut self, rank: impl Fn(&T, &str) -> Option<i64>) {
+        let needle = self.needle();
+        let mut scored: Vec<(i64, usize)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| rank(item, &needle).map(|score| (score, index)))
+            .collect();
+        // A stable sort keeps item order for equal scores.
+        scored.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        self.visible = scored.into_iter().map(|(_, index)| index).collect();
     }
 }
 
@@ -214,5 +262,53 @@ mod tests {
     fn an_empty_filter_matches_everything() {
         let list = list();
         assert_eq!(list.visible_len(), 3);
+    }
+
+    #[test]
+    fn a_ranked_filter_orders_by_score_and_keeps_item_order_on_ties() {
+        let mut list = list();
+        list.set_filter_ranked("a".to_owned(), |word, _| match word.0 {
+            "alpha" => Some(1),
+            "beta" | "gamma" => Some(3),
+            _ => None,
+        });
+        assert_eq!(
+            list.visible().map(|word| word.0).collect::<Vec<_>>(),
+            vec!["beta", "gamma", "alpha"],
+            "the tied beta and gamma keep their item order"
+        );
+    }
+
+    #[test]
+    fn a_ranked_filter_drops_non_matches_and_the_cursor() {
+        let mut list = list();
+        list.move_cursor(true);
+        assert!(list.has_selection());
+        list.set_filter_ranked("a".to_owned(), |word, _| (word.0 != "beta").then_some(0));
+        assert!(!list.has_selection());
+        assert_eq!(list.visible().map(|word| word.0).collect::<Vec<_>>(), vec!["alpha", "gamma"]);
+    }
+
+    #[test]
+    fn a_page_move_clamps_and_starts_from_the_first_or_last_row() {
+        let items: Vec<Word> = (0..30).map(|index| Word(Box::leak(format!("w{index}").into_boxed_str()))).collect();
+        let mut list = ChoiceList::new(items);
+        list.move_page(true);
+        assert_eq!(list.selected_visible(), Some(0), "no cursor pages to the first row");
+        list.move_page(true);
+        assert_eq!(list.selected_visible(), Some(super::CHOICE_ROWS));
+        list.move_page(true);
+        assert_eq!(list.selected_visible(), Some(super::CHOICE_ROWS * 2));
+        list.move_page(true);
+        assert_eq!(list.selected_visible(), Some(29), "the last page clamps");
+        list.move_page(false);
+        assert_eq!(list.selected_visible(), Some(29 - super::CHOICE_ROWS));
+        list.select(0);
+        list.move_page(false);
+        assert_eq!(list.selected_visible(), Some(0), "the first page clamps");
+
+        let mut empty = ChoiceList::new(Vec::<Word>::new());
+        empty.move_page(true);
+        assert!(!empty.has_selection(), "an empty list has no page");
     }
 }

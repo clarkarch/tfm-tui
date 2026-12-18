@@ -451,7 +451,7 @@ fn solid_and_outline_use_distinct_workspace_and_panel_surfaces() -> TestResult {
     outline_app.press("escape");
     let outline = outline_app.render();
 
-    assert_eq!(cell_at(&outline, 42, 7)?.symbol, "╭", "the outline menu should draw a rounded border");
+    assert_eq!(cell_at(&outline, 42, 6)?.symbol, "╭", "the outline menu should draw a rounded border");
     assert_eq!(cell_at(&outline, 0, 0)?.symbol, "╭", "outline workspace chrome should draw a rounded border");
     Ok(())
 }
@@ -464,8 +464,8 @@ fn the_root_uses_portrait_geometry_and_settings_uses_landscape_geometry() -> Tes
 
     app.press("escape");
     let root = app.render();
-    assert_eq!(cell_at(&root, 42, 7)?.symbol, "╭", "the portrait root should start at 42,7");
-    assert_eq!(cell_at(&root, 77, 7)?.symbol, "╮", "the portrait root should be 36 cells wide");
+    assert_eq!(cell_at(&root, 42, 6)?.symbol, "╭", "the portrait root should start at 42,6");
+    assert_eq!(cell_at(&root, 77, 6)?.symbol, "╮", "the portrait root should be 36 cells wide");
     assert_eq!(cell_at(&root, 42, 16)?.symbol, "╰", "the portrait root should be 10 cells tall");
     assert_eq!(cell_at(&root, 77, 16)?.symbol, "╯", "the portrait root should end at 77,16");
 

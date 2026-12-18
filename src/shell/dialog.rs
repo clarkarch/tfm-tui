@@ -22,6 +22,7 @@
 use crate::config::context_menu::{ContextMenuSettings, CustomCommand};
 use crate::fs::bulk_rename::{BulkError, BulkPlan, NumberStyle, plan};
 pub use crate::shell::command_editor::{CommandEditor, EditorField};
+use crate::shell::palette::Palette;
 use crate::shell::picker::{FormatPicker, Picker, PickerOutcome};
 use crate::shell::properties::{Properties, PropsOutcome};
 
@@ -67,6 +68,8 @@ pub enum DialogKind {
     Properties(Properties),
     /// The archive format picker.
     ArchiveFormat(FormatPicker),
+    /// The command palette.
+    Palette(Palette),
 }
 
 /// What a confirm's action does, which decides its warning and urgency.
@@ -109,6 +112,10 @@ pub enum Move {
     Left,
     /// Right.
     Right,
+    /// One window up.
+    PageUp,
+    /// One window down.
+    PageDown,
 }
 
 /// The conflict answer.
@@ -260,12 +267,34 @@ impl Dialog {
         Self { kind: DialogKind::ArchiveFormat(FormatPicker::new(sources, default)), selected: 0 }
     }
 
+    /// The command palette.
+    #[must_use]
+    pub fn with_palette(palette: Palette) -> Self {
+        Self { kind: DialogKind::Palette(palette), selected: 0 }
+    }
+
+    /// The palette, when this is it.
+    #[must_use]
+    pub fn palette(&self) -> Option<&Palette> {
+        match &self.kind {
+            DialogKind::Palette(palette) => Some(palette),
+            _ => None,
+        }
+    }
+
+    /// The palette for mutation.
+    pub fn palette_mut(&mut self) -> Option<&mut Palette> {
+        match &mut self.kind {
+            DialogKind::Palette(palette) => Some(palette),
+            _ => None,
+        }
+    }
+
     /// The kind.
     #[must_use]
     pub const fn kind(&self) -> &DialogKind {
         &self.kind
     }
-
     /// The header title.
     #[must_use]
     pub fn title(&self) -> String {
@@ -278,6 +307,7 @@ impl Dialog {
             DialogKind::Command(editor) => if editor.existing { "Edit command" } else { "New command" }.to_owned(),
             DialogKind::Picker(_) => "Open With".to_owned(),
             DialogKind::ArchiveFormat(_) => "Compress".to_owned(),
+            DialogKind::Palette(_) => "Command palette".to_owned(),
             DialogKind::Properties(properties) => match properties.target() {
                 crate::shell::properties::PropsTarget::Single(_) => "Properties".to_owned(),
                 crate::shell::properties::PropsTarget::Multi(paths) => {
@@ -312,14 +342,16 @@ impl Dialog {
                 match direction {
                     Move::Down => picker.move_cursor(true),
                     Move::Up => picker.move_cursor(false),
+                    Move::PageDown => picker.move_page(true),
+                    Move::PageUp => picker.move_page(false),
                     Move::Left | Move::Right => {}
                 }
                 return;
             }
             DialogKind::Properties(properties) => {
                 match direction {
-                    Move::Down => properties.move_selection(true),
-                    Move::Up => properties.move_selection(false),
+                    Move::Down | Move::PageDown => properties.move_selection(true),
+                    Move::Up | Move::PageUp => properties.move_selection(false),
                     Move::Left | Move::Right => {}
                 }
                 return;
@@ -328,13 +360,26 @@ impl Dialog {
                 match direction {
                     Move::Down => picker.move_cursor(true),
                     Move::Up => picker.move_cursor(false),
+                    Move::PageDown => picker.move_page(true),
+                    Move::PageUp => picker.move_page(false),
+                    Move::Left | Move::Right => {}
+                }
+                return;
+            }
+            DialogKind::Palette(palette) => {
+                match direction {
+                    Move::Down => palette.move_cursor(true),
+                    Move::Up => palette.move_cursor(false),
+                    Move::PageDown => palette.move_page(true),
+                    Move::PageUp => palette.move_page(false),
                     Move::Left | Move::Right => {}
                 }
                 return;
             }
             DialogKind::Command(editor) => {
                 match direction {
-                    Move::Up | Move::Down => editor.move_focus(direction == Move::Down),
+                    Move::Up | Move::PageUp => editor.move_focus(false),
+                    Move::Down | Move::PageDown => editor.move_focus(true),
                     Move::Left | Move::Right => {
                         if editor.focus.is_action() {
                             editor.move_action(direction == Move::Right);
@@ -373,13 +418,13 @@ impl Dialog {
         let (row, column) = match direction {
             Move::Left => (row, column.saturating_sub(1)),
             Move::Right => (row, (column + 1).min(last)),
-            Move::Up if lengths.len() == 1 => (row, column.saturating_sub(1)),
-            Move::Down if lengths.len() == 1 => (row, (column + 1).min(last)),
-            Move::Up => {
+            Move::Up | Move::PageUp if lengths.len() == 1 => (row, column.saturating_sub(1)),
+            Move::Down | Move::PageDown if lengths.len() == 1 => (row, (column + 1).min(last)),
+            Move::Up | Move::PageUp => {
                 let target = row.saturating_sub(1);
                 (target, column.min(lengths.get(target).copied().unwrap_or(1).saturating_sub(1)))
             }
-            Move::Down => {
+            Move::Down | Move::PageDown => {
                 let target = (row + 1).min(lengths.len().saturating_sub(1));
                 (target, column.min(lengths.get(target).copied().unwrap_or(1).saturating_sub(1)))
             }
@@ -401,8 +446,8 @@ impl Dialog {
     ///
     /// A labeled row leads with a muted label. The conflict dialog has two
     /// labeled rows when more collisions remain; every other dialog has one
-    /// unlabeled row. The picker, properties, and archive bodies paint their
-    /// own rows and return none.
+    /// unlabeled row. The picker, palette, properties, and archive bodies paint
+    /// their own rows and return none.
     #[must_use]
     pub fn action_rows(&self) -> Vec<ActionRow> {
         match &self.kind {
@@ -447,7 +492,10 @@ impl Dialog {
                 items.push(ActionItem::new("Cancel", ActionId::Cancel));
                 vec![ActionRow::plain(items)]
             }
-            DialogKind::Picker(_) | DialogKind::Properties(_) | DialogKind::ArchiveFormat(_) => Vec::new(),
+            DialogKind::Picker(_)
+            | DialogKind::Palette(_)
+            | DialogKind::Properties(_)
+            | DialogKind::ArchiveFormat(_) => Vec::new(),
         }
     }
 
@@ -585,6 +633,7 @@ impl Dialog {
         match &self.kind {
             DialogKind::BulkRename { .. } => self.bulk_plan().is_some(),
             DialogKind::Picker(picker) => picker.has_selection(),
+            DialogKind::Palette(palette) => palette.has_selection(),
             DialogKind::Properties(properties) => {
                 properties.actions().is_empty()
                     || properties.phase() != &crate::shell::properties::PropsPhase::Gone(String::new())
@@ -618,6 +667,10 @@ impl Dialog {
 
     /// Replaces the open chooser's filter.
     pub fn choice_filter(&mut self, value: String) {
+        if let Some(palette) = self.palette_mut() {
+            palette.set_filter(value);
+            return;
+        }
         match &mut self.kind {
             DialogKind::Picker(picker) => picker.set_filter(value),
             DialogKind::ArchiveFormat(picker) => picker.set_filter(value),
@@ -627,6 +680,12 @@ impl Dialog {
 
     /// Moves the open chooser's cursor to one visible row.
     pub fn choice_hover(&mut self, index: usize) {
+        if let Some(palette) = self.palette_mut() {
+            if palette.selected_visible() != Some(index) {
+                palette.select(index);
+            }
+            return;
+        }
         match &mut self.kind {
             DialogKind::Picker(picker) if picker.selected_visible() != Some(index) => {
                 picker.select(index);
@@ -1071,5 +1130,46 @@ mod tests {
         let timeout_help = dialog.editor().expect("editor").focus.description();
         assert_ne!(label_help, timeout_help);
         assert!(timeout_help.starts_with("Timeout"));
+    }
+
+    #[test]
+    fn a_palette_dialog_titles_routes_and_paints_no_action_rows() {
+        use crate::keys::action::Action;
+        use crate::keys::presets::BindingTable;
+        use crate::shell::choice::CHOICE_ROWS;
+        use crate::shell::palette::Palette;
+
+        let mut dialog = Dialog::with_palette(Palette::new(&BindingTable::defaults()));
+        assert_eq!(dialog.title(), "Command palette");
+        assert!(dialog.action_rows().is_empty(), "the palette paints its own rows");
+        assert!(dialog.apply_enabled(), "the highlighted first row can run");
+        assert_eq!(
+            dialog.palette().and_then(Palette::selected_action),
+            Some(Action::Quit),
+            "the first action starts highlighted"
+        );
+
+        dialog.move_selection(super::Move::Down);
+        assert_eq!(
+            dialog.palette().and_then(Palette::selected_action),
+            Some(Action::Restart),
+            "down moves off the first row"
+        );
+        dialog.move_selection(super::Move::PageDown);
+        assert_eq!(dialog.palette().and_then(Palette::selected_visible), Some(CHOICE_ROWS + 1));
+        dialog.move_selection(super::Move::PageUp);
+        assert_eq!(dialog.palette().and_then(Palette::selected_visible), Some(1));
+        dialog.move_selection(super::Move::Right);
+        dialog.move_selection(super::Move::Left);
+        assert_eq!(dialog.palette().and_then(Palette::selected_visible), Some(1), "left and right are ignored");
+
+        dialog.choice_filter("copy".to_owned());
+        assert_eq!(
+            dialog.palette().and_then(Palette::selected_visible),
+            Some(0),
+            "the first ranked match takes the cursor"
+        );
+        dialog.choice_hover(1);
+        assert_eq!(dialog.palette().and_then(Palette::selected_visible), Some(1), "hover moves the cursor");
     }
 }

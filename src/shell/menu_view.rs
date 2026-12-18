@@ -260,7 +260,7 @@ pub(crate) struct MenuView {
     panel_header: Text,
     close_button: CloseButtonWidgets,
     root_content: View,
-    root_rows: [RootRowWidgets; 4],
+    root_rows: [RootRowWidgets; 5],
     settings_content: View,
     search_input: Input,
     search_control: View,

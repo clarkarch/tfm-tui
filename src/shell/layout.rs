@@ -292,7 +292,7 @@ enum FloatingPanelSpec {
 impl FloatingPanelSpec {
     fn for_kind(kind: FloatingPanelKind) -> Self {
         match kind {
-            FloatingPanelKind::Root => Self::Portrait { preferred_width: 36, content_height: 6 },
+            FloatingPanelKind::Root => Self::Portrait { preferred_width: 36, content_height: 7 },
             FloatingPanelKind::Settings => Self::Landscape { preferred_height: 22, min_width: 64, max_width: 80 },
             FloatingPanelKind::Help => Self::Portrait { preferred_width: 52, content_height: 13 },
             FloatingPanelKind::About => Self::Portrait { preferred_width: 40, content_height: 9 },
@@ -581,13 +581,13 @@ mod tests {
 
         assert_eq!(solid.profile, FloatingLayoutProfile::Portrait);
         assert_eq!(solid.width, 36);
-        assert_eq!(solid.height, 8);
+        assert_eq!(solid.height, 9);
         assert_eq!(solid.content_width, 36);
-        assert_eq!(solid.content_height, 6);
+        assert_eq!(solid.content_height, 7);
         assert_eq!(outline.width, 36);
-        assert_eq!(outline.height, 10, "the Outline border needs two more rows");
+        assert_eq!(outline.height, 11, "the Outline border needs two more rows");
         assert_eq!(outline.content_width, 34, "the Outline border needs two fewer columns");
-        assert_eq!(outline.content_height, 6, "both styles keep the same content height");
+        assert_eq!(outline.content_height, 7, "both styles keep the same content height");
     }
 
     #[test]

@@ -1537,16 +1537,34 @@ mod tests {
     fn root_navigation_wraps_and_never_names_an_unknown_item() {
         let mut state = state(120, 24);
         open_menu(&mut state);
+        assert!(RootMenuItem::ALL.contains(&RootMenuItem::Commands), "the menu lists the palette");
 
         state.transition(ShellEvent::MoveRoot(MenuDirection::Next));
         assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Settings) })));
         state.transition(ShellEvent::MoveRoot(MenuDirection::Next));
-        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Help) })));
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Commands) })));
         state.transition(ShellEvent::MoveRoot(MenuDirection::Previous));
+        assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Settings) })));
         state.transition(ShellEvent::MoveRoot(MenuDirection::Previous));
         assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Quit) })));
         state.transition(ShellEvent::MoveRoot(MenuDirection::Next));
         assert!(matches!(state.menu_view(), Some(MenuView::Root { selected: Some(RootMenuItem::Settings) })));
+    }
+
+    #[test]
+    fn activating_commands_closes_the_menu_and_opens_the_palette() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+
+        let effects = state.transition(ShellEvent::ActivateRoot(RootMenuItem::Commands));
+
+        assert!(state.menu_view().is_none(), "the menu closes before the palette opens");
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, ShellEffect::OpenDialog(dialog) if dialog.palette().is_some())),
+            "the close effects carry the palette open"
+        );
     }
 
     #[test]

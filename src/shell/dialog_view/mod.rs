@@ -10,6 +10,7 @@ mod properties;
 mod props_toggles;
 
 use super::dialog::{Dialog, DialogKind, EditorField};
+use super::palette::Palette;
 use super::runtime::RuntimeEvent;
 use super::state::ShellEvent;
 use crate::config::UiStyle;
@@ -578,6 +579,7 @@ impl DialogView {
         self.editor.set_visible(false);
         self.bulk.set_visible(false);
         self.choice.set_visible(false);
+        self.choice.reset_filter();
         self.properties.set_visible(false);
     }
 
@@ -664,7 +666,7 @@ impl DialogView {
             WIDTH
         };
         let available = layout::available(viewport, preferred, self.ui_style);
-        let mut choice_budget = choice::CHOICE_ROWS;
+        let mut choice_budget = crate::shell::choice::CHOICE_ROWS;
         let body = if let Some(editor) = editor {
             CommandEditorView::rows(editor)
         } else if let Some(model) = &chooser {
@@ -1019,6 +1021,7 @@ fn body_rows(dialog: &Dialog) -> Vec<BodyRow> {
         DialogKind::BulkRename { .. }
         | DialogKind::ArchiveFormat(_)
         | DialogKind::Picker(_)
+        | DialogKind::Palette(_)
         | DialogKind::Properties(_)
         | DialogKind::Command(_) => {}
     }
@@ -1051,6 +1054,9 @@ pub(super) fn prose_rows(app: &App, text: &str, width: u16) -> u16 {
 
 /// The shared choice model for whichever chooser is open.
 fn choice_model(dialog: &Dialog) -> Option<ChoiceModel> {
+    if let Some(palette) = dialog.palette() {
+        return Some(palette_model(palette));
+    }
     match dialog.kind() {
         DialogKind::Picker(picker) => Some(picker_model(picker)),
         DialogKind::ArchiveFormat(picker) => Some(format_model(picker)),
@@ -1058,17 +1064,25 @@ fn choice_model(dialog: &Dialog) -> Option<ChoiceModel> {
     }
 }
 
-fn match_count(count: usize) -> String {
-    if count == 1 { "1 match".to_owned() } else { format!("{count} matches") }
+fn ready_status(count: usize) -> ChoiceStatus {
+    if count == 0 { ChoiceStatus::Message("No matches".to_owned()) } else { ChoiceStatus::Message(String::new()) }
 }
 
-fn ready_status(filter: &str, count: usize) -> ChoiceStatus {
-    if count == 0 {
-        ChoiceStatus::Message("No matches".to_owned())
-    } else if filter.is_empty() {
-        ChoiceStatus::Message(String::new())
-    } else {
-        ChoiceStatus::Message(match_count(count))
+fn palette_model(palette: &Palette) -> ChoiceModel {
+    let rows: Vec<ChoiceRow> = palette
+        .visible()
+        .map(|item| ChoiceRow {
+            label: item.label().to_owned(),
+            hint: item.hint().to_owned(),
+            description: Some(format!("{} · {}", item.command(), item.help())),
+        })
+        .collect();
+    ChoiceModel {
+        filter: palette.filter().to_owned(),
+        status: ready_status(palette.visible_len()),
+        rows,
+        selected: palette.selected_visible(),
+        retry: false,
     }
 }
 
@@ -1078,7 +1092,7 @@ fn picker_model(picker: &crate::shell::picker::Picker) -> ChoiceModel {
         PickerPhase::Searching => (ChoiceStatus::Message("Searching…".to_owned()), false),
         PickerPhase::Empty => (ChoiceStatus::Message("No apps found".to_owned()), false),
         PickerPhase::Failed(reason) => (ChoiceStatus::Error(format!("Couldn't list apps · {reason}")), true),
-        PickerPhase::Ready => (ready_status(picker.filter(), picker.choices().len()), false),
+        PickerPhase::Ready => (ready_status(picker.choices().len()), false),
     };
     let rows = picker
         .choices()
@@ -1097,7 +1111,7 @@ fn format_model(picker: &crate::shell::picker::FormatPicker) -> ChoiceModel {
             description: Some(choice.tradeoff().to_owned()),
         })
         .collect();
-    let status = ready_status(picker.filter(), rows.len());
+    let status = ready_status(rows.len());
     ChoiceModel { filter: picker.filter().to_owned(), status, rows, selected: picker.selected_visible(), retry: false }
 }
 
@@ -1608,6 +1622,81 @@ mod tests {
         app.click(left.saturating_add(60), header);
         app.advance(std::time::Duration::from_millis(40));
         assert_eq!(count.get(), 1, "one close event per click");
+    }
+
+    #[test]
+    fn the_palette_model_carries_label_hint_and_command_help() {
+        let palette = crate::shell::palette::Palette::new(&crate::keys::presets::BindingTable::defaults());
+        let model = super::palette_model(&palette);
+        assert_eq!(model.rows.len(), palette.visible_len());
+        let first = model.rows.first().expect("a palette row");
+        assert_eq!(first.label, "Quit", "the first action paints its label");
+        assert!(!first.hint.is_empty(), "a bound action paints its shortcut");
+        let description = first.description.as_deref().expect("a palette description");
+        assert!(description.starts_with("app.quit · "), "the description names the command: {description}");
+        assert_eq!(model.status, super::ChoiceStatus::Message(String::new()), "matches paint no status");
+        assert_eq!(model.selected, Some(0), "the palette opens on the first row");
+    }
+
+    #[test]
+    fn the_palette_status_is_no_matches_only_at_zero() {
+        let mut palette = crate::shell::palette::Palette::new(&crate::keys::presets::BindingTable::defaults());
+        palette.set_filter("zzzz-no-such-command".to_owned());
+        let model = super::palette_model(&palette);
+        assert_eq!(model.rows.len(), 0);
+        assert_eq!(model.status, super::ChoiceStatus::Message("No matches".to_owned()));
+    }
+
+    #[test]
+    fn an_old_picker_filter_does_not_leak_into_a_new_palette() {
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+
+        let mut picker =
+            Dialog::archive_format(Vec::new(), crate::fs::archive::write::CompressChoice::default_choice());
+        picker.choice_filter("zip".to_owned());
+        view.sync(&app, &picker, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        assert_eq!(view.choice.filter_value(), "zip", "the picker filter reaches the shared field");
+
+        view.hide();
+        let palette =
+            Dialog::with_palette(crate::shell::palette::Palette::new(&crate::keys::presets::BindingTable::defaults()));
+        view.sync(&app, &palette, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        assert_eq!(view.choice.filter_value(), "", "the new palette starts from an empty filter");
+    }
+
+    #[test]
+    fn a_reset_clears_the_focused_filter() {
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let mut picker =
+            Dialog::archive_format(Vec::new(), crate::fs::archive::write::CompressChoice::default_choice());
+        picker.choice_filter("zip".to_owned());
+        view.sync(&app, &picker, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        assert!(view.choice.filter_focused(), "the shared field owns typing");
+        assert_eq!(view.choice.filter_value(), "zip");
+
+        view.choice.reset_filter();
+
+        assert_eq!(view.choice.filter_value(), "", "a reset clears even a focused field");
     }
 }
 

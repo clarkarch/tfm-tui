@@ -14,11 +14,13 @@
 //! - [`navigation`]: directory reads, history, and open handling.
 //! - [`search`]: the debounced query, the directory work pool, and its cancellation.
 //! - [`files`]: the file area, its geometry, and pointer input.
-//! - [`input`]: key capture, action routing, and binding reloads.
+//! - [`actions`]: contextual, file-area, sidebar, and terminal action routing.
+//! - [`input`]: key capture and the framework gates.
 //! - [`settings`]: theme and config application, saves, and reset.
 //! - [`icons`]: icon presentation, graphics capability, and repaint.
 //! - [`manage`]: the floating menu and its Settings rows.
 //! - [`notify_ops`]: operation submission, progress batches, and outcome toasts.
+//! - [`palette`]: opening the command palette and running its chosen action.
 //! - [`terminal`]: the embedded terminal host and its paste seam.
 //!
 //! The runtime owns no invariants of its own beyond "one owner updates the
@@ -26,6 +28,7 @@
 //! [`ShellState::transition`] and every widget update goes through a `sync`
 //! here or in a submodule.
 
+mod actions;
 mod archive;
 mod boot;
 mod context_menu;
@@ -47,6 +50,7 @@ mod manage;
 mod memory;
 mod navigation;
 mod notify_ops;
+mod palette;
 mod picker;
 mod places;
 mod preview;
@@ -5980,5 +5984,182 @@ mod tests {
         );
         let _ = app.proxy().send(super::RuntimeEvent::Action(Action::Undo));
         assert!(app.wait_until(Duration::from_secs(10), || !output.exists()), "undo removes the created archive");
+    }
+
+    fn open_escape_menu(app: &TestApp) {
+        let _ = app.proxy().send(super::RuntimeEvent::State(ShellEvent::OpenMenu {
+            source: MenuOpenSource::Escape,
+            settings: ThemeSettings::default(),
+        }));
+        app.advance(Duration::from_millis(20));
+    }
+
+    fn send_palette_key(app: &TestApp, event: super::RuntimeEvent) {
+        let _ = app.proxy().send(event);
+        app.advance(Duration::from_millis(20));
+    }
+
+    #[test]
+    fn the_palette_opens_on_the_first_row() {
+        use crate::keys::action::Action;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        send_palette_key(&app, super::RuntimeEvent::Action(Action::Palette));
+
+        let held = runtime.borrow();
+        let dialog = held.state.dialog().expect("the palette opens");
+        assert_eq!(dialog.title(), "Command palette");
+        assert_eq!(
+            dialog.palette().expect("a palette dialog").selected_visible(),
+            Some(0),
+            "the first row starts highlighted"
+        );
+    }
+
+    #[test]
+    fn typing_filters_and_enter_runs_the_palette_action() {
+        use crate::keys::action::Action;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let before = runtime.borrow().browser.preferences().show_hidden;
+
+        send_palette_key(&app, super::RuntimeEvent::Action(Action::Palette));
+        send_palette_key(&app, super::RuntimeEvent::ChoiceQuery("dotfiles".to_owned()));
+        send_palette_key(&app, super::RuntimeEvent::DialogActivate(usize::MAX));
+
+        let held = runtime.borrow();
+        assert!(held.state.dialog().is_none(), "the chosen action closes the palette");
+        assert_eq!(held.browser.preferences().show_hidden, !before, "Toggle hidden ran");
+    }
+
+    #[test]
+    fn enter_with_no_matches_runs_nothing() {
+        use crate::keys::action::Action;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let before = runtime.borrow().browser.preferences().show_hidden;
+
+        send_palette_key(&app, super::RuntimeEvent::Action(Action::Palette));
+        send_palette_key(&app, super::RuntimeEvent::ChoiceQuery("zzzz-no-such-command".to_owned()));
+        send_palette_key(&app, super::RuntimeEvent::DialogActivate(usize::MAX));
+
+        let held = runtime.borrow();
+        assert!(held.state.dialog().and_then(crate::shell::dialog::Dialog::palette).is_some(), "it stays open");
+        assert_eq!(held.browser.preferences().show_hidden, before, "nothing ran");
+    }
+
+    #[test]
+    fn a_wheel_notch_moves_the_palette_cursor_one_row() {
+        use crate::keys::action::Action;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        send_palette_key(&app, super::RuntimeEvent::Action(Action::Palette));
+        let _ = app.render();
+        app.scroll(60, 12, true);
+        app.advance(Duration::from_millis(20));
+        assert_eq!(
+            runtime
+                .borrow()
+                .state
+                .dialog()
+                .and_then(crate::shell::dialog::Dialog::palette)
+                .and_then(crate::shell::palette::Palette::selected_visible),
+            Some(1),
+            "the first notch moves off the first row"
+        );
+        app.scroll(60, 12, true);
+        app.advance(Duration::from_millis(20));
+        assert_eq!(
+            runtime
+                .borrow()
+                .state
+                .dialog()
+                .and_then(crate::shell::dialog::Dialog::palette)
+                .and_then(crate::shell::palette::Palette::selected_visible),
+            Some(2),
+            "one notch is one row"
+        );
+    }
+
+    #[test]
+    fn page_down_moves_the_palette_by_the_window() {
+        use crate::keys::action::Action;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        send_palette_key(&app, super::RuntimeEvent::Action(Action::Palette));
+        send_palette_key(&app, super::RuntimeEvent::DialogMove(crate::shell::dialog::Move::PageDown));
+
+        assert_eq!(
+            runtime
+                .borrow()
+                .state
+                .dialog()
+                .and_then(crate::shell::dialog::Dialog::palette)
+                .and_then(crate::shell::palette::Palette::selected_visible),
+            Some(crate::shell::choice::CHOICE_ROWS)
+        );
+    }
+
+    #[test]
+    fn running_a_palette_action_over_the_menu_closes_both_layers() {
+        use crate::keys::action::Action;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        open_escape_menu(&app);
+        assert!(runtime.borrow().state.menu_view().is_some(), "the menu is open");
+
+        send_palette_key(&app, super::RuntimeEvent::Action(Action::Palette));
+        send_palette_key(&app, super::RuntimeEvent::ChoiceQuery("dotfiles".to_owned()));
+        send_palette_key(&app, super::RuntimeEvent::DialogActivate(usize::MAX));
+
+        let held = runtime.borrow();
+        assert!(held.state.dialog().is_none(), "the palette closes");
+        assert!(held.state.menu_view().is_none(), "the restored menu closes before the action runs");
+    }
+
+    #[test]
+    fn escape_from_the_palette_returns_to_the_menu() {
+        use crate::keys::action::Action;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        open_escape_menu(&app);
+
+        send_palette_key(&app, super::RuntimeEvent::Action(Action::Palette));
+        send_palette_key(&app, super::RuntimeEvent::DialogEscape);
+
+        let held = runtime.borrow();
+        assert!(held.state.dialog().is_none());
+        assert!(held.state.menu_view().is_some(), "escape restores the menu underneath");
+    }
+
+    #[test]
+    fn the_palette_is_ignored_while_another_dialog_is_open() {
+        use crate::keys::action::Action;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
+            "Reset",
+            "All menus?",
+            crate::shell::dialog::Consequence::Destructive,
+            "Reset",
+        )));
+
+        send_palette_key(&app, super::RuntimeEvent::Action(Action::Palette));
+
+        let held = runtime.borrow();
+        let dialog = held.state.dialog().expect("the confirm stays");
+        assert!(dialog.palette().is_none(), "the palette cannot replace an open dialog");
+        assert_eq!(dialog.title(), "Reset");
     }
 }

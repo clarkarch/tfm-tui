@@ -157,6 +157,11 @@ impl Picker {
         self.list.move_cursor(down);
     }
 
+    /// Moves the cursor one window at a time.
+    pub fn move_page(&mut self, down: bool) {
+        self.list.move_page(down);
+    }
+
     /// Selects one visible row by click.
     pub fn select(&mut self, visible: usize) {
         self.list.select(visible);
@@ -226,6 +231,11 @@ impl FormatPicker {
     /// Move the format cursor, clamped to the list.
     pub fn move_cursor(&mut self, down: bool) {
         self.list.move_cursor(down);
+    }
+
+    /// Move the format cursor one window at a time.
+    pub fn move_page(&mut self, down: bool) {
+        self.list.move_page(down);
     }
 
     /// Selects one visible row by click.

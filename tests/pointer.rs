@@ -170,7 +170,9 @@ fn menu_and_settings_rows_are_targets() -> TestResult {
     app.press("escape");
     assert_eq!(pointer_over(&app, "Help")?, MousePointer::POINTER, "a root menu row is a target");
 
-    app.press("up");
+    // Hover the row to select it, then open it. Index counting shifted when
+    // Commands joined the root menu, so reach Settings by its label.
+    assert_eq!(pointer_over(&app, "Settings")?, MousePointer::POINTER, "Settings is a target");
     app.press("enter");
     assert_eq!(pointer_over(&app, "File view")?, MousePointer::POINTER, "a category row is a target");
     assert_eq!(pointer_over(&app, "Theme mode")?, MousePointer::POINTER, "a setting row is a target");

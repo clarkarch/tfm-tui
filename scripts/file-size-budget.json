@@ -12,7 +12,6 @@
     "src/ops/mod.rs": 814,
     "src/shell/context_menu_view.rs": 618,
     "src/shell/context_settings_view.rs": 750,
-    "src/shell/runtime/input.rs": 823,
     "src/shell/runtime/settings.rs": 647,
     "src/shell/state/mod.rs": 603,
     "src/shell/state/settings.rs": 671,

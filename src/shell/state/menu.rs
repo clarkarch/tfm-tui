@@ -8,7 +8,7 @@
 use super::{FocusTarget, RestoreFocus, ShellEffect, ShellMode, ShellState};
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingsModel, SettingsRowId};
-use crate::icons::catalog::{ABOUT_ROLE, HELP_ROLE, QUIT_ROLE, SETTINGS_ROLE};
+use crate::icons::catalog::{ABOUT_ROLE, HELP_ROLE, QUIT_ROLE, SEARCH_ROLE, SETTINGS_ROLE};
 use crate::theme::ThemeSettings;
 
 /// The hover state of one floating-panel header button.
@@ -55,6 +55,8 @@ impl SettingsSearch {
 pub(crate) enum RootMenuItem {
     /// Open the Settings panel.
     Settings,
+    /// Open the command palette.
+    Commands,
     /// Open the compact Help view.
     Help,
     /// Open the compact About view.
@@ -65,12 +67,13 @@ pub(crate) enum RootMenuItem {
 
 impl RootMenuItem {
     /// Every root item in presentation order.
-    pub(crate) const ALL: [Self; 4] = [Self::Settings, Self::Help, Self::About, Self::Quit];
+    pub(crate) const ALL: [Self; 5] = [Self::Settings, Self::Commands, Self::Help, Self::About, Self::Quit];
 
     /// The visible label.
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Settings => "Settings",
+            Self::Commands => "Commands",
             Self::Help => "Help",
             Self::About => "About",
             Self::Quit => "Quit",
@@ -81,6 +84,9 @@ impl RootMenuItem {
     pub(crate) const fn icon_role(self) -> &'static str {
         match self {
             Self::Settings => SETTINGS_ROLE,
+            // The search glyph already exists, so one menu row does not need a
+            // new manifest role and font glyph.
+            Self::Commands => SEARCH_ROLE,
             Self::Help => HELP_ROLE,
             Self::About => ABOUT_ROLE,
             Self::Quit => QUIT_ROLE,
@@ -360,6 +366,12 @@ impl ShellState {
             RootMenuItem::Help => {
                 *view = MenuView::Help;
                 vec![ShellEffect::MenuChanged]
+            }
+            RootMenuItem::Commands => {
+                let palette = crate::shell::palette::Palette::new(&context.keys().binding_table());
+                let mut effects = self.close_menu();
+                effects.push(ShellEffect::OpenDialog(crate::shell::dialog::Dialog::with_palette(palette)));
+                effects
             }
             RootMenuItem::About => {
                 *view = MenuView::About;

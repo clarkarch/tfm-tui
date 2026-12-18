@@ -20,11 +20,10 @@ use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::theme::ResolvedTheme;
 use opentui::prelude::{
-    Alignment, App, AppProxy, Color as OpenColor, Container, Edge, Input, Length, Text, View, Widget, WrapMode,
+    Alignment, App, AppProxy, Color as OpenColor, Container, Edge, Input, Length, MouseEventKind, Text, View, Widget,
+    WrapMode,
 };
 
-/// The widest row count the body paints.
-pub(crate) const CHOICE_ROWS: usize = 12;
 /// The row inset on the left.
 const ROW_LEFT: u16 = 2;
 /// The row inset on the right.
@@ -71,6 +70,15 @@ pub(crate) struct ChoiceModel {
     pub retry: bool,
 }
 
+impl ChoiceStatus {
+    /// The painted text, empty when there is nothing to show.
+    fn text(&self) -> &str {
+        match self {
+            Self::Message(text) | Self::Error(text) => text,
+        }
+    }
+}
+
 /// The footer text for the selected row.
 fn selected_description(model: &ChoiceModel) -> Option<String> {
     model.rows.get(model.selected?)?.description.clone()
@@ -88,6 +96,7 @@ struct MountedRow {
 pub(crate) struct ChoiceBody {
     root: View,
     filter: Input,
+    status_gap: View,
     status: Text,
     rows: View,
     mounted: Vec<MountedRow>,
@@ -103,11 +112,16 @@ pub(crate) struct ChoiceBody {
 pub(crate) fn height(app: &App, model: &ChoiceModel, rows_budget: usize, width: u16) -> u16 {
     let shown = model.rows.len().min(rows_budget);
     let retry = u16::from(model.retry);
+    let status = u16::from(!model.status.text().is_empty());
     let footer = selected_description(model).as_deref().map_or(0, |text| {
         // One blank row above the footer, then the wrapped description.
         1_u16.saturating_add(super::prose_rows(app, text, width.saturating_sub(INFO_SLOT.width() + FOOTER_GAP + 2)))
     });
-    2_u16.saturating_add(u16::try_from(shown).unwrap_or(u16::MAX)).saturating_add(retry).saturating_add(footer)
+    2_u16
+        .saturating_add(status)
+        .saturating_add(u16::try_from(shown).unwrap_or(u16::MAX))
+        .saturating_add(retry)
+        .saturating_add(footer)
 }
 
 impl ChoiceBody {
@@ -133,7 +147,8 @@ impl ChoiceBody {
         });
         filter.on_click(|cx, _| cx.stop_propagation());
         filter_row.add(&filter);
-        let status = Text::new(app, "").height(1).padding_edge(Edge::Left, ROW_LEFT).truncate(true).selectable(false);
+        let status_gap = View::new(app).width(Length::Percent(100.0)).height(1).visible(false);
+        let status = Text::new(app, "").height(1).align(Alignment::Center).truncate(true).selectable(false);
         let rows = View::new(app).column().width(Length::Percent(100.0));
         let mut footer_icon = IconView::new(app, INFO_SLOT.width(), INFO_SLOT.height());
         footer_icon.exempt_from_dim();
@@ -150,13 +165,25 @@ impl ChoiceBody {
             .child(&footer_text)
             .visible(false);
         root.add(&filter_row);
+        root.add(&status_gap);
         root.add(&status);
         root.add(&rows);
         root.add(&footer_gap);
         root.add(&footer);
+        let wheel = proxy.clone();
+        root.on_mouse(move |cx, event| {
+            let direction = match event.kind {
+                MouseEventKind::ScrollUp => crate::shell::dialog::Move::Up,
+                MouseEventKind::ScrollDown => crate::shell::dialog::Move::Down,
+                _ => return,
+            };
+            cx.stop_propagation();
+            let _ = wheel.send(RuntimeEvent::DialogMove(direction));
+        });
         Self {
             root,
             filter,
+            status_gap,
             status,
             rows,
             mounted: Vec::new(),
@@ -177,6 +204,29 @@ impl ChoiceBody {
     /// Shows or hides the body.
     pub(crate) fn set_visible(&self, visible: bool) {
         self.root.visible(visible);
+    }
+
+    /// Clears the shared filter field.
+    ///
+    /// One body serves every chooser, and a focused Input is authoritative
+    /// over its text, so a filter left by a previous chooser must not survive
+    /// into the next one.
+    pub(crate) fn reset_filter(&self) {
+        if !self.filter.value().is_empty() {
+            self.filter.set_value("");
+        }
+    }
+
+    /// Whether the shared filter field owns the keyboard.
+    #[cfg(test)]
+    pub(crate) fn filter_focused(&self) -> bool {
+        self.filter.is_focused()
+    }
+
+    /// The filter field's current text.
+    #[cfg(test)]
+    pub(crate) fn filter_value(&self) -> String {
+        self.filter.value().clone()
     }
 
     /// Paints the body surface and widget colors.
@@ -218,6 +268,7 @@ impl ChoiceBody {
             ChoiceStatus::Message(message) => (message.clone(), muted),
             ChoiceStatus::Error(message) => (message.clone(), error),
         };
+        self.status_gap.visible(!status.is_empty());
         self.status.set_text(status);
         self.status.fg(color);
 
@@ -361,6 +412,16 @@ mod tests {
         // Filter, status, and a full window.
         assert_eq!(height(app.app(), &model, 12, 58), 14);
         assert_eq!(height(app.app(), &model, 3, 58), 5);
+    }
+
+    #[test]
+    fn a_status_line_reserves_its_gap_only_when_shown() {
+        let app = TestApp::new(80, 24);
+        let mut model = model(1, None);
+        let without = height(app.app(), &model, 12, 58);
+        model.status = ChoiceStatus::Message("No matches".to_owned());
+        let with = height(app.app(), &model, 12, 58);
+        assert_eq!(with, without + 1, "one blank row separates the input and the status");
     }
 
     #[test]

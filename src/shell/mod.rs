@@ -87,6 +87,7 @@ mod notify_controls;
 mod notify_view;
 pub(crate) mod option;
 mod overlay;
+pub(crate) mod palette;
 pub(crate) mod picker;
 mod preview_bar;
 mod preview_view;

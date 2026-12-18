@@ -188,6 +188,7 @@ impl ShellRuntime {
                 self.launch_picker_choice(cx, picked);
             }
             DialogKind::Properties(_) => self.activate_property(cx, (requested != usize::MAX).then_some(index)),
+            DialogKind::Palette(palette) => self.run_palette_action(cx, requested, palette),
             DialogKind::ArchiveFormat(mut picker) => {
                 if requested != usize::MAX {
                     picker.select(index);
