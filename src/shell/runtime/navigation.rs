@@ -151,6 +151,7 @@ impl ShellRuntime {
             self.cancel_search_work(app);
         }
         self.sync_file_area(app);
+        self.sync_watch(app);
         self.apply_search_effect(app, &effect);
         self.apply_browser_effect(app, effect);
         self.ensure_sort_stats(app);
@@ -263,6 +264,7 @@ impl ShellRuntime {
         self.stats_complete = false;
         self.stats_full_requested = false;
         self.stats_full_scan = false;
+        self.stats_invalidated = false;
     }
 
     /// Drop the armed stats debounce.
@@ -309,9 +311,17 @@ impl ShellRuntime {
             if self.stats_full_scan {
                 // The scan itself was the full metadata pass; every entry is
                 // already stat'ed.
-                self.stats_complete = true;
-                self.stats_full_requested = false;
                 self.stats_full_scan = false;
+                self.stats_full_requested = false;
+                if self.stats_invalidated {
+                    // A metadata change landed mid-scan, so its page for that
+                    // path may predate the change. Stat the window again.
+                    self.stats_invalidated = false;
+                    self.stats_complete = false;
+                    self.request_window_stats(app);
+                } else {
+                    self.stats_complete = true;
+                }
             }
             // The read is over; no later sync may restart the ticker.
             self.listing_cancel = None;
@@ -381,13 +391,23 @@ impl ShellRuntime {
             }
         }
         if full {
-            self.stats_complete = true;
             self.stats_full_requested = false;
+            if self.stats_invalidated {
+                // The pass may have stat'ed a path before a change landed, so
+                // it cannot settle the generation.
+                self.stats_invalidated = false;
+                self.stats_complete = false;
+            } else {
+                self.stats_complete = true;
+            }
         }
         self.apply_browser_event(
             app,
             BrowserEvent::StatsLoaded { generation, updates: updates.to_vec(), resort: full },
         );
+        if full && !self.stats_complete {
+            self.request_window_stats(app);
+        }
     }
 
     /// Queue one full metadata pass when a size or modified sort needs it.

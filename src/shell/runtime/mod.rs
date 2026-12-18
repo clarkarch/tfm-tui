@@ -22,6 +22,8 @@
 //! - [`notify_ops`]: operation submission, progress batches, and outcome toasts.
 //! - [`palette`]: opening the command palette and running its chosen action.
 //! - [`terminal`]: the embedded terminal host and its paste seam.
+//! - [`watch`]: the live directory watch, its poll and settle timers, and the
+//!   refresh effect.
 //!
 //! The runtime owns no invariants of its own beyond "one owner updates the
 //! mounted widgets from one source of truth": every state change goes through
@@ -62,6 +64,7 @@ mod settings;
 mod terminal;
 pub(crate) mod thumbs;
 mod topbar;
+mod watch;
 
 use super::grid::GridView;
 use super::layout::ShellLayout;
@@ -193,7 +196,7 @@ pub(super) struct ShellStartup<'a> {
 /// The state and mounted widgets owned by one shell runtime.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "devices_probe, stats_complete, and stats_full_requested are independent runtime facts"
+    reason = "devices_probe, stats_complete, stats_full_requested, and stats_invalidated are independent runtime facts"
 )]
 struct ShellRuntime {
     state: ShellState,
@@ -260,6 +263,8 @@ struct ShellRuntime {
     listing_pool: Option<Arc<WorkPool<listing::ListingJob>>>,
     listing_cancel: Option<Arc<AtomicBool>>,
     listing_backend: Arc<dyn ListingBackend>,
+    /// The live folder watch for the active directory.
+    watch: watch::FolderWatch,
     /// The armed loading delay, stamped by its generation.
     loading_timer: Option<(TimerId, u64)>,
     /// The armed stats debounce.
@@ -275,6 +280,9 @@ struct ShellRuntime {
     stats_full_requested: bool,
     /// The live scan itself stats every entry, so its pages settle the pass.
     stats_full_scan: bool,
+    /// A metadata change landed while a full pass was in flight, so the pass
+    /// must not mark the generation complete.
+    stats_invalidated: bool,
     settled: Arc<std::sync::atomic::AtomicU64>,
     /// The one place the keyboard owner is published for outside readers.
     focus: Arc<std::sync::atomic::AtomicU8>,
@@ -332,6 +340,7 @@ impl ShellRuntime {
         let _ = self.terminal.close();
         dnd::shutdown(self, app);
         dnd_remote::shutdown(self, app);
+        self.watch.shutdown(app);
         effects::quit::cancel_config_retry(self, app);
         self.cancel_search_work(app);
         self.cancel_loading_work(app);
@@ -429,13 +438,13 @@ mod tests {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     /// An injected empty directory, so tests never browse the machine's real paths.
-    struct TempTree {
-        root: PathBuf,
+    pub(super) struct TempTree {
+        pub(super) root: PathBuf,
         places_home: PathBuf,
     }
 
     impl TempTree {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!("tfm-runtime-test-{}-{id}", std::process::id()));
             let places_home = std::env::temp_dir().join(format!("tfm-runtime-test-{}-{id}-home", std::process::id()));
@@ -445,11 +454,11 @@ mod tests {
             Self { root, places_home }
         }
 
-        fn places(&self) -> places::PlacesEnvironment {
+        pub(super) fn places(&self) -> places::PlacesEnvironment {
             places::PlacesEnvironment::new(self.places_home.clone(), self.places_home.join(".config"))
         }
 
-        fn target(&self) -> Target {
+        pub(super) fn target(&self) -> Target {
             Target { directory: self.root.clone(), selected: None, explicit: false }
         }
     }
@@ -461,7 +470,7 @@ mod tests {
         }
     }
 
-    fn thumbnail_runtime(app: &TestApp, tree: &TempTree) -> Rc<std::cell::RefCell<ShellRuntime>> {
+    pub(super) fn thumbnail_runtime(app: &TestApp, tree: &TempTree) -> Rc<std::cell::RefCell<ShellRuntime>> {
         let settings = ThemeSettings::default();
         let runtime = Rc::new(std::cell::RefCell::new(ShellRuntime::new(
             app,

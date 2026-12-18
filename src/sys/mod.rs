@@ -29,3 +29,4 @@ pub mod path;
 pub mod proc;
 pub mod stat;
 pub mod time;
+pub mod watch;

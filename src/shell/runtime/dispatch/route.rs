@@ -130,6 +130,10 @@ impl ShellRuntime {
             }
             RuntimeEvent::ConfigWatch => super::config::watch(self, cx),
             RuntimeEvent::ConfigRetry => super::config::retry(self, cx),
+            RuntimeEvent::FolderPoll { generation } => super::super::watch::poll(self, cx.app(), *generation),
+            RuntimeEvent::FolderChangedDue { generation, kind } => {
+                super::super::watch::due(self, cx.app(), *generation, *kind);
+            }
             RuntimeEvent::SearchDue { generation } => super::search::due(self, cx, *generation),
             RuntimeEvent::FilterRanked { generation, listing_generation, paths } => {
                 super::search::filter_ranked(self, cx, *generation, *listing_generation, paths);

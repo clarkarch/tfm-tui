@@ -8,7 +8,7 @@ use super::{
     ListView, Location, MenuView, NotificationApi, OpEventSink, ResolveState, RuntimeEvent, SaveState, ShellEvent,
     ShellLayout, ShellNotice, ShellNoticeKind, ShellRuntime, ShellStartup, ShellState, ShellView, SidebarView,
     StatusModel, Target, ThemeController, ThumbnailState, ToastGate, ToastView, TopBarView, effects, icons, input,
-    navigation, places, theme_adapter, topbar,
+    navigation, places, theme_adapter, topbar, watch,
 };
 
 impl ShellRuntime {
@@ -212,6 +212,7 @@ impl ShellRuntime {
             listing_pool: None,
             listing_cancel: None,
             listing_backend,
+            watch: watch::FolderWatch::off(),
             loading_timer: None,
             stats_timer: None,
             listing_generation: 0,
@@ -221,6 +222,7 @@ impl ShellRuntime {
             stats_complete: false,
             stats_full_requested: false,
             stats_full_scan: false,
+            stats_invalidated: false,
             settled: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             focus: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             device_pool: None,
@@ -268,6 +270,7 @@ impl ShellRuntime {
         let (visible, corner) = (runtime.state.overlay().visible(), runtime.state.overlay().corner());
         effects::overlay::apply(&mut runtime, app, visible, corner);
         runtime.sync_file_area(app);
+        runtime.sync_watch(app);
         runtime.apply_browser_effect(app, effect);
         if runtime.places_environment.is_none() {
             runtime.show_notice(app, "No home folder is set; places are unavailable.".to_owned());

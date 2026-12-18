@@ -15,3 +15,4 @@ pub mod search;
 pub mod trash;
 pub mod uri;
 pub mod virtual_places;
+pub mod watch;

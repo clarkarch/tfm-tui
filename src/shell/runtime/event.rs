@@ -50,6 +50,18 @@ pub(crate) enum RuntimeEvent {
     ConfigWatch,
     /// The retry delay after a failed save expired.
     ConfigRetry,
+    /// The folder watch should drain its fd.
+    FolderPoll {
+        /// The arm generation.
+        generation: u64,
+    },
+    /// The folder watch's settle delay expired.
+    FolderChangedDue {
+        /// The arm generation.
+        generation: u64,
+        /// The strongest change gathered.
+        kind: crate::fs::watch::RefreshKind,
+    },
     /// The pointer entered or left a file tile or row.
     FileHover(Option<usize>),
     /// A file view's scroll moved and its window changed.
