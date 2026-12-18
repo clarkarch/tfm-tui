@@ -197,7 +197,7 @@ impl DiskStore {
         let directory = self.open_root()?;
         let file_name = Self::file_name(hash, self.extension);
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temp_name = format!("{file_name}.{}.{sequence}.tmp", std::process::id());
+        let temp_name = format!("{file_name}.{}.{sequence}.tmp", sys::proc::pid());
         sys::file::write_atomic(&directory, Path::new(&temp_name), Path::new(&file_name), bytes)
             .map_err(io::Error::from)
     }

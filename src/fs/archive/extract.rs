@@ -36,7 +36,7 @@ use super::index::{MAX_MEMBERS, MAX_NAME_BYTES, sanitize};
 use super::member::{MemberEntry, MemberLink};
 use super::reader::ArchiveError;
 use crate::fs::name;
-use crate::sys::{dir, file};
+use crate::sys::{dir, file, proc};
 use rustix::fd::OwnedFd;
 use rustix::fs::Mode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,7 +129,7 @@ impl Stage {
     pub fn create(archive: &Path, destination: &Path) -> Result<Self, ArchiveError> {
         let archive_name = archive.file_name().unwrap_or_else(|| OsStr::new("archive"));
         for _ in 0..STAGE_ATTEMPTS {
-            let name = name::extract_stage_name(archive_name, std::process::id(), false);
+            let name = name::extract_stage_name(archive_name, proc::pid(), false);
             match Self::create_named(destination, &name) {
                 Ok(stage) => return Ok(stage),
                 Err(ArchiveError::Io(rustix::io::Errno::EXIST)) => {}

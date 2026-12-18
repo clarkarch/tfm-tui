@@ -12,7 +12,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::AsFd;
 use rustix::fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl, open};
 use rustix::io::{Errno, read};
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, getpid, kill_process};
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::Path;
@@ -145,6 +145,12 @@ pub fn wait_child(child: &mut Child) -> Result<ExitStatus, ProcError> {
 #[must_use]
 pub fn uid() -> u32 {
     rustix::process::getuid().as_raw()
+}
+
+/// The id of this process.
+#[must_use]
+pub fn pid() -> u32 {
+    getpid().as_raw_pid().cast_unsigned()
 }
 
 /// Whether `path` is an executable regular file.

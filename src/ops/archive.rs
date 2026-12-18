@@ -31,7 +31,7 @@ use crate::fs::archive::member::{MemberChunk, Selection};
 use crate::fs::archive::reader::{ArchiveError, open_archive};
 use crate::fs::archive::write::write_archive;
 use crate::fs::name;
-use crate::sys::{dir, file};
+use crate::sys::{dir, file, proc};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -223,7 +223,7 @@ fn run_single_file(
     expected: u64,
 ) -> Result<(), Fault> {
     let cancel = controls.cancel_flag();
-    let temp_path = job.destination.join(name::temp_name(final_name.as_os_str(), std::process::id()));
+    let temp_path = job.destination.join(name::temp_name(final_name.as_os_str(), proc::pid()));
     let mut temp = TempFile::create(&temp_path).map_err(archive_fault)?;
     let result = source.read_selected(selection, cancel, &mut |chunk| match chunk {
         MemberChunk::Member(entry) => {
@@ -303,7 +303,7 @@ fn run_compress(sink: &EventSink, controls: &OpControls, job: &CompressJob) -> R
     let (parent, name) = super::split(&job.output)?;
     let parent_fd = dir::open_dir(&parent)?;
     controls.checkpoint()?;
-    let temp = Path::new(&name::temp_name(name.as_os_str(), std::process::id())).to_path_buf();
+    let temp = Path::new(&name::temp_name(name.as_os_str(), proc::pid())).to_path_buf();
     let cancel = controls.cancel_flag();
     let result = match job.format {
         crate::fs::archive::write::CompressChoice::InProcess(format) => {

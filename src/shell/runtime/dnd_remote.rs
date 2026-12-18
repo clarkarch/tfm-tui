@@ -172,7 +172,7 @@ impl Remote {
     fn create_staging(dnd: &crate::dnd::Dnd) -> Option<PathBuf> {
         for _ in 0..16 {
             let token = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("tfm-remote-{}-{token}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("tfm-remote-{}-{token}", sys::proc::pid()));
             match sys::dir::mkdir_exclusive_at(&rustix::fs::CWD, &path) {
                 Ok(()) => {
                     dnd.log(&format!("staging {}", path.display()));

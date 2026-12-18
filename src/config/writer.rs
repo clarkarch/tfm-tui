@@ -685,7 +685,7 @@ fn write_temporary(
 ) -> Result<TemporaryPath, ConfigSaveError> {
     for _ in 0..128 {
         let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let name = format!("{}.tfm-tmp-{}-{sequence}", file_name.to_string_lossy(), std::process::id());
+        let name = format!("{}.tfm-tmp-{}-{sequence}", file_name.to_string_lossy(), sys::proc::pid());
         let name_path = Path::new(&name);
         let temp_path = parent.join(name_path);
         let file = match sys::file::create_exclusive_at(directory, name_path) {

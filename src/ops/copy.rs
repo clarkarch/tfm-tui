@@ -21,7 +21,7 @@ use super::{
     remove_temp, split, unique_name,
 };
 use crate::fs::name::temp_name;
-use crate::sys::{dir, file, stat};
+use crate::sys::{dir, file, proc, stat};
 use rustix::fd::OwnedFd;
 use rustix::fs::{FileType, Mode, OFlags, Stat, openat};
 use rustix::io::Errno;
@@ -80,7 +80,7 @@ pub(super) fn run(
             base.to_os_string()
         }
     };
-    let temp = Path::new(&temp_name(&final_name, std::process::id())).to_path_buf();
+    let temp = Path::new(&temp_name(&final_name, proc::pid())).to_path_buf();
     let result = stage(&plan, &src_parent, &src_name, &dst_parent, &temp, &metadata);
     if let Err(error) = result {
         remove_temp(&dst_parent, &temp);
