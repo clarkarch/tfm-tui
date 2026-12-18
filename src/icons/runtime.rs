@@ -77,7 +77,7 @@ use super::view::{IconView, MountOutcome};
 use super::{IconMode, IconRecipe, IconSettings, IconStyle, IconTransparency};
 use crate::cache::CacheMode;
 use crate::cache::disk::ClearReport;
-use crate::config::TransparentBg;
+use crate::config::{ScrimShade, TransparentBg};
 use crate::theme::Color;
 use crate::work::cpu::CpuPool;
 use crate::work::gate::{Gate, Permit};
@@ -631,7 +631,7 @@ pub struct IconRuntime {
     metrics: TerminalMetrics,
     graphics: GraphicsSupport,
     transparent_bg: TransparentBg,
-    scrim_dim: Option<u8>,
+    scrim_shade: Option<ScrimShade>,
     settlement: ProtocolSettlement,
     workers: Option<RasterWorkers>,
     disk: Option<WorkPool<DiskJob>>,
@@ -651,7 +651,7 @@ impl fmt::Debug for IconRuntime {
             .field("metrics", &self.metrics)
             .field("graphics", &self.graphics)
             .field("transparent_bg", &self.transparent_bg)
-            .field("scrim_dim", &self.scrim_dim)
+            .field("scrim_shade", &self.scrim_shade)
             .field("settlement", &self.settlement)
             .field("pending", &self.pending.len())
             .field("workers", &self.workers.is_some())
@@ -682,7 +682,7 @@ impl IconRuntime {
             metrics: TerminalMetrics::new(80, 24, None),
             graphics: GraphicsSupport::default(),
             transparent_bg: TransparentBg::Off,
-            scrim_dim: None,
+            scrim_shade: None,
             settlement: ProtocolSettlement::Pending,
             workers: None,
             disk: None,
@@ -1103,26 +1103,26 @@ impl IconRuntime {
         }
     }
 
-    /// Set the modal scrim's black alpha (`None` when it is hidden).
+    /// Set the modal scrim's raster shade (`None` when it is hidden).
     ///
-    /// The scrim fill darkens the cells behind it by `255 - alpha`, but a
-    /// resting row stays transparent, so the fill would blend over the
-    /// renderer backdrop and paint a square behind every icon. Resting rasters
-    /// instead flatten onto their surface, bake the same darkening into their
-    /// tint and background, and keep the slot background painted so the scrim
-    /// darkens the cell to the same value. `None` restores the configured
-    /// treatment. Floating layers sit above the scrim, keep their configured
-    /// treatment, and stay opaque in their own slot surface. A change advances
-    /// the generation so every mounted icon re-presents, but settled pixels
-    /// stay cached: the dim is part of the final key, so switching the scrim
-    /// only renders the variant that is actually missing.
+    /// The scrim darkens the cells behind it, but a resting row stays
+    /// transparent, so the fill would blend over the renderer backdrop and
+    /// paint a square behind every icon. Resting rasters instead flatten onto
+    /// their surface, bake the same darkening into their tint and background,
+    /// and keep the slot background painted so the scrim darkens the cell to
+    /// the same value. `None` restores the configured treatment. Floating
+    /// layers sit above the scrim, keep their configured treatment, and stay
+    /// opaque in their own slot surface. A change advances the generation so
+    /// every mounted icon re-presents, but settled pixels stay cached: the
+    /// shade is part of the final key, so switching the scrim only renders the
+    /// variant that is actually missing.
     ///
     /// Returns whether the value changed.
-    pub fn set_scrim_dim(&mut self, alpha: Option<u8>) -> bool {
-        if self.scrim_dim == alpha {
+    pub fn set_scrim_shade(&mut self, shade: Option<ScrimShade>) -> bool {
+        if self.scrim_shade == shade {
             return false;
         }
-        self.scrim_dim = alpha;
+        self.scrim_shade = shade;
         self.cancel_pending();
         if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
             engine.scrim_changed();
@@ -1151,7 +1151,7 @@ impl IconRuntime {
         if matches!(mode, IconMode::Blocks) {
             return IconTransparency::Flatten;
         }
-        if self.scrim_dim.is_some() && !in_floating_layer {
+        if self.scrim_shade.is_some() && !in_floating_layer {
             return IconTransparency::Flatten;
         }
         if matches!(self.transparent_bg, TransparentBg::Force)
@@ -1293,7 +1293,7 @@ impl IconRuntime {
         let transparency =
             self.effective_transparency(request.settings().transparency(), mode, request.in_floating_layer());
         let floating = request.in_floating_layer();
-        let shade = self.scrim_dim.filter(|_| !floating).map(|alpha| 255 - alpha);
+        let shade = self.scrim_shade.filter(|_| !floating);
         if floating {
             // A floating layer sits above the scrim: its slot keeps the layer's
             // own opaque surface, and the scrim must not dim the raster again.
@@ -1303,8 +1303,9 @@ impl IconRuntime {
             view.set_scrim_surface(shade.is_some(), shade.map(|_| request.background()));
             view.set_scrim_exempt(shade.is_some());
         }
-        let tint = shade.map_or_else(|| request.tint(), |remaining| request.tint().shaded(remaining));
-        let background = shade.map_or_else(|| request.background(), |remaining| request.background().shaded(remaining));
+        let tint = shade.map_or_else(|| request.tint(), |shade| request.tint().shaded(shade.foreground));
+        let background =
+            shade.map_or_else(|| request.background(), |shade| request.background().shaded(shade.background));
         let settled = matches!(self.settlement, ProtocolSettlement::Settled);
         let (generation, step) = {
             let RuntimeBackend::Ready { engine, .. } = &mut self.backend else {
@@ -2033,7 +2034,7 @@ mod tests {
             IconTransparency::Flatten
         );
 
-        runtime.set_scrim_dim(Some(89));
+        runtime.set_scrim_shade(Some(crate::config::ScrimShade::uniform(166)));
 
         assert_eq!(
             runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
@@ -2061,7 +2062,7 @@ mod tests {
             IconTransparency::AlphaExceptFloating
         );
 
-        runtime.set_scrim_dim(Some(89));
+        runtime.set_scrim_shade(Some(crate::config::ScrimShade::uniform(166)));
 
         assert_eq!(
             runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
@@ -2075,7 +2076,7 @@ mod tests {
         let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
         let mut runtime = policy_runtime(blocks, TransparentBg::Off);
 
-        runtime.set_scrim_dim(Some(89));
+        runtime.set_scrim_shade(Some(crate::config::ScrimShade::uniform(166)));
 
         assert_eq!(
             runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
@@ -2089,14 +2090,14 @@ mod tests {
         let mut runtime = IconRuntime::new();
         let before = runtime.generation();
 
-        assert!(runtime.set_scrim_dim(Some(89)));
+        assert!(runtime.set_scrim_shade(Some(crate::config::ScrimShade::uniform(166))));
         let dimmed = runtime.generation();
         assert!(dimmed > before, "showing the scrim re-presents every resting icon");
 
-        assert!(!runtime.set_scrim_dim(Some(89)));
+        assert!(!runtime.set_scrim_shade(Some(crate::config::ScrimShade::uniform(166))));
         assert_eq!(runtime.generation(), dimmed, "setting the same dim does not churn the cache");
 
-        assert!(runtime.set_scrim_dim(None));
+        assert!(runtime.set_scrim_shade(None));
         assert!(runtime.generation() > dimmed, "clearing the scrim re-presents again");
     }
 
@@ -2118,7 +2119,7 @@ mod tests {
         let _ = runtime.present(&mut view, request).expect("the floating raster should mount");
         let before = hits(&runtime);
 
-        runtime.set_scrim_dim(Some(89));
+        runtime.set_scrim_shade(Some(crate::config::ScrimShade::uniform(166)));
         let mut scrimmed = IconView::new(&app, 2, 2);
         let _ = runtime.present(&mut scrimmed, request).expect("the floating raster should re-present");
 
@@ -2144,11 +2145,11 @@ mod tests {
         let _ = runtime.present(&mut first, request).expect("the undimmed raster should mount");
         let before = hits(&runtime);
 
-        runtime.set_scrim_dim(Some(89));
+        runtime.set_scrim_shade(Some(crate::config::ScrimShade::uniform(166)));
         let mut dimmed = IconView::new(&app, 2, 2);
         let _ = runtime.present(&mut dimmed, request).expect("the dimmed variant should mount");
 
-        runtime.set_scrim_dim(None);
+        runtime.set_scrim_shade(None);
         let mut restored = IconView::new(&app, 2, 2);
         let _ = runtime.present(&mut restored, request).expect("the undimmed raster should re-present");
 
@@ -2163,7 +2164,7 @@ mod tests {
         let app = TestApp::new(20, 5);
         let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
         let mut runtime = policy_runtime(kitty, TransparentBg::Off);
-        runtime.set_scrim_dim(Some(89));
+        runtime.set_scrim_shade(Some(crate::config::ScrimShade::uniform(166)));
         runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
         let mut view = IconView::new(&app, 2, 2);
         let file_recipe = recipe();

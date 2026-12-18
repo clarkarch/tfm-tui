@@ -316,6 +316,19 @@ impl ShellView {
         self.apply_surface_style();
     }
 
+    /// Fade the workspace content for the `dim` scrim style.
+    ///
+    /// The floating menu and every dialog are siblings of the workspace on the
+    /// app root, so fading the root would fade the modal too. The embedded
+    /// terminal follows the workspace when it sits in the file column, and is
+    /// faded directly only when it is mounted at the root, so it never dims
+    /// twice. The drag ghost stays exempt as a transient interaction overlay.
+    pub(crate) fn set_content_opacity(&mut self, opacity: f32) {
+        self.workspace.opacity(opacity);
+        self.notice.opacity(opacity);
+        self.terminal.opacity(if self.terminal_inside { 1.0 } else { opacity });
+    }
+
     fn apply_surface_style(&mut self) {
         // Force clears every chrome rest fill in both styles; borders stay
         // as the style dictates. Floating panels keep their own treatment.

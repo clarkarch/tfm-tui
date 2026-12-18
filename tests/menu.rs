@@ -87,6 +87,10 @@ fn build(app: &TestApp, config: &TempConfig) -> io::Result<tfm::shell::ShellHand
 }
 
 fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io::Result<tfm::shell::ShellHandle> {
+    build_with_ui(app, config, UiSettings::new(ui_style, tfm::config::TransparentBg::Off))
+}
+
+fn build_with_ui(app: &TestApp, config: &TempConfig, ui: UiSettings) -> io::Result<tfm::shell::ShellHandle> {
     support::no_open();
     let tree = TempTree::new()?;
     let loaded = LoadedConfig {
@@ -97,7 +101,7 @@ fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io
             terminal: tfm::config::TerminalSettings::default(),
             keys: KeyConfig::default(),
             theme: ThemeSettings::default(),
-            ui: UiSettings::new(ui_style, tfm::config::TransparentBg::Off, tfm::config::ThumbnailFit::Fit),
+            ui,
             sidebar: tfm::config::SidebarSettings::default(),
             icons: IconSettings::default(),
             status_bar: tfm::config::StatusBarSettings::default(),
@@ -913,6 +917,53 @@ fn clicking_the_scrim_closes_the_menu() -> TestResult {
     Ok(())
 }
 
+fn scrim_ui(style: tfm::config::ScrimStyle) -> UiSettings {
+    UiSettings::new(UiStyle::Solid, tfm::config::TransparentBg::Off)
+        .with_scrim(tfm::config::ScrimSettings::new(style, 50))
+}
+
+#[test]
+fn clicking_the_scrim_closes_the_menu_when_the_style_is_none() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("outside-click-none")?;
+    let _shell = build_with_ui(&app, &config, scrim_ui(tfm::config::ScrimStyle::None))?;
+
+    app.press("escape");
+    app.click(0, 0);
+
+    let text = app.render().text();
+    assert!(!text.contains("Settings"), "the transparent scrim still dismisses the menu:\n{text}");
+    assert!(text.contains("0 selected"), "the workspace should return:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn the_dim_scrim_fades_the_workspace_but_not_the_panel() -> TestResult {
+    let none_app = TestApp::new(120, 24);
+    let none_config = TempConfig::new("scrim-none-compare")?;
+    let _none_shell = build_with_ui(&none_app, &none_config, scrim_ui(tfm::config::ScrimStyle::None))?;
+    none_app.press("escape");
+    let none_frame = none_app.render();
+
+    let dim_app = TestApp::new(120, 24);
+    let dim_config = TempConfig::new("scrim-dim")?;
+    let _dim_shell = build_with_ui(&dim_app, &dim_config, scrim_ui(tfm::config::ScrimStyle::Dim))?;
+    dim_app.press("escape");
+    let dim_frame = dim_app.render();
+
+    assert_ne!(
+        last_text_foreground(&none_frame, "0 selected")?,
+        last_text_foreground(&dim_frame, "0 selected")?,
+        "the workspace content fades under dim"
+    );
+    assert_eq!(
+        last_text_foreground(&none_frame, "Menu")?,
+        last_text_foreground(&dim_frame, "Menu")?,
+        "the panel is a sibling of the workspace and keeps its color"
+    );
+    Ok(())
+}
+
 #[test]
 fn clicking_inside_the_panel_does_not_close_it() -> TestResult {
     let app = TestApp::new(120, 24);
@@ -1653,7 +1704,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
 
 #[test]
 fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
-    let app = TestApp::new(120, 13);
+    let app = TestApp::new(120, 14);
     let config = TempConfig::new("exactfit")?;
     let _shell = build(&app, &config)?;
 
@@ -1661,9 +1712,9 @@ fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
     app.press("down");
     app.press("enter");
     let text = app.render().text();
-    assert!(!text.contains("Scroll with ↑/↓ or the wheel"), "seven rows in seven slots need no hint:\n{text}");
+    assert!(!text.contains("Scroll with ↑/↓ or the wheel"), "eight rows in eight slots need no hint:\n{text}");
 
-    let app2 = TestApp::new(120, 12);
+    let app2 = TestApp::new(120, 13);
     let config2 = TempConfig::new("oneover")?;
     let _shell2 = build(&app2, &config2)?;
     app2.press("escape");

@@ -27,7 +27,8 @@ pub(crate) fn fallback_for(key: ConfigKey, error: &super::schema::ValidationErro
                 | FileViewKey::RecursiveSearch
                 | FileViewKey::MatchHighlight
                 | FileViewKey::HiddenMuted
-                | FileViewKey::FolderIcons => error.fallback.to_owned(),
+                | FileViewKey::FolderIcons
+                | FileViewKey::ThumbnailFit => error.fallback.to_owned(),
             }
         }
         ConfigKey::Terminal(key) => {

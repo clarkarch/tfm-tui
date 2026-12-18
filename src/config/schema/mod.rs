@@ -5,6 +5,7 @@ use super::browser::BrowserView;
 use super::notification::{
     BarStyle, DesktopNoticePolicy, NOTIFICATION_DURATION_RANGE, NotificationVerbosity, ToastPosition,
 };
+use super::scrim::ScrimStyle;
 use super::status_bar::{Alignment, BarPosition, CountStyle, SizeFormat, StatusClick, StatusSurface};
 use super::ui::{TransparentBg, UiStyle};
 use crate::browser::geometry::{
@@ -22,9 +23,11 @@ use crate::keys::presets::KeymapPreset;
 use crate::theme::{Color, ThemeMode, ThemeName, ThemeOverrides};
 use toml::Value;
 
+mod error;
 mod performance;
 mod preview;
 
+pub use error::ValidationError;
 pub use performance::PerformanceKey;
 use performance::{
     ARCHIVE_INDEX_CACHE_SPEC, ICON_CACHE_SPEC, STREAMED_LOADING_SPEC, THUMBNAIL_CACHE_SPEC, THUMBNAIL_FILE_CAP_SPEC,
@@ -43,12 +46,14 @@ pub enum ConfigKey {
     UiStyle,
     /// The selected workspace background treatment.
     TransparentBg,
+    /// The selected modal scrim style.
+    ScrimStyle,
+    /// The modal scrim strength in percent.
+    ScrimStrength,
     /// The selected icon artwork variant.
     IconStyle,
     /// The selected icon transparency behavior.
     IconTransparency,
-    /// The selected thumbnail fit.
-    ThumbnailFit,
     /// The selected icon presentation mode.
     IconMode,
     /// One flat theme color override.
@@ -102,6 +107,8 @@ pub enum FileViewKey {
     TileHeight,
     /// The grid icon slot height in cells.
     IconSize,
+    /// How a thumbnail fills its slot.
+    ThumbnailFit,
     /// The list row height in cells.
     ListRowHeight,
     /// The ellipsis position for truncated names.
@@ -353,6 +360,8 @@ pub enum SettingKind {
     UiStyle,
     /// A workspace background treatment.
     TransparentBg,
+    /// A modal scrim style.
+    ScrimStyle,
     /// An icon artwork variant.
     IconStyle,
     /// An icon transparency behavior.
@@ -557,18 +566,32 @@ const ICON_MODE_SPEC: SettingSpec = SettingSpec {
     presentation: SettingsPresentation::Choice, gate: None,
 };
 
-const THUMBNAIL_FIT_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::ThumbnailFit,
+const SCRIM_STYLE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ScrimStyle,
     section: "appearance",
-    toml_key: "thumbnail-fit",
-    kind: SettingKind::ThumbnailFit,
-    label: "Thumbnail fit",
+    toml_key: "scrim-style",
+    kind: SettingKind::ScrimStyle,
+    label: "Scrim style",
     category: SettingsCategory::Appearance,
-    default_text: "fit",
-    help: "Fit shows it all, crop fills the box, stretch distorts.",
+    default_text: "fill",
+    help: "Fill paints a translucent layer, dim fades the content, none leaves it clear.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: None,
+};
+
+const SCRIM_STRENGTH_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::ScrimStrength,
+    section: "appearance",
+    toml_key: "scrim-strength",
+    kind: SettingKind::Integer,
+    label: "Scrim strength",
+    category: SettingsCategory::Appearance,
+    default_text: "50",
+    help: "How much a modal backdrop darkens, from 0 to 80 percent.",
+    tradeoff: Some("Fill overlays the workspace; dim fades the content itself."),
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::ScrimStyle, allowed: &["fill", "dim"] }),
 };
 
 const FILE_VIEW_VIEW_SPEC: SettingSpec = SettingSpec {
@@ -723,6 +746,20 @@ const FILE_VIEW_ICON_SIZE_SPEC: SettingSpec = SettingSpec {
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), allowed: &["grid"] }),
+};
+
+const FILE_VIEW_THUMBNAIL_FIT_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::FileView(FileViewKey::ThumbnailFit),
+    section: "file-view",
+    toml_key: "thumbnail-fit",
+    kind: SettingKind::ThumbnailFit,
+    label: "Thumbnail fit",
+    category: SettingsCategory::FileView,
+    default_text: "fit",
+    help: "Fit shows it all, crop fills the box, stretch distorts.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
 };
 
 const FILE_VIEW_LIST_ROW_HEIGHT_SPEC: SettingSpec = SettingSpec {
@@ -1688,7 +1725,8 @@ static BASE_SPECS: &[SettingSpec] = &[
     ICON_STYLE_SPEC,
     ICON_TRANSPARENCY_SPEC,
     ICON_MODE_SPEC,
-    THUMBNAIL_FIT_SPEC,
+    SCRIM_STYLE_SPEC,
+    SCRIM_STRENGTH_SPEC,
     FILE_VIEW_VIEW_SPEC,
     FILE_VIEW_SHOW_HIDDEN_SPEC,
     FILE_VIEW_SORT_SPEC,
@@ -1700,6 +1738,7 @@ static BASE_SPECS: &[SettingSpec] = &[
     FILE_VIEW_TILE_HEIGHT_SPEC,
     FILE_VIEW_GAP_SPEC,
     FILE_VIEW_ICON_SIZE_SPEC,
+    FILE_VIEW_THUMBNAIL_FIT_SPEC,
     FILE_VIEW_LIST_ROW_HEIGHT_SPEC,
     FILE_TYPE_TO_SEARCH_SPEC,
     FILE_SEARCH_ARROW_NAVIGATION_SPEC,
@@ -1841,6 +1880,9 @@ pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
         ("ui", "recursive-search") => return key("file-view", "recursive-search"),
         ("ui", "toast-duration-ms") => return key("notifications", "duration-ms"),
         ("ui", "terminal-height") => return key("terminal", "height"),
+        ("ui", "scrim") => return key("appearance", "scrim-style"),
+        ("ui", "scrim-dim") => return key("appearance", "scrim-strength"),
+        ("ui" | "appearance", "thumbnail-fit") => return key("file-view", "thumbnail-fit"),
         ("theme" | "ui" | "appearance", "forced-glyphs") => return key("appearance", "icon-mode"),
         ("browser", "double-click-ms") => "behavior",
         ("theme" | "ui", _) => "appearance",
@@ -1877,6 +1919,15 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             UiStyle::parse(text).map(SettingValue::UiStyle).map_err(|_| ValidationError::ui_style())
         }
         ConfigKey::TransparentBg => validate_transparent_bg(value),
+        ConfigKey::ScrimStyle => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::scrim_style());
+            };
+            ScrimStyle::parse(text).map(SettingValue::ScrimStyle).map_err(|_| ValidationError::scrim_style())
+        }
+        ConfigKey::ScrimStrength => {
+            validate_size(value, crate::config::SCRIM_STRENGTH_RANGE, ValidationError::scrim_strength)
+        }
         ConfigKey::IconStyle => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::icon_style());
@@ -1890,14 +1941,6 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             IconTransparency::parse(text)
                 .map(SettingValue::IconTransparency)
                 .ok_or_else(ValidationError::icon_transparency)
-        }
-        ConfigKey::ThumbnailFit => {
-            let Some(text) = value.as_str() else {
-                return Err(ValidationError::thumbnail_fit());
-            };
-            super::ui::ThumbnailFit::parse(text)
-                .map(SettingValue::ThumbnailFit)
-                .map_err(|_| ValidationError::thumbnail_fit())
         }
         #[rustfmt::skip]
         ConfigKey::IconMode => match value {
@@ -2239,6 +2282,11 @@ fn validate_browser(key: FileViewKey, value: &Value) -> Result<SettingValue, Val
         FileViewKey::TileHeight => validate_size(value, TILE_HEIGHT_RANGE, ValidationError::browser_tile_height),
         FileViewKey::Gap => validate_size(value, TILE_GAP_RANGE, ValidationError::browser_gap),
         FileViewKey::IconSize => validate_size(value, ICON_SIZE_RANGE, ValidationError::browser_icon_size),
+        FileViewKey::ThumbnailFit => value
+            .as_str()
+            .and_then(|text| super::browser::ThumbnailFit::parse(text).ok())
+            .map(SettingValue::ThumbnailFit)
+            .ok_or_else(ValidationError::thumbnail_fit),
         FileViewKey::ListRowHeight => {
             validate_size(value, LIST_ROW_HEIGHT_RANGE, ValidationError::browser_list_row_height)
         }
@@ -2354,12 +2402,14 @@ pub enum SettingValue {
     UiStyle(UiStyle),
     /// A validated workspace background treatment.
     TransparentBg(TransparentBg),
+    /// A validated modal scrim style.
+    ScrimStyle(ScrimStyle),
     /// A validated icon artwork variant.
     IconStyle(IconStyle),
     /// A validated icon transparency behavior.
     IconTransparency(IconTransparency),
     /// A validated thumbnail fit.
-    ThumbnailFit(super::ui::ThumbnailFit),
+    ThumbnailFit(super::browser::ThumbnailFit),
     /// A validated thumbnail cache mode.
     CacheMode(crate::thumbs::CacheMode),
     /// A validated icon presentation mode.
@@ -2436,341 +2486,6 @@ pub enum SettingValue {
     TerminalShell(String),
 }
 
-/// Explain why a value did not match its schema row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ValidationError {
-    /// The expected value form.
-    pub expected: &'static str,
-    /// The fallback used for this setting.
-    pub fallback: &'static str,
-}
-
-impl ValidationError {
-    fn name() -> Self {
-        Self { expected: "a built-in theme name or 'system'", fallback: "'tokyonight'" }
-    }
-
-    fn mode() -> Self {
-        Self { expected: "one of dark, light, system", fallback: "'dark'" }
-    }
-
-    fn ui_style() -> Self {
-        Self { expected: "one of solid, outline", fallback: "'solid'" }
-    }
-
-    fn transparent_bg() -> Self {
-        Self { expected: "one of off, force", fallback: "'off'" }
-    }
-
-    fn icon_style() -> Self {
-        Self { expected: "one of filled, outline", fallback: "'filled'" }
-    }
-
-    fn icon_transparency() -> Self {
-        Self { expected: "one of flatten, alpha, alpha-except-floating", fallback: "'flatten'" }
-    }
-
-    fn icon_mode() -> Self {
-        Self { expected: "one of raster, blocks, glyph", fallback: "'raster'" }
-    }
-
-    fn context_flag(fallback: &'static str) -> Self {
-        Self { expected: "true or false", fallback }
-    }
-
-    fn context_reorder_ms() -> Self {
-        Self { expected: "an integer from 0 to 400", fallback: "120" }
-    }
-
-    fn terminal_height() -> Self {
-        Self { expected: "an integer from 4 to 30", fallback: "12" }
-    }
-
-    fn terminal_inside_file_view() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn terminal_scrollback() -> Self {
-        Self { expected: "an integer from 1 to 64", fallback: "10" }
-    }
-
-    fn terminal_theme_sync() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn terminal_keep_on_exit() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn terminal_paste_on_drop() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn terminal_open_at_home() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn terminal_shell() -> Self {
-        Self { expected: "a shell program path or name", fallback: "your login shell" }
-    }
-
-    fn color() -> Self {
-        Self { expected: "#RRGGBB or #RGB", fallback: "the selected preset value" }
-    }
-
-    fn browser_view() -> Self {
-        Self { expected: "grid or list", fallback: "'grid'" }
-    }
-
-    fn browser_show_hidden() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn browser_sort() -> Self {
-        Self { expected: "one of name, size, modified, type", fallback: "'name'" }
-    }
-
-    fn browser_sort_direction() -> Self {
-        Self { expected: "one of ascending, descending", fallback: "'ascending'" }
-    }
-
-    fn browser_zoom() -> Self {
-        Self { expected: "an integer from -2 to 4", fallback: "0" }
-    }
-
-    fn browser_wrap() -> Self {
-        Self { expected: "one of none, char, word", fallback: "'none'" }
-    }
-
-    fn browser_truncate_position() -> Self {
-        Self { expected: "one of left, middle, right", fallback: "'right'" }
-    }
-
-    fn browser_tile_width() -> Self {
-        Self { expected: "an integer from 8 to 32", fallback: "20" }
-    }
-
-    fn browser_tile_height() -> Self {
-        Self { expected: "an integer from 3 to 16", fallback: "5" }
-    }
-
-    fn browser_gap() -> Self {
-        Self { expected: "an integer from 0 to 4", fallback: "0" }
-    }
-
-    fn browser_icon_size() -> Self {
-        Self { expected: "an integer from 1 to 8", fallback: "3" }
-    }
-
-    fn wheel_step() -> Self {
-        Self { expected: "an integer from 1 to 20", fallback: "1" }
-    }
-
-    fn browser_list_row_height() -> Self {
-        Self { expected: "an integer from 1 to 4", fallback: "1" }
-    }
-
-    fn type_to_search() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn search_arrow_navigation() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn recursive_search() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn match_highlight() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn hidden_muted() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn folder_icons() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn sidebar_width() -> Self {
-        Self { expected: "an integer from 12 to 48", fallback: "24" }
-    }
-
-    fn sidebar_section_titles() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn sidebar_folder_icons() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn sidebar_title_position() -> Self {
-        Self { expected: "one of left, middle, right", fallback: "'left'" }
-    }
-
-    fn sidebar_title() -> Self {
-        Self { expected: "one of tfm, files, none", fallback: "'tfm'" }
-    }
-
-    fn sidebar_show_recent() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn sidebar_show_starred() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn sidebar_show_trash() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn sidebar_show_user_dirs() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn sidebar_show_bookmarks() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn sidebar_show_devices() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn double_click_ms() -> Self {
-        Self { expected: "an integer from 100 to 2000", fallback: "300" }
-    }
-
-    fn drag_threshold_cells() -> Self {
-        Self { expected: "an integer from 1 to 5", fallback: "1" }
-    }
-
-    fn loading_delay_ms() -> Self {
-        Self { expected: "an integer from 0 to 5000", fallback: "150" }
-    }
-
-    fn status_enabled() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn status_count() -> Self {
-        Self { expected: "one of none, selected, selected-of-total", fallback: "'selected'" }
-    }
-
-    fn status_show_size() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn status_show_hidden() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn status_show_breakdown() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn status_show_sort() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn status_show_view() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn status_transient() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn status_transient_navigation() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn status_padding() -> Self {
-        Self { expected: "an integer from 0 to 4", fallback: "1" }
-    }
-
-    fn status_transient_ms() -> Self {
-        Self { expected: "an integer from 500 to 10000", fallback: "2500" }
-    }
-
-    fn status_align() -> Self {
-        Self { expected: "one of left, center, right", fallback: "'right'" }
-    }
-
-    fn status_surface() -> Self {
-        Self { expected: "one of file, raised, transparent", fallback: "'transparent'" }
-    }
-
-    fn status_size_format() -> Self {
-        Self { expected: "one of human, bytes", fallback: "'human'" }
-    }
-
-    fn status_click() -> Self {
-        Self { expected: "one of none, invert-selection, clear-selection", fallback: "'none'" }
-    }
-
-    fn status_position() -> Self {
-        Self { expected: "one of bottom, top", fallback: "'bottom'" }
-    }
-
-    fn notification_duration() -> Self {
-        Self { expected: "an integer from 1000 to 10000", fallback: "3000" }
-    }
-
-    fn notification_desktop() -> Self {
-        Self { expected: "one of auto, always, off", fallback: "'auto'" }
-    }
-
-    fn notification_verbosity() -> Self {
-        Self { expected: "one of all, results, errors", fallback: "'all'" }
-    }
-
-    fn notification_position() -> Self {
-        Self { expected: "one of top-right, top-left, bottom-right, bottom-left", fallback: "'top-right'" }
-    }
-
-    fn notification_bar_style() -> Self {
-        Self { expected: "one of blocks, brackets, pipes, diamonds, chevrons", fallback: "'blocks'" }
-    }
-
-    fn notification_show_icons() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn notification_animation() -> Self {
-        Self { expected: "true or false", fallback: "true" }
-    }
-
-    fn keymap_preset() -> Self {
-        Self { expected: "one of tfm, yazi", fallback: "'tfm'" }
-    }
-
-    fn advanced_debug_overlay() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn behavior_smooth_scrolling() -> Self {
-        Self { expected: "true or false", fallback: "false" }
-    }
-
-    fn behavior_smooth_scroll_ms() -> Self {
-        Self { expected: "an integer from 0 to 800", fallback: "160" }
-    }
-
-    fn thumbnail_fit() -> Self {
-        Self { expected: "one of fit, crop, stretch", fallback: "'fit'" }
-    }
-
-    fn advanced_debug_overlay_corner() -> Self {
-        Self { expected: "one of top-left, top-right, bottom-left, bottom-right", fallback: "'top-right'" }
-    }
-
-    fn shortcut_list() -> Self {
-        Self { expected: "an array of shortcut strings", fallback: "the preset shortcut" }
-    }
-}
-
 fn override_spec(key: &'static str) -> SettingSpec {
     SettingSpec {
         key: ConfigKey::ThemeOverride(key),
@@ -2801,7 +2516,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 210);
+        assert_eq!(rows.len(), 212);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2809,6 +2524,8 @@ mod tests {
         assert_eq!(rows[4].key, ConfigKey::IconStyle);
         assert_eq!(rows[5].key, ConfigKey::IconTransparency);
         assert_eq!(rows[6].key, ConfigKey::IconMode);
+        assert_eq!(rows[7].key, ConfigKey::ScrimStyle);
+        assert_eq!(rows[8].key, ConfigKey::ScrimStrength);
         assert_eq!(rows[1].kind, SettingKind::ThemeMode);
         assert_eq!(rows[1].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[2].kind, SettingKind::UiStyle);
@@ -2817,9 +2534,12 @@ mod tests {
         assert_eq!(rows[3].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[5].presentation, SettingsPresentation::Hidden);
         assert_eq!(rows[6].presentation, SettingsPresentation::Choice);
-        assert_eq!(rows[7].kind, SettingKind::ThumbnailFit);
+        assert_eq!(rows[7].kind, SettingKind::ScrimStyle);
         assert_eq!(rows[7].presentation, SettingsPresentation::Choice);
-        assert_eq!(rows[8].presentation, SettingsPresentation::Hidden);
+        assert_eq!(rows[8].kind, SettingKind::Integer);
+        assert_eq!(rows[20].kind, SettingKind::ThumbnailFit);
+        assert_eq!(rows[20].presentation, SettingsPresentation::Choice);
+        assert_eq!(rows[10].presentation, SettingsPresentation::Hidden);
         assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 35);
     }
 
@@ -2837,118 +2557,120 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 98);
+        assert_eq!(rows.len(), 100);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
         assert_eq!(rows[3].label, "Transparent background");
         assert_eq!(rows[4].label, "Icon style");
         assert_eq!(rows[5].label, "Icon mode");
-        assert_eq!(rows[6].label, "Thumbnail fit");
-        assert_eq!(rows[7].label, "Name wrap");
-        assert_eq!(rows[8].label, "Ellipsis position");
-        assert_eq!(rows[9].label, "Tile width");
-        assert_eq!(rows[10].label, "Tile height");
-        assert_eq!(rows[11].label, "Tile gap");
-        assert_eq!(rows[12].label, "Icon size");
-        assert_eq!(rows[13].label, "List row height");
-        assert_eq!(rows[14].label, "Type to search");
-        assert_eq!(rows[15].label, "Navigate during search");
-        assert_eq!(rows[16].label, "Recursive search");
-        assert_eq!(rows[17].label, "Match highlight");
-        assert_eq!(rows[18].label, "Muted hidden items");
-        assert_eq!(rows[19].label, "Folder icons");
-        assert_eq!(rows[20].label, "Sidebar width");
-        assert_eq!(rows[21].label, "Section titles");
-        assert_eq!(rows[22].label, "Title");
-        assert_eq!(rows[23].label, "Folder icons");
-        assert_eq!(rows[24].label, "Title position");
-        assert_eq!(rows[25].label, "Recent");
-        assert_eq!(rows[26].label, "Starred");
-        assert_eq!(rows[27].label, "Trash");
-        assert_eq!(rows[28].label, "User folders");
-        assert_eq!(rows[29].label, "Bookmarks");
-        assert_eq!(rows[30].label, "Devices");
+        assert_eq!(rows[6].label, "Scrim style");
+        assert_eq!(rows[7].label, "Scrim strength");
+        assert_eq!(rows[8].label, "Name wrap");
+        assert_eq!(rows[9].label, "Ellipsis position");
+        assert_eq!(rows[10].label, "Tile width");
+        assert_eq!(rows[11].label, "Tile height");
+        assert_eq!(rows[12].label, "Tile gap");
+        assert_eq!(rows[13].label, "Icon size");
+        assert_eq!(rows[14].label, "Thumbnail fit");
+        assert_eq!(rows[15].label, "List row height");
+        assert_eq!(rows[16].label, "Type to search");
+        assert_eq!(rows[17].label, "Navigate during search");
+        assert_eq!(rows[18].label, "Recursive search");
+        assert_eq!(rows[19].label, "Match highlight");
+        assert_eq!(rows[20].label, "Muted hidden items");
+        assert_eq!(rows[21].label, "Folder icons");
+        assert_eq!(rows[22].label, "Sidebar width");
+        assert_eq!(rows[23].label, "Section titles");
+        assert_eq!(rows[24].label, "Title");
+        assert_eq!(rows[25].label, "Folder icons");
+        assert_eq!(rows[26].label, "Title position");
+        assert_eq!(rows[27].label, "Recent");
+        assert_eq!(rows[28].label, "Starred");
+        assert_eq!(rows[29].label, "Trash");
+        assert_eq!(rows[30].label, "User folders");
+        assert_eq!(rows[31].label, "Bookmarks");
+        assert_eq!(rows[32].label, "Devices");
 
-        assert_eq!(rows[31].label, "Preview width");
-        assert_eq!(rows[32].label, "Preview on by default");
-        assert_eq!(rows[33].label, "Preview wrap");
-        assert_eq!(rows[34].label, "Line numbers");
-        assert_eq!(rows[35].label, "Header");
-        assert_eq!(rows[36].label, "Header details");
-        assert_eq!(rows[37].label, "Header divider");
-        assert_eq!(rows[38].label, "Folder style");
-        assert_eq!(rows[39].label, "Folder summary");
-        assert_eq!(rows[40].label, "Tree style");
-        assert_eq!(rows[41].label, "Tree connector color");
-        assert_eq!(rows[42].label, "Folder icons");
-        assert_eq!(rows[43].label, "Height");
-        assert_eq!(rows[44].label, "Inside file view");
-        assert_eq!(rows[45].label, "Scrollback");
-        assert_eq!(rows[46].label, "Theme sync");
-        assert_eq!(rows[47].label, "Keep on exit");
-        assert_eq!(rows[48].label, "Paste on drop");
-        assert_eq!(rows[49].label, "Open at home");
-        assert_eq!(rows[50].label, "Status bar");
-        assert_eq!(rows[51].label, "Alignment");
-        assert_eq!(rows[52].label, "Padding");
-        assert_eq!(rows[53].label, "Surface");
-        assert_eq!(rows[54].label, "Count");
-        assert_eq!(rows[55].label, "Show size");
-        assert_eq!(rows[56].label, "Size format");
-        assert_eq!(rows[57].label, "Show hidden count");
-        assert_eq!(rows[58].label, "Show breakdown");
-        assert_eq!(rows[59].label, "Show sort");
-        assert_eq!(rows[60].label, "Show view");
-        assert_eq!(rows[61].label, "Click action");
-        assert_eq!(rows[62].label, "Position");
-        assert_eq!(rows[63].label, "Transient messages");
-        assert_eq!(rows[64].label, "Transient duration");
-        assert_eq!(rows[65].label, "Navigation messages");
-        assert_eq!(rows[66].label, "Double-click window");
-        assert_eq!(rows[67].label, "Drag threshold");
-        assert_eq!(rows[68].label, "Loading delay");
-        assert_eq!(rows[69].label, "Wheel step");
-        assert_eq!(rows[70].label, "Smooth scrolling");
-        assert_eq!(rows[71].label, "Smooth scroll duration");
-        assert_eq!(rows[72].label, "Toast duration");
-        assert_eq!(rows[73].label, "Verbosity");
-        assert_eq!(rows[74].label, "Desktop notices");
-        assert_eq!(rows[75].label, "Toast position");
-        assert_eq!(rows[76].label, "Progress bar");
-        assert_eq!(rows[77].label, "Show icons");
-        assert_eq!(rows[78].label, "Toast animation");
-        assert_eq!(rows[79].label, "Keymap preset");
-        assert_eq!(rows[80].label, "Right-click menus");
-        assert_eq!(rows[81].label, "Show icons");
-        assert_eq!(rows[82].label, "Show shortcut hints");
-        assert_eq!(rows[83].label, "Count items in labels");
-        assert_eq!(rows[84].label, "Show target header");
-        assert_eq!(rows[85].label, "Show Customize row");
-        assert_eq!(rows[86].label, "Type-ahead");
-        assert_eq!(rows[87].label, "Animate reordering");
-        assert_eq!(rows[88].label, "Reorder length");
-        assert_eq!(rows[89].label, "Windowed rendering");
-        assert_eq!(rows[90].label, "Streamed loading");
-        assert_eq!(rows[91].label, "Thumbnails");
-        assert_eq!(rows[92].label, "Thumbnail file cap");
-        assert_eq!(rows[93].label, "Thumbnail cache");
-        assert_eq!(rows[94].label, "Icon cache");
-        assert_eq!(rows[95].label, "Archive index cache");
-        assert_eq!(rows[96].label, "Debug overlay");
-        assert_eq!(rows[97].label, "Corner");
-        assert!(rows[..7].iter().all(|row| row.category == SettingsCategory::Appearance));
-        assert!(rows[7..20].iter().all(|row| row.category == SettingsCategory::FileView));
-        assert!(rows[20..31].iter().all(|row| row.category == SettingsCategory::Sidebar));
-        assert!(rows[31..43].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[43..50].iter().all(|row| row.category == SettingsCategory::Terminal));
-        assert!(rows[50..66].iter().all(|row| row.category == SettingsCategory::StatusBar));
-        assert!(rows[66..72].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert!(rows[72..79].iter().all(|row| row.category == SettingsCategory::Notifications));
-        assert_eq!(rows[79].category, SettingsCategory::Keys);
-        assert!(rows[80..89].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[89..96].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[96..98].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert_eq!(rows[33].label, "Preview width");
+        assert_eq!(rows[34].label, "Preview on by default");
+        assert_eq!(rows[35].label, "Preview wrap");
+        assert_eq!(rows[36].label, "Line numbers");
+        assert_eq!(rows[37].label, "Header");
+        assert_eq!(rows[38].label, "Header details");
+        assert_eq!(rows[39].label, "Header divider");
+        assert_eq!(rows[40].label, "Folder style");
+        assert_eq!(rows[41].label, "Folder summary");
+        assert_eq!(rows[42].label, "Tree style");
+        assert_eq!(rows[43].label, "Tree connector color");
+        assert_eq!(rows[44].label, "Folder icons");
+        assert_eq!(rows[45].label, "Height");
+        assert_eq!(rows[46].label, "Inside file view");
+        assert_eq!(rows[47].label, "Scrollback");
+        assert_eq!(rows[48].label, "Theme sync");
+        assert_eq!(rows[49].label, "Keep on exit");
+        assert_eq!(rows[50].label, "Paste on drop");
+        assert_eq!(rows[51].label, "Open at home");
+        assert_eq!(rows[52].label, "Status bar");
+        assert_eq!(rows[53].label, "Alignment");
+        assert_eq!(rows[54].label, "Padding");
+        assert_eq!(rows[55].label, "Surface");
+        assert_eq!(rows[56].label, "Count");
+        assert_eq!(rows[57].label, "Show size");
+        assert_eq!(rows[58].label, "Size format");
+        assert_eq!(rows[59].label, "Show hidden count");
+        assert_eq!(rows[60].label, "Show breakdown");
+        assert_eq!(rows[61].label, "Show sort");
+        assert_eq!(rows[62].label, "Show view");
+        assert_eq!(rows[63].label, "Click action");
+        assert_eq!(rows[64].label, "Position");
+        assert_eq!(rows[65].label, "Transient messages");
+        assert_eq!(rows[66].label, "Transient duration");
+        assert_eq!(rows[67].label, "Navigation messages");
+        assert_eq!(rows[68].label, "Double-click window");
+        assert_eq!(rows[69].label, "Drag threshold");
+        assert_eq!(rows[70].label, "Loading delay");
+        assert_eq!(rows[71].label, "Wheel step");
+        assert_eq!(rows[72].label, "Smooth scrolling");
+        assert_eq!(rows[73].label, "Smooth scroll duration");
+        assert_eq!(rows[74].label, "Toast duration");
+        assert_eq!(rows[75].label, "Verbosity");
+        assert_eq!(rows[76].label, "Desktop notices");
+        assert_eq!(rows[77].label, "Toast position");
+        assert_eq!(rows[78].label, "Progress bar");
+        assert_eq!(rows[79].label, "Show icons");
+        assert_eq!(rows[80].label, "Toast animation");
+        assert_eq!(rows[81].label, "Keymap preset");
+        assert_eq!(rows[82].label, "Right-click menus");
+        assert_eq!(rows[83].label, "Show icons");
+        assert_eq!(rows[84].label, "Show shortcut hints");
+        assert_eq!(rows[85].label, "Count items in labels");
+        assert_eq!(rows[86].label, "Show target header");
+        assert_eq!(rows[87].label, "Show Customize row");
+        assert_eq!(rows[88].label, "Type-ahead");
+        assert_eq!(rows[89].label, "Animate reordering");
+        assert_eq!(rows[90].label, "Reorder length");
+        assert_eq!(rows[91].label, "Windowed rendering");
+        assert_eq!(rows[92].label, "Streamed loading");
+        assert_eq!(rows[93].label, "Thumbnails");
+        assert_eq!(rows[94].label, "Thumbnail file cap");
+        assert_eq!(rows[95].label, "Thumbnail cache");
+        assert_eq!(rows[96].label, "Icon cache");
+        assert_eq!(rows[97].label, "Archive index cache");
+        assert_eq!(rows[98].label, "Debug overlay");
+        assert_eq!(rows[99].label, "Corner");
+        assert!(rows[..8].iter().all(|row| row.category == SettingsCategory::Appearance));
+        assert!(rows[8..22].iter().all(|row| row.category == SettingsCategory::FileView));
+        assert!(rows[22..33].iter().all(|row| row.category == SettingsCategory::Sidebar));
+        assert!(rows[33..45].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[45..52].iter().all(|row| row.category == SettingsCategory::Terminal));
+        assert!(rows[52..68].iter().all(|row| row.category == SettingsCategory::StatusBar));
+        assert!(rows[68..74].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert!(rows[74..81].iter().all(|row| row.category == SettingsCategory::Notifications));
+        assert_eq!(rows[81].category, SettingsCategory::Keys);
+        assert!(rows[82..91].iter().all(|row| row.category == SettingsCategory::ContextMenu));
+        assert!(rows[91..98].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[98..100].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             7,
@@ -2958,59 +2680,62 @@ mod tests {
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
         assert_eq!(rows[2].help, "Choose solid or outlined surfaces.");
         assert_eq!(rows[3].help, "Show your terminal background behind the app; off keeps the set color.");
+        assert_eq!(rows[6].help, "Fill paints a translucent layer, dim fades the content, none leaves it clear.");
+        assert_eq!(rows[7].help, "How much a modal backdrop darkens, from 0 to 80 percent.");
         assert_eq!(rows[4].help, "Choose filled or outline icon artwork.");
         assert_eq!(rows[5].help, "Choose pictures, half blocks, or text symbols.");
-        assert_eq!(rows[6].help, "Fit shows it all, crop fills the box, stretch distorts.");
-        assert_eq!(rows[15].help, "Arrow keys move the highlight while the search box is open, not the text cursor.");
-        assert_eq!(rows[18].help, "Dim dotfiles and their icons.");
-        assert_eq!(rows[19].help, "Show identity, lock, and link artwork on folder tiles.");
-        assert_eq!(rows[23].help, "Show the icon for each user folder.");
-        assert_eq!(rows[72].help, "Milliseconds a toast stays, from 1000 to 10000.");
-        assert_eq!(rows[73].help, "Show every toast, results only, or errors only. Errors always show.");
-        assert_eq!(rows[74].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
-        assert_eq!(rows[75].help, "Anchor the toast stack in a corner: top or bottom, left or right.");
-        assert_eq!(rows[76].help, "Pick the progress bar glyphs; the percent shows whenever the total is known.");
-        assert_eq!(rows[77].help, "Show a level icon on each toast; off colors the sentence by level.");
-        assert_eq!(rows[78].help, "Slide and fade toasts, and reflow the stack with motion.");
-        assert_eq!(rows[80].help, "Open the menu on right click.");
-        assert_eq!(rows[89].help, "Draw only the visible rows plus a few more.");
-        assert_eq!(rows[90].help, "Show files and search results page by page as they arrive.");
+        assert_eq!(rows[14].help, "Fit shows it all, crop fills the box, stretch distorts.");
+        assert_eq!(rows[17].help, "Arrow keys move the highlight while the search box is open, not the text cursor.");
+        assert_eq!(rows[20].help, "Dim dotfiles and their icons.");
+        assert_eq!(rows[21].help, "Show identity, lock, and link artwork on folder tiles.");
+        assert_eq!(rows[25].help, "Show the icon for each user folder.");
+        assert_eq!(rows[74].help, "Milliseconds a toast stays, from 1000 to 10000.");
+        assert_eq!(rows[75].help, "Show every toast, results only, or errors only. Errors always show.");
+        assert_eq!(rows[76].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
+        assert_eq!(rows[77].help, "Anchor the toast stack in a corner: top or bottom, left or right.");
+        assert_eq!(rows[78].help, "Pick the progress bar glyphs; the percent shows whenever the total is known.");
+        assert_eq!(rows[79].help, "Show a level icon on each toast; off colors the sentence by level.");
+        assert_eq!(rows[80].help, "Slide and fade toasts, and reflow the stack with motion.");
+        assert_eq!(rows[82].help, "Open the menu on right click.");
+        assert_eq!(rows[91].help, "Draw only the visible rows plus a few more.");
+        assert_eq!(rows[92].help, "Show files and search results page by page as they arrive.");
         assert_eq!(
-            rows[68].help,
+            rows[70].help,
             "Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing."
         );
-        assert_eq!(rows[70].help, "Glide wheel notches and focus reveals instead of jumping.");
-        assert_eq!(rows[71].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[91].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[92].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[93].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[94].help, "Keep drawn icons off, in memory, or on disk across restarts.");
-        assert_eq!(rows[95].help, "Keep a browsed archive's file list off or in memory.");
-        assert_eq!(rows[96].help, "Show frame statistics. Redraws once a second while idle.");
-        assert_eq!(rows[97].help, "Choose where the panel sits.");
-        assert!(rows[70].tradeoff.is_some());
-        assert!(rows[71].tradeoff.is_some());
+        assert_eq!(rows[72].help, "Glide wheel notches and focus reveals instead of jumping.");
+        assert_eq!(rows[73].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
+        assert_eq!(rows[93].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[94].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[95].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[96].help, "Keep drawn icons off, in memory, or on disk across restarts.");
+        assert_eq!(rows[97].help, "Keep a browsed archive's file list off or in memory.");
+        assert_eq!(rows[98].help, "Show frame statistics. Redraws once a second while idle.");
+        assert_eq!(rows[99].help, "Choose where the panel sits.");
         assert!(rows[72].tradeoff.is_some());
-        assert!(rows[73].tradeoff.is_none());
+        assert!(rows[73].tradeoff.is_some());
         assert!(rows[74].tradeoff.is_some());
         assert!(rows[75].tradeoff.is_none());
-        assert!(rows[76].tradeoff.is_none());
+        assert!(rows[76].tradeoff.is_some());
         assert!(rows[77].tradeoff.is_none());
-        assert!(rows[78].tradeoff.is_some());
-        assert!(rows[79].tradeoff.is_some());
-        assert!(rows[89].tradeoff.is_some());
-        assert!(rows[90].tradeoff.is_some());
+        assert!(rows[78].tradeoff.is_none());
+        assert!(rows[79].tradeoff.is_none());
+        assert!(rows[80].tradeoff.is_some());
+        assert!(rows[81].tradeoff.is_some());
         assert!(rows[91].tradeoff.is_some());
         assert!(rows[92].tradeoff.is_some());
         assert!(rows[93].tradeoff.is_some());
         assert!(rows[94].tradeoff.is_some());
         assert!(rows[95].tradeoff.is_some());
         assert!(rows[96].tradeoff.is_some());
-        assert!(rows[97].tradeoff.is_none());
+        assert!(rows[97].tradeoff.is_some());
+        assert!(rows[98].tradeoff.is_some());
+        assert!(rows[99].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
-        assert!(rows[6].tradeoff.is_none());
-        assert!(rows[15].tradeoff.is_some());
+        assert!(rows[7].tradeoff.is_some());
+        assert!(rows[14].tradeoff.is_none());
+        assert!(rows[17].tradeoff.is_some());
         let gate = |key: ConfigKey| rows.iter().find(|row| row.key == key).expect("the key has a visible row").gate;
         assert_eq!(
             gate(ConfigKey::FileView(FileViewKey::TruncatePosition)),
@@ -3021,6 +2746,10 @@ mod tests {
             Some(SettingGate { key: ConfigKey::FileView(FileViewKey::TypeToSearch), allowed: &["true"] })
         );
         assert_eq!(gate(ConfigKey::FileView(FileViewKey::FolderIcons)), None);
+        assert_eq!(
+            gate(ConfigKey::ScrimStrength),
+            Some(SettingGate { key: ConfigKey::ScrimStyle, allowed: &["fill", "dim"] })
+        );
         assert_eq!(
             gate(ConfigKey::Sidebar(SidebarKey::TitlePosition)),
             Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::SectionTitles), allowed: &["true"] })
@@ -3289,7 +3018,7 @@ mod tests {
         );
         assert_eq!(super::ValidationError::behavior_smooth_scroll_ms().fallback, "160");
         assert_eq!(
-            validate(ConfigKey::ThumbnailFit, &Value::String("crop".to_owned())),
+            validate(ConfigKey::FileView(FileViewKey::ThumbnailFit), &Value::String("crop".to_owned())),
             Ok(SettingValue::ThumbnailFit(crate::config::ThumbnailFit::Crop))
         );
 
@@ -3320,6 +3049,37 @@ mod tests {
             loaded.warnings[0].to_string(),
             "Settings warning: 'performance.windowed-rendering' = 'yes' isn't valid; expected true or false. Using true."
         );
+    }
+
+    #[test]
+    fn the_scrim_settings_validate_and_map_the_legacy_aliases() {
+        use super::{SettingValue, ValidationError};
+        use crate::config::ScrimStyle;
+
+        for (text, style) in [("fill", ScrimStyle::Fill), ("dim", ScrimStyle::Dim), ("none", ScrimStyle::None)] {
+            assert_eq!(
+                validate(ConfigKey::ScrimStyle, &Value::String(text.to_owned())),
+                Ok(SettingValue::ScrimStyle(style)),
+                "{text} parses"
+            );
+        }
+        assert_eq!(
+            validate(ConfigKey::ScrimStyle, &Value::String("blur".to_owned())),
+            Err(ValidationError::scrim_style())
+        );
+        for strength in [0, 35, 80] {
+            assert_eq!(
+                validate(ConfigKey::ScrimStrength, &Value::Integer(strength)),
+                Ok(SettingValue::Integer(strength))
+            );
+        }
+        assert_eq!(validate(ConfigKey::ScrimStrength, &Value::Integer(81)), Err(ValidationError::scrim_strength()));
+        assert_eq!(
+            validate(ConfigKey::ScrimStrength, &Value::String("half".to_owned())),
+            Err(ValidationError::scrim_strength())
+        );
+        assert_eq!(super::legacy_key("ui", "scrim"), Some(ConfigKey::ScrimStyle), "the old style key maps");
+        assert_eq!(super::legacy_key("ui", "scrim-dim"), Some(ConfigKey::ScrimStrength), "the old strength key maps");
     }
 
     #[test]

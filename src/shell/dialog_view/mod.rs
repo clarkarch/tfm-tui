@@ -448,7 +448,7 @@ impl DialogView {
             .width(Length::Percent(100.0))
             .height(Length::Percent(100.0))
             .z_index(200)
-            .bg(super::surfaces::modal_scrim())
+            .bg(super::surfaces::scrim_fill(crate::config::ScrimSettings::default().plan().fill_alpha()))
             .fill_dims_images(true)
             .visible(false);
         let click_proxy = proxy.clone();
@@ -581,6 +581,11 @@ impl DialogView {
         self.choice.set_visible(false);
         self.choice.reset_filter();
         self.properties.set_visible(false);
+    }
+
+    /// Repaint the scrim fill without changing its mount or hit target.
+    pub(crate) fn set_scrim(&self, color: OpenColor) {
+        self.scrim.bg(color);
     }
 
     /// The close icon's mounted presentation.

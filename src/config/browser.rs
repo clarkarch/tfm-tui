@@ -1,11 +1,83 @@
 //! Validated file-view preferences from the `[file-view]` config section.
 
+use std::fmt;
+
 use crate::browser::geometry::BrowserLayout;
 use crate::browser::{Preferences, SortDirection, SortMode};
 
 /// The file view shown at startup. The domain owns the type; config re-exports
 /// it so schema rows and presets share one definition.
 pub use crate::browser::ViewMode as BrowserView;
+
+/// How a thumbnail fills its wide slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThumbnailFit {
+    /// Keep the aspect ratio and letterbox inside the slot.
+    #[default]
+    Fit,
+    /// Keep the aspect ratio and crop the overflow.
+    Crop,
+    /// Stretch to the slot.
+    Stretch,
+}
+
+impl ThumbnailFit {
+    /// Parse a stable thumbnail-fit name.
+    ///
+    /// # Errors
+    ///
+    /// Return [`UnknownThumbnailFit`] when the value is not one of the names.
+    pub fn parse(value: &str) -> Result<Self, UnknownThumbnailFit> {
+        match value {
+            "fit" => Ok(Self::Fit),
+            "crop" => Ok(Self::Crop),
+            "stretch" => Ok(Self::Stretch),
+            _ => Err(UnknownThumbnailFit { value: value.to_owned() }),
+        }
+    }
+
+    /// The stable public name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fit => "fit",
+            Self::Crop => "crop",
+            Self::Stretch => "stretch",
+        }
+    }
+
+    /// The human-readable name shown in Settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fit => "Fit",
+            Self::Crop => "Crop",
+            Self::Stretch => "Stretch",
+        }
+    }
+}
+
+/// Explain why a thumbnail-fit name is not valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownThumbnailFit {
+    value: String,
+}
+
+impl UnknownThumbnailFit {
+    /// The invalid thumbnail-fit value.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+impl fmt::Display for UnknownThumbnailFit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "unknown thumbnail fit {:?}", self.value)
+    }
+}
+
+impl std::error::Error for UnknownThumbnailFit {}
 
 /// The validated browser preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +95,7 @@ pub struct BrowserSettings {
     match_highlight: bool,
     hidden_muted: bool,
     folder_icons: bool,
+    thumbnail_fit: ThumbnailFit,
 }
 
 impl Default for BrowserSettings {
@@ -40,6 +113,7 @@ impl Default for BrowserSettings {
             match_highlight: true,
             hidden_muted: true,
             folder_icons: true,
+            thumbnail_fit: ThumbnailFit::Fit,
         }
     }
 }
@@ -62,6 +136,7 @@ impl BrowserSettings {
         match_highlight: bool,
         hidden_muted: bool,
         folder_icons: bool,
+        thumbnail_fit: ThumbnailFit,
     ) -> Self {
         Self {
             show_hidden,
@@ -76,6 +151,7 @@ impl BrowserSettings {
             match_highlight,
             hidden_muted,
             folder_icons,
+            thumbnail_fit,
         }
     }
 
@@ -162,11 +238,17 @@ impl BrowserSettings {
     pub const fn folder_icons(self) -> bool {
         self.folder_icons
     }
+
+    /// How thumbnails fill their wide slot.
+    #[must_use]
+    pub const fn thumbnail_fit(self) -> ThumbnailFit {
+        self.thumbnail_fit
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowserSettings, BrowserView};
+    use super::{BrowserSettings, BrowserView, ThumbnailFit};
     use crate::browser::geometry::{BrowserLayout, TruncatePosition, WrapMode};
     use crate::browser::{SortDirection, SortMode};
 
@@ -187,6 +269,7 @@ mod tests {
         assert!(settings.match_highlight(), "highlighting starts on");
         assert!(settings.hidden_muted(), "hidden entries start muted");
         assert!(settings.folder_icons(), "folder icons start on");
+        assert_eq!(settings.thumbnail_fit(), ThumbnailFit::Fit);
     }
 
     #[test]
@@ -210,7 +293,16 @@ mod tests {
             true,
             true,
             true,
+            ThumbnailFit::Fit,
         );
         assert_eq!(settings.preferences().view, BrowserView::List);
+    }
+
+    #[test]
+    fn every_public_thumbnail_fit_parses() {
+        assert_eq!(ThumbnailFit::parse("fit").expect("fit parses"), ThumbnailFit::Fit);
+        assert_eq!(ThumbnailFit::parse("crop").expect("crop parses"), ThumbnailFit::Crop);
+        assert_eq!(ThumbnailFit::parse("stretch").expect("stretch parses"), ThumbnailFit::Stretch);
+        assert!(ThumbnailFit::parse("cover").is_err());
     }
 }

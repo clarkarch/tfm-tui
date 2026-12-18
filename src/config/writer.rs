@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod normalize;
 mod render;
 use toml::{Table, Value};
 
@@ -35,12 +36,16 @@ pub enum ConfigChange {
     UiStyle(UiStyle),
     /// Change the workspace background treatment.
     TransparentBg(TransparentBg),
+    /// Change the modal scrim style.
+    ScrimStyle(super::scrim::ScrimStyle),
+    /// Change the modal scrim strength in percent.
+    ScrimStrength(u8),
     /// Change the selected icon artwork variant.
     IconStyle(IconStyle),
     /// Change the selected icon presentation mode.
     IconMode(IconMode),
     /// Change the thumbnail fit.
-    ThumbnailFit(super::ui::ThumbnailFit),
+    ThumbnailFit(super::browser::ThumbnailFit),
     /// Change the keymap preset.
     KeymapPreset(KeymapPreset),
     /// Change one action's binding list.
@@ -213,9 +218,11 @@ impl ConfigChange {
             Self::ThemeMode(_) => ConfigKey::ThemeMode,
             Self::UiStyle(_) => ConfigKey::UiStyle,
             Self::TransparentBg(_) => ConfigKey::TransparentBg,
+            Self::ScrimStyle(_) => ConfigKey::ScrimStyle,
+            Self::ScrimStrength(_) => ConfigKey::ScrimStrength,
             Self::IconStyle(_) => ConfigKey::IconStyle,
             Self::IconMode(_) => ConfigKey::IconMode,
-            Self::ThumbnailFit(_) => ConfigKey::ThumbnailFit,
+            Self::ThumbnailFit(_) => ConfigKey::FileView(super::schema::FileViewKey::ThumbnailFit),
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
             Self::Binding { action, .. } => ConfigKey::Binding(*action),
             Self::BrowserLayout(change) => ConfigKey::FileView(layout_key(*change)),
@@ -317,6 +324,7 @@ impl ConfigChange {
             Self::PreviewFolderStyle(value) => Some(value.as_str()),
             Self::PreviewTreeStyle(value) => Some(value.as_str()),
             Self::PreviewWrap(value) => Some(value.as_str()),
+            Self::ScrimStyle(value) => Some(value.as_str()),
             Self::ContextMenuDocument(_)
             | Self::ThemeName(_)
             | Self::ThemeMode(_)
@@ -372,6 +380,7 @@ impl ConfigChange {
             | Self::StreamedLoading(_)
             | Self::SmoothScrolling(_)
             | Self::SmoothScrollMs(_)
+            | Self::ScrimStrength(_)
             | Self::Thumbnails(_)
             | Self::ThumbnailFileCap(_)
             | Self::ThumbnailCache(_)
@@ -464,6 +473,7 @@ impl ConfigChange {
             Self::WheelStep(step) | Self::ThumbnailFileCap(step) | Self::SmoothScrollMs(step) => {
                 Value::Integer(i64::from(*step))
             }
+            Self::ScrimStrength(step) => Value::Integer(i64::from(*step)),
             Self::NotificationDurationMs(step) => Value::Integer(i64::from(*step)),
             Self::StatusBarAlign(_)
             | Self::StatusBarSurface(_)
@@ -479,7 +489,8 @@ impl ConfigChange {
             | Self::PreviewInfo(_)
             | Self::PreviewFolderStyle(_)
             | Self::PreviewTreeStyle(_)
-            | Self::PreviewWrap(_) => {
+            | Self::PreviewWrap(_)
+            | Self::ScrimStyle(_) => {
                 self.status_string().map_or(Value::String(String::new()), |text| Value::String(text.to_owned()))
             }
         }
@@ -576,7 +587,7 @@ impl ConfigWriter {
         self.writes.fetch_add(1, Ordering::Relaxed);
         let path = &self.location.path;
         let mut table = Self::read_table(path)?;
-        normalize_legacy_sections(&mut table);
+        normalize::normalize_legacy_sections(&mut table);
         for change in changes {
             patch_table(path, &mut table, change)?;
         }
@@ -978,47 +989,6 @@ fn merge_tables(target: &mut Table, generated: &Table) {
     }
 }
 
-/// Move known legacy entries into their surface sections, dropping emptied
-/// legacy sections. Unknown keys and sections survive untouched.
-fn normalize_legacy_sections(table: &mut Table) {
-    for legacy in ["theme", "ui", "browser"] {
-        let Some(Value::Table(entries)) = table.get(legacy).cloned() else {
-            continue;
-        };
-        let mut moved = Vec::new();
-        for (toml_key, value) in &entries {
-            let Some(config_key) = super::schema::legacy_key(legacy, toml_key) else {
-                continue;
-            };
-            let section = super::schema::section_of(config_key);
-            // Renamed legacy keys land under their current name.
-            let current_key = super::schema::toml_key_of(config_key);
-            let target = table.entry(section).or_insert_with(|| Value::Table(Table::new()));
-            if let Some(target) = target.as_table_mut() {
-                // The surface section wins duplicates; never overwrite it.
-                if !target.contains_key(current_key) {
-                    // Old spellings such as "on" or `true` land canonically.
-                    let canonical = validate(config_key, value)
-                        .map_or_else(|_| value.clone(), |setting| render::setting_value_to_toml(&setting));
-                    target.insert(current_key.to_owned(), canonical);
-                }
-                moved.push(toml_key.clone());
-            }
-        }
-        if moved.is_empty() {
-            continue;
-        }
-        if let Some(Value::Table(entries)) = table.get_mut(legacy) {
-            for key in moved {
-                entries.remove(&key);
-            }
-            if entries.is_empty() {
-                table.remove(legacy);
-            }
-        }
-    }
-}
-
 fn remove_materialized_theme_palette(theme: &mut Table) {
     let mut overrides = ThemeOverrides::default();
     for key in ThemeOverrides::keys() {
@@ -1352,6 +1322,23 @@ mod tests {
     }
 
     #[test]
+    fn the_scrim_settings_save_under_appearance() {
+        let directory = TestDirectory::new("scrim-settings");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[ui]\nscrim = \"dim\"\nscrim-dim = 40\n").expect("the legacy config should be written");
+        let writer = writer(path.clone());
+        let style = ConfigChange::ScrimStyle(crate::config::ScrimStyle::None);
+        let strength = ConfigChange::ScrimStrength(60);
+
+        writer.save_all(&[&style, &strength]).expect("both scrim settings should save");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["appearance"]["scrim-style"].as_str(), Some("none"));
+        assert_eq!(table["appearance"]["scrim-strength"].as_integer(), Some(60));
+        assert!(table.get("ui").is_none(), "the emptied legacy section is gone");
+    }
+
+    #[test]
     fn saving_normalizes_the_legacy_ui_transparent_bg() {
         let directory = TestDirectory::new("transparent-bg-legacy");
         let path = directory.path().join("config.toml");
@@ -1505,6 +1492,24 @@ mod tests {
         assert_eq!(table["sidebar"]["show-devices"].as_bool(), Some(false));
         assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(28));
         assert!(table.get("ui").is_none(), "the emptied legacy section is gone");
+    }
+
+    #[test]
+    fn saving_moves_a_key_out_of_its_current_section() {
+        let directory = TestDirectory::new("current-section-move");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[appearance]\nthumbnail-fit = \"stretch\"\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("the unrelated save should succeed");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["file-view"]["thumbnail-fit"].as_str(), Some("stretch"), "the key lands in file-view");
+        assert!(table["appearance"].get("thumbnail-fit").is_none(), "the old location is gone");
+
+        writer.save(&ConfigChange::ThumbnailFit(crate::config::ThumbnailFit::Crop)).expect("the fit should save");
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["file-view"]["thumbnail-fit"].as_str(), Some("crop"), "a fit change writes to file-view");
     }
 
     #[test]

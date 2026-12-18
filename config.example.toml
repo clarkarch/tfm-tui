@@ -18,7 +18,8 @@ transparent-bg = "off"             # Show your terminal background behind the ap
 icon-style = "filled"              # Choose filled or outline icon artwork.
 icon-transparency = "flatten"      # Choose how transparent icons look.
 icon-mode = "raster"               # Choose pictures, half blocks, or text symbols.
-thumbnail-fit = "fit"              # Fit shows it all, crop fills the box, stretch distorts.
+scrim-style = "fill"               # Fill paints a translucent layer, dim fades the content, none leaves it clear.
+scrim-strength = 50                # How much a modal backdrop darkens, from 0 to 80 percent.
 # Flat color overrides, applied after the preset and mode resolve.
 # Colors accept #rgb, #rgba, #rrggbb, or #rrggbbaa; the last byte is alpha.
 # Uncomment any line to pin that color. Values below are the Tokyo
@@ -72,6 +73,7 @@ tile-width = 20                    # Grid tile width in cells, from 8 to 32. Zoo
 tile-height = 5                    # Grid tile height in cells, from 3 to 16. Zoom scales it.
 tile-gap = 0                       # Space between grid tiles in cells, from 0 to 4.
 icon-size = 3                      # Grid icon height in cells, from 1 to 8. The slot is twice as wide.
+thumbnail-fit = "fit"              # Fit shows it all, crop fills the box, stretch distorts.
 list-row-height = 1                # List row height in cells, from 1 to 4.
 # type-to-search = true            # Start a search by typing a printable key in the file area.
 navigate-during-search = true      # Arrow keys move the highlight while the search box is open, not the text cursor.

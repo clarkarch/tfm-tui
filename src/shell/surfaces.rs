@@ -9,15 +9,12 @@ use crate::config::status_bar::StatusSurface;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{Color as OpenColor, ScrollBox};
 
-/// The fixed opacity of every modal scrim, the old app's 35% shade.
-pub(crate) const MODAL_SCRIM_ALPHA: u8 = 89;
-
-/// The one modal scrim fill shared by the floating menu and every dialog.
+/// The modal scrim fill for one plan's alpha, transparent when no fill paints.
 ///
-/// The icon runtime also needs [`MODAL_SCRIM_ALPHA`] so raster placements under
-/// the scrim dim with the cells instead of staying bright.
-pub(crate) fn modal_scrim() -> OpenColor {
-    OpenColor::rgba(0, 0, 0, MODAL_SCRIM_ALPHA)
+/// The same fill reaches the floating menu and every dialog, so the scrim has
+/// one color owner. The icon runtime takes the matching shade from the plan.
+pub(crate) fn scrim_fill(alpha: Option<u8>) -> OpenColor {
+    alpha.map_or(OpenColor::TRANSPARENT, |alpha| OpenColor::rgba(0, 0, 0, alpha))
 }
 
 /// The visual emphasis of one tile or row. Selection wins over focus, focus

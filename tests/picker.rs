@@ -45,11 +45,7 @@ impl Tree {
                 terminal: tfm::config::TerminalSettings::default(),
                 keys: KeyConfig::default(),
                 theme: ThemeSettings::new(ThemeName::default(), ThemeMode::Dark, ThemeOverrides::default()),
-                ui: UiSettings::new(
-                    tfm::config::UiStyle::Solid,
-                    tfm::config::TransparentBg::Off,
-                    tfm::config::ThumbnailFit::Fit,
-                ),
+                ui: UiSettings::new(tfm::config::UiStyle::Solid, tfm::config::TransparentBg::Off),
                 sidebar: tfm::config::SidebarSettings::default(),
                 icons: IconSettings::default(),
                 status_bar: tfm::config::StatusBarSettings::default(),

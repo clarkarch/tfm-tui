@@ -1,7 +1,7 @@
 //! The schema-key to row-id map and every row's current value text.
 
 use super::{
-    SettingsContext, SettingsModel, SettingsRow, SettingsRowId,
+    SettingsContext, SettingsModel, SettingsRow,
     labels::{mode_label, theme_label},
     on_off, performance,
 };
@@ -9,6 +9,7 @@ use crate::config::schema::{
     AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, NotificationKey, PreviewKey, SettingSpec,
     SidebarKey, StatusBarKey, TerminalKey,
 };
+use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
 
 impl SettingsModel {
@@ -19,12 +20,13 @@ impl SettingsModel {
             ConfigKey::ThemeMode => SettingsRowId::ThemeMode,
             ConfigKey::UiStyle => SettingsRowId::UiStyle,
             ConfigKey::TransparentBg => SettingsRowId::TransparentBg,
+            ConfigKey::ScrimStyle => SettingsRowId::ScrimStyle,
+            ConfigKey::ScrimStrength => SettingsRowId::ScrimStrength,
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
             ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => {
                 return None;
             }
             ConfigKey::IconMode => SettingsRowId::IconMode,
-            ConfigKey::ThumbnailFit => SettingsRowId::ThumbnailFit,
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
                 SidebarKey::Width => SettingsRowId::SidebarWidth,
                 SidebarKey::Title => SettingsRowId::SidebarTitle,
@@ -54,6 +56,7 @@ impl SettingsModel {
                 FileViewKey::Gap => SettingsRowId::Gap,
                 FileViewKey::IconSize => SettingsRowId::IconSize,
                 FileViewKey::ListRowHeight => SettingsRowId::ListRowHeight,
+                FileViewKey::ThumbnailFit => SettingsRowId::ThumbnailFit,
                 FileViewKey::Wrap => SettingsRowId::Wrap,
                 FileViewKey::TruncatePosition => SettingsRowId::TruncatePosition,
                 FileViewKey::TypeToSearch => SettingsRowId::TypeToSearch,
@@ -145,6 +148,8 @@ impl SettingsModel {
             SettingsRowId::ThemeMode => mode_label(self.settings.mode()),
             SettingsRowId::UiStyle => context.ui_style.label().to_owned(),
             SettingsRowId::TransparentBg => context.transparent_bg.label().to_owned(),
+            SettingsRowId::ScrimStyle => context.scrim().style().label().to_owned(),
+            SettingsRowId::ScrimStrength => format!("{}%", context.scrim().strength()),
             SettingsRowId::IconStyle => context.icons.style().label().to_owned(),
             SettingsRowId::IconMode => context.icons.mode().label().to_owned(),
             SettingsRowId::ThumbnailFit => context.thumbnail_fit().label().to_owned(),
@@ -264,5 +269,217 @@ impl SettingsModel {
                 KeymapPreset::Yazi => "Yazi".to_owned(),
             },
         }
+    }
+}
+
+/// A stable identity for a visible Settings row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsRowId {
+    /// The built-in theme name row.
+    ThemeName,
+    /// The theme mode row.
+    ThemeMode,
+    /// The interface style row.
+    UiStyle,
+    /// The transparent background row.
+    TransparentBg,
+    /// The modal scrim style row.
+    ScrimStyle,
+    /// The modal scrim strength row.
+    ScrimStrength,
+    /// The icon artwork style row.
+    IconStyle,
+    /// The thumbnail fit row.
+    ThumbnailFit,
+    /// The icon presentation mode row.
+    IconMode,
+    /// The grid tile width row.
+    TileWidth,
+    /// The gap between grid tiles.
+    Gap,
+    /// The grid tile height row.
+    TileHeight,
+    /// The grid icon size row.
+    IconSize,
+    /// The list row height row.
+    ListRowHeight,
+    /// The file-name wrap row.
+    Wrap,
+    /// The ellipsis position row.
+    TruncatePosition,
+    /// The places sidebar width row.
+    SidebarWidth,
+    /// The sidebar title row.
+    SidebarTitle,
+    /// The sidebar section titles row.
+    SectionTitles,
+    /// The sidebar XDG folder icons row.
+    SidebarFolderIcons,
+    /// The sidebar title position row.
+    TitlePosition,
+    /// The sidebar Recent row.
+    ShowRecent,
+    /// The sidebar Starred row.
+    ShowStarred,
+    /// The sidebar Trash row.
+    ShowTrash,
+    /// The sidebar user folders row.
+    ShowUserDirs,
+    /// The sidebar bookmarks row.
+    ShowBookmarks,
+    /// The sidebar devices row.
+    ShowDevices,
+    /// The double-click window row.
+    DoubleClickMs,
+    /// The drag threshold row.
+    DragThresholdCells,
+    /// The loading placeholder delay row.
+    LoadingDelayMs,
+    /// The wheel step per notch: list rows or grid cells.
+    WheelStep,
+    /// One embedded-terminal row.
+    Terminal(TerminalKey),
+    /// The preview pane width.
+    PreviewWidth,
+    /// Whether the preview starts open.
+    PreviewEnabled,
+    /// How preview code wraps.
+    PreviewWrap,
+    /// Whether the preview code gutter is shown.
+    PreviewLineNumbers,
+    /// What the preview header shows.
+    PreviewInfo,
+    /// Whether the preview header details line is shown.
+    PreviewInfoDetails,
+    /// Whether the preview header divider is shown.
+    PreviewDivider,
+    /// How a folder preview shows its entries.
+    PreviewFolderStyle,
+    /// Whether the counts above a folder tree are shown.
+    PreviewFolderSummary,
+    /// The branch connector style of a folder tree.
+    PreviewTreeStyle,
+    /// Whether folder tree branch connectors take their entry's color.
+    PreviewTreeConnectorColor,
+    /// Whether folder preview entries show their icon.
+    PreviewFolderIcons,
+    /// Whether a bare printable key starts a search.
+    TypeToSearch,
+    /// Whether arrows steer the file cursor while the search box owns input.
+    SearchArrowNavigation,
+    /// Whether a search walks the subtree.
+    RecursiveSearch,
+    /// Whether matched characters are highlighted.
+    MatchHighlight,
+    /// Whether dot-prefixed folders use the muted text color.
+    HiddenMuted,
+    /// Whether folder identity, lock, and link artwork is shown.
+    FolderIcons,
+    /// Whether the status bar is visible.
+    StatusEnabled,
+    /// The status bar alignment.
+    StatusAlign,
+    /// The status bar padding.
+    StatusPadding,
+    /// The status bar surface.
+    StatusSurface,
+    /// How the status bar shows the count.
+    StatusCount,
+    /// Whether the status bar shows a size.
+    StatusShowSize,
+    /// The selected-size format.
+    StatusSizeFormat,
+    /// Whether the status bar shows hidden entries.
+    StatusShowHidden,
+    /// Whether the status bar shows a breakdown.
+    StatusShowBreakdown,
+    /// Whether the status bar shows the sort mode.
+    StatusShowSort,
+    /// Whether the status bar shows the view.
+    StatusShowView,
+    /// The status bar click action.
+    StatusClick,
+    /// The status bar position.
+    StatusPosition,
+    /// Whether transient messages are enabled.
+    StatusTransient,
+    /// The transient timeout.
+    StatusTransientMs,
+    /// Whether navigation opens a transient message.
+    StatusTransientNavigation,
+    /// Whether the native debug overlay is shown.
+    DebugOverlay,
+    /// The debug overlay corner.
+    DebugOverlayCorner,
+    /// Whether only the visible rows are mounted.
+    WindowedRendering,
+    /// Whether directory pages and search hits paint as they arrive.
+    StreamedLoading,
+    /// Whether wheel and focus scrolls glide.
+    SmoothScrolling,
+    /// The drain budget for one scroll burst.
+    SmoothScrollMs,
+    /// The toast duration.
+    NotificationDurationMs,
+    /// Which plain-toast levels are shown.
+    NotificationVerbosity,
+    /// The desktop-notice policy.
+    NotificationDesktop,
+    /// The toast stack corner.
+    NotificationPosition,
+    /// The progress bar glyph pair.
+    NotificationBarStyle,
+    /// Whether the level icon column is shown.
+    NotificationShowIcons,
+    /// Whether toast motion is enabled.
+    NotificationAnimation,
+    /// Whether thumbnails are generated.
+    Thumbnails,
+    /// The largest thumbnail source in MiB.
+    ThumbnailFileCap,
+    /// How the archive member index is cached.
+    ArchiveIndexCache,
+    /// The thumbnail cache mode.
+    ThumbnailCache,
+    /// The icon cache mode.
+    IconCache,
+    /// Whether right-click menus open.
+    ContextEnabled,
+    /// Whether menu rows show icons.
+    ContextShowIcons,
+    /// Whether menu rows show shortcut hints.
+    ContextShowShortcuts,
+    /// Whether labels carry the item count.
+    ContextLabelCounts,
+    /// Whether menus show a target header.
+    ContextShowHeader,
+    /// Whether menus offer Customize this menu.
+    ContextShowCustomizeRow,
+    /// Whether type-ahead filters rows.
+    ContextTypeAhead,
+    /// Whether reordering animates.
+    ContextAnimateReorder,
+    /// The reorder animation length.
+    ContextReorderMs,
+    /// The purpose-built reset-to-defaults row.
+    ResetDefaults,
+    /// The one-shot cache clear row.
+    ClearCache,
+    /// The keymap preset row.
+    KeymapPreset,
+    /// One action's binding row.
+    Binding(Action),
+}
+
+impl SettingsRowId {
+    /// Whether the row is a single action, so it shows no chevrons.
+    pub(crate) const fn is_action(self) -> bool {
+        matches!(self, Self::Binding(_) | Self::ResetDefaults | Self::ClearCache)
+    }
+
+    /// Whether the whole row is one button, so it shows no value cell and a
+    /// click activates it instead of selecting it.
+    pub(crate) const fn is_button(self) -> bool {
+        matches!(self, Self::ResetDefaults | Self::ClearCache)
     }
 }

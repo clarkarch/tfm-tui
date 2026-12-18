@@ -2,13 +2,13 @@
 
 use super::advanced::OverlayCorner;
 use super::notification::NotificationSettings;
-use super::schema::{SettingSpec, SettingsCategory, TerminalKey, visible_specs};
+use super::schema::{SettingSpec, SettingsCategory, visible_specs};
 use super::settings::labels::{next_index, row_matches};
 use super::status_bar::StatusBarSettings;
-use super::ui::{ThumbnailFit, TransparentBg, UiStyle};
+use super::ui::{TransparentBg, UiStyle};
 use super::writer::ConfigChange;
 use crate::browser::geometry::{BrowserLayout, WrapMode};
-use crate::config::TerminalSettings;
+use crate::config::{TerminalSettings, ThumbnailFit};
 use crate::icons::{IconMode, IconSettings, IconStyle};
 use crate::keys::action::Action;
 use crate::keys::config::KeyConfig;
@@ -26,6 +26,7 @@ mod status;
 mod terminal;
 
 pub(crate) use labels::match_ranges;
+pub(crate) use rows::SettingsRowId;
 /// Emit plain getters for a live settings snapshot. The field and the getter
 /// share a name, so each setting stays one short table row.
 macro_rules! settings_getters {
@@ -49,214 +50,6 @@ pub(crate) enum SettingDirection {
     Previous,
     /// Move to the next choice.
     Next,
-}
-
-/// A stable identity for a visible Settings row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SettingsRowId {
-    /// The built-in theme name row.
-    ThemeName,
-    /// The theme mode row.
-    ThemeMode,
-    /// The interface style row.
-    UiStyle,
-    /// The transparent background row.
-    TransparentBg,
-    /// The icon artwork style row.
-    IconStyle,
-    /// The thumbnail fit row.
-    ThumbnailFit,
-    /// The icon presentation mode row.
-    IconMode,
-    /// The grid tile width row.
-    TileWidth,
-    /// The gap between grid tiles.
-    Gap,
-    /// The grid tile height row.
-    TileHeight,
-    /// The grid icon size row.
-    IconSize,
-    /// The list row height row.
-    ListRowHeight,
-    /// The file-name wrap row.
-    Wrap,
-    /// The ellipsis position row.
-    TruncatePosition,
-    /// The places sidebar width row.
-    SidebarWidth,
-    /// The sidebar title row.
-    SidebarTitle,
-    /// The sidebar section titles row.
-    SectionTitles,
-    /// The sidebar XDG folder icons row.
-    SidebarFolderIcons,
-    /// The sidebar title position row.
-    TitlePosition,
-    /// The sidebar Recent row.
-    ShowRecent,
-    /// The sidebar Starred row.
-    ShowStarred,
-    /// The sidebar Trash row.
-    ShowTrash,
-    /// The sidebar user folders row.
-    ShowUserDirs,
-    /// The sidebar bookmarks row.
-    ShowBookmarks,
-    /// The sidebar devices row.
-    ShowDevices,
-    /// The double-click window row.
-    DoubleClickMs,
-    /// The drag threshold row.
-    DragThresholdCells,
-    /// The loading placeholder delay row.
-    LoadingDelayMs,
-    /// The wheel step per notch: list rows or grid cells.
-    WheelStep,
-    /// One embedded-terminal row.
-    Terminal(TerminalKey),
-    /// The preview pane width.
-    PreviewWidth,
-    /// Whether the preview starts open.
-    PreviewEnabled,
-    /// How preview code wraps.
-    PreviewWrap,
-    /// Whether the preview code gutter is shown.
-    PreviewLineNumbers,
-    /// What the preview header shows.
-    PreviewInfo,
-    /// Whether the preview header details line is shown.
-    PreviewInfoDetails,
-    /// Whether the preview header divider is shown.
-    PreviewDivider,
-    /// How a folder preview shows its entries.
-    PreviewFolderStyle,
-    /// Whether the counts above a folder tree are shown.
-    PreviewFolderSummary,
-    /// The branch connector style of a folder tree.
-    PreviewTreeStyle,
-    /// Whether folder tree branch connectors take their entry's color.
-    PreviewTreeConnectorColor,
-    /// Whether folder preview entries show their icon.
-    PreviewFolderIcons,
-    /// Whether a bare printable key starts a search.
-    TypeToSearch,
-    /// Whether arrows steer the file cursor while the search box owns input.
-    SearchArrowNavigation,
-    /// Whether a search walks the subtree.
-    RecursiveSearch,
-    /// Whether matched characters are highlighted.
-    MatchHighlight,
-    /// Whether dot-prefixed folders use the muted text color.
-    HiddenMuted,
-    /// Whether folder identity, lock, and link artwork is shown.
-    FolderIcons,
-    /// Whether the status bar is visible.
-    StatusEnabled,
-    /// The status bar alignment.
-    StatusAlign,
-    /// The status bar padding.
-    StatusPadding,
-    /// The status bar surface.
-    StatusSurface,
-    /// How the status bar shows the count.
-    StatusCount,
-    /// Whether the status bar shows a size.
-    StatusShowSize,
-    /// The selected-size format.
-    StatusSizeFormat,
-    /// Whether the status bar shows hidden entries.
-    StatusShowHidden,
-    /// Whether the status bar shows a breakdown.
-    StatusShowBreakdown,
-    /// Whether the status bar shows the sort mode.
-    StatusShowSort,
-    /// Whether the status bar shows the view.
-    StatusShowView,
-    /// The status bar click action.
-    StatusClick,
-    /// The status bar position.
-    StatusPosition,
-    /// Whether transient messages are enabled.
-    StatusTransient,
-    /// The transient timeout.
-    StatusTransientMs,
-    /// Whether navigation opens a transient message.
-    StatusTransientNavigation,
-    /// Whether the native debug overlay is shown.
-    DebugOverlay,
-    /// The debug overlay corner.
-    DebugOverlayCorner,
-    /// Whether only the visible rows are mounted.
-    WindowedRendering,
-    /// Whether directory pages and search hits paint as they arrive.
-    StreamedLoading,
-    /// Whether wheel and focus scrolls glide.
-    SmoothScrolling,
-    /// The drain budget for one scroll burst.
-    SmoothScrollMs,
-    /// The toast duration.
-    NotificationDurationMs,
-    /// Which plain-toast levels are shown.
-    NotificationVerbosity,
-    /// The desktop-notice policy.
-    NotificationDesktop,
-    /// The toast stack corner.
-    NotificationPosition,
-    /// The progress bar glyph pair.
-    NotificationBarStyle,
-    /// Whether the level icon column is shown.
-    NotificationShowIcons,
-    /// Whether toast motion is enabled.
-    NotificationAnimation,
-    /// Whether thumbnails are generated.
-    Thumbnails,
-    /// The largest thumbnail source in MiB.
-    ThumbnailFileCap,
-    /// How the archive member index is cached.
-    ArchiveIndexCache,
-    /// The thumbnail cache mode.
-    ThumbnailCache,
-    /// The icon cache mode.
-    IconCache,
-    /// Whether right-click menus open.
-    ContextEnabled,
-    /// Whether menu rows show icons.
-    ContextShowIcons,
-    /// Whether menu rows show shortcut hints.
-    ContextShowShortcuts,
-    /// Whether labels carry the item count.
-    ContextLabelCounts,
-    /// Whether menus show a target header.
-    ContextShowHeader,
-    /// Whether menus offer Customize this menu.
-    ContextShowCustomizeRow,
-    /// Whether type-ahead filters rows.
-    ContextTypeAhead,
-    /// Whether reordering animates.
-    ContextAnimateReorder,
-    /// The reorder animation length.
-    ContextReorderMs,
-    /// The purpose-built reset-to-defaults row.
-    ResetDefaults,
-    /// The one-shot cache clear row.
-    ClearCache,
-    /// The keymap preset row.
-    KeymapPreset,
-    /// One action's binding row.
-    Binding(Action),
-}
-
-impl SettingsRowId {
-    /// Whether the row is a single action, so it shows no chevrons.
-    pub(crate) const fn is_action(self) -> bool {
-        matches!(self, Self::Binding(_) | Self::ResetDefaults | Self::ClearCache)
-    }
-
-    /// Whether the whole row is one button, so it shows no value cell and a
-    /// click activates it instead of selecting it.
-    pub(crate) const fn is_button(self) -> bool {
-        matches!(self, Self::ResetDefaults | Self::ClearCache)
-    }
 }
 
 /// One visible Settings row and its current value.
@@ -293,6 +86,8 @@ macro_rules! settings_context {
             )*
             /// How the archive member index is cached.
             archive_index_cache: crate::thumbs::CacheMode,
+            /// The running modal-scrim settings.
+            scrim: crate::config::ScrimSettings,
         }
 
         impl SettingsContext {
@@ -304,13 +99,24 @@ macro_rules! settings_context {
             )]
             #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings carried into the snapshot")]
             pub(crate) fn new($($field: $ty),*) -> Self {
-                Self { $($field,)* archive_index_cache: crate::config::ARCHIVE_INDEX_CACHE_DEFAULT }
+                Self {
+                    $($field,)*
+                    archive_index_cache: crate::config::ARCHIVE_INDEX_CACHE_DEFAULT,
+                    scrim: crate::config::ScrimSettings::default(),
+                }
             }
 
             /// Carry the running archive index cache mode into this snapshot.
             #[must_use]
             pub(crate) fn with_archive_index_cache(mut self, mode: crate::thumbs::CacheMode) -> Self {
                 self.archive_index_cache = mode;
+                self
+            }
+
+            /// Carry the running modal-scrim settings into this snapshot.
+            #[must_use]
+            pub(crate) fn with_scrim(mut self, scrim: crate::config::ScrimSettings) -> Self {
+                self.scrim = scrim;
                 self
             }
         }
@@ -424,6 +230,7 @@ settings_getters! {
         thumbnail_cache: crate::thumbs::CacheMode,
         icon_cache: crate::thumbs::CacheMode,
         archive_index_cache: crate::thumbs::CacheMode,
+        scrim: crate::config::ScrimSettings,
     }
 }
 
@@ -745,6 +552,22 @@ impl SettingsModel {
                 let mode = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::TransparentBg(mode) })
             }
+            SettingsRowId::ScrimStyle => {
+                use crate::config::ScrimStyle;
+                let choices = [ScrimStyle::Fill, ScrimStyle::Dim, ScrimStyle::None];
+                let current_index = choices.iter().position(|choice| *choice == context.scrim().style())?;
+                let next_index = next_index(current_index, choices.len(), direction);
+                let style = *choices.get(next_index)?;
+                Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::ScrimStyle(style) })
+            }
+            SettingsRowId::ScrimStrength => Some(size_adjustment(
+                self,
+                u16::from(context.scrim().strength()),
+                crate::config::SCRIM_STRENGTH_RANGE,
+                5,
+                direction,
+                scrim_strength_change,
+            )),
             SettingsRowId::IconStyle => {
                 let choices = [IconStyle::Filled, IconStyle::Outline];
                 let current_index = choices.iter().position(|choice| *choice == context.icons.style())?;
@@ -1031,6 +854,11 @@ fn step_size(current: u16, range: (u16, u16), step: u16, direction: SettingDirec
     }
 }
 
+/// The bounded strength change for one stepped scrim row.
+fn scrim_strength_change(value: u16) -> ConfigChange {
+    ConfigChange::ScrimStrength(u8::try_from(value).unwrap_or(crate::config::SCRIM_STRENGTH_DEFAULT))
+}
+
 /// The On/Off label for one boolean row.
 fn on_off(enabled: bool) -> String {
     if enabled { "On".to_owned() } else { "Off".to_owned() }
@@ -1056,11 +884,11 @@ mod tests {
     use crate::browser::geometry::{
         BrowserLayout, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
     };
-    use crate::config::NotificationSettings;
     use crate::config::advanced::OverlayCorner;
     use crate::config::schema::TerminalKey;
-    use crate::config::ui::{ThumbnailFit, TransparentBg, UiStyle};
+    use crate::config::ui::{TransparentBg, UiStyle};
     use crate::config::writer::ConfigChange;
+    use crate::config::{NotificationSettings, ThumbnailFit};
     use crate::icons::{IconMode, IconSettings, IconStyle};
     use crate::keys::config::KeyConfig;
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
@@ -1143,105 +971,107 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 167);
+        assert_eq!(rows.len(), 169);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
         assert_eq!(rows[3].id, SettingsRowId::TransparentBg);
         assert_eq!(rows[4].id, SettingsRowId::IconStyle);
         assert_eq!(rows[5].id, SettingsRowId::IconMode);
-        assert_eq!(rows[6].id, SettingsRowId::ThumbnailFit);
-        assert_eq!(rows[7].id, SettingsRowId::Wrap);
-        assert_eq!(rows[8].id, SettingsRowId::TruncatePosition);
-        assert_eq!(rows[9].id, SettingsRowId::TileWidth);
-        assert_eq!(rows[10].id, SettingsRowId::TileHeight);
-        assert_eq!(rows[11].id, SettingsRowId::Gap);
-        assert_eq!(rows[12].id, SettingsRowId::IconSize);
-        assert_eq!(rows[13].id, SettingsRowId::TypeToSearch);
-        assert_eq!(rows[14].id, SettingsRowId::SearchArrowNavigation);
-        assert_eq!(rows[15].id, SettingsRowId::RecursiveSearch);
-        assert_eq!(rows[16].id, SettingsRowId::MatchHighlight);
-        assert_eq!(rows[17].id, SettingsRowId::HiddenMuted);
-        assert_eq!(rows[18].id, SettingsRowId::FolderIcons);
-        assert_eq!(rows[19].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[20].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[21].id, SettingsRowId::SidebarTitle);
-        assert_eq!(rows[22].id, SettingsRowId::SidebarFolderIcons);
-        assert_eq!(rows[23].id, SettingsRowId::ShowRecent);
-        assert_eq!(rows[24].id, SettingsRowId::ShowStarred);
-        assert_eq!(rows[25].id, SettingsRowId::ShowTrash);
-        assert_eq!(rows[26].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[27].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[28].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[29].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[30].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[31].id, SettingsRowId::PreviewWrap);
-        assert_eq!(rows[32].id, SettingsRowId::PreviewLineNumbers);
-        assert_eq!(rows[33].id, SettingsRowId::PreviewInfo);
-        assert_eq!(rows[34].id, SettingsRowId::PreviewInfoDetails);
-        assert_eq!(rows[35].id, SettingsRowId::PreviewDivider);
-        assert_eq!(rows[36].id, SettingsRowId::PreviewFolderStyle);
-        assert_eq!(rows[37].id, SettingsRowId::PreviewFolderSummary);
-        assert_eq!(rows[38].id, SettingsRowId::PreviewTreeStyle);
-        assert_eq!(rows[39].id, SettingsRowId::PreviewTreeConnectorColor);
-        assert_eq!(rows[40].id, SettingsRowId::PreviewFolderIcons);
-        assert_eq!(rows[41].id, SettingsRowId::Terminal(TerminalKey::Height));
-        assert_eq!(rows[42].id, SettingsRowId::Terminal(TerminalKey::InsideFileView));
-        assert_eq!(rows[43].id, SettingsRowId::Terminal(TerminalKey::ScrollbackMb));
-        assert_eq!(rows[44].id, SettingsRowId::Terminal(TerminalKey::ThemeSync));
-        assert_eq!(rows[45].id, SettingsRowId::Terminal(TerminalKey::KeepOpenOnExit));
-        assert_eq!(rows[46].id, SettingsRowId::Terminal(TerminalKey::PasteOnDrop));
-        assert_eq!(rows[47].id, SettingsRowId::Terminal(TerminalKey::OpenAtHome));
-        assert_eq!(rows[48].id, SettingsRowId::StatusEnabled);
-        assert_eq!(rows[49].id, SettingsRowId::StatusAlign);
-        assert_eq!(rows[50].id, SettingsRowId::StatusPadding);
-        assert_eq!(rows[51].id, SettingsRowId::StatusSurface);
-        assert_eq!(rows[52].id, SettingsRowId::StatusCount);
-        assert_eq!(rows[53].id, SettingsRowId::StatusShowSize);
-        assert_eq!(rows[54].id, SettingsRowId::StatusSizeFormat);
-        assert_eq!(rows[55].id, SettingsRowId::StatusShowHidden);
-        assert_eq!(rows[56].id, SettingsRowId::StatusShowBreakdown);
-        assert_eq!(rows[57].id, SettingsRowId::StatusShowSort);
-        assert_eq!(rows[58].id, SettingsRowId::StatusShowView);
-        assert_eq!(rows[59].id, SettingsRowId::StatusClick);
-        assert_eq!(rows[60].id, SettingsRowId::StatusPosition);
-        assert_eq!(rows[61].id, SettingsRowId::StatusTransient);
-        assert_eq!(rows[62].id, SettingsRowId::StatusTransientMs);
-        assert_eq!(rows[63].id, SettingsRowId::StatusTransientNavigation);
-        assert_eq!(rows[64].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[65].id, SettingsRowId::DragThresholdCells);
-        assert_eq!(rows[66].id, SettingsRowId::LoadingDelayMs);
-        assert_eq!(rows[67].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[68].id, SettingsRowId::SmoothScrolling);
-        assert_eq!(rows[69].id, SettingsRowId::SmoothScrollMs);
-        assert_eq!(rows[70].id, SettingsRowId::NotificationDurationMs);
-        assert_eq!(rows[71].id, SettingsRowId::NotificationVerbosity);
-        assert_eq!(rows[72].id, SettingsRowId::NotificationDesktop);
-        assert_eq!(rows[73].id, SettingsRowId::NotificationPosition);
-        assert_eq!(rows[74].id, SettingsRowId::NotificationBarStyle);
-        assert_eq!(rows[75].id, SettingsRowId::NotificationShowIcons);
-        assert_eq!(rows[76].id, SettingsRowId::NotificationAnimation);
-        assert_eq!(rows[77].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[78].id, SettingsRowId::ContextEnabled);
-        assert_eq!(rows[79].id, SettingsRowId::ContextShowIcons);
-        assert_eq!(rows[80].id, SettingsRowId::ContextShowShortcuts);
-        assert_eq!(rows[81].id, SettingsRowId::ContextLabelCounts);
-        assert_eq!(rows[82].id, SettingsRowId::ContextShowHeader);
-        assert_eq!(rows[83].id, SettingsRowId::ContextShowCustomizeRow);
-        assert_eq!(rows[84].id, SettingsRowId::ContextTypeAhead);
-        assert_eq!(rows[85].id, SettingsRowId::ContextAnimateReorder);
-        assert_eq!(rows[86].id, SettingsRowId::ContextReorderMs);
-        assert_eq!(rows[87].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[88].id, SettingsRowId::StreamedLoading);
-        assert_eq!(rows[89].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[90].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[91].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[92].id, SettingsRowId::IconCache);
-        assert_eq!(rows[93].id, SettingsRowId::ArchiveIndexCache);
-        assert_eq!(rows[94].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[95].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[165].id, SettingsRowId::ClearCache);
-        assert_eq!(rows[166].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[6].id, SettingsRowId::ScrimStyle);
+        assert_eq!(rows[7].id, SettingsRowId::ScrimStrength);
+        assert_eq!(rows[8].id, SettingsRowId::Wrap);
+        assert_eq!(rows[9].id, SettingsRowId::TruncatePosition);
+        assert_eq!(rows[10].id, SettingsRowId::TileWidth);
+        assert_eq!(rows[11].id, SettingsRowId::TileHeight);
+        assert_eq!(rows[12].id, SettingsRowId::Gap);
+        assert_eq!(rows[13].id, SettingsRowId::IconSize);
+        assert_eq!(rows[14].id, SettingsRowId::ThumbnailFit);
+        assert_eq!(rows[15].id, SettingsRowId::TypeToSearch);
+        assert_eq!(rows[16].id, SettingsRowId::SearchArrowNavigation);
+        assert_eq!(rows[17].id, SettingsRowId::RecursiveSearch);
+        assert_eq!(rows[18].id, SettingsRowId::MatchHighlight);
+        assert_eq!(rows[19].id, SettingsRowId::HiddenMuted);
+        assert_eq!(rows[20].id, SettingsRowId::FolderIcons);
+        assert_eq!(rows[21].id, SettingsRowId::SidebarWidth);
+        assert_eq!(rows[22].id, SettingsRowId::SectionTitles);
+        assert_eq!(rows[23].id, SettingsRowId::SidebarTitle);
+        assert_eq!(rows[24].id, SettingsRowId::SidebarFolderIcons);
+        assert_eq!(rows[25].id, SettingsRowId::ShowRecent);
+        assert_eq!(rows[26].id, SettingsRowId::ShowStarred);
+        assert_eq!(rows[27].id, SettingsRowId::ShowTrash);
+        assert_eq!(rows[28].id, SettingsRowId::ShowUserDirs);
+        assert_eq!(rows[29].id, SettingsRowId::ShowBookmarks);
+        assert_eq!(rows[30].id, SettingsRowId::ShowDevices);
+        assert_eq!(rows[31].id, SettingsRowId::PreviewWidth);
+        assert_eq!(rows[32].id, SettingsRowId::PreviewEnabled);
+        assert_eq!(rows[33].id, SettingsRowId::PreviewWrap);
+        assert_eq!(rows[34].id, SettingsRowId::PreviewLineNumbers);
+        assert_eq!(rows[35].id, SettingsRowId::PreviewInfo);
+        assert_eq!(rows[36].id, SettingsRowId::PreviewInfoDetails);
+        assert_eq!(rows[37].id, SettingsRowId::PreviewDivider);
+        assert_eq!(rows[38].id, SettingsRowId::PreviewFolderStyle);
+        assert_eq!(rows[39].id, SettingsRowId::PreviewFolderSummary);
+        assert_eq!(rows[40].id, SettingsRowId::PreviewTreeStyle);
+        assert_eq!(rows[41].id, SettingsRowId::PreviewTreeConnectorColor);
+        assert_eq!(rows[42].id, SettingsRowId::PreviewFolderIcons);
+        assert_eq!(rows[43].id, SettingsRowId::Terminal(TerminalKey::Height));
+        assert_eq!(rows[44].id, SettingsRowId::Terminal(TerminalKey::InsideFileView));
+        assert_eq!(rows[45].id, SettingsRowId::Terminal(TerminalKey::ScrollbackMb));
+        assert_eq!(rows[46].id, SettingsRowId::Terminal(TerminalKey::ThemeSync));
+        assert_eq!(rows[47].id, SettingsRowId::Terminal(TerminalKey::KeepOpenOnExit));
+        assert_eq!(rows[48].id, SettingsRowId::Terminal(TerminalKey::PasteOnDrop));
+        assert_eq!(rows[49].id, SettingsRowId::Terminal(TerminalKey::OpenAtHome));
+        assert_eq!(rows[50].id, SettingsRowId::StatusEnabled);
+        assert_eq!(rows[51].id, SettingsRowId::StatusAlign);
+        assert_eq!(rows[52].id, SettingsRowId::StatusPadding);
+        assert_eq!(rows[53].id, SettingsRowId::StatusSurface);
+        assert_eq!(rows[54].id, SettingsRowId::StatusCount);
+        assert_eq!(rows[55].id, SettingsRowId::StatusShowSize);
+        assert_eq!(rows[56].id, SettingsRowId::StatusSizeFormat);
+        assert_eq!(rows[57].id, SettingsRowId::StatusShowHidden);
+        assert_eq!(rows[58].id, SettingsRowId::StatusShowBreakdown);
+        assert_eq!(rows[59].id, SettingsRowId::StatusShowSort);
+        assert_eq!(rows[60].id, SettingsRowId::StatusShowView);
+        assert_eq!(rows[61].id, SettingsRowId::StatusClick);
+        assert_eq!(rows[62].id, SettingsRowId::StatusPosition);
+        assert_eq!(rows[63].id, SettingsRowId::StatusTransient);
+        assert_eq!(rows[64].id, SettingsRowId::StatusTransientMs);
+        assert_eq!(rows[65].id, SettingsRowId::StatusTransientNavigation);
+        assert_eq!(rows[66].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[67].id, SettingsRowId::DragThresholdCells);
+        assert_eq!(rows[68].id, SettingsRowId::LoadingDelayMs);
+        assert_eq!(rows[69].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[70].id, SettingsRowId::SmoothScrolling);
+        assert_eq!(rows[71].id, SettingsRowId::SmoothScrollMs);
+        assert_eq!(rows[72].id, SettingsRowId::NotificationDurationMs);
+        assert_eq!(rows[73].id, SettingsRowId::NotificationVerbosity);
+        assert_eq!(rows[74].id, SettingsRowId::NotificationDesktop);
+        assert_eq!(rows[75].id, SettingsRowId::NotificationPosition);
+        assert_eq!(rows[76].id, SettingsRowId::NotificationBarStyle);
+        assert_eq!(rows[77].id, SettingsRowId::NotificationShowIcons);
+        assert_eq!(rows[78].id, SettingsRowId::NotificationAnimation);
+        assert_eq!(rows[79].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[80].id, SettingsRowId::ContextEnabled);
+        assert_eq!(rows[81].id, SettingsRowId::ContextShowIcons);
+        assert_eq!(rows[82].id, SettingsRowId::ContextShowShortcuts);
+        assert_eq!(rows[83].id, SettingsRowId::ContextLabelCounts);
+        assert_eq!(rows[84].id, SettingsRowId::ContextShowHeader);
+        assert_eq!(rows[85].id, SettingsRowId::ContextShowCustomizeRow);
+        assert_eq!(rows[86].id, SettingsRowId::ContextTypeAhead);
+        assert_eq!(rows[87].id, SettingsRowId::ContextAnimateReorder);
+        assert_eq!(rows[88].id, SettingsRowId::ContextReorderMs);
+        assert_eq!(rows[89].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[90].id, SettingsRowId::StreamedLoading);
+        assert_eq!(rows[91].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[92].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[93].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[94].id, SettingsRowId::IconCache);
+        assert_eq!(rows[95].id, SettingsRowId::ArchiveIndexCache);
+        assert_eq!(rows[96].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[97].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[167].id, SettingsRowId::ClearCache);
+        assert_eq!(rows[168].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 71);
@@ -2142,6 +1972,32 @@ mod tests {
         let forced = model.rows("", &context_with_bg(UiStyle::Solid, TransparentBg::Force), None);
         let row = forced.iter().find(|row| row.id == SettingsRowId::TransparentBg).expect("the row should exist");
         assert_eq!(row.value, "Force");
+    }
+
+    #[test]
+    fn the_scrim_rows_cycle_and_the_strength_row_closes_on_none() {
+        use crate::config::{ScrimSettings, ScrimStyle};
+
+        let model = model();
+        let adjustment = model
+            .adjust(SettingsRowId::ScrimStyle, SettingDirection::Next, &context(UiStyle::Solid))
+            .expect("the scrim style should adjust");
+        assert_eq!(adjustment.change, ConfigChange::ScrimStyle(ScrimStyle::Dim));
+
+        let adjustment = model
+            .adjust(SettingsRowId::ScrimStrength, SettingDirection::Next, &context(UiStyle::Solid))
+            .expect("the scrim strength should step");
+        assert_eq!(adjustment.change, ConfigChange::ScrimStrength(55));
+
+        let none = SettingsContext { scrim: ScrimSettings::new(ScrimStyle::None, 35), ..context(UiStyle::Solid) };
+        let rows = model.rows("", &none, Some(super::SettingsCategory::Appearance));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::ScrimStrength), "none hides the strength row");
+        assert!(rows.iter().any(|row| row.id == SettingsRowId::ScrimStyle), "the style row stays");
+
+        let dim = SettingsContext { scrim: ScrimSettings::new(ScrimStyle::Dim, 40), ..context(UiStyle::Solid) };
+        let rows = model.rows("", &dim, Some(super::SettingsCategory::Appearance));
+        let row = rows.iter().find(|row| row.id == SettingsRowId::ScrimStrength).expect("dim keeps the strength row");
+        assert_eq!(row.value, "40%");
     }
 
     #[test]

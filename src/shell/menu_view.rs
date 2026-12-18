@@ -305,7 +305,7 @@ impl MenuView {
             .position(Edge::Left, 0)
             .position(Edge::Top, 0)
             .z_index(100)
-            .bg(super::surfaces::modal_scrim())
+            .bg(super::surfaces::scrim_fill(crate::config::ScrimSettings::default().plan().fill_alpha()))
             .fill_dims_images(true)
             .visible(false);
         attach_scrim_handler(&scrim, proxy);
@@ -427,6 +427,11 @@ impl MenuView {
         self.input.set_active(visible);
         self.scrim.visible(visible);
         self.panel.visible(visible);
+    }
+
+    /// Repaint the scrim fill without changing its mount or hit target.
+    pub(crate) fn set_scrim(&self, color: Color) {
+        self.scrim.bg(color);
     }
 
     /// The runtime image mounted in the Settings description footer.

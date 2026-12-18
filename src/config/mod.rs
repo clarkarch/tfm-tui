@@ -23,7 +23,8 @@
 //!
 //! The theme section supports the theme name, theme mode, and all 35 existing
 //! flat color overrides. The UI section supports the solid or outline
-//! interface style, the off or force transparent background, filled or outline
+//! interface style, the off or force transparent background, the modal scrim
+//! style and strength, filled or outline
 //! icons, three icon transparency modes, and explicit forced terminal glyphs.
 //! The advanced section carries the debug overlay toggle and its corner.
 //! The performance section carries the windowed-rendering, streamed-loading,
@@ -44,6 +45,7 @@ mod path;
 pub mod performance;
 pub mod preview;
 pub mod schema;
+pub mod scrim;
 pub(crate) mod settings;
 pub mod sidebar;
 pub mod status_bar;
@@ -60,7 +62,7 @@ pub use behavior::{
     DRAG_THRESHOLD_CELLS_RANGE, LOADING_DELAY_MS_DEFAULT, LOADING_DELAY_MS_RANGE, SMOOTH_SCROLL_MS_DEFAULT,
     SMOOTH_SCROLL_MS_RANGE, SMOOTH_SCROLLING_DEFAULT, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
 };
-pub use browser::{BrowserSettings, BrowserView};
+pub use browser::{BrowserSettings, BrowserView, ThumbnailFit, UnknownThumbnailFit};
 pub use context_menu::{
     BuiltinCommand, CommandFolder, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, CustomCommandId,
     EntryId, MenuCommand, MenuEntry, MenuSurface, Submenu, SubmenuId,
@@ -77,6 +79,9 @@ pub use performance::{
     WINDOWED_RENDERING_DEFAULT,
 };
 pub use preview::{FolderStyle, InfoMode, PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings, TreeStyle};
+pub use scrim::{
+    SCRIM_STRENGTH_DEFAULT, SCRIM_STRENGTH_RANGE, ScrimPlan, ScrimSettings, ScrimShade, ScrimStyle, UnknownScrimStyle,
+};
 pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, SidebarTitle, TitlePosition};
 pub use status_bar::{
     Alignment, BarPosition, CountStyle, STATUS_PADDING_DEFAULT, STATUS_PADDING_RANGE, SizeFormat, StatusBarSettings,
@@ -86,7 +91,5 @@ pub use terminal::{
     TERMINAL_HEIGHT_DEFAULT, TERMINAL_HEIGHT_RANGE, TERMINAL_SCROLLBACK_MB_DEFAULT, TERMINAL_SCROLLBACK_MB_RANGE,
     TerminalSettings,
 };
-pub use ui::{
-    ThumbnailFit, TransparentBg, UiSettings, UiStyle, UnknownThumbnailFit, UnknownTransparentBg, UnknownUiStyle,
-};
+pub use ui::{TransparentBg, UiSettings, UiStyle, UnknownTransparentBg, UnknownUiStyle};
 pub use warning::ConfigWarning;

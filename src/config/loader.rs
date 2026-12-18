@@ -1,10 +1,11 @@
 //! Read TOML config and apply each supported setting independently.
 
-use super::browser::BrowserView;
+use super::browser::{BrowserView, ThumbnailFit};
 use super::fallback::{display_value, fallback_for};
 use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path_with_warnings};
 use super::schema::{ConfigKey, SettingValue, key, validate};
-use super::ui::{ThumbnailFit, TransparentBg, UiSettings, UiStyle};
+use super::scrim::{SCRIM_STRENGTH_DEFAULT, ScrimSettings, ScrimStyle};
+use super::ui::{TransparentBg, UiSettings, UiStyle};
 use super::warning::ConfigWarning;
 use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
 use crate::keys::action::Action;
@@ -258,6 +259,7 @@ struct BrowserLoading {
     match_highlight: Option<bool>,
     hidden_muted: Option<bool>,
     folder_icons: Option<bool>,
+    thumbnail_fit: Option<ThumbnailFit>,
     view_invalid: Option<(String, String, String)>,
     type_to_search_invalid: Option<(String, String, String)>,
 }
@@ -286,10 +288,11 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::ThemeName | ConfigKey::ThemeMode | ConfigKey::ThemeOverride(_) => &mut buckets.theme,
         ConfigKey::UiStyle
         | ConfigKey::TransparentBg
+        | ConfigKey::ScrimStyle
+        | ConfigKey::ScrimStrength
         | ConfigKey::IconStyle
         | ConfigKey::IconTransparency
-        | ConfigKey::IconMode
-        | ConfigKey::ThumbnailFit => &mut buckets.ui,
+        | ConfigKey::IconMode => &mut buckets.ui,
         ConfigKey::Sidebar(_) => &mut buckets.sidebar,
         ConfigKey::FileView(_) => &mut buckets.file_view,
         ConfigKey::Behavior(_) => &mut buckets.behavior,
@@ -382,21 +385,25 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
                 continue;
             }
         }
-        let config_key = if legacy_section || toml_key == "forced-glyphs" {
+        let (config_key, moved) = if legacy_section {
             let Some(config_key) = super::schema::legacy_key(section, toml_key) else {
                 warnings.push(ConfigWarning::UnknownSetting { setting: format!("{section}.{toml_key}") });
                 continue;
             };
-            config_key
+            (config_key, true)
+        } else if let Some(config_key) = key(section, toml_key) {
+            (config_key, false)
         } else {
-            let Some(config_key) = key(section, toml_key) else {
+            // A key can move out of a current section too, such as
+            // `[appearance] thumbnail-fit` now living in `[file-view]`.
+            let Some(config_key) = super::schema::legacy_key(section, toml_key) else {
                 warnings.push(ConfigWarning::UnknownSetting { setting: format!("{section}.{toml_key}") });
                 continue;
             };
-            config_key
+            (config_key, true)
         };
         let bucket = bucket_for(buckets, config_key);
-        if legacy_section || toml_key == "forced-glyphs" {
+        if moved {
             if bucket.iter().any(|(owned, _, _)| *owned == config_key) {
                 continue;
             }
@@ -414,12 +421,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut name = None;
     let mut mode = None;
     let mut overrides = ThemeOverrides::default();
-    let mut ui_style = None;
-    let mut transparent_bg = None;
-    let mut icon_style = None;
-    let mut icon_transparency = None;
-    let mut icon_mode = None;
-    let mut thumbnail_fit = None;
+    let mut ui = UiLoading::default();
     let mut sidebar = SidebarLoading::default();
     let mut browser = BrowserLoading::default();
     let mut behavior = BehaviorLoading::default();
@@ -450,16 +452,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     }
 
     apply_theme(&buckets.theme, &mut name, &mut mode, &mut overrides, &mut warnings);
-    apply_ui(
-        &buckets.ui,
-        &mut ui_style,
-        &mut transparent_bg,
-        &mut icon_style,
-        &mut icon_transparency,
-        &mut icon_mode,
-        &mut thumbnail_fit,
-        &mut warnings,
-    );
+    apply_ui(&buckets.ui, &mut ui, &mut warnings);
     apply_sidebar(&buckets.sidebar, &mut sidebar, &mut warnings);
     apply_browser(&buckets.file_view, &mut browser, &mut warnings);
     apply_behavior(&buckets.behavior, &mut behavior, &mut warnings);
@@ -494,10 +487,11 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     (
         Config {
             theme: ThemeSettings::new(name.unwrap_or_default(), mode.unwrap_or_default(), overrides),
-            ui: UiSettings::new(
-                ui_style.unwrap_or_default(),
-                transparent_bg.unwrap_or_default(),
-                thumbnail_fit.unwrap_or_default(),
+            ui: UiSettings::new(ui.style.unwrap_or_default(), ui.transparent_bg.unwrap_or_default()).with_scrim(
+                ScrimSettings::new(
+                    ui.scrim_style.unwrap_or_default(),
+                    ui.scrim_strength.unwrap_or(SCRIM_STRENGTH_DEFAULT),
+                ),
             ),
             sidebar: super::sidebar::SidebarSettings::new(
                 sidebar.width.unwrap_or(crate::config::SIDEBAR_WIDTH_DEFAULT),
@@ -515,9 +509,9 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 sidebar.folder_icons.unwrap_or(true),
             ),
             icons: IconSettings::new(
-                icon_style.unwrap_or_default(),
-                icon_transparency.unwrap_or_default(),
-                icon_mode.unwrap_or_default(),
+                ui.icon_style.unwrap_or_default(),
+                ui.icon_transparency.unwrap_or_default(),
+                ui.icon_mode.unwrap_or_default(),
             ),
             browser: super::browser::BrowserSettings::new(
                 browser.show_hidden.unwrap_or_default(),
@@ -532,6 +526,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 browser.match_highlight.unwrap_or(true),
                 browser.hidden_muted.unwrap_or(true),
                 browser.folder_icons.unwrap_or(true),
+                browser.thumbnail_fit.unwrap_or_default(),
             ),
             behavior: super::behavior::BehaviorSettings::new(
                 behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
@@ -815,26 +810,33 @@ fn apply_theme(
     }
 }
 
-#[allow(clippy::too_many_arguments, reason = "one bucket per independent appearance key")]
-fn apply_ui(
-    entries: &[(ConfigKey, String, Value)],
-    style: &mut Option<UiStyle>,
-    transparent_bg: &mut Option<TransparentBg>,
-    icon_style: &mut Option<IconStyle>,
-    icon_transparency: &mut Option<IconTransparency>,
-    icon_mode: &mut Option<IconMode>,
-    thumbnail_fit: &mut Option<ThumbnailFit>,
-    warnings: &mut Vec<ConfigWarning>,
-) {
+/// The `[appearance]` interface settings still being loaded.
+#[derive(Default)]
+struct UiLoading {
+    style: Option<UiStyle>,
+    transparent_bg: Option<TransparentBg>,
+    scrim_style: Option<ScrimStyle>,
+    scrim_strength: Option<u8>,
+    icon_style: Option<IconStyle>,
+    icon_transparency: Option<IconTransparency>,
+    icon_mode: Option<IconMode>,
+}
+
+fn apply_ui(entries: &[(ConfigKey, String, Value)], ui: &mut UiLoading, warnings: &mut Vec<ConfigWarning>) {
     for (config_key, setting, value) in entries {
         let setting = setting.clone();
         match validate(*config_key, value) {
-            Ok(SettingValue::UiStyle(parsed)) => *style = Some(parsed),
-            Ok(SettingValue::TransparentBg(parsed)) => *transparent_bg = Some(parsed),
-            Ok(SettingValue::IconStyle(parsed)) => *icon_style = Some(parsed),
-            Ok(SettingValue::IconTransparency(parsed)) => *icon_transparency = Some(parsed),
-            Ok(SettingValue::IconMode(parsed)) => *icon_mode = Some(parsed),
-            Ok(SettingValue::ThumbnailFit(parsed)) => *thumbnail_fit = Some(parsed),
+            Ok(SettingValue::UiStyle(parsed)) => ui.style = Some(parsed),
+            Ok(SettingValue::TransparentBg(parsed)) => ui.transparent_bg = Some(parsed),
+            Ok(SettingValue::ScrimStyle(parsed)) => ui.scrim_style = Some(parsed),
+            Ok(SettingValue::Integer(number)) if matches!(config_key, ConfigKey::ScrimStrength) => {
+                if let Ok(strength) = u8::try_from(number) {
+                    ui.scrim_strength = Some(strength);
+                }
+            }
+            Ok(SettingValue::IconStyle(parsed)) => ui.icon_style = Some(parsed),
+            Ok(SettingValue::IconTransparency(parsed)) => ui.icon_transparency = Some(parsed),
+            Ok(SettingValue::IconMode(parsed)) => ui.icon_mode = Some(parsed),
             Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
@@ -844,12 +846,13 @@ fn apply_ui(
                     fallback: fallback_for(*config_key, &error),
                 });
                 match config_key {
-                    ConfigKey::UiStyle => *style = Some(UiStyle::default()),
-                    ConfigKey::TransparentBg => *transparent_bg = Some(TransparentBg::default()),
-                    ConfigKey::IconStyle => *icon_style = Some(IconStyle::default()),
-                    ConfigKey::IconTransparency => *icon_transparency = Some(IconTransparency::default()),
-                    ConfigKey::IconMode => *icon_mode = Some(IconMode::default()),
-                    ConfigKey::ThumbnailFit => *thumbnail_fit = Some(ThumbnailFit::default()),
+                    ConfigKey::UiStyle => ui.style = Some(UiStyle::default()),
+                    ConfigKey::TransparentBg => ui.transparent_bg = Some(TransparentBg::default()),
+                    ConfigKey::ScrimStyle => ui.scrim_style = Some(ScrimStyle::default()),
+                    ConfigKey::ScrimStrength => ui.scrim_strength = Some(SCRIM_STRENGTH_DEFAULT),
+                    ConfigKey::IconStyle => ui.icon_style = Some(IconStyle::default()),
+                    ConfigKey::IconTransparency => ui.icon_transparency = Some(IconTransparency::default()),
+                    ConfigKey::IconMode => ui.icon_mode = Some(IconMode::default()),
                     _ => {}
                 }
             }
@@ -929,6 +932,7 @@ fn apply_browser(
             Ok(SettingValue::MatchHighlight(parsed)) => browser.match_highlight = Some(parsed),
             Ok(SettingValue::HiddenMuted(parsed)) => browser.hidden_muted = Some(parsed),
             Ok(SettingValue::FolderIcons(parsed)) => browser.folder_icons = Some(parsed),
+            Ok(SettingValue::ThumbnailFit(parsed)) => browser.thumbnail_fit = Some(parsed),
             Ok(SettingValue::Wrap(parsed)) => {
                 browser.layout = browser.layout.apply(crate::browser::geometry::LayoutChange::Wrap(parsed));
             }
@@ -1685,7 +1689,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_forced_glyphs_values_migrate_silently() {
+    fn legacy_forced_glyphs_values_migrate_with_a_moved_warning() {
         for (text, expected) in [("true", IconMode::Glyph), ("false", IconMode::Raster)] {
             let path = TestPath::new("forced-glyphs-legacy");
             let contents = format!("[appearance]\nforced-glyphs = {text}\n");
@@ -1700,6 +1704,52 @@ mod tests {
                 "{text} keeps the moved-key warning only"
             );
         }
+    }
+
+    #[test]
+    fn thumbnail_fit_moves_from_appearance_and_ui_with_a_warning() {
+        for section in ["appearance", "ui"] {
+            let path = TestPath::new("thumbnail-fit-moved");
+            let contents = format!("[{section}]\nthumbnail-fit = \"crop\"\n");
+            let loaded = load_text(&path, &contents).expect("the moved key should load");
+
+            assert_eq!(
+                loaded.config.browser.thumbnail_fit(),
+                crate::config::ThumbnailFit::Crop,
+                "{section} keeps the value"
+            );
+            assert_eq!(
+                loaded.warnings,
+                vec![ConfigWarning::MovedSetting {
+                    from: format!("{section}.thumbnail-fit"),
+                    to: "file-view.thumbnail-fit".to_owned(),
+                }],
+                "{section} reports one moved-key warning"
+            );
+        }
+    }
+
+    #[test]
+    fn the_scrim_settings_load_from_appearance_and_legacy_ui() {
+        let path = TestPath::new("scrim-settings");
+        let loaded = load_text(&path, "[appearance]\nscrim-style = \"dim\"\nscrim-strength = 50\n")
+            .expect("the scrim settings should load");
+        assert_eq!(loaded.config.ui.scrim().style(), crate::config::ScrimStyle::Dim);
+        assert_eq!(loaded.config.ui.scrim().strength(), 50);
+        assert_eq!(loaded.warnings, Vec::new(), "the current section needs no warning");
+
+        let path = TestPath::new("scrim-legacy");
+        let loaded =
+            load_text(&path, "[ui]\nscrim = \"none\"\nscrim-dim = 70\n").expect("the legacy scrim keys should load");
+        assert_eq!(loaded.config.ui.scrim().style(), crate::config::ScrimStyle::None);
+        assert_eq!(loaded.config.ui.scrim().strength(), 70);
+        assert_eq!(loaded.warnings.len(), 2, "both moved keys warn once");
+
+        let path = TestPath::new("scrim-invalid");
+        let loaded = load_text(&path, "[appearance]\nscrim-style = \"blur\"\nscrim-strength = 99\n")
+            .expect("invalid scrim values fall back");
+        assert_eq!(loaded.config.ui.scrim(), crate::config::ScrimSettings::default());
+        assert_eq!(loaded.warnings.len(), 2, "each invalid value warns");
     }
 
     #[test]

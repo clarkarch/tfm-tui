@@ -126,7 +126,7 @@ impl ShellRuntime {
         let mut thumbs = ThumbnailState::new(
             proxy,
             performance.thumbnails(),
-            ui.thumbnail_fit(),
+            browser.thumbnail_fit(),
             performance.thumbnail_file_cap(),
             performance.thumbnail_cache(),
             icons.uses_glyphs(),

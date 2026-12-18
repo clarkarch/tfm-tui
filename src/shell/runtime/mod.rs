@@ -57,6 +57,7 @@ mod picker;
 mod places;
 mod preview;
 mod properties;
+mod reload;
 mod resolve;
 mod save;
 mod search;
@@ -1858,11 +1859,7 @@ mod tests {
             &proxy,
             ShellStartup {
                 settings: &settings,
-                ui: crate::config::UiSettings::new(
-                    crate::config::UiStyle::Outline,
-                    crate::config::TransparentBg::Off,
-                    crate::config::ThumbnailFit::Fit,
-                ),
+                ui: crate::config::UiSettings::new(crate::config::UiStyle::Outline, crate::config::TransparentBg::Off),
                 sidebar: crate::config::SidebarSettings::default(),
                 icons: IconSettings::default(),
                 browser: BrowserSettings::default(),

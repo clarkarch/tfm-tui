@@ -451,6 +451,8 @@ impl StatusBarSettings {
             | ConfigChange::ThemeMode(_)
             | ConfigChange::UiStyle(_)
             | ConfigChange::TransparentBg(_)
+            | ConfigChange::ScrimStyle(_)
+            | ConfigChange::ScrimStrength(_)
             | ConfigChange::IconStyle(_)
             | ConfigChange::IconMode(_)
             | ConfigChange::ThumbnailFit(_)

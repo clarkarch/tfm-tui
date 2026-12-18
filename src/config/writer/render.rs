@@ -16,6 +16,7 @@ pub(super) fn setting_value_to_toml(value: &SettingValue) -> Value {
         SettingValue::ThemeMode(value) => Value::String(value.as_str().to_owned()),
         SettingValue::UiStyle(value) => Value::String(value.as_str().to_owned()),
         SettingValue::TransparentBg(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::ScrimStyle(value) => Value::String(value.as_str().to_owned()),
         SettingValue::IconStyle(value) => Value::String(value.as_str().to_owned()),
         SettingValue::IconTransparency(value) => Value::String(value.as_str().to_owned()),
         SettingValue::ThumbnailFit(value) => Value::String(value.as_str().to_owned()),
