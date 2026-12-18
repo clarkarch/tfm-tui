@@ -9,17 +9,13 @@
 use super::super::probe;
 use super::super::runtime::RuntimeEvent;
 use super::super::view_window::OVERSCAN_ROWS;
-use super::{RowGeometry, RowStyle, Rows, Slot};
+use super::{META_WIDTH, RowGeometry, RowStyle, Rows, Slot};
 use crate::shell::state::ShellEvent;
 use opentui::prelude::{
     Align, Alignment, Container, Edge, Input, Justify, MouseButton, MouseEventKind, MousePointer, Text, View, Widget,
     WrapMode as TextWrap,
 };
 
-/// The list size column width in cells.
-const SIZE_WIDTH: u16 = 9;
-/// The list modified column width in cells.
-const MODIFIED_WIDTH: u16 = 16;
 /// Extra pool rows beyond the viewport on each side.
 ///
 /// The window keeps [`OVERSCAN_ROWS`] and the pool keeps twice that, so a slide
@@ -227,15 +223,12 @@ impl Rows {
         let slot_size = self.geometry.icon_slot();
         let icon = crate::icons::view::IconView::new(&self.app, slot_size.width(), slot_size.height());
         let mut root = self.blank_root().child(icon.slot()).child(&editor).child(&label);
-        let size = (self.style == RowStyle::List)
-            .then(|| Text::new(&self.app, "").width(SIZE_WIDTH).align(Alignment::Right).selectable(false));
-        let modified =
-            (self.style == RowStyle::List).then(|| Text::new(&self.app, "").width(MODIFIED_WIDTH).selectable(false));
-        if let Some(size) = &size {
-            root = root.child(size);
-        }
-        if let Some(modified) = &modified {
-            root = root.child(modified);
+        // One right-aligned metadata cell ends the row: the age, a separator,
+        // then the size, so the size owns the row's right edge.
+        let meta = (self.style == RowStyle::List)
+            .then(|| Text::new(&self.app, "").width(META_WIDTH).align(Alignment::Right).selectable(false));
+        if let Some(meta) = &meta {
+            root = root.child(meta);
         }
         root = root.visible(false);
 
@@ -286,11 +279,8 @@ impl Rows {
 
         self.canvas.add(&root);
         let mut cells = vec![label];
-        if let Some(size) = size {
-            cells.push(size);
-        }
-        if let Some(modified) = modified {
-            cells.push(modified);
+        if let Some(meta) = meta {
+            cells.push(meta);
         }
         Slot { root, icon, editor, editor_session: None, cells, index, mounted_index: None, mounted: None }
     }

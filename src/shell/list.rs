@@ -14,10 +14,10 @@ impl ListView {
     row_view_sync!(now);
 }
 
-/// One entry's size column text.
+/// One entry's size text.
 pub(crate) fn format_size(entry: &Entry) -> String {
     if matches!(entry.kind, EntryKind::Directory) {
-        return "--".to_owned();
+        return String::new();
     }
     match entry.size {
         Some(bytes) => human_bytes(bytes),
@@ -65,8 +65,30 @@ pub(crate) fn format_modified(modified: Option<SystemTime>, now: SystemTime) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{format_modified, human_bytes};
+    use super::{format_modified, format_size, human_bytes};
+    use crate::fs::listing::{Entry, EntryAccess, EntryKind};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
+
+    fn entry(kind: EntryKind, size: Option<u64>) -> Entry {
+        Entry {
+            path: PathBuf::from("/tmp/example"),
+            name: OsString::from("example"),
+            kind,
+            access: EntryAccess::Unknown,
+            size,
+            modified: Some(SystemTime::UNIX_EPOCH),
+            executable: false,
+        }
+    }
+
+    #[test]
+    fn a_directory_has_no_size_text() {
+        assert_eq!(format_size(&entry(EntryKind::Directory, Some(4096))), "", "folders show no size");
+        assert_eq!(format_size(&entry(EntryKind::File, Some(2_048))), "2.0 KiB");
+        assert_eq!(format_size(&entry(EntryKind::File, None)), "");
+    }
 
     #[test]
     fn byte_sizes_use_binary_units_with_one_decimal() {

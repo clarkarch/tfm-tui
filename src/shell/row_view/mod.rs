@@ -102,8 +102,14 @@ use window::{current_top, merge_effect, visible_rows};
 
 /// The list icon slot: two cells wide by one cell tall.
 const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
-/// The list non-name columns and gaps: icon 2 + size 9 + modified 16 + three gaps.
-const NAME_CHROME: u16 = 30;
+/// The list size column width in cells.
+const SIZE_WIDTH: u16 = 9;
+/// The list modified column width in cells.
+const MODIFIED_WIDTH: u16 = 16;
+/// The list metadata cell: modified, a separator, and size.
+const META_WIDTH: u16 = SIZE_WIDTH + MODIFIED_WIDTH + 1;
+/// The list non-name columns and gaps: icon, metadata, and two gaps.
+const NAME_CHROME: u16 = ICON_SLOT.width() + META_WIDTH + 2;
 /// Which presentation a mounted-row adapter drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowStyle {
@@ -1049,7 +1055,7 @@ mod tests {
     }
 
     #[test]
-    fn list_geometry_and_plan_name_three_cells() {
+    fn list_geometry_and_plan_name_two_cells() {
         let (app, view) = list_view();
         let theme = resolved();
         let layout = BrowserLayout::new(20, 5, 0, 3, 1, WrapMode::None, TruncatePosition::Right);
@@ -1060,12 +1066,12 @@ mod tests {
         };
         assert!(usable_width < 120, "the scrollbar column is reserved");
         assert_eq!(name_width, usable_width.saturating_sub(super::NAME_CHROME));
-        assert_eq!(geometry.cell_count(), 3);
+        assert_eq!(geometry.cell_count(), 2);
         assert_eq!(geometry.thumb_cells(), (2, 1));
 
         let plan = plan_for(&view, &theme);
-        assert_eq!(plan.cells, ["example.txt", "2.0 KiB", "just now"]);
-        assert_eq!(plan.fgs.len(), 3);
+        assert_eq!(plan.cells, ["example.txt", "just now · 2.0 KiB"]);
+        assert_eq!(plan.fgs.len(), 2);
         assert!(plan.icon);
         drop(app);
     }
@@ -1192,6 +1198,39 @@ mod tests {
         let _ = app.idle(Duration::from_millis(400));
         assert_eq!(cells(&view), 1 + 24, "the burst drains to the 24-cell cap");
         assert!(!ticker(&view), "the drain ends at the deadline");
+    }
+
+    #[test]
+    fn a_list_row_ends_with_its_metadata_at_the_right_edge() {
+        let app = TestApp::new(40, 6);
+        let view = RowView::new(&app, &app.proxy(), resolved(), RowStyle::List);
+        view.set_viewport_height(6);
+        app.root().add(view.widget());
+        {
+            let theme = resolved();
+            let paint = paint(&theme);
+            let mut rows = view.rows.borrow_mut();
+            rows.geometry = RowGeometry::List { row_height: 1, name_width: 10, usable_width: 40 };
+            rows.stride = 1;
+            rows.entry_count = 1;
+            rows.viewport_rows = 6;
+            rows.total_rows = 1;
+            rows.window = RowWindow::Sliding { first: 0, count: 1 };
+            rows.resize_pool();
+            rows.labels.insert(
+                0,
+                super::SlotLabels {
+                    cells: vec!["alpha.txt".to_owned(), "just now · 1 B".to_owned()],
+                    fgs: vec![paint.text_fg, paint.meta_fg],
+                    background: paint.background,
+                },
+            );
+            rows.mount_rows();
+        }
+        let frame = app.render();
+        let row = frame.row(0);
+        assert_eq!(row.trim_end().chars().count(), 40, "the metadata ends at the row's right edge: {row:?}");
+        assert!(row.ends_with("just now · 1 B"), "the size owns the right edge: {row:?}");
     }
 
     #[test]

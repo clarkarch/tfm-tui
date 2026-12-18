@@ -116,7 +116,7 @@ fn grid_cells(label: String, fg: OpenColor, background: OpenColor, match_ranges:
     CellPlan { cells: vec![label], fgs: vec![fg], background, icon: true, match_ranges }
 }
 
-/// The cells of one list row: name, size, and modified age.
+/// The cells of one list row: name and the modified-and-size metadata.
 fn list_cells(
     entry: &Entry,
     label: String,
@@ -126,11 +126,13 @@ fn list_cells(
     now: SystemTime,
     match_ranges: Vec<(usize, usize)>,
 ) -> CellPlan {
-    CellPlan {
-        cells: vec![label, format_size(entry), format_modified(entry.modified, now)],
-        fgs: vec![name_fg, meta_fg, meta_fg],
-        background,
-        icon: true,
-        match_ranges,
-    }
+    let age = format_modified(entry.modified, now);
+    let size = format_size(entry);
+    let meta = match (age.is_empty(), size.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => size,
+        (false, true) => age,
+        (false, false) => format!("{age} · {size}"),
+    };
+    CellPlan { cells: vec![label, meta], fgs: vec![name_fg, meta_fg], background, icon: true, match_ranges }
 }

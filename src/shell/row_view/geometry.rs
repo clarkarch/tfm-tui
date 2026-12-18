@@ -131,7 +131,7 @@ impl RowGeometry {
     pub(super) const fn cell_count(&self) -> usize {
         match self {
             Self::Grid { .. } => 1,
-            Self::List { .. } => 3,
+            Self::List { .. } => 2,
         }
     }
 
@@ -144,7 +144,7 @@ impl RowGeometry {
     pub(super) fn blank_fgs(&self, text: OpenColor, meta: OpenColor) -> Vec<OpenColor> {
         match self {
             Self::Grid { .. } => vec![text],
-            Self::List { .. } => vec![text, meta, meta],
+            Self::List { .. } => vec![text, meta],
         }
     }
 }
