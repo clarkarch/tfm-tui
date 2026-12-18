@@ -86,8 +86,6 @@ pub struct Palette {
 
 impl Palette {
     /// Every core action except the palette itself, in presentation order.
-    ///
-    /// The first row takes the cursor, so Enter works as soon as it opens.
     #[must_use]
     pub fn new(table: &BindingTable) -> Self {
         let items = Action::all()
@@ -100,11 +98,7 @@ impl Palette {
                 hint: table.get(action).join(" "),
             })
             .collect();
-        let mut list = ChoiceList::new(items);
-        if list.visible_len() > 0 {
-            list.select(0);
-        }
-        Self { list }
+        Self { list: ChoiceList::new(items) }
     }
 
     /// The filter text.
@@ -142,14 +136,11 @@ impl Palette {
         self.list.has_selection()
     }
 
-    /// Replaces the filter with a ranked refill and highlights the first match.
+    /// Replaces the filter with a ranked refill, highlighting the best match.
     ///
     /// A filter with no match drops the cursor, so Enter runs nothing.
     pub fn set_filter(&mut self, filter: String) {
         self.list.set_filter_ranked(filter, rank);
-        if self.list.visible_len() > 0 {
-            self.list.select(0);
-        }
     }
 
     /// Moves the cursor over the visible rows.

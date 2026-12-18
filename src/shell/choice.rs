@@ -10,8 +10,9 @@
 //! ## Invariants
 //!
 //! - `visible` only names item indices, in item order.
-//! - The cursor is an index into `visible`, or `None`.
-//! - A filter change refills `visible` and drops the cursor.
+//! - The cursor is an index into `visible`, or `None` when nothing is visible.
+//! - A refill puts the cursor on the first visible row, so Enter always has a
+//!   target as soon as a match exists.
 //! - [`ChoiceList::window_start`] keeps the cursor on screen.
 
 #![allow(unreachable_pub, reason = "the shell tree shares this list across its pickers")]
@@ -45,11 +46,12 @@ pub struct ChoiceList<T> {
 }
 
 impl<T: ChoiceItem> ChoiceList<T> {
-    /// A list over `items` with no filter and no cursor.
+    /// A list over `items` with no filter, highlighting the first row.
     #[must_use]
     pub fn new(items: Vec<T>) -> Self {
         let mut list = Self { items, filter: String::new(), visible: Vec::new(), selected: None };
         list.refill();
+        list.selected = (!list.visible.is_empty()).then_some(0);
         list
     }
 
@@ -76,11 +78,11 @@ impl<T: ChoiceItem> ChoiceList<T> {
         self.visible.len()
     }
 
-    /// Replaces every item and drops the cursor.
+    /// Replaces every item and highlights the first visible row.
     pub fn replace(&mut self, items: Vec<T>) {
         self.items = items;
         self.refill();
-        self.selected = None;
+        self.selected = (!self.visible.is_empty()).then_some(0);
     }
 
     /// Empties the list and drops the cursor.
@@ -90,21 +92,21 @@ impl<T: ChoiceItem> ChoiceList<T> {
         self.selected = None;
     }
 
-    /// Replaces the filter and drops the cursor.
+    /// Replaces the filter and highlights the first match, if any.
     pub fn set_filter(&mut self, filter: String) {
         self.filter = filter;
         self.refill();
-        self.selected = None;
+        self.selected = (!self.visible.is_empty()).then_some(0);
     }
 
-    /// Replaces the filter with a ranked refill and drops the cursor.
+    /// Replaces the filter with a ranked refill and highlights the best match.
     ///
     /// `rank` scores one item against the lowercase needle; a `None` filters it
-    /// out. Equal scores keep item order.
+    /// out. Equal scores keep item order. No match drops the cursor.
     pub fn set_filter_ranked(&mut self, filter: String, rank: impl Fn(&T, &str) -> Option<i64>) {
         self.filter = filter;
         self.refill_ranked(&rank);
-        self.selected = None;
+        self.selected = (!self.visible.is_empty()).then_some(0);
     }
 
     /// The cursor as an index into `visible`.
@@ -225,12 +227,20 @@ mod tests {
     }
 
     #[test]
-    fn a_filter_change_drops_the_cursor() {
+    fn a_new_list_highlights_the_first_row() {
+        assert_eq!(list().selected().map(|word| word.0), Some("alpha"));
+        assert!(!ChoiceList::new(Vec::<Word>::new()).has_selection(), "an empty list has no row to highlight");
+    }
+
+    #[test]
+    fn a_filter_change_highlights_the_first_match_or_drops_the_cursor() {
         let mut list = list();
         list.move_cursor(true);
-        assert!(list.has_selection());
-        list.set_filter("b".to_owned());
-        assert!(!list.has_selection());
+        assert_eq!(list.selected().map(|word| word.0), Some("beta"));
+        list.set_filter("mm".to_owned());
+        assert_eq!(list.selected().map(|word| word.0), Some("gamma"), "the first match takes the cursor");
+        list.set_filter("zzz".to_owned());
+        assert!(!list.has_selection(), "no match drops the cursor");
     }
 
     #[test]
@@ -280,21 +290,20 @@ mod tests {
     }
 
     #[test]
-    fn a_ranked_filter_drops_non_matches_and_the_cursor() {
+    fn a_ranked_filter_highlights_the_first_match() {
         let mut list = list();
-        list.move_cursor(true);
-        assert!(list.has_selection());
         list.set_filter_ranked("a".to_owned(), |word, _| (word.0 != "beta").then_some(0));
-        assert!(!list.has_selection());
         assert_eq!(list.visible().map(|word| word.0).collect::<Vec<_>>(), vec!["alpha", "gamma"]);
+        assert_eq!(list.selected().map(|word| word.0), Some("alpha"), "the first ranked row takes the cursor");
+        list.set_filter_ranked("zzz".to_owned(), |_, _| None);
+        assert!(!list.has_selection(), "no match drops the cursor");
     }
 
     #[test]
-    fn a_page_move_clamps_and_starts_from_the_first_or_last_row() {
+    fn a_page_move_clamps() {
         let items: Vec<Word> = (0..30).map(|index| Word(Box::leak(format!("w{index}").into_boxed_str()))).collect();
         let mut list = ChoiceList::new(items);
-        list.move_page(true);
-        assert_eq!(list.selected_visible(), Some(0), "no cursor pages to the first row");
+        assert_eq!(list.selected_visible(), Some(0));
         list.move_page(true);
         assert_eq!(list.selected_visible(), Some(super::CHOICE_ROWS));
         list.move_page(true);

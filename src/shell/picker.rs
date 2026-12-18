@@ -123,12 +123,9 @@ impl Picker {
             }
             PickerOutcome::Apps(choices) => {
                 self.phase = PickerPhase::Ready;
+                // The first handler takes the cursor so Enter and the
+                // highlight work immediately.
                 self.list.replace(choices);
-                // The first match takes the cursor so Enter and the highlight
-                // work immediately.
-                if self.list.visible_len() > 0 {
-                    self.list.select(0);
-                }
             }
             PickerOutcome::Failed(reason) => {
                 self.phase = PickerPhase::Failed(reason);
@@ -147,7 +144,7 @@ impl Picker {
         self.generation
     }
 
-    /// Replaces the filter and drops the cursor.
+    /// Replaces the filter and highlights the first match.
     pub fn set_filter(&mut self, filter: String) {
         self.list.set_filter(filter);
     }
@@ -223,7 +220,7 @@ impl FormatPicker {
         &self.sources
     }
 
-    /// Replaces the filter and drops the cursor.
+    /// Replaces the filter and highlights the first match.
     pub fn set_filter(&mut self, filter: String) {
         self.list.set_filter(filter);
     }
@@ -296,14 +293,18 @@ mod tests {
     }
 
     #[test]
-    fn a_filter_change_drops_the_cursor_and_filters() {
+    fn a_filter_change_highlights_the_first_match_and_filters() {
         let mut picker = picker();
         picker.settle(7, PickerOutcome::Apps(vec![choice("a.App.desktop"), choice("b.App.desktop")]));
         picker.move_cursor(true);
         assert!(picker.has_selection());
         picker.set_filter("b".to_owned());
-        assert!(!picker.has_selection());
         assert_eq!(picker.choices().len(), 1);
+        assert_eq!(
+            picker.selected().map(|choice| choice.id.as_str()),
+            Some("b.App.desktop"),
+            "the first match takes the cursor"
+        );
     }
 
     #[test]
