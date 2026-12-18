@@ -138,7 +138,7 @@ fn alt_enter_without_a_focus_toasts() -> TestResult {
     app.press("alt+enter");
     let noticed = app.wait_until(Duration::from_secs(5), || {
         app.advance(Duration::from_millis(20));
-        app.render().text().contains("Nothing selected")
+        app.render().text().contains("Select a file or folder first.")
     });
     assert!(noticed, "the toast shows:\n{}", app.render().text());
     Ok(())

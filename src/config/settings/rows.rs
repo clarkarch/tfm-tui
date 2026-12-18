@@ -40,8 +40,12 @@ impl SettingsModel {
             },
             ConfigKey::Notification(notification_key) => match notification_key {
                 NotificationKey::DurationMs => SettingsRowId::NotificationDurationMs,
-                NotificationKey::Animation => SettingsRowId::NotificationAnimation,
+                NotificationKey::Verbosity => SettingsRowId::NotificationVerbosity,
                 NotificationKey::Desktop => SettingsRowId::NotificationDesktop,
+                NotificationKey::Position => SettingsRowId::NotificationPosition,
+                NotificationKey::BarStyle => SettingsRowId::NotificationBarStyle,
+                NotificationKey::ShowIcons => SettingsRowId::NotificationShowIcons,
+                NotificationKey::Animation => SettingsRowId::NotificationAnimation,
             },
             ConfigKey::KeymapPreset => SettingsRowId::KeymapPreset,
             ConfigKey::FileView(browser_key) => match browser_key {
@@ -237,7 +241,11 @@ impl SettingsModel {
                 }
             }
             SettingsRowId::NotificationDurationMs => format!("{} ms", context.notifications().duration().get()),
+            SettingsRowId::NotificationVerbosity => context.notifications().verbosity().label().to_owned(),
             SettingsRowId::NotificationDesktop => context.notifications().desktop().label().to_owned(),
+            SettingsRowId::NotificationPosition => context.notifications().position().label().to_owned(),
+            SettingsRowId::NotificationBarStyle => context.notifications().bar_style().label().to_owned(),
+            SettingsRowId::NotificationShowIcons => on_off(context.notifications().show_icons()),
             SettingsRowId::NotificationAnimation => on_off(context.notifications().animation()),
             SettingsRowId::ContextEnabled => on_off(context.context_menu().enabled()),
             SettingsRowId::ContextShowIcons => on_off(context.context_menu().show_icons()),

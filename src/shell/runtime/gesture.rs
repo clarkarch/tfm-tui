@@ -262,11 +262,14 @@ impl ShellRuntime {
                 DndEffect::Serve(index) => super::dnd::serve(self, app, index),
                 DndEffect::SelfDrop(target) => super::dnd::self_drop(self, app, target),
                 DndEffect::Trash(paths) => self.trash_paths(app, paths, None),
-                DndEffect::Notify { level, title, message } => match level {
-                    Level::Info => self.push_info(app, &title, &message),
-                    Level::Success => self.push_success(app, &title, &message),
-                    Level::Error => self.push_error(app, &title, &message),
-                },
+                DndEffect::Notify { level, title, message } => {
+                    let text = if title.is_empty() { message } else { format!("{title}: {message}") };
+                    match level {
+                        Level::Info => self.push_info(app, &text),
+                        Level::Success => self.push_success(app, &text),
+                        Level::Error => self.push_error(app, &text),
+                    }
+                }
                 DndEffect::ArmTimer { token, ms } => super::dnd::arm_timer(self, app, token, ms),
                 DndEffect::CancelTimer => super::dnd::cancel_timer(self, app),
                 DndEffect::Incoming(effect) => super::dnd::apply_incoming(self, app, effect),

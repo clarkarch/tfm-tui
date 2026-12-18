@@ -601,6 +601,12 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 notifications.duration_ms.unwrap_or(crate::config::NOTIFICATION_DURATION_DEFAULT),
                 notifications.desktop.unwrap_or_default(),
                 notifications.animation.unwrap_or(crate::config::NOTIFICATION_ANIMATION_DEFAULT),
+            )
+            .with_presentation(
+                notifications.verbosity.unwrap_or(super::notification::NOTIFICATION_VERBOSITY_DEFAULT),
+                notifications.position.unwrap_or(super::notification::TOAST_POSITION_DEFAULT),
+                notifications.bar_style.unwrap_or(super::notification::BAR_STYLE_DEFAULT),
+                notifications.show_icons.unwrap_or(super::notification::SHOW_ICONS_DEFAULT),
             ),
             context_menu: {
                 let mut document = buckets.context_document.clone().unwrap_or_default();
@@ -731,7 +737,11 @@ struct PerformanceLoading {
 #[derive(Default)]
 struct NotificationLoading {
     duration_ms: Option<u16>,
+    verbosity: Option<super::notification::NotificationVerbosity>,
     desktop: Option<super::notification::DesktopNoticePolicy>,
+    position: Option<super::notification::ToastPosition>,
+    bar_style: Option<super::notification::BarStyle>,
+    show_icons: Option<bool>,
     animation: Option<bool>,
 }
 
@@ -1256,13 +1266,24 @@ fn apply_notification(
     for (config_key, setting, value) in entries {
         let setting = setting.clone();
         match validate(*config_key, value) {
-            Ok(SettingValue::Boolean(enabled)) => notification.animation = Some(enabled),
+            Ok(SettingValue::Boolean(enabled)) => match config_key {
+                ConfigKey::Notification(super::schema::NotificationKey::ShowIcons) => {
+                    notification.show_icons = Some(enabled);
+                }
+                ConfigKey::Notification(super::schema::NotificationKey::Animation) => {
+                    notification.animation = Some(enabled);
+                }
+                _ => {}
+            },
             Ok(SettingValue::Integer(number)) => {
                 if let Ok(size) = u16::try_from(number) {
                     notification.duration_ms = Some(super::notification::NotificationDuration::new(size).get());
                 }
             }
             Ok(SettingValue::DesktopNoticePolicy(policy)) => notification.desktop = Some(policy),
+            Ok(SettingValue::NotificationVerbosity(verbosity)) => notification.verbosity = Some(verbosity),
+            Ok(SettingValue::ToastPosition(position)) => notification.position = Some(position),
+            Ok(SettingValue::BarStyle(style)) => notification.bar_style = Some(style),
             Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
@@ -1277,6 +1298,18 @@ fn apply_notification(
                     }
                     ConfigKey::Notification(super::schema::NotificationKey::Desktop) => {
                         notification.desktop = Some(crate::config::DESKTOP_NOTICE_DEFAULT);
+                    }
+                    ConfigKey::Notification(super::schema::NotificationKey::Verbosity) => {
+                        notification.verbosity = Some(super::notification::NOTIFICATION_VERBOSITY_DEFAULT);
+                    }
+                    ConfigKey::Notification(super::schema::NotificationKey::Position) => {
+                        notification.position = Some(super::notification::TOAST_POSITION_DEFAULT);
+                    }
+                    ConfigKey::Notification(super::schema::NotificationKey::BarStyle) => {
+                        notification.bar_style = Some(super::notification::BAR_STYLE_DEFAULT);
+                    }
+                    ConfigKey::Notification(super::schema::NotificationKey::ShowIcons) => {
+                        notification.show_icons = Some(super::notification::SHOW_ICONS_DEFAULT);
                     }
                     ConfigKey::Notification(super::schema::NotificationKey::Animation) => {
                         notification.animation = Some(crate::config::NOTIFICATION_ANIMATION_DEFAULT);
@@ -1512,11 +1545,18 @@ mod tests {
     #[test]
     fn notification_settings_load_and_the_legacy_duration_moves() {
         let path = TestPath::new("notifications");
-        let loaded = load_text(&path, "[notifications]\nduration-ms = 1200\ndesktop = \"always\"\nanimation = false\n")
-            .expect("the notification settings should load");
+        let loaded = load_text(
+            &path,
+            "[notifications]\nduration-ms = 1200\ndesktop = \"always\"\nanimation = false\nverbosity = \"errors\"\nposition = \"bottom-left\"\nbar-style = \"pipes\"\nshow-icons = true\n",
+        )
+        .expect("the notification settings should load");
         assert_eq!(loaded.config.notifications.duration().get(), 1200);
         assert_eq!(loaded.config.notifications.desktop(), crate::config::DesktopNoticePolicy::Always);
         assert!(!loaded.config.notifications.animation());
+        assert_eq!(loaded.config.notifications.verbosity(), crate::config::notification::NotificationVerbosity::Errors);
+        assert_eq!(loaded.config.notifications.position(), crate::config::notification::ToastPosition::BottomLeft);
+        assert_eq!(loaded.config.notifications.bar_style(), crate::config::notification::BarStyle::Pipes);
+        assert!(loaded.config.notifications.show_icons());
         assert_eq!(loaded.warnings, Vec::new());
 
         let legacy = TestPath::new("notifications-legacy");
@@ -1529,15 +1569,17 @@ mod tests {
     #[test]
     fn an_invalid_notification_value_falls_back_with_an_exact_warning() {
         let path = TestPath::new("notifications-invalid");
-        let loaded = load_text(&path, "[notifications]\ndesktop = \"sometimes\"\nduration-ms = 999\n")
-            .expect("an invalid notification value falls back");
+        let loaded =
+            load_text(&path, "[notifications]\ndesktop = \"sometimes\"\nduration-ms = 999\nposition = \"middle\"\n")
+                .expect("an invalid notification value falls back");
         assert_eq!(loaded.config.notifications.desktop(), crate::config::DesktopNoticePolicy::Auto);
+        assert_eq!(loaded.config.notifications.position(), crate::config::notification::ToastPosition::TopRight);
         assert_eq!(
             loaded.config.notifications.duration().get(),
             3000,
             "the invalid duration falls back to the default"
         );
-        assert_eq!(loaded.warnings.len(), 2);
+        assert_eq!(loaded.warnings.len(), 3);
     }
 
     #[test]
@@ -1559,7 +1601,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "settings warning: 'appearance.ui-style' = 'outline-partial' isn't valid; expected one of solid, outline. Using 'solid'."
+            "Settings warning: 'appearance.ui-style' = 'outline-partial' isn't valid; expected one of solid, outline. Using 'solid'."
         );
     }
 
@@ -1599,7 +1641,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "settings warning: 'appearance.transparent-bg' = 'yes' isn't valid; expected one of off, force. Using 'off'."
+            "Settings warning: 'appearance.transparent-bg' = 'yes' isn't valid; expected one of off, force. Using 'off'."
         );
     }
 
@@ -1685,7 +1727,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "settings warning: 'appearance.icon-mode' = 'neon' isn't valid; expected one of raster, blocks, glyph. Using 'raster'."
+            "Settings warning: 'appearance.icon-mode' = 'neon' isn't valid; expected one of raster, blocks, glyph. Using 'raster'."
         );
     }
 
@@ -1974,7 +2016,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "settings warning: 'advanced.debug-overlay-corner' = 'middle' isn't valid; expected one of top-left, top-right, bottom-left, bottom-right. Using 'top-right'."
+            "Settings warning: 'advanced.debug-overlay-corner' = 'middle' isn't valid; expected one of top-left, top-right, bottom-left, bottom-right. Using 'top-right'."
         );
         assert!(!matches!(loaded.warnings[0], ConfigWarning::UnsupportedSection { .. }));
     }
@@ -2007,7 +2049,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "settings warning: 'performance.windowed-rendering' = 'yes' isn't valid; expected true or false. Using true."
+            "Settings warning: 'performance.windowed-rendering' = 'yes' isn't valid; expected true or false. Using true."
         );
         assert!(!matches!(loaded.warnings[0], ConfigWarning::UnsupportedSection { .. }));
 
@@ -2018,7 +2060,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "settings warning: 'performance.streamed-loading' = 'yes' isn't valid; expected true or false. Using true."
+            "Settings warning: 'performance.streamed-loading' = 'yes' isn't valid; expected true or false. Using true."
         );
     }
 
@@ -2037,7 +2079,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "settings warning: 'performance.thumbnail-cache' = 'sometimes' isn't valid; expected one of off, memory, disk. Using 'disk'."
+            "Settings warning: 'performance.thumbnail-cache' = 'sometimes' isn't valid; expected one of off, memory, disk. Using 'disk'."
         );
     }
 
@@ -2055,7 +2097,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "settings warning: 'performance.icon-cache' = 'sometimes' isn't valid; expected one of off, memory, disk. Using 'disk'."
+            "Settings warning: 'performance.icon-cache' = 'sometimes' isn't valid; expected one of off, memory, disk. Using 'disk'."
         );
     }
 

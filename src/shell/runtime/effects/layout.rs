@@ -48,9 +48,9 @@ pub(crate) fn terminal_visibility(runtime: &mut ShellRuntime, app: &App, visible
     } else {
         runtime.terminal.close()
     };
-    let title = if visible { "Couldn't open terminal" } else { "Couldn't close terminal" };
+    let title = if visible { "Couldn't open the terminal" } else { "Couldn't close the terminal" };
     for notice in notices {
-        runtime.push_error(app, title, &notice.message);
+        runtime.push_error(app, &format!("{title}: {}", super::super::notify_ops::ended(&notice.message)));
     }
     runtime.view.set_terminal_title(&runtime.terminal.title());
     // The drawer changes the workspace height, so every scroll

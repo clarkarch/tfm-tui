@@ -19,10 +19,10 @@ pub const SOURCE_FONT_SHA256: &str = "d14fdc035e41392917b9d665f91af5570b717191b6
 ///
 /// A regenerated subset changes the count, so stale raster pixels cannot
 /// survive it.
-pub const BUNDLED_FONT_CACHE_SALT: &str = "Nerd Fonts v3.5.1, Meslo LG 1.21/290";
+pub const BUNDLED_FONT_CACHE_SALT: &str = "Nerd Fonts v3.5.1, Meslo LG 1.21/292";
 
 /// The SHA-256 digest of the bundled subset file.
-pub const BUNDLED_FONT_SHA256: &str = "4e436277f2e735ba6eb7882eab9ac67110fe17f4425530be447f3fca4e0a7e85";
+pub const BUNDLED_FONT_SHA256: &str = "cfbe63317fd51a6308f94d798b6459c5c6d2299bb1e8d6ebb753510b835f0b38";
 
 /// One rasterized glyph's alpha bitmap.
 #[derive(Clone, Debug, PartialEq, Eq)]

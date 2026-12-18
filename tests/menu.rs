@@ -1607,7 +1607,8 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     let text = app.render().text();
     assert!(!text.contains("Scroll with ↑/↓ or the wheel"), "six Appearance rows fit without a hint:\n{text}");
 
-    for _ in 0..7 {
+    // Eight rows down from Appearance reaches Keys, the long binding list.
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
@@ -1635,7 +1636,8 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..7 {
+    // Eight rows down from Appearance reaches Keys, the long binding list.
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
@@ -1697,7 +1699,9 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..6 {
+    // Seven rows down from Appearance reaches Notifications, whose rows
+    // overflow a 13-row panel once the save error takes a row.
+    for _ in 0..7 {
         app.press("down");
     }
     app.press("enter");

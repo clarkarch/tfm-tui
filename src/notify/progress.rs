@@ -3,10 +3,16 @@
 //! ## Invariants
 //!
 //! - A count carries one unit: bytes and members never mix.
-//! - An unknown total renders an indeterminate bar.
+//! - An unknown total renders an indeterminate bar and no percent.
 //! - Percentages stay in `0..=100`.
+//! - The sentence is the only progress grammar; the model and the view never
+//!   assemble it themselves.
+//! - A bar measures exactly the requested width, and every glyph is one cell.
 
-use super::model::{ProgressControl, ProgressUnit};
+use super::model::{ProgressControl, ProgressStatus, ProgressUnit};
+use super::text::items;
+use crate::config::notification::BarStyle;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The inputs of one progress toast start.
@@ -56,33 +62,90 @@ impl ProgressSnapshot {
     /// The completed fraction in whole percent.
     #[must_use]
     pub fn percent(self) -> Option<u8> {
-        let total = self.total.filter(|total| *total > 0)?;
-        let percent = self.done.saturating_mul(100) / total;
-        Some(u8::try_from(percent.min(100)).unwrap_or(100))
+        percent_of(self.done, self.total)
     }
 
     /// The count line, such as `1.2 MB / 3.4 MB` or `3 / 10 items`.
     #[must_use]
     pub fn count_line(self) -> String {
-        let done = match self.unit {
-            ProgressUnit::Bytes => format_bytes(self.done),
-            ProgressUnit::Members => members(self.done),
-        };
+        let done = self.amount(self.done);
         match self.total {
-            Some(total) => {
-                let total = match self.unit {
-                    ProgressUnit::Bytes => format_bytes(total),
-                    ProgressUnit::Members => members(total),
-                };
-                format!("{done} / {total}")
-            }
+            Some(total) => format!("{done} / {}", self.amount(total)),
             None => done,
+        }
+    }
+
+    /// The one sentence a progress card shows.
+    ///
+    /// The verb arrives as the operation's gerund (`Copying`), so the settled
+    /// forms read from a small table of the closed operation set.
+    #[must_use]
+    pub fn sentence(self, verb: &str, status: ProgressStatus) -> String {
+        let count = self.count_phrase();
+        match status {
+            ProgressStatus::Running => format!("{verb} {count}."),
+            ProgressStatus::Paused => format!("{verb} {count}, paused."),
+            ProgressStatus::Done => format!("{} {}.", past(verb), self.amount(self.done)),
+            ProgressStatus::Failed => format!("Couldn't {} {count}.", imperative(verb)),
+            ProgressStatus::Cancelled => format!("Cancelled {} {count}.", verb.to_lowercase()),
+        }
+    }
+
+    fn count_phrase(self) -> String {
+        match self.unit {
+            ProgressUnit::Bytes => match self.total {
+                Some(total) => format!("{} of {}", format_bytes(self.done), format_bytes(total)),
+                None => format_bytes(self.done),
+            },
+            ProgressUnit::Members => match self.total {
+                Some(total) => format!("{} of {}", self.done, members(total)),
+                None => members(self.done),
+            },
+        }
+    }
+
+    fn amount(self, value: u64) -> String {
+        match self.unit {
+            ProgressUnit::Bytes => format_bytes(value),
+            ProgressUnit::Members => members(value),
         }
     }
 }
 
+/// The past and imperative forms of one progress verb.
+///
+/// The verbs are the closed set of operation names the runtime starts, so the
+/// few stems that drop or change a letter live here instead of in every call
+/// site. An unknown verb keeps its gerund in both slots.
+fn forms(verb: &str) -> (&str, &str) {
+    match verb {
+        "Copying" => ("Copied", "copy"),
+        "Moving" => ("Moved", "move"),
+        "Deleting" => ("Deleted", "delete"),
+        "Emptying" => ("Emptied", "empty"),
+        "Restoring" => ("Restored", "restore"),
+        "Extracting" => ("Extracted", "extract"),
+        "Compressing" => ("Compressed", "compress"),
+        other => (other, other),
+    }
+}
+
+fn past(verb: &str) -> &str {
+    forms(verb).0
+}
+
+fn imperative(verb: &str) -> &str {
+    forms(verb).1
+}
+
 fn members(count: u64) -> String {
-    if count == 1 { "1 item".to_owned() } else { format!("{count} items") }
+    items(usize::try_from(count).unwrap_or(usize::MAX))
+}
+
+fn percent_of(done: u64, total: Option<u64>) -> Option<u8> {
+    let total = total.filter(|total| *total > 0)?;
+    let percent = done.saturating_mul(100) / total;
+    Some(u8::try_from(percent.min(100)).unwrap_or(100))
 }
 
 /// A standalone progress control that only records its state.
@@ -118,23 +181,79 @@ impl ProgressControl for SimpleControl {
     }
 }
 
-/// A compact block bar of `width` cells.
+/// The bar width left after the percent text, at least one cell.
+///
+/// The bar takes every cell the percent leaves, so a wide card never ends in
+/// empty space beside the bar.
 #[must_use]
-pub fn bar(done: u64, total: Option<u64>, width: usize) -> String {
+pub fn bar_width(budget: usize, percent: Option<u8>) -> usize {
+    let percent_cells = percent.map_or(0, |percent| format!(" {percent}%").chars().count());
+    budget.saturating_sub(percent_cells).max(1)
+}
+
+/// The bar and its percent, ready for the bar row.
+///
+/// The percent is always on when the total is known and absent otherwise.
+#[must_use]
+pub fn progress_bar(style: BarStyle, done: u64, total: Option<u64>, budget: usize) -> String {
+    let percent = percent_of(done, total);
+    let mut line = bar(style, done, total, bar_width(budget, percent));
+    if let Some(percent) = percent {
+        line.push(' ');
+        let _ = write!(line, "{percent}%");
+    }
+    line
+}
+
+/// A progress bar of exactly `width` cells in the chosen glyph pair.
+///
+/// An unknown total fills one third, the indeterminate shape.
+#[must_use]
+pub fn bar(style: BarStyle, done: u64, total: Option<u64>, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
+    let glyphs = style.glyphs();
+    let bracketed = !glyphs.open.is_empty();
+    // A bracket style keeps both bracket cells inside the requested width.
+    let inner = if bracketed { width.saturating_sub(2) } else { width };
+    if bracketed && inner == 0 {
+        return format!("{}{}", glyphs.open, glyphs.close).chars().take(width).collect();
+    }
     let filled = match total.filter(|total| *total > 0) {
-        Some(total) => usize::try_from(done.saturating_mul(u64::try_from(width).unwrap_or(u64::MAX)) / total)
-            .unwrap_or(width)
-            .min(width),
-        None => width / 3,
+        Some(total) => usize::try_from(done.saturating_mul(u64::try_from(inner).unwrap_or(u64::MAX)) / total)
+            .unwrap_or(inner)
+            .min(inner),
+        None => inner / 3,
     };
     let mut line = String::with_capacity(width * 3);
-    for index in 0..width {
-        line.push(if index < filled { '█' } else { '░' });
+    line.push_str(glyphs.open);
+    for index in 0..inner {
+        line.push(if index < filled { glyphs.filled } else { glyphs.empty });
     }
+    line.push_str(glyphs.close);
     line
+}
+
+/// The cells one bar style draws with.
+#[derive(Debug, Clone, Copy)]
+struct BarGlyphs {
+    filled: char,
+    empty: char,
+    open: &'static str,
+    close: &'static str,
+}
+
+impl BarStyle {
+    const fn glyphs(self) -> BarGlyphs {
+        match self {
+            Self::Blocks => BarGlyphs { filled: '█', empty: '░', open: "", close: "" },
+            Self::Brackets => BarGlyphs { filled: '#', empty: '-', open: "[", close: "]" },
+            Self::Pipes => BarGlyphs { filled: '|', empty: '.', open: "[", close: "]" },
+            Self::Diamonds => BarGlyphs { filled: '▰', empty: '▱', open: "", close: "" },
+            Self::Chevrons => BarGlyphs { filled: '❯', empty: ' ', open: "[", close: "]" },
+        }
+    }
 }
 
 /// Format one byte count with binary units.
@@ -155,17 +274,84 @@ pub fn format_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProgressSnapshot, bar, format_bytes};
-    use crate::notify::model::ProgressUnit;
+    use super::{ProgressSnapshot, bar, bar_width, format_bytes, progress_bar};
+    use crate::config::notification::BarStyle;
+    use crate::notify::model::{ProgressStatus, ProgressUnit, plain_width};
+
+    const STYLES: [BarStyle; 5] =
+        [BarStyle::Blocks, BarStyle::Brackets, BarStyle::Pipes, BarStyle::Diamonds, BarStyle::Chevrons];
 
     #[test]
     fn counters_and_bars_follow_the_known_total() {
         let snapshot = ProgressSnapshot { done: 25, total: Some(100), unit: ProgressUnit::Members };
         assert_eq!(snapshot.percent(), Some(25));
         assert_eq!(snapshot.count_line(), "25 items / 100 items");
-        assert_eq!(bar(25, Some(100), 8), "██░░░░░░");
-        assert_eq!(bar(50, None, 6), "██░░░░", "an unknown total is indeterminate");
-        assert_eq!(bar(200, Some(100), 4), "████", "a count past the total clamps");
+        assert_eq!(bar(BarStyle::Blocks, 25, Some(100), 8), "██░░░░░░");
+        assert_eq!(bar(BarStyle::Blocks, 50, None, 6), "██░░░░", "an unknown total is indeterminate");
+        assert_eq!(bar(BarStyle::Blocks, 200, Some(100), 4), "████", "a count past the total clamps");
+    }
+
+    #[test]
+    fn every_style_measures_exactly_the_requested_width() {
+        for style in STYLES {
+            for width in [1, 2, 3, 7, 18] {
+                for done in [0, 1, 50, 100] {
+                    let line = bar(style, done, Some(100), width);
+                    assert_eq!(plain_width(&line), u32::try_from(width).unwrap(), "{style:?} at {done}% width {width}");
+                }
+                let unknown = bar(style, 5, None, width);
+                assert_eq!(plain_width(&unknown), u32::try_from(width).unwrap(), "{style:?} unknown width {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_bar_glyph_is_one_cell() {
+        for style in STYLES {
+            let glyphs = style.glyphs();
+            for character in [glyphs.filled, glyphs.empty] {
+                assert_eq!(plain_width(&character.to_string()), 1, "{style:?} glyph {character:?}");
+            }
+            for bracket in [glyphs.open, glyphs.close] {
+                for character in bracket.chars() {
+                    assert_eq!(plain_width(&character.to_string()), 1, "{style:?} bracket {character:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_shapes_match_the_style_table() {
+        assert_eq!(bar(BarStyle::Blocks, 50, Some(100), 18), "█████████░░░░░░░░░");
+        assert_eq!(bar(BarStyle::Brackets, 50, Some(100), 18), "[########--------]");
+        assert_eq!(bar(BarStyle::Pipes, 50, Some(100), 18), "[||||||||........]");
+        assert_eq!(bar(BarStyle::Diamonds, 50, Some(100), 18), "▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱");
+        assert_eq!(bar(BarStyle::Chevrons, 50, Some(100), 18), "[❯❯❯❯❯❯❯❯        ]");
+    }
+
+    #[test]
+    fn the_percent_shows_only_with_a_known_total_and_fits_the_budget() {
+        assert_eq!(progress_bar(BarStyle::Blocks, 50, Some(100), 18), "███████░░░░░░░ 50%");
+        let unknown = progress_bar(BarStyle::Blocks, 50, None, 18);
+        assert_eq!(unknown, "██████░░░░░░░░░░░░", "an unknown total keeps the indeterminate bar and no percent");
+        assert_eq!(bar_width(18, Some(50)), 14, "the percent text is taken from the budget");
+        assert_eq!(bar_width(4, Some(100)), 1, "the bar never collapses below one cell");
+        assert_eq!(bar_width(80, Some(100)), 75, "the bar takes every cell the percent leaves");
+        assert_eq!(bar_width(80, None), 80);
+    }
+
+    #[test]
+    fn sentences_follow_the_grammar() {
+        let members = ProgressSnapshot { done: 2, total: Some(5), unit: ProgressUnit::Members };
+        assert_eq!(members.sentence("Copying", ProgressStatus::Running), "Copying 2 of 5 items.");
+        assert_eq!(members.sentence("Copying", ProgressStatus::Paused), "Copying 2 of 5 items, paused.");
+        assert_eq!(members.sentence("Copying", ProgressStatus::Done), "Copied 2 items.");
+        assert_eq!(members.sentence("Copying", ProgressStatus::Failed), "Couldn't copy 2 of 5 items.");
+        assert_eq!(members.sentence("Copying", ProgressStatus::Cancelled), "Cancelled copying 2 of 5 items.");
+        let unknown = ProgressSnapshot { done: 5, total: None, unit: ProgressUnit::Members };
+        assert_eq!(unknown.sentence("Moving", ProgressStatus::Running), "Moving 5 items.");
+        let bytes = ProgressSnapshot { done: 1024, total: Some(3 * 1024 * 1024), unit: ProgressUnit::Bytes };
+        assert_eq!(bytes.sentence("Copying", ProgressStatus::Running), "Copying 1 KiB of 3 MiB.");
     }
 
     #[test]

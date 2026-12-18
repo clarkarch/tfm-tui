@@ -123,7 +123,7 @@ fn f10_without_a_target_toasts() -> TestResult {
     app.press("f10");
     let noticed = app.wait_until(Duration::from_secs(5), || {
         app.advance(Duration::from_millis(20));
-        app.render().text().contains("Nothing to open")
+        app.render().text().contains("Select one file first.")
     });
     assert!(noticed, "the toast shows:\n{}", app.render().text());
     Ok(())

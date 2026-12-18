@@ -18,28 +18,42 @@
 //! - Cards sit at `z_index` 3500, above the menu scrim and panel.
 //! - Every card is a filled block in Solid, Outline, and Force. Outline adds a
 //!   rounded border around the same fill.
-//! - A two-cell level icon sits in the left column, tinted like the title.
-//! - Only the icon and the title take the level color; the body stays muted.
-//! - The width is `min(32, viewport - 4).max(12)` clamped to the viewport,
-//!   with a 2-cell right inset and a 1-row top inset; the text budget also
-//!   loses the icon column and its gap.
+//! - The two-cell level icon column shows only when `show-icons` is on. Exactly
+//!   one element carries the level color: the icon when it shows, the sentence
+//!   when it is hidden.
+//! - An empty title hides its row, so a one-sentence card is body rows plus two
+//!   padding rows.
+//! - The width is `min(32, viewport - 4).max(12)` clamped to the viewport, with
+//!   a 2-cell inset on the anchored side and a 1-row inset on the anchored
+//!   edge. A bottom anchor mirrors the stack upward, with the overflow row at
+//!   the bottom edge.
 //! - A cut card expands and collapses; a fitting card dismisses.
 //! - A progress card is never dismissed by a card click while it runs; a
 //!   settled card dismisses on click.
 //! - Hover pauses; leaving resumes.
+//! - The progress controls reuse the shared action palette: the primary
+//!   control is lit, the other muted, and neither paints a background box.
+//! - A hovered progress control is lit and the other is muted. The hover lives
+//!   in the card, so a progress repaint keeps it until a leave event clears it.
 
 use super::runtime::RuntimeEvent;
 use crate::config::UiStyle;
+use crate::config::notification::BarStyle;
 use crate::icons::IconSettings;
 use crate::icons::catalog::{CHECK_ROLE, ERROR_ROLE, INFORMATION_ROLE};
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::notify::model::{Level, Phase, ProgressStatus, Toast, ToastId, ToastKind, ToastModel};
-use crate::notify::progress::{ProgressSnapshot, bar};
+use crate::notify::progress::progress_bar;
 use crate::shell::label;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{Align, App, AppProxy, BorderStyle, Container, Edge, MousePointer, Sides, Text, View, Widget};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
+
+pub(crate) use super::notify_controls::ProgressAction;
+use super::notify_controls::{ControlVisual, paint_controls};
 
 /// The small square level-icon slot, the same shape as every other chrome icon.
 const TOAST_ICON_SLOT: IconSlotSize = IconSlotSize::new(ToastModel::ICON_WIDTH, 1);
@@ -50,15 +64,6 @@ pub(crate) const fn toast_border(ui_style: UiStyle) -> u16 {
         UiStyle::Solid => 0,
         UiStyle::Outline => 2,
     }
-}
-
-/// A progress control label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProgressAction {
-    /// Toggle pause and resume.
-    Toggle,
-    /// Cancel the operation.
-    Cancel,
 }
 
 impl ToastCard {
@@ -73,7 +78,7 @@ impl ToastCard {
         resolved: &ResolvedTheme,
     ) {
         let (width, height) = size;
-        let fill = crate::shell::theme_adapter::to_open_color(fill);
+        let fill_open = crate::shell::theme_adapter::to_open_color(fill);
         let title_fg = crate::shell::theme_adapter::to_open_color(title_fg);
         let body_fg = crate::shell::theme_adapter::to_open_color(body_fg);
         let border_sides = match ui_style {
@@ -81,19 +86,36 @@ impl ToastCard {
             UiStyle::Outline => Sides::ALL,
         };
         self.root
-            .bg(fill)
+            .bg(fill_open)
             .border_sides(border_sides)
             .border_color(crate::shell::theme_adapter::to_open_color(resolved.border_normal))
             .width(width)
             .height(height);
-        self.icon.slot().bg(fill);
-        self.title.fg(title_fg).bg(fill);
-        self.body.fg(body_fg).bg(fill);
-        self.bar.fg(title_fg).bg(fill);
-        self.count.fg(body_fg).bg(fill);
-        self.pause.fg(title_fg).bg(fill);
-        self.cancel.fg(title_fg).bg(fill);
-        self.controls.bg(fill);
+        self.icon.slot().bg(fill_open);
+        self.title.fg(title_fg).bg(fill_open);
+        self.body.fg(body_fg).bg(fill_open);
+        self.bar.fg(title_fg).bg(fill_open);
+        self.count.fg(body_fg).bg(fill_open);
+        self.controls.bg(fill_open);
+        let previous = self.controls_paint.get();
+        let enabled = previous.is_some_and(ControlVisual::enabled);
+        let visual = previous
+            .unwrap_or_else(|| ControlVisual::new(*resolved, fill_open, enabled))
+            .repainted(*resolved, fill_open, enabled);
+        self.controls_paint.set(Some(visual));
+        paint_controls(&self.pause, &self.cancel, visual);
+    }
+
+    /// Repaint the controls for a progress status and keep their hover.
+    fn paint_progress_controls(&self, resolved: &ResolvedTheme, fill: Color, enabled: bool) {
+        let surface = crate::shell::theme_adapter::to_open_color(fill);
+        let visual = self
+            .controls_paint
+            .get()
+            .unwrap_or_else(|| ControlVisual::new(*resolved, surface, enabled))
+            .repainted(*resolved, surface, enabled);
+        self.controls_paint.set(Some(visual));
+        paint_controls(&self.pause, &self.cancel, visual);
     }
 }
 
@@ -103,11 +125,15 @@ struct ToastCard {
     mounted: Option<ToastMounted>,
     title: Text,
     body: Text,
+    before_bar: View,
     bar: Text,
+    after_bar: View,
     count: Text,
     controls: View,
     pause: Text,
     cancel: Text,
+    /// The shared control palette and hover, kept across progress repaints.
+    controls_paint: Rc<Cell<Option<ControlVisual>>>,
     y: u16,
     height: u16,
     fading: bool,
@@ -219,15 +245,60 @@ impl ToastView {
         let layout_changed = self.width != width || self.viewport != viewport;
         self.width = width;
         let visible = model.is_visible() || model.overflow() > 0;
+        let position = model.position();
+        let show_icons = model.show_icons();
+        let bar_style = model.bar_style();
         self.root.visible(visible);
-        self.root.width(viewport.0).height(viewport.1);
 
         let budget = model.text_budget();
         let left = model.left_inset();
         let overflow = model.overflow() > 0;
-        let overflow_y = model.top_inset();
-        let mut y = overflow_y.saturating_add(u16::from(overflow));
-        self.root.position(Edge::Left, left);
+        let inset = model.top_inset();
+
+        // Lay the stack out from its anchored edge, recording absolute rows. A
+        // bottom anchor runs upward, so the overflow row ends at the bottom
+        // edge and the newest card sits highest, the mirror of the top layout.
+        let mut y = if position.is_bottom() { viewport.1.saturating_sub(inset) } else { inset };
+        let overflow_y = if overflow {
+            if position.is_bottom() {
+                y = y.saturating_sub(1);
+                y
+            } else {
+                let at = y;
+                y = y.saturating_add(1);
+                at
+            }
+        } else {
+            0
+        };
+        let mut placements: Vec<(u16, u16)> = Vec::new();
+        for toast in model.toasts() {
+            let height = model.card_height(toast);
+            let target_y = if position.is_bottom() {
+                y = y.saturating_sub(height);
+                let at = y;
+                y = y.saturating_sub(1);
+                at
+            } else {
+                let at = y;
+                y = y.saturating_add(height).saturating_add(1);
+                at
+            };
+            placements.push((height, target_y));
+        }
+
+        // The layer covers only its own cells. A full-viewport layer sits above
+        // the menu and swallows clicks meant for it.
+        let mut top = if overflow { overflow_y } else { viewport.1 };
+        let mut bottom = if overflow { overflow_y.saturating_add(1) } else { 0 };
+        for (height, at) in &placements {
+            top = top.min(*at);
+            bottom = bottom.max(at.saturating_add(*height));
+        }
+        let root_top = if placements.is_empty() && !overflow { 0 } else { top };
+        let root_height = bottom.saturating_sub(root_top).max(1);
+        self.root.position(Edge::Left, left).position(Edge::Top, root_top).width(width).height(root_height);
+
         if overflow {
             self.overflow.set_text(format!("{} earlier", model.overflow()));
             self.overflow.fg(crate::shell::theme_adapter::to_open_color(resolved.text_muted));
@@ -236,18 +307,24 @@ impl ToastView {
                 .width(width)
                 .height(1)
                 .position(Edge::Left, 0)
-                .position(Edge::Top, overflow_y);
+                .position(Edge::Top, overflow_y.saturating_sub(root_top))
+                .padding_x(if show_icons { 1 + ToastModel::ICON_WIDTH + ToastModel::ICON_GAP } else { 1 });
         } else {
             self.overflow_row.visible(false);
         }
 
-        for toast in model.toasts() {
-            let height = model.card_height(toast);
-            let target_y = y;
-            y = y.saturating_add(height).saturating_add(1);
+        for (toast, (height, target_y)) in model.toasts().iter().zip(placements) {
+            let target_y = target_y.saturating_sub(root_top);
             let is_new = !self.cards.contains_key(&toast.id());
             if is_new {
-                self.insert_card(toast.id(), left, target_y, animation, model.card_padding());
+                let slide = animation.then(|| {
+                    if position.is_left() {
+                        -f64::from(left.saturating_add(width))
+                    } else {
+                        f64::from(viewport.0.saturating_sub(left))
+                    }
+                });
+                self.insert_card(toast.id(), target_y, slide, model.card_padding());
             }
             self.update_card(
                 toast,
@@ -260,6 +337,8 @@ impl ToastView {
                 animation,
                 layout_changed,
                 target_y,
+                show_icons,
+                bar_style,
             );
         }
 
@@ -269,21 +348,30 @@ impl ToastView {
             self.remove(id);
         }
 
-        self.root.width(width).height(y.max(1));
         self.revision = model.revision();
     }
 
-    fn insert_card(&mut self, id: ToastId, left: u16, top: u16, animation: bool, model_padding: u16) {
+    fn insert_card(&mut self, id: ToastId, top: u16, slide: Option<f64>, model_padding: u16) {
         let icon = IconView::new(&self.app, TOAST_ICON_SLOT.width(), TOAST_ICON_SLOT.height());
         let title = Text::new(&self.app, "").selectable(false).bold().shrink(0.0).height(1);
         let body = Text::new(&self.app, "").selectable(false).shrink(0.0).wrap(opentui::prelude::WrapMode::None);
+        let before_bar = View::new(&self.app).height(1).visible(false);
         let bar = Text::new(&self.app, "").selectable(false).shrink(0.0).height(1).visible(false);
+        let after_bar = View::new(&self.app).height(1).visible(false);
         let count = Text::new(&self.app, "").selectable(false).shrink(0.0).grow(1.0).height(1);
         let pause = Text::new(&self.app, "Pause").selectable(false).shrink(0.0).mouse_pointer(MousePointer::POINTER);
         let cancel = Text::new(&self.app, "Cancel").selectable(false).shrink(0.0).mouse_pointer(MousePointer::POINTER);
         let controls = View::new(&self.app).row().height(1).gap(1).visible(false).child(&count);
         controls.child(&pause).child(&cancel);
-        let content = View::new(&self.app).column().shrink(1.0).child(&title).child(&body).child(&bar).child(&controls);
+        let content = View::new(&self.app)
+            .column()
+            .shrink(1.0)
+            .child(&title)
+            .child(&body)
+            .child(&before_bar)
+            .child(&bar)
+            .child(&after_bar)
+            .child(&controls);
         let root = View::new(&self.app)
             .absolute()
             .position(Edge::Left, 0)
@@ -320,20 +408,27 @@ impl ToastView {
         };
         pause.on_click(send(ProgressAction::Toggle));
         cancel.on_click(send(ProgressAction::Cancel));
+        // The hover lives in the card, not in the model: the card repaints on
+        // every progress event, and a fresh paint must not wipe it.
+        let controls_paint: Rc<Cell<Option<ControlVisual>>> = Rc::new(Cell::new(None));
+        let hover = |action: ProgressAction| {
+            let cell = Rc::clone(&controls_paint);
+            let pause = pause.clone();
+            let cancel = cancel.clone();
+            move |_: &mut opentui::prelude::Cx<'_>, hovered: bool| {
+                let Some(visual) = cell.get() else {
+                    return;
+                };
+                let visual = visual.with_hover(action, hovered);
+                cell.set(Some(visual));
+                paint_controls(&pause, &cancel, visual);
+            }
+        };
+        pause.on_hover(hover(ProgressAction::Toggle));
+        cancel.on_hover(hover(ProgressAction::Cancel));
         self.root.add(&root);
-        if animation {
-            let start = f64::from(self.viewport.0.saturating_sub(left));
-            root.translate(start, 0.0);
-            let card_root = root.clone();
-            let app = self.app.clone();
-            let mut elapsed = 0.0_f64;
-            app.animate(move |_, delta| {
-                elapsed += delta.as_secs_f64();
-                let t = (elapsed / 0.18).clamp(0.0, 1.0);
-                let eased = 1.0 - (1.0 - t).powi(3);
-                card_root.translate(start * (1.0 - eased), 0.0);
-                t < 1.0
-            });
+        if let Some(start) = slide {
+            self.slide_in(&root, start);
         }
         self.cards.insert(
             id,
@@ -343,11 +438,14 @@ impl ToastView {
                 mounted: None,
                 title,
                 body,
+                before_bar,
                 bar,
+                after_bar,
                 count,
                 controls,
                 pause,
                 cancel,
+                controls_paint,
                 y: top,
                 height: 1,
                 fading: false,
@@ -355,11 +453,29 @@ impl ToastView {
         );
     }
 
+    /// Slide one new card in from the anchored side.
+    fn slide_in(&self, root: &View, start: f64) {
+        root.translate(start, 0.0);
+        let card_root = root.clone();
+        let app = self.app.clone();
+        let mut elapsed = 0.0_f64;
+        app.animate(move |_, delta| {
+            elapsed += delta.as_secs_f64();
+            let t = (elapsed / 0.18).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            card_root.translate(start * (1.0 - eased), 0.0);
+            t < 1.0
+        });
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "one card carries its geometry, colors, icon inputs, and motion state"
     )]
-    #[allow(clippy::fn_params_excessive_bools, reason = "animation and layout_changed are independent")]
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "animation, layout_changed, and show_icons are independent inputs"
+    )]
     fn update_card(
         &mut self,
         toast: &Toast,
@@ -372,21 +488,27 @@ impl ToastView {
         animation: bool,
         layout_changed: bool,
         top: u16,
+        show_icons: bool,
+        bar_style: BarStyle,
     ) {
         let Some(card) = self.cards.get_mut(&toast.id()) else {
             return;
         };
-        let (fill, title_fg, body_fg) = card_colors(toast_level(toast), resolved);
+        let title_shown = !matches!(toast.kind(), ToastKind::Progress { .. }) && !toast.title().is_empty();
+        let colors = card_colors(toast_level(toast), show_icons, title_shown, resolved);
+        let (fill, title_fg, body_fg) = (colors.fill, colors.title, colors.body);
         let role = toast_role(toast);
         let generation = icon_runtime.generation();
         let needs_present = card.mounted.as_ref().is_none_or(|mounted| {
             mounted.role != role
-                || mounted.tint != title_fg
+                || mounted.tint != colors.level
                 || mounted.flatten != fill
                 || mounted.generation != generation
         });
-        if needs_present {
-            let request = IconSemanticRequest::new(role, TOAST_ICON_SLOT, icon_settings, title_fg, fill, true);
+        card.icon.slot().visible(show_icons);
+        card.root.gap(if show_icons { ToastModel::ICON_GAP } else { 0 });
+        if show_icons && needs_present {
+            let request = IconSemanticRequest::new(role, TOAST_ICON_SLOT, icon_settings, colors.level, fill, true);
             match icon_runtime.present_semantic(&mut card.icon, request) {
                 Ok(crate::icons::runtime::IconPresentation::Pending { .. }) => {
                     // Keep the descriptor empty so the settle repaint presents
@@ -394,7 +516,7 @@ impl ToastView {
                     card.mounted = None;
                 }
                 Ok(_) => {
-                    card.mounted = Some(ToastMounted { role, tint: title_fg, flatten: fill, generation });
+                    card.mounted = Some(ToastMounted { role, tint: colors.level, flatten: fill, generation });
                 }
                 Err(_) => card.mounted = None,
             }
@@ -402,44 +524,35 @@ impl ToastView {
 
         card.paint(fill, title_fg, body_fg, (width, height), self.ui_style, resolved);
         card.title.set_text(title_line(toast, budget, &self.app));
+        card.title.visible(title_shown);
+
+        let lines = toast.body().lines(toast.expanded(), budget, &|text| label::width_of(&self.app, text));
+        card.body.set_text(lines.join("\n"));
+        if let Ok(rows) = u16::try_from(lines.len()) {
+            card.body.height(rows);
+        }
+        card.body.visible(true);
 
         match toast.kind() {
-            ToastKind::Progress { done, total, unit, status, .. } => {
-                card.body.visible(false);
+            ToastKind::Progress { done, total, status, .. } => {
+                card.before_bar.visible(true);
                 card.bar.visible(true);
+                card.after_bar.visible(true);
                 card.controls.visible(true);
-                let width = budget.clamp(1, 18);
-                let snapshot = ProgressSnapshot { done: *done, total: *total, unit: *unit };
-                card.bar.set_text(bar(*done, *total, width));
-                let suffix = match status {
-                    ProgressStatus::Done => " done",
-                    ProgressStatus::Failed => " failed",
-                    ProgressStatus::Cancelled => " cancelled",
-                    ProgressStatus::Running | ProgressStatus::Paused => "",
-                };
-                let count = match unit {
-                    crate::notify::model::ProgressUnit::Members => match total {
-                        Some(total) => format!("{done}/{total}"),
-                        None => format!("{done}"),
-                    },
-                    crate::notify::model::ProgressUnit::Bytes => snapshot.count_line(),
-                };
-                card.count.set_text(format!("{count}{suffix}"));
+                card.count.set_text("");
+                card.bar.set_text(progress_bar(bar_style, *done, *total, budget));
                 let paused = *status == ProgressStatus::Paused;
+                let enabled = matches!(status, ProgressStatus::Running | ProgressStatus::Paused);
                 card.pause.set_text(if paused { "Resume" } else { "Pause" });
-                card.pause.visible(matches!(status, ProgressStatus::Running | ProgressStatus::Paused));
-                card.cancel.visible(matches!(status, ProgressStatus::Running | ProgressStatus::Paused));
+                card.pause.visible(enabled);
+                card.cancel.visible(enabled);
+                card.paint_progress_controls(resolved, fill, enabled);
             }
             ToastKind::Plain => {
-                card.body.visible(true);
+                card.before_bar.visible(false);
                 card.bar.visible(false);
+                card.after_bar.visible(false);
                 card.controls.visible(false);
-                let expanded = toast.expanded();
-                let lines = toast.body().lines(expanded, budget, &|text| label::width_of(&self.app, text));
-                card.body.set_text(lines.join("\n"));
-                if let Ok(rows) = u16::try_from(lines.len()) {
-                    card.body.height(rows);
-                }
             }
         }
 
@@ -532,21 +645,45 @@ fn toast_role(toast: &Toast) -> &'static str {
     }
 }
 
-fn card_colors(level: Level, resolved: &ResolvedTheme) -> (Color, Color, Color) {
-    // The card keeps the old app's plain accent surface. Only the level icon
-    // and the title carry the level text role; the description stays muted.
+/// The resolved colors of one toast card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CardColors {
+    /// The card fill.
+    fill: Color,
+    /// The title text.
+    title: Color,
+    /// The body text.
+    body: Color,
+    /// The level marker, carried by the icon when it shows.
+    level: Color,
+}
+
+#[allow(clippy::fn_params_excessive_bools, reason = "icon presence and title presence are independent layout facts")]
+fn card_colors(level: Level, show_icons: bool, title_shown: bool, resolved: &ResolvedTheme) -> CardColors {
+    // The card keeps the old app's plain accent surface. Exactly one element
+    // carries the level color: the icon when it shows, the sentence when it is
+    // hidden. With the icon on, the body is normal text when it is the only
+    // text and muted beside a title.
     let fill = resolved.surface_selected;
-    let title = match level {
+    let level = match level {
         Level::Info => resolved.text_base,
         Level::Success => resolved.feedback_success,
         Level::Error => resolved.feedback_error,
     }
     .readable_on(fill);
-    let body = resolved.text_muted.readable_on(fill);
-    (fill, title, body)
+    let title = if show_icons { resolved.text_base.readable_on(fill) } else { level };
+    let body = if show_icons {
+        if title_shown { resolved.text_muted.readable_on(fill) } else { resolved.text_base.readable_on(fill) }
+    } else {
+        level
+    };
+    CardColors { fill, title, body, level }
 }
 
 fn title_line(toast: &Toast, budget: usize, app: &App) -> String {
+    if toast.title().is_empty() {
+        return String::new();
+    }
     let title =
         if toast.count() > 1 { format!("{} ×{}", toast.title(), toast.count()) } else { toast.title().to_owned() };
     label::truncate_right(app, &title, u16::try_from(budget).unwrap_or(u16::MAX))
@@ -557,6 +694,7 @@ mod tests {
     use super::{Level, card_colors, toast_border};
     use crate::config::UiStyle;
     use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
+    use opentui::testing::TestApp;
 
     #[test]
     fn outline_cards_reserve_a_border_in_each_direction() {
@@ -564,16 +702,58 @@ mod tests {
         assert_eq!(toast_border(UiStyle::Outline), 2, "an outline card draws both sides");
     }
 
-    #[test]
-    fn the_body_is_quieter_than_the_title_and_stays_readable() {
+    fn resolved() -> crate::theme::ResolvedTheme {
         let resolution =
             resolve(&ThemeSettings::default(), &TerminalThemeInput::new()).expect("the default theme resolves");
-        let resolved = *resolution.theme();
+        *resolution.theme()
+    }
+
+    #[test]
+    fn the_body_is_quieter_than_the_title_and_stays_readable() {
+        let resolved = resolved();
         for level in [Level::Info, Level::Success, Level::Error] {
-            let (fill, title, body) = card_colors(level, &resolved);
-            assert!(title.contrast_ratio(fill) >= 4.5, "{level:?} title is readable");
-            assert!(body.contrast_ratio(fill) >= 4.5, "{level:?} body is readable");
-            assert!(body.contrast_ratio(fill) < title.contrast_ratio(fill), "{level:?} body sits below the title");
+            let colors = card_colors(level, true, true, &resolved);
+            assert!(colors.title.contrast_ratio(colors.fill) >= 4.5, "{level:?} title is readable");
+            assert!(colors.body.contrast_ratio(colors.fill) >= 4.5, "{level:?} body is readable");
+            assert!(
+                colors.body.contrast_ratio(colors.fill) < colors.title.contrast_ratio(colors.fill),
+                "{level:?} body sits below the title"
+            );
         }
+    }
+
+    #[test]
+    fn the_icon_toggle_moves_the_level_color() {
+        let resolved = resolved();
+        for level in [Level::Info, Level::Success, Level::Error] {
+            let off = card_colors(level, false, false, &resolved);
+            assert_eq!(off.body, off.title, "{level:?} without an icon colors the sentence by level");
+            let on = card_colors(level, true, false, &resolved);
+            assert_eq!(on.body, resolved.text_base.readable_on(resolved.surface_selected), "the only text is normal");
+            assert_eq!(
+                on.level,
+                match level {
+                    Level::Info => resolved.text_base,
+                    Level::Success => resolved.feedback_success,
+                    Level::Error => resolved.feedback_error,
+                }
+                .readable_on(resolved.surface_selected),
+                "{level:?} keeps the level color on the icon"
+            );
+            let beside = card_colors(level, true, true, &resolved);
+            assert_eq!(beside.body, resolved.text_muted.readable_on(resolved.surface_selected));
+        }
+    }
+
+    #[test]
+    fn every_bar_glyph_measures_one_cell_in_the_toast_width() {
+        let app = TestApp::new(80, 24);
+        let glyphs = ['█', '░', '#', '-', '|', '.', '▰', '▱', '❯', ' ', '[', ']'];
+        for glyph in glyphs {
+            assert_eq!(crate::shell::label::width_of(app.app(), &glyph.to_string()), 1, "glyph {glyph:?}");
+        }
+        let line =
+            crate::notify::progress::progress_bar(crate::config::notification::BarStyle::Chevrons, 50, Some(100), 18);
+        assert_eq!(crate::shell::label::width_of(app.app(), &line), 18);
     }
 }

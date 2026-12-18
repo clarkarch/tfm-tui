@@ -401,8 +401,12 @@ impl PropertiesBody {
         surface: OpenColor,
         proxy: &AppProxy,
     ) {
-        let paint = super::option::paint(
-            if focused { super::option::OptionState::Selected } else { super::option::OptionState::Resting },
+        let paint = super::super::option::paint(
+            if focused {
+                super::super::option::OptionState::Selected
+            } else {
+                super::super::option::OptionState::Resting
+            },
             resolved,
             surface,
         );

@@ -1,4 +1,4 @@
-//! One option palette for every dialog option.
+//! One option palette for every dialog option and action button.
 //!
 //! ## States
 //!
@@ -10,6 +10,8 @@
 //! - A selected option is `text_base` on `surface_selected`.
 //! - A resting option is muted on the panel surface.
 //! - A disabled option is muted, dim, and not clickable.
+//! - An action button shares those colors but never paints a background box:
+//!   a lit action is `text_base` on the dialog surface, not a filled chip.
 
 use crate::theme::ResolvedTheme;
 use opentui::prelude::{Color as OpenColor, MousePointer};
@@ -56,9 +58,18 @@ pub(crate) fn paint(state: OptionState, resolved: &ResolvedTheme, surface: OpenC
     }
 }
 
+/// Maps one option state to the action-button palette.
+///
+/// Action buttons reuse [`paint`]'s colors, dim flag, and pointer, but keep
+/// `surface` as their background: a selected or hovered action is lit text, not
+/// a filled box, so the dialog surface stays visible under every label.
+pub(crate) fn paint_action(state: OptionState, resolved: &ResolvedTheme, surface: OpenColor) -> OptionPaint {
+    OptionPaint { background: surface, ..paint(state, resolved, surface) }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{OptionState, paint};
+    use super::{OptionState, paint, paint_action};
     use crate::theme::{ResolvedTheme, TerminalThemeInput, ThemeSettings};
     use opentui::prelude::{Color as OpenColor, MousePointer};
 
@@ -88,5 +99,30 @@ mod tests {
         assert!(disabled.dim);
         assert_eq!(disabled.pointer, MousePointer::DEFAULT);
         assert_ne!(disabled.background, OpenColor::TRANSPARENT, "a disabled option never looks clickable");
+    }
+
+    #[test]
+    fn an_action_lights_its_text_and_never_paints_a_background_box() {
+        let theme = resolved();
+        let surface = crate::shell::theme_adapter::to_open_color(theme.surface_raised);
+        let base = crate::shell::theme_adapter::to_open_color(theme.text_base);
+        let muted = crate::shell::theme_adapter::to_open_color(theme.text_muted);
+
+        let lit = paint_action(OptionState::Selected, &theme, surface);
+        assert_eq!(lit.foreground, base, "the cursor lights the action");
+        assert_eq!(lit.background, surface, "the dialog surface stays under a lit action");
+        assert!(!lit.dim);
+        assert_eq!(lit.pointer, MousePointer::POINTER);
+
+        let resting = paint_action(OptionState::Resting, &theme, surface);
+        assert_eq!(resting.foreground, muted);
+        assert_eq!(resting.background, surface);
+        assert!(!resting.dim);
+
+        let disabled = paint_action(OptionState::Disabled, &theme, surface);
+        assert_eq!(disabled.foreground, muted);
+        assert_eq!(disabled.background, surface);
+        assert!(disabled.dim, "a disabled action is dim");
+        assert_eq!(disabled.pointer, MousePointer::DEFAULT);
     }
 }

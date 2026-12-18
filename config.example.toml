@@ -151,7 +151,11 @@ smooth-scroll-ms = 160             # How long a scroll takes to settle, from 0 t
 [notifications]
 # Notification settings.
 duration-ms = 3000                 # Milliseconds a toast stays, from 1000 to 10000.
+verbosity = "all"                  # Show every toast, results only, or errors only. Errors always show.
 desktop = "auto"                   # Send a desktop notice when the terminal is unfocused: auto, always, or off.
+position = "top-right"             # Anchor the toast stack in a corner: top or bottom, left or right.
+bar-style = "blocks"               # Pick the progress bar glyphs; the percent shows whenever the total is known.
+show-icons = false                 # Show a level icon on each toast; off colors the sentence by level.
 animation = true                   # Slide and fade toasts, and reflow the stack with motion.
 
 [keys]

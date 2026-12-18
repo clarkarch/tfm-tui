@@ -22,6 +22,7 @@
 use super::{RuntimeEvent, ShellRuntime};
 use crate::fs::location::Location;
 use crate::notify::model::ProgressControl;
+use crate::notify::text::{items, path_name};
 use crate::notify::{
     DesktopOutcome, Level, ProgressEvent, ProgressOutcome, ProgressStart, ProgressUnit, ToastDraft, ToastId,
 };
@@ -37,6 +38,7 @@ use opentui::app::TimerId;
 use opentui::prelude::{App, Cx};
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -344,7 +346,7 @@ impl ShellRuntime {
         }
         match self.operation_place() {
             OperationPlace::Trash => self.delete_forever_selection(cx),
-            OperationPlace::Virtual => self.push_info(cx.app(), "Can't trash here", "This place is read-only."),
+            OperationPlace::Virtual => self.push_info(cx.app(), "Can't trash: this place is read-only."),
             OperationPlace::Real => self.trash_selection(cx.app()),
         }
     }
@@ -355,15 +357,15 @@ impl ShellRuntime {
         }
         let paths = self.operation_paths(app);
         if paths.is_empty() {
-            self.push_info(app, "Nothing selected", "Select a file or folder first.");
+            self.push_info(app, "Select a file or folder first.");
             return;
         }
         let count = paths.len();
-        let action = if moving { "cut" } else { "copied" };
+        let verb = if moving { "Cut" } else { "Copied" };
         self.next_clipboard = self.next_clipboard.wrapping_add(1);
         let generation = self.next_clipboard;
         self.clipboard = Some(Clipboard { paths, moving, generation });
-        self.push_info(app, &format!("{} {action}", items(count)), "Press ctrl+v to paste.");
+        self.push_info(app, &format!("{verb} {}; press ctrl+v to paste.", items(count)));
     }
 
     /// Paste the marked paths into the open folder.
@@ -375,11 +377,11 @@ impl ShellRuntime {
             return;
         }
         let Some(clipboard) = self.clipboard.as_ref() else {
-            self.push_info(app, "Nothing to paste", "Copy or cut a selection first.");
+            self.push_info(app, "Can't paste: copy or cut a selection first.");
             return;
         };
         let Some(destination) = self.directory() else {
-            self.push_info(app, "Can't paste here", "Open a real folder first.");
+            self.push_info(app, "Can't paste: open a folder first.");
             return;
         };
         let moving = clipboard.moving;
@@ -393,7 +395,7 @@ impl ShellRuntime {
             entries.push((from, target));
         }
         if entries.is_empty() {
-            self.push_info(app, "Nothing to paste", "The copied items have no names.");
+            self.push_info(app, "Can't paste: the copied items have no names.");
             return;
         }
         self.start_batch(
@@ -418,7 +420,7 @@ impl ShellRuntime {
         }
         let sources = self.operation_paths(app);
         if sources.is_empty() {
-            self.push_info(app, "Nothing selected", "Select a file or folder first.");
+            self.push_info(app, "Select a file or folder first.");
             return;
         }
         let mut entries = Vec::with_capacity(sources.len());
@@ -432,7 +434,7 @@ impl ShellRuntime {
         }
         let destination = entries.first().and_then(|(_, path)| path.parent().map(Path::to_path_buf));
         let Some(destination) = destination else {
-            self.push_info(app, "Can't duplicate", "The selection has no destination folder.");
+            self.push_info(app, "Can't duplicate: the selection has no destination folder.");
             return;
         };
         self.start_batch(
@@ -450,7 +452,7 @@ impl ShellRuntime {
     /// Move the selection to the user Trash.
     pub(super) fn trash_selection(&mut self, app: &App) {
         if self.operation_place() == OperationPlace::Virtual {
-            self.push_info(app, "Can't trash here", "Recent and Starred items are read-only.");
+            self.push_info(app, "Can't trash: Recent and Starred are read-only.");
             return;
         }
         let sources = self.operation_paths(app);
@@ -464,14 +466,14 @@ impl ShellRuntime {
             if let Some(staging) = staging.take() {
                 remove_staging(&staging);
             }
-            self.push_info(app, "Nothing selected", "Select a file or folder first.");
+            self.push_info(app, "Select a file or folder first.");
             return;
         }
         let Some(environment) = self.places_environment.as_ref() else {
             if let Some(staging) = staging.take() {
                 remove_staging(&staging);
             }
-            self.push_error(app, "Couldn't trash", "The home folder is not set.");
+            self.push_error(app, "Couldn't trash: the home folder is not set.");
             return;
         };
         let data_home = environment.data_home().to_path_buf();
@@ -481,7 +483,7 @@ impl ShellRuntime {
         for from in sources {
             let place = crate::fs::trash::resolve_place(&home, &table, &from);
             if matches!(place, crate::fs::trash::TrashPlace::Network) {
-                self.push_info(app, "Couldn't trash", &format!("{} is on a network drive.", from.display()));
+                self.push_error(app, &format!("Couldn't trash {}: it is on a network drive.", path_name(&from)));
                 continue;
             }
             let root = crate::fs::trash::resolve_root(&data_home, &place);
@@ -577,7 +579,7 @@ impl ShellRuntime {
     fn drop_into(&mut self, app: &App, destination: PathBuf, payload: &crate::dnd::Payload, moving: bool) {
         let is_dir = sys::stat::lstat(&destination).is_ok_and(|stat| sys::stat::is_dir(&stat));
         if !is_dir {
-            self.push_info(app, "Can't drop here", "Drop onto a folder.");
+            self.push_info(app, "Can't drop: the target is not a folder.");
             return;
         }
         let Some((home, data_home)) = self
@@ -585,12 +587,12 @@ impl ShellRuntime {
             .as_ref()
             .map(|environment| (environment.home().to_path_buf(), environment.data_home().to_path_buf()))
         else {
-            self.push_error(app, "Couldn't move", "The home folder is not set.");
+            self.push_error(app, "Couldn't move: the home folder is not set.");
             return;
         };
         let table = sys::mounts::MountTable::read().unwrap_or_default();
         if crate::fs::trash::is_in_trash_files(&home, &data_home, &table, &destination) {
-            self.push_info(app, "Can't move into Trash", "Drop onto a folder outside the Trash.");
+            self.push_info(app, "Can't move into the Trash: choose a folder outside it.");
             return;
         }
         let mut entries = Vec::new();
@@ -608,7 +610,7 @@ impl ShellRuntime {
             entries.push((from, destination.join(name)));
         }
         if entries.is_empty() {
-            self.push_info(app, "Already here", "The selection is already in this folder.");
+            self.push_info(app, "Nothing to do: the selection is already in this folder.");
             return;
         }
         if moving {
@@ -914,7 +916,7 @@ impl ShellRuntime {
             // Every entry was skipped, so nothing lands and no stage may be
             // left behind.
             let _ = clean_stages(std::mem::take(&mut tag.stages), false);
-            self.push_info(app, "Nothing to do", "Every item was skipped.");
+            self.push_info(app, "Nothing to do: every item was skipped.");
             return;
         }
         self.submit_batch_inner(app, verb, label, unit, moving, destination, entries, None, tag);
@@ -1136,7 +1138,7 @@ impl ShellRuntime {
             OpEvent::CommandOutput { id, stdout, stderr } => {
                 if let Some(label) = self.command_jobs.get(id).cloned() {
                     let body = if stdout.trim().is_empty() { stderr.clone() } else { stdout.clone() };
-                    self.push_info(app, &label, body.trim_end());
+                    self.push_command_output(app, &label, body.trim_end());
                 }
             }
             OpEvent::Landed { id, path, identity } => {
@@ -1172,14 +1174,14 @@ impl ShellRuntime {
             return;
         };
         match outcome {
-            Outcome::Done => self.push_success(app, &format!("Ran {label}"), "The command finished."),
-            Outcome::Cancelled => self.push_info(app, &format!("{label} cancelled"), "The command was stopped."),
+            Outcome::Done => self.push_success(app, &format!("Ran '{label}'.")),
+            Outcome::Cancelled => self.push_info(app, &format!("Cancelled '{label}'.")),
             Outcome::TimedOut => {
-                self.push_error(app, &format!("{label} timed out"), "It ran too long and was stopped.");
+                self.push_error(app, &format!("'{label}' timed out and was stopped."));
             }
-            Outcome::Skipped => self.push_info(app, &format!("{label} skipped"), "Nothing changed."),
+            Outcome::Skipped => self.push_info(app, &format!("'{label}' was skipped.")),
             Outcome::Partial(message) | Outcome::Failed(message) => {
-                self.push_error(app, &format!("Couldn't run {label}"), &message);
+                self.push_error(app, &format!("Couldn't run '{label}': {}", ended(&message)));
             }
         }
     }
@@ -1243,7 +1245,7 @@ impl ShellRuntime {
                     self.apply_effect(app, effect);
                 }
             }
-            _ => self.push_error(app, "Couldn't create", "The new item could not be created."),
+            _ => self.push_error(app, "Couldn't create the item."),
         }
     }
 
@@ -1525,46 +1527,41 @@ impl ShellRuntime {
             "Restore" => ("Restored", "restore"),
             _ => ("Done", "finish"),
         };
-        let (level, outcome, title, message) = if batch.cancelled {
+        let (level, outcome, text) = if batch.cancelled {
             (
                 Level::Info,
                 DesktopOutcome::Cancelled,
-                format!("Cancelled {base}"),
-                format!("Kept {succeeded} of {}.", items(total)),
+                format!("Cancelled {}; kept {succeeded} of {}.", batch.verb.to_lowercase(), items(total)),
             )
         } else if failed == 0 {
             let warning = batch.warnings.first().cloned().unwrap_or_default();
-            let message = match (batch.destination.as_os_str().is_empty(), warning.is_empty()) {
-                (true, true) => "All done.".to_owned(),
-                (true, false) => warning,
-                (false, true) => format!("To {}.", batch.destination.display()),
-                (false, false) => format!("To {}. {warning}", batch.destination.display()),
-            };
-            (
-                if batch.warnings.is_empty() { Level::Success } else { Level::Info },
-                DesktopOutcome::Done,
-                format!("{done} {}", items(succeeded)),
-                message,
-            )
+            let mut text = format!("{done} {}", items(succeeded));
+            if !batch.destination.as_os_str().is_empty() {
+                let _ = write!(text, " to {}", path_name(&batch.destination));
+            }
+            if !warning.is_empty() {
+                let _ = write!(text, "; {warning}");
+            }
+            (if batch.warnings.is_empty() { Level::Success } else { Level::Info }, DesktopOutcome::Done, ended(&text))
         } else {
-            let first = batch.successes.first().map(|path| format!("{} stays; ", path.display())).unwrap_or_default();
+            let mut text = format!("Couldn't {base}: kept {succeeded} of {}", items(total));
+            if let Some(path) = batch.successes.first() {
+                let _ = write!(text, "; {} stays", path_name(path));
+            }
             let (failed_path, error) =
                 batch.failures.first().cloned().unwrap_or_else(|| (PathBuf::new(), String::new()));
-            let reason =
-                if failed_path.as_os_str().is_empty() { error } else { format!("{}: {error}", failed_path.display()) };
-            (
-                Level::Error,
-                DesktopOutcome::Failed,
-                format!("Couldn't {base}"),
-                format!(
-                    "Kept {succeeded} of {}. {first}{reason}{}",
-                    items(total),
-                    kept_stages.first().map_or_else(String::new, |path| format!(" Files kept at {}.", path.display()))
-                ),
-            )
+            if failed_path.as_os_str().is_empty() {
+                let _ = write!(text, "; {error}");
+            } else {
+                let _ = write!(text, "; {}: {error}", path_name(&failed_path));
+            }
+            if let Some(stage) = kept_stages.first() {
+                let _ = write!(text, "; files kept at {}", path_name(stage));
+            }
+            (Level::Error, DesktopOutcome::Failed, ended(&text))
         };
         if !batch.quiet {
-            let draft = ToastDraft::new(level, title, message).with_outcome(outcome);
+            let draft = ToastDraft::sentence(level, text).with_outcome(outcome);
             let effects = self.notify.push(draft, width, height, &measure);
             self.apply_toast_effects(app, effects);
         }
@@ -1616,8 +1613,10 @@ impl ShellRuntime {
         }
         self.push_info(
             app,
-            &format!("Can't {} here", action.to_lowercase()),
-            "Archive items are read-only. Extract the archive to change them.",
+            &format!(
+                "Can't {}: archive items are read-only; extract the archive to change them.",
+                action.to_lowercase()
+            ),
         );
         true
     }
@@ -1630,28 +1629,44 @@ impl ShellRuntime {
         self.apply_toast_effects(app, effects);
     }
 
-    pub(super) fn push_info(&mut self, app: &App, title: &str, message: &str) {
+    /// Push one Style B sentence at the given level.
+    fn push_sentence(&mut self, app: &App, level: Level, text: &str, outcome: Option<DesktopOutcome>) {
         let (width, height) = app.size();
         let measure = |text: &str| super::super::label::width_of(app, text);
-        let effects = self.notify.push(ToastDraft::new(Level::Info, title, message), width, height, &measure);
-        self.apply_toast_effects(app, effects);
-    }
-
-    pub(super) fn push_error(&mut self, app: &App, title: &str, message: &str) {
-        let (width, height) = app.size();
-        let measure = |text: &str| super::super::label::width_of(app, text);
-        let draft = ToastDraft::new(Level::Error, title, message).with_outcome(DesktopOutcome::Failed);
+        let mut draft = ToastDraft::sentence(level, text);
+        if let Some(outcome) = outcome {
+            draft = draft.with_outcome(outcome);
+        }
         let effects = self.notify.push(draft, width, height, &measure);
         self.apply_toast_effects(app, effects);
     }
 
-    pub(super) fn push_success(&mut self, app: &App, title: &str, message: &str) {
+    pub(super) fn push_info(&mut self, app: &App, text: &str) {
+        self.push_sentence(app, Level::Info, text, None);
+    }
+
+    pub(super) fn push_error(&mut self, app: &App, text: &str) {
+        self.push_sentence(app, Level::Error, text, Some(DesktopOutcome::Failed));
+    }
+
+    pub(super) fn push_success(&mut self, app: &App, text: &str) {
+        self.push_sentence(app, Level::Success, text, Some(DesktopOutcome::Done));
+    }
+
+    /// Push command output: the documented exception keeps the command label
+    /// as a title and the output as its body.
+    fn push_command_output(&mut self, app: &App, label: &str, output: &str) {
         let (width, height) = app.size();
         let measure = |text: &str| super::super::label::width_of(app, text);
-        let draft = ToastDraft::new(Level::Success, title, message).with_outcome(DesktopOutcome::Done);
-        let effects = self.notify.push(draft, width, height, &measure);
+        let effects = self.notify.push(ToastDraft::new(Level::Info, label, output), width, height, &measure);
         self.apply_toast_effects(app, effects);
     }
+}
+
+/// End one sentence with exactly one trailing period.
+pub(super) fn ended(text: &str) -> String {
+    let text = text.trim_end();
+    format!("{}.", text.strip_suffix('.').unwrap_or(text))
 }
 
 /// Remove or keep a batch's staged inputs, returning the kept stage paths.
@@ -1732,10 +1747,6 @@ fn id_batch(batches: &HashMap<u64, Batch>, id: OpId) -> Result<u64, ()> {
         .ok_or(())
 }
 
-fn items(count: usize) -> String {
-    if count == 1 { "1 item".to_owned() } else { format!("{count} items") }
-}
-
 pub(super) fn unique_path_claimed(path: &Path, claimed: &[PathBuf]) -> PathBuf {
     if sys::stat::lstat(path).is_err() && !claimed.iter().any(|candidate| candidate == path) {
         return path.to_owned();
@@ -1771,13 +1782,13 @@ impl ShellRuntime {
         if self.operation_place() == OperationPlace::Real {
             return true;
         }
-        let title = format!("Can't {} here", verb.to_lowercase());
-        let message = if self.operation_place() == OperationPlace::Trash {
-            "Leave the Trash first.".to_owned()
+        let verb = verb.to_lowercase();
+        let text = if self.operation_place() == OperationPlace::Trash {
+            format!("Can't {verb}: leave the Trash first.")
         } else {
-            "Open a real folder first.".to_owned()
+            format!("Can't {verb}: open a folder first.")
         };
-        self.push_info(app, &title, &message);
+        self.push_info(app, &text);
         false
     }
 
@@ -1787,12 +1798,12 @@ impl ShellRuntime {
             return;
         }
         if self.operation_place() != OperationPlace::Trash {
-            self.push_info(cx.app(), "Can't delete permanently", "Open Trash first.");
+            self.push_info(cx.app(), "Can't delete permanently: open the Trash first.");
             return;
         }
         let paths = self.operation_paths(cx.app());
         if paths.is_empty() {
-            self.push_info(cx.app(), "Nothing selected", "Select a file or folder first.");
+            self.push_info(cx.app(), "Select a file or folder first.");
             return;
         }
         let body = if paths.len() == 1 {
@@ -1830,12 +1841,12 @@ impl ShellRuntime {
     /// Restore the trashed selection.
     pub(super) fn restore_selection(&mut self, cx: &mut Cx<'_>) {
         if self.operation_place() != OperationPlace::Trash {
-            self.push_info(cx.app(), "Can't restore here", "Open Trash first.");
+            self.push_info(cx.app(), "Can't restore: open the Trash first.");
             return;
         }
         let paths = self.operation_paths(cx.app());
         if paths.is_empty() {
-            self.push_info(cx.app(), "Nothing selected", "Select a trashed item first.");
+            self.push_info(cx.app(), "Select a trashed item first.");
             return;
         }
         self.restore_entries(cx, paths);
@@ -1847,12 +1858,12 @@ impl ShellRuntime {
             return;
         }
         if self.operation_place() == OperationPlace::Virtual {
-            self.push_info(cx.app(), "Can't rename here", "Recent and Starred items are read-only.");
+            self.push_info(cx.app(), "Can't rename: Recent and Starred are read-only.");
             return;
         }
         let paths = self.operation_paths(cx.app());
         if paths.is_empty() {
-            self.push_info(cx.app(), "Nothing selected", "Select a file or folder first.");
+            self.push_info(cx.app(), "Select a file or folder first.");
             return;
         }
         if paths.len() > 1 {
@@ -1871,7 +1882,7 @@ impl ShellRuntime {
             return;
         }
         let Some(parent) = self.directory() else {
-            self.push_info(cx.app(), "Can't create here", "Open a real folder first.");
+            self.push_info(cx.app(), "Can't create: open a folder first.");
             return;
         };
         let base = match kind {
@@ -1922,7 +1933,7 @@ impl ShellRuntime {
     /// Undo one batch.
     pub(super) fn undo_batch(&mut self, cx: &mut Cx<'_>) {
         let Some((batch, redo_epoch)) = self.undo_history.undo() else {
-            self.push_info(cx.app(), "Nothing to undo", "No step to undo.");
+            self.push_info(cx.app(), "Nothing to undo.");
             return;
         };
         let generation = self.undo_history.generation();
@@ -1966,7 +1977,7 @@ impl ShellRuntime {
     /// Redo one batch.
     pub(super) fn redo_batch(&mut self, cx: &mut Cx<'_>) {
         let Some(batch) = self.undo_history.redo() else {
-            self.push_info(cx.app(), "Nothing to redo", "No step to redo.");
+            self.push_info(cx.app(), "Nothing to redo.");
             return;
         };
         let generation = self.undo_history.generation();
@@ -2062,7 +2073,7 @@ impl ShellRuntime {
         redo_epoch: u64,
     ) {
         if jobs.is_empty() {
-            self.push_info(cx.app(), "Nothing to replay", "No step can be undone.");
+            self.push_info(cx.app(), "Nothing to replay: no step can be undone.");
             return;
         }
         let count = jobs.len();
@@ -2085,6 +2096,7 @@ impl ShellRuntime {
             batch.redo_epoch = redo_epoch;
         }
         let steps = if count == 1 { "1 step".to_owned() } else { format!("{count} steps") };
-        self.push_success(cx.app(), &format!("{label} started"), &steps);
+        let gerund = if label == "Undo" { "Undoing" } else { "Redoing" };
+        self.push_success(cx.app(), &format!("{gerund} {steps}."));
     }
 }

@@ -206,7 +206,7 @@ fn the_shell_keeps_all_warnings_and_shows_the_first() -> Result<(), Box<dyn std:
     assert_eq!(shell.startup_warnings(), warnings.as_slice());
     let text = app.render().text();
     assert!(
-        text.contains("settings warning: 'appearance.mode' = 'blue' isn't valid"),
+        text.contains("Settings warning: 'appearance.mode' = 'blue' isn't valid"),
         "the first warning is visible:\n{text}"
     );
     Ok(())
@@ -228,7 +228,7 @@ fn the_removed_show_only_this_key_warns_once_and_still_loads() -> Result<(), Box
     assert_eq!(
         matching,
         vec![
-            "settings warning: 'context-menu.show-only-this' = true isn't valid; expected a removed setting. Using ignored."
+            "Settings warning: 'context-menu.show-only-this' = true isn't valid; expected a removed setting. Using ignored."
                 .to_owned()
         ],
         "the removed key warns exactly once"
@@ -302,7 +302,7 @@ fn a_value_warning_is_printed_before_startup_continues() -> Result<(), Box<dyn s
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "tfm: settings warning: 'appearance.mode' = 'blue' isn't valid; expected one of dark, light, system. Using 'dark'."
+            "tfm: Settings warning: 'appearance.mode' = 'blue' isn't valid; expected one of dark, light, system. Using 'dark'."
         ),
         "the exact warning and fallback are visible:\n{stderr}"
     );
@@ -702,7 +702,7 @@ fn reset_restores_the_opaque_solid_workspace_live() -> Result<(), Box<dyn std::e
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..10 {
+    for _ in 0..11 {
         app.press("down");
     }
     app.press("enter");

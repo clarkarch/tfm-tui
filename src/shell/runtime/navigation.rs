@@ -16,8 +16,8 @@ use crate::browser::history::{History, HistoryEffect, HistoryEvent};
 use crate::browser::{Effect as BrowserEffect, Event as BrowserEvent};
 use crate::fs::listing::ListingError;
 use crate::fs::location::Location;
-use crate::fs::path_display;
 use crate::launch::Target;
+use crate::notify::text::path_name;
 use crate::shell::state::ShellEvent;
 use crate::shell::status::ProgressStage;
 use crate::work::{Priority, WorkPool};
@@ -68,13 +68,12 @@ impl ShellRuntime {
                 // worker waits children out so none becomes a zombie.
                 let reaper = self.child_reaper();
                 reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
-                let name = path_display::encode_path(path);
-                self.push_success(app, "Opened", &name);
+                self.push_success(app, &format!("Launching {}.", path_name(path)));
             }
             // A gated open still settles successfully, so no toast appears.
             Ok(OpenOutcome::Suppressed) => {}
             Err(error) => {
-                self.push_error(app, "Couldn't open", &format!("{}: {error}", path_display::encode_path(path)));
+                self.push_error(app, &format!("Couldn't open {}: {error}.", path_name(path)));
             }
         }
     }
@@ -345,6 +344,18 @@ impl ShellRuntime {
         self.stats_full_scan = false;
         // The failed read is over; no later sync may restart the ticker.
         self.listing_cancel = None;
+        let text = match &error {
+            ListingError::Open { path, source } => {
+                format!("Couldn't open {}: {source}.", path_name(path))
+            }
+            ListingError::Read { path, source } => {
+                format!("Couldn't read {}: {source}.", path_name(path))
+            }
+            ListingError::Archive { path, kind } => {
+                format!("Couldn't open {}: {}.", path_name(path), kind.message())
+            }
+        };
+        self.push_error(app, &text);
         self.apply_browser_event(app, BrowserEvent::ListingFailed { generation, error });
         self.stop_spinner(app);
         self.settled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -519,7 +530,7 @@ impl ShellRuntime {
             BrowserEffect::Load { location, generation } => self.start_listing(app, location, generation),
             BrowserEffect::GoHome => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
                 Some(home) => self.navigate_fresh(app, Location::Directory(home), None),
-                None => self.push_info(app, "Can't open home", "No home folder is set."),
+                None => self.push_info(app, "Can't open home: no home folder is set."),
             },
             BrowserEffect::Navigate { location, selected } => self.navigate_fresh(app, location, selected),
             BrowserEffect::OpenFile { path } => self.open_in_default_app(app, &path),
@@ -528,16 +539,13 @@ impl ShellRuntime {
                 self.start_extract_batch(app, vec![archive], destination, &crate::ops::ExtractMembers::One(member));
             }
             BrowserEffect::CannotOpen { path } => {
-                self.push_error(
-                    app,
-                    "Couldn't open",
-                    &format!("{}: not a file or folder", path_display::encode_path(&path)),
-                );
+                self.push_error(app, &format!("Couldn't open {}: not a file or folder.", path_name(&path)));
             }
-            BrowserEffect::Error(message) | BrowserEffect::ErrorThen { message, .. } => {
-                self.push_error(app, "Couldn't open folder", &message);
-            }
-            BrowserEffect::None
+            // Every Error effect comes from a failed listing, whose typed error
+            // is already rendered with a basename in `apply_listing_failed`.
+            BrowserEffect::Error(_)
+            | BrowserEffect::ErrorThen { .. }
+            | BrowserEffect::None
             | BrowserEffect::ScheduleSearch { .. }
             | BrowserEffect::Walk { .. }
             | BrowserEffect::RankFilter { .. } => {}

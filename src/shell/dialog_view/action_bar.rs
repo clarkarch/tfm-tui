@@ -14,8 +14,9 @@
 //! - Labeled rows share one label column, so their button groups line up.
 //! - An unlabeled row is right aligned.
 
+use super::super::option::{self, OptionState};
 use super::super::runtime::RuntimeEvent;
-use super::option::{self, OptionState};
+use super::super::state::ShellEvent;
 use crate::shell::dialog::{ActionItem, ActionRow};
 use crate::theme::ResolvedTheme;
 use opentui::prelude::{Alignment, App, AppProxy, Color as OpenColor, Container, Edge, Length, Text, View, Widget};
@@ -215,7 +216,10 @@ impl ActionBarView {
                 format!("{}:{}:{}:{}:{}:{}", slot.flat, slot.visual_row, slot.column, slot.x, slot.width, slot.label)
             })
             .chain(layout.labels.iter().map(|label| format!("L{}:{}", label.visual_row, label.text)))
-            .chain([format!("selected:{selected}"), format!("enabled:{enabled}")])
+            // The cursor and the enabled flag only recolor mounted buttons;
+            // keeping them out of the signature means a hover never replaces
+            // the widget under the pointer.
+            .chain([format!("enabled:{enabled}")])
             .collect();
         if signature != self.signature {
             self.signature = signature;
@@ -248,6 +252,12 @@ impl ActionBarView {
                         cx.stop_propagation();
                         let _ = click.send(RuntimeEvent::DialogActivate(index));
                     });
+                    let hover = proxy.clone();
+                    text.on_hover(move |_, hovered| {
+                        if hovered {
+                            let _ = hover.send(RuntimeEvent::State(ShellEvent::ActionHover(index)));
+                        }
+                    });
                     row.add(&text);
                     self.buttons.push(MountedButton { flat: slot.flat, text });
                     cursor = slot.x.saturating_add(slot.width);
@@ -265,7 +275,7 @@ impl ActionBarView {
             } else {
                 OptionState::Resting
             };
-            let paint = option::paint(state, resolved, surface);
+            let paint = option::paint_action(state, resolved, surface);
             button.text.fg(paint.foreground).bg(paint.background).mouse_pointer(paint.pointer);
             if paint.dim {
                 button.text.dim();

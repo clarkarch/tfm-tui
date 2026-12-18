@@ -58,6 +58,7 @@ mod effect;
 mod inline_edit;
 mod menu;
 pub(crate) mod menu_settings;
+mod notice;
 mod settings;
 mod toolbar;
 mod workspace;
@@ -66,6 +67,7 @@ pub(crate) use effect::ShellEffect;
 pub(crate) use menu::{
     HeaderButtonState, MenuDirection, MenuOpenSource, MenuView, RootMenuItem, SettingsPane, SettingsSearch,
 };
+pub(crate) use notice::{ShellNotice, ShellNoticeKind};
 pub(crate) use toolbar::{SORT_MODE_ROWS, SortMenuMove, ToolbarMode};
 
 /// The focus target to restore after the floating menu closes.
@@ -194,26 +196,6 @@ enum ShellMode {
         /// The row or tile to reveal while editing.
         path: std::path::PathBuf,
     },
-}
-
-/// The source of a non-blocking shell notice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ShellNoticeKind {
-    /// A warning captured during startup.
-    Startup,
-    /// Feedback for a user-triggered operation or refusal.
-    Operation,
-    /// A Settings save failure.
-    SaveError,
-}
-
-/// A non-blocking message shown above the workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ShellNotice {
-    /// The message shown to the user.
-    pub(crate) message: String,
-    /// The notice source.
-    pub(crate) kind: ShellNoticeKind,
 }
 
 /// The current focus target.
@@ -494,6 +476,8 @@ pub(crate) enum ShellEvent {
     SetChoiceQuery(String),
     /// Move a chooser cursor to one visible row.
     ChoiceHover(usize),
+    /// Move the dialog action cursor to one action under the pointer.
+    ActionHover(usize),
     /// Settle one properties job into the dialog.
     PropsSettle {
         /// The stamped generation.
@@ -847,6 +831,7 @@ impl ShellState {
             }),
             ShellEvent::SetChoiceQuery(value) => self.dialog_action(|dialog| dialog.choice_filter(value)),
             ShellEvent::ChoiceHover(index) => self.dialog_action(|dialog| dialog.choice_hover(index)),
+            ShellEvent::ActionHover(index) => self.dialog_action(|dialog| dialog.action_hover(index)),
             ShellEvent::PickerSettle { generation, outcome } => self.dialog_action(move |dialog| {
                 let _ = dialog.settle_picker(generation, outcome);
             }),
@@ -2283,5 +2268,21 @@ mod tests {
         let effects = state.transition(ShellEvent::CloseDialog);
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
         assert!(effects.contains(&ShellEffect::DialogClosed));
+    }
+
+    #[test]
+    fn an_action_hover_moves_the_dialog_cursor() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
+            "q",
+            "b",
+            crate::shell::dialog::Consequence::Reversible,
+            "Confirm",
+        )));
+
+        let effects = state.transition(ShellEvent::ActionHover(1));
+
+        assert!(effects.contains(&ShellEffect::DialogChanged));
+        assert_eq!(state.dialog().map(crate::shell::dialog::Dialog::selected), Some(1));
     }
 }

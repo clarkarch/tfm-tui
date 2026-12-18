@@ -372,7 +372,7 @@ impl ShellRuntime {
             if ok {
                 // The sidebar reads the same store, so a successful write reloads it.
                 self.reload_places(cx.app());
-                self.push_success(cx.app(), "Bookmark updated", "");
+                self.push_success(cx.app(), "Bookmark updated.");
             } else {
                 if let Some(mut dialog) = self.state.dialog().cloned()
                     && let Some(properties) = dialog.properties_mut()
@@ -380,7 +380,7 @@ impl ShellRuntime {
                     properties.revert_bookmark();
                     self.replace_dialog(cx, dialog);
                 }
-                self.push_error(cx.app(), "Couldn't save bookmark", "The bookmark file couldn't be written.");
+                self.push_error(cx.app(), "Couldn't save the bookmark: the bookmark file couldn't be written.");
             }
         }
         if let Some(false) = star {
@@ -390,10 +390,13 @@ impl ShellRuntime {
                 properties.revert_star();
                 self.replace_dialog(cx, dialog);
             }
-            self.push_error(cx.app(), "Couldn't save star", "The starred list couldn't be written.");
+            self.push_error(cx.app(), "Couldn't save the star: the starred list couldn't be written.");
         }
         if let Some(reason) = failure {
-            self.push_error(cx.app(), "Couldn't change permissions", &reason);
+            self.push_error(
+                cx.app(),
+                &format!("Couldn't change the permissions: {}", super::notify_ops::ended(&reason)),
+            );
         }
     }
 }

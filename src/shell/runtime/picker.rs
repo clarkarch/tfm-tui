@@ -147,11 +147,15 @@ impl ShellRuntime {
             Ok(super::navigation::OpenOutcome::Spawned(child)) => {
                 let reaper = self.child_reaper();
                 reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
-                let name = crate::fs::path_display::encode_path(target);
-                self.push_success(app, "Opened", &format!("{name} · {}", choice.name));
+                self.push_success(
+                    app,
+                    &format!("Launching {} in {}.", crate::notify::text::path_name(target), choice.name),
+                );
             }
             Ok(super::navigation::OpenOutcome::Suppressed) => {}
-            Err(error) => self.push_error(app, "Couldn't open", &error.to_string()),
+            Err(error) => {
+                self.push_error(app, &format!("Couldn't open {}: {error}.", crate::notify::text::path_name(target)));
+            }
         }
     }
 }

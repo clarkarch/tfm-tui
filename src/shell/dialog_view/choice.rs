@@ -9,9 +9,9 @@
 //! - The description footer mounts only when the model carries one, so a
 //!   chooser without a description reserves no rows.
 
+use super::super::option::{self, OptionState};
 use super::super::runtime::RuntimeEvent;
 use super::super::state::ShellEvent;
-use super::option::{self, OptionState};
 use crate::icons::IconSettings;
 use crate::shell::choice::window_start;
 

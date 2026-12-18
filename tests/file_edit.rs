@@ -901,7 +901,7 @@ fn a_click_then_copy_marks_the_clipboard() -> TestResult {
     app.click(x.saturating_add(2), y.saturating_sub(2));
     app.press("ctrl+c");
     app.advance(Duration::from_millis(300));
-    assert!(app.render().text().contains("1 item copied"), "{}", app.render().text());
+    assert!(app.render().text().contains("Copied 1 item"), "{}", app.render().text());
     Ok(())
 }
 

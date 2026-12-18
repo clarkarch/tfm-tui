@@ -27,6 +27,7 @@
 pub mod desktop;
 pub mod model;
 pub mod progress;
+pub mod text;
 
 pub use desktop::DesktopOutcome;
 pub use model::{
@@ -35,6 +36,7 @@ pub use model::{
 };
 pub use progress::{ProgressSnapshot, ProgressStart, SimpleControl};
 
+use crate::config::notification::NotificationVerbosity;
 use crate::config::{DesktopNoticePolicy, NotificationSettings};
 use desktop::DesktopPolicyState;
 use std::time::Instant;
@@ -60,8 +62,7 @@ impl NotificationApi {
     #[must_use]
     pub fn new(settings: NotificationSettings) -> Self {
         let mut model = ToastModel::default();
-        model.set_duration(u64::from(settings.duration().get()));
-        model.set_animation(settings.animation());
+        apply_settings(&mut model, settings);
         Self { model, desktop: DesktopPolicyState::default(), settings, focused: true, started: Instant::now() }
     }
 
@@ -74,8 +75,7 @@ impl NotificationApi {
     /// Replace the settings.
     pub fn set_settings(&mut self, settings: NotificationSettings) {
         self.settings = settings;
-        self.model.set_duration(u64::from(settings.duration().get()));
-        self.model.set_animation(settings.animation());
+        apply_settings(&mut self.model, settings);
     }
 
     /// The terminal focus state.
@@ -110,7 +110,14 @@ impl NotificationApi {
     }
 
     /// Push one draft. Durations apply to the new toast only.
+    ///
+    /// The verbosity filter runs first, so a hidden level is quiet in both the
+    /// stack and the desktop channel. Progress starts do not pass here and are
+    /// never hidden.
     pub fn push(&mut self, draft: ToastDraft, width: u16, height: u16, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
+        if !admits(self.settings.verbosity(), draft.level) {
+            return Vec::new();
+        }
         let desktop = self.desktop_effect(draft.outcome, &draft.title, &draft.message);
         let message = draft.message.clone();
         let mut effects = self.model.push(draft, width, height, measure);
@@ -205,5 +212,94 @@ impl NotificationApi {
     /// Apply one progress event.
     pub fn progress(&mut self, id: ToastId, event: ProgressEvent, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
         self.model.progress(id, event, measure)
+    }
+}
+
+/// Copy every setting into the model.
+fn apply_settings(model: &mut ToastModel, settings: NotificationSettings) {
+    model.set_duration(u64::from(settings.duration().get()));
+    model.set_animation(settings.animation());
+    model.set_position(settings.position());
+    model.set_show_icons(settings.show_icons());
+    model.set_bar_style(settings.bar_style());
+}
+
+/// Whether one level survives the verbosity filter. Errors always do.
+const fn admits(verbosity: NotificationVerbosity, level: Level) -> bool {
+    match verbosity {
+        NotificationVerbosity::All => true,
+        NotificationVerbosity::Results => !matches!(level, Level::Info),
+        NotificationVerbosity::Errors => matches!(level, Level::Error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Effect, Level, NotificationApi, NotificationVerbosity, ProgressStart, ProgressUnit, SimpleControl, ToastDraft,
+        ToastKind,
+    };
+    use crate::config::notification::{BarStyle, ToastPosition};
+    use crate::config::{DesktopNoticePolicy, NotificationSettings};
+    use crate::notify::model::plain_width;
+    use std::sync::Arc;
+
+    fn always_settings(verbosity: NotificationVerbosity) -> NotificationSettings {
+        NotificationSettings::new(3000, DesktopNoticePolicy::Always, true).with_presentation(
+            verbosity,
+            ToastPosition::TopRight,
+            BarStyle::Blocks,
+            false,
+        )
+    }
+
+    fn width(text: &str) -> u32 {
+        plain_width(text)
+    }
+
+    #[test]
+    fn verbosity_filters_the_toast_and_the_desktop_notice() {
+        let mut api = NotificationApi::new(always_settings(NotificationVerbosity::Errors));
+        let info = api.push(
+            ToastDraft::sentence(Level::Info, "one").with_outcome(crate::notify::DesktopOutcome::Done),
+            80,
+            24,
+            &width,
+        );
+        assert!(info.is_empty(), "info is hidden at errors");
+        assert!(!api.is_visible());
+        let error = api.push(
+            ToastDraft::sentence(Level::Error, "two").with_outcome(crate::notify::DesktopOutcome::Failed),
+            80,
+            24,
+            &width,
+        );
+        assert!(
+            error.iter().any(|effect| matches!(effect, Effect::DesktopNotice { .. })),
+            "the error reaches the desktop"
+        );
+        assert!(api.is_visible());
+
+        let mut api = NotificationApi::new(always_settings(NotificationVerbosity::Results));
+        assert_eq!(api.push(ToastDraft::sentence(Level::Info, "info"), 80, 24, &width), Vec::new());
+        assert_ne!(api.push(ToastDraft::sentence(Level::Success, "ok"), 80, 24, &width), Vec::new());
+        assert_ne!(api.push(ToastDraft::sentence(Level::Error, "bad"), 80, 24, &width), Vec::new());
+    }
+
+    #[test]
+    fn a_progress_start_is_exempt_from_verbosity() {
+        let mut api = NotificationApi::new(always_settings(NotificationVerbosity::Errors));
+        let control: Arc<dyn super::ProgressControl> = Arc::new(SimpleControl::default());
+        let (_, effects) = api.progress_started(ProgressStart {
+            verb: "Copying".to_owned(),
+            unit: ProgressUnit::Members,
+            total: Some(3),
+            control,
+            width: 80,
+            height: 24,
+            measure: &width,
+        });
+        assert_ne!(effects, Vec::new());
+        assert!(api.model().toasts().iter().any(|toast| matches!(toast.kind(), ToastKind::Progress { .. })));
     }
 }

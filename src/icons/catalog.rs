@@ -50,6 +50,7 @@ pub(crate) const REQUIRED_GLYPHS: &[&str] = &[
     CATEGORY_PREVIEW_ROLE,
     CATEGORY_STATUS_BAR_ROLE,
     CATEGORY_BEHAVIOR_ROLE,
+    CATEGORY_NOTIFICATIONS_ROLE,
     CATEGORY_KEYS_ROLE,
     CATEGORY_OPTIMIZATION_ROLE,
     CATEGORY_ADVANCED_ROLE,
@@ -109,6 +110,8 @@ pub const CATEGORY_PREVIEW_ROLE: &str = "category-preview";
 pub const CATEGORY_STATUS_BAR_ROLE: &str = "category-status-bar";
 /// The stable semantic role for the Settings Behavior category.
 pub const CATEGORY_BEHAVIOR_ROLE: &str = "category-behavior";
+/// The stable semantic role for the Settings Notifications category.
+pub const CATEGORY_NOTIFICATIONS_ROLE: &str = "category-notifications";
 /// The stable semantic role for the Settings Keys category.
 pub const CATEGORY_KEYS_ROLE: &str = "category-keys";
 /// The stable semantic role for the Settings Performance category.

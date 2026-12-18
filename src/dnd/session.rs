@@ -4,8 +4,9 @@
 //! the offer, the announced operation, the self hover and drop, serving, the
 //! tokenized end epilogue, and the shutdown.
 
-use super::state::{Dnd, DndEffect, END_EPILOGUE_MS, Live, Local, Op, Payload, Point, Target, count, item_count};
+use super::state::{Dnd, DndEffect, END_EPILOGUE_MS, Live, Local, Op, Payload, Point, Target, count};
 use crate::notify::Level;
+use crate::notify::text::items;
 
 impl Dnd {
     /// The frames go out in the protocol's fixed order: agree, the chunked
@@ -104,8 +105,8 @@ impl Dnd {
             if !self_done {
                 effects.push(DndEffect::Notify {
                     level: Level::Info,
-                    title: "Drag".to_owned(),
-                    message: "drag cancelled".to_owned(),
+                    title: String::new(),
+                    message: "Drag cancelled.".to_owned(),
                 });
             }
         } else {
@@ -130,8 +131,8 @@ impl Dnd {
             Op::Move => effects.push(DndEffect::Trash(paths)),
             Op::Copy | Op::Unannounced => effects.push(DndEffect::Notify {
                 level: Level::Success,
-                title: "Drag & drop".to_owned(),
-                message: format!("Sent {}", item_count(paths.len())),
+                title: String::new(),
+                message: format!("Sent {}.", items(paths.len())),
             }),
         }
         effects.push(DndEffect::StatusClear);

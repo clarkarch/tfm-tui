@@ -751,7 +751,7 @@ mod tests {
             app.wait_until(Duration::from_secs(5), || { runtime.borrow().state.save_error().is_some() }),
             "the failure settles on the event thread"
         );
-        assert_eq!(runtime.borrow().state.save_error(), Some("Settings not saved: denied"));
+        assert_eq!(runtime.borrow().state.save_error(), Some("Settings not saved: denied."));
     }
 
     #[test]
@@ -1408,10 +1408,10 @@ mod tests {
         let warnings = handle.startup_warnings();
         assert_eq!(
             warnings.first().map(String::as_str),
-            Some("icons unavailable: cannot load the bundled icon font: test failure")
+            Some("Icons unavailable: cannot load the bundled icon font: test failure.")
         );
         assert_eq!(warnings.get(1).map(String::as_str), Some("existing warning"));
-        assert!(app.render().text().contains("icons unavailable"));
+        assert!(app.render().text().contains("Icons unavailable"));
     }
 
     #[test]
@@ -1587,10 +1587,7 @@ mod tests {
         );
         app.advance(Duration::from_millis(200));
         let text = app.render().text();
-        assert!(
-            text.contains("Mounting /dev/sda4 is not") && text.contains("available yet."),
-            "activation is honest:\n{text}"
-        );
+        assert!(text.contains("Can't mount /dev/sda4 yet."), "activation is honest:\n{text}");
     }
 
     #[test]
@@ -1877,7 +1874,7 @@ mod tests {
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
-        runtime.push_info(&app, "Copied", "one item");
+        runtime.push_info(&app, "Copied 1 item.");
         let frame = app.render();
         let x = u32::from(runtime.notify.model().left_inset());
         let y = u32::from(runtime.notify.model().top_inset());
@@ -3300,7 +3297,7 @@ mod tests {
         assert!(app.wait_until(Duration::from_secs(5), || !copy.exists()), "undo removes the copy");
         app.advance(Duration::from_millis(100));
         let text = app.render().text();
-        assert!(text.contains("All done."), "an empty destination says done:\n{text}");
+        assert!(text.contains("Undid 1 item."), "an empty destination says done:\n{text}");
         assert!(!text.contains("moved to ."), "no empty path is named:\n{text}");
     }
 
@@ -3351,10 +3348,8 @@ mod tests {
             .iter()
             .map(|toast| (toast.title().to_owned(), toast.message().to_owned()))
             .collect();
-        let completion = messages
-            .iter()
-            .find(|(title, _)| title.starts_with("Moved "))
-            .map(|(title, message)| format!("{title}: {message}"));
+        let completion =
+            messages.iter().find(|(_, message)| message.starts_with("Moved ")).map(|(_, message)| message.clone());
         let completion = completion.expect("the batch reports a completion");
         assert!(completion.contains("Moved 30 items"), "the count never doubles: {completion}");
         assert!(!completion.contains("60 items"), "no member is counted twice: {completion}");
@@ -4405,7 +4400,7 @@ mod tests {
         let frames = dnd_frames(&app);
         assert!(frames.iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:o=2")), "the drop finishes");
         app.advance(Duration::from_millis(50));
-        assert!(app.render().text().contains("Already here"), "a drop on its own row is on the parent");
+        assert!(app.render().text().contains("Nothing to do"), "a drop on its own row is on the parent");
         assert!(tree.root.join("a-folder").is_dir(), "the folder stays put");
     }
 
@@ -4476,7 +4471,7 @@ mod tests {
         let _ = dnd_session(&app, &runtime, 1);
         dnd_reply(&app, &dnd_frame("t=e:x=4:y=1"));
         app.advance(Duration::from_millis(50));
-        assert!(app.render().text().contains("drag cancelled"));
+        assert!(app.render().text().contains("Drag cancelled."));
         assert!(!runtime.borrow().dnd.is_session_live());
     }
 
@@ -4777,7 +4772,7 @@ mod tests {
         assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=1;text/uri-list"), dnd_frame("t=r:o=0")]);
         assert!(frame_index(&dnd_frames(&app), b"\x1b]72;t=r:x=").is_none());
         app.advance(Duration::from_millis(50));
-        assert!(app.render().text().contains("Can't drop here"));
+        assert!(app.render().text().contains("Can't drop"));
     }
 
     #[test]
@@ -4859,7 +4854,7 @@ mod tests {
         dnd_reply(&app, &dnd_frame("t=R;ENOENT"));
         assert_eq!(dnd_frames(&app), [dnd_frame("t=r:o=0")]);
         app.advance(Duration::from_millis(50));
-        assert!(app.render().text().contains("Drop failed"));
+        assert!(app.render().text().contains("Couldn't drop"));
         assert!(!runtime.borrow().dnd.incoming().is_live());
         incoming_enter(&app);
         assert_eq!(dnd_frames(&app), [dnd_frame("t=m:o=1;text/uri-list")]);
@@ -5297,7 +5292,7 @@ mod tests {
         let nested = row_cell(&app, &runtime, 0);
         dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", nested.0, nested.1)));
         app.advance(Duration::from_millis(50));
-        assert!(app.render().text().contains("Already here"));
+        assert!(app.render().text().contains("Nothing to do"));
         assert!(tree.root.join("a-folder/nested").is_dir(), "the folder stays put");
     }
 
@@ -5310,7 +5305,7 @@ mod tests {
         let cell = row_cell(&app, &runtime, 1);
         dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", cell.0, cell.1 + 4)));
         app.advance(Duration::from_millis(50));
-        assert!(app.render().text().contains("Already here"));
+        assert!(app.render().text().contains("Nothing to do"));
     }
 
     #[test]

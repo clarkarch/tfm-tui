@@ -1,7 +1,7 @@
 [font]
 name = "Meslo LGS Nerd Font Mono Regular"
 version = "Nerd Fonts v3.5.1, Meslo LG 1.21"
-sha256 = "4e436277f2e735ba6eb7882eab9ac67110fe17f4425530be447f3fca4e0a7e85" # the bundled subset digest
+sha256 = "cfbe63317fd51a6308f94d798b6459c5c6d2299bb1e8d6ebb753510b835f0b38" # the bundled subset digest
 source_sha256 = "d14fdc035e41392917b9d665f91af5570b717191b63875532b5bb1b5d5aafcf8" # the full source font digest
 
 [glyphs.generic-file]
@@ -61,6 +61,10 @@ outline = "EC01" # cod-layout_panel_off
 
 [glyphs.category-behavior]
 filled = "F062E" # md-tune
+
+[glyphs.category-notifications]
+filled = "F009A" # md-bell
+outline = "F009C" # md-bell_outline
 
 [glyphs.category-keys]
 filled = "F030C" # md-keyboard

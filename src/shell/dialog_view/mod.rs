@@ -6,7 +6,6 @@
 mod action_bar;
 mod choice;
 mod layout;
-mod option;
 mod properties;
 mod props_toggles;
 
@@ -261,8 +260,8 @@ impl CommandEditorView {
 
         for cell in &self.fields {
             let focused = editor.focus == cell.field;
-            let paint = option::paint(
-                if focused { option::OptionState::Selected } else { option::OptionState::Resting },
+            let paint = super::option::paint(
+                if focused { super::option::OptionState::Selected } else { super::option::OptionState::Resting },
                 resolved,
                 surface,
             );
@@ -285,8 +284,8 @@ impl CommandEditorView {
         for toggle in &mut self.surfaces {
             let focused = editor.focus == toggle.field;
             let checked = editor.command.surfaces.contains(&toggle.surface);
-            let paint = option::paint(
-                if focused { option::OptionState::Selected } else { option::OptionState::Resting },
+            let paint = super::option::paint(
+                if focused { super::option::OptionState::Selected } else { super::option::OptionState::Resting },
                 resolved,
                 surface,
             );
@@ -416,8 +415,8 @@ impl BulkView {
         }
         for chip in &self.chips {
             let active = chip.text() == style.label();
-            let paint = option::paint(
-                if active { option::OptionState::Selected } else { option::OptionState::Resting },
+            let paint = super::option::paint(
+                if active { super::option::OptionState::Selected } else { super::option::OptionState::Resting },
                 resolved,
                 surface,
             );
@@ -1190,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn action_buttons_use_the_shared_option_palette() {
+    fn action_buttons_use_the_lit_text_palette() {
         let resolved = *crate::theme::resolve(
             &crate::theme::ThemeSettings::default(),
             &crate::theme::TerminalThemeInput::default(),
@@ -1217,12 +1216,43 @@ mod tests {
         let cell = |(x, y): (u32, u32)| frame.cell(x, y).expect("cell").clone();
         let base = crate::shell::theme_adapter::to_open_color(resolved.text_base);
         let muted = crate::shell::theme_adapter::to_open_color(resolved.text_muted);
-        let selected_bg = crate::shell::theme_adapter::to_open_color(resolved.surface_selected);
         let surface = crate::shell::theme_adapter::to_open_color(resolved.surface_raised);
-        assert_eq!(cell(cancel).fg, base, "the selected button is normal text");
-        assert_eq!(cell(cancel).bg, selected_bg, "the selected button sits on the selected surface");
+        assert_eq!(cell(cancel).fg, base, "the selected button is lit text");
+        assert_eq!(cell(cancel).bg, surface, "a lit action paints no background box");
         assert_eq!(cell(confirm).fg, muted, "a resting button is muted");
         assert_eq!(cell(confirm).bg, surface, "a resting button keeps the panel surface");
+    }
+
+    #[test]
+    fn hovering_an_action_button_sends_its_index() {
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let dialog = Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Reversible, "Confirm");
+        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+
+        let captured = Rc::new(Cell::new(None));
+        let sink = Rc::clone(&captured);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if let RuntimeEvent::State(crate::shell::state::ShellEvent::ActionHover(index)) = event {
+                sink.set(Some(*index));
+            }
+        });
+        let frame = app.render();
+        let text = frame.text();
+        let line = text.lines().position(|line| line.contains("Confirm")).expect("the action row");
+        let source = text.lines().nth(line).expect("Confirm");
+        let column = source[..source.find("Confirm").expect("Confirm")].chars().count();
+        app.hover(u16::try_from(column).expect("column"), u16::try_from(line).expect("row"));
+        assert_eq!(captured.get(), Some(1), "the second action reports its flat index");
     }
 
     #[test]

@@ -884,7 +884,7 @@ fn open_failure_with_no_path() -> TestResult {
     app.advance(Duration::from_millis(220));
     let text = app.render().text();
     assert!(text.contains("Couldn't open"), "the failure is reported:\n{text}");
-    assert!(!text.contains("Opened"), "no false success is claimed:\n{text}");
+    assert!(!text.contains("Launching"), "no false success is claimed:\n{text}");
     Ok(())
 }
 
@@ -1176,7 +1176,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("right");
     assert!(app.render().text().contains("OpenCode"), "the theme changed first");
     app.press("shift+tab");
-    for _ in 0..10 {
+    for _ in 0..11 {
         app.press("down");
     }
     app.press("enter");
@@ -1213,7 +1213,7 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..10 {
+    for _ in 0..11 {
         app.press("down");
     }
     app.press("enter");
@@ -1283,7 +1283,7 @@ fn the_wheel_scrolls_settings_rows() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
@@ -1306,7 +1306,7 @@ fn open_keys_rows(app: &TestApp) {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
@@ -1866,7 +1866,7 @@ fn open_optimization(app: &TestApp) {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..9 {
+    for _ in 0..10 {
         app.press("down");
     }
     app.press("enter");
@@ -2306,7 +2306,7 @@ fn startup_with_windowing_off_mounts_everything_and_reset_restores_on() -> TestR
     app.press("enter");
     app.press("tab");
     app.press("shift+tab");
-    for _ in 0..10 {
+    for _ in 0..11 {
         app.press("down");
     }
     app.press("enter");

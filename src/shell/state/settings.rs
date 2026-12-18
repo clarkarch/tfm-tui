@@ -283,6 +283,20 @@ impl ShellState {
                     *ms,
                     self.notifications.desktop(),
                     self.notifications.animation(),
+                )
+                .with_presentation(
+                    self.notifications.verbosity(),
+                    self.notifications.position(),
+                    self.notifications.bar_style(),
+                    self.notifications.show_icons(),
+                );
+            }
+            ConfigChange::NotificationVerbosity(verbosity) => {
+                self.notifications = self.notifications.with_presentation(
+                    *verbosity,
+                    self.notifications.position(),
+                    self.notifications.bar_style(),
+                    self.notifications.show_icons(),
                 );
             }
             ConfigChange::NotificationDesktop(policy) => {
@@ -290,6 +304,36 @@ impl ShellState {
                     self.notifications.duration().get(),
                     *policy,
                     self.notifications.animation(),
+                )
+                .with_presentation(
+                    self.notifications.verbosity(),
+                    self.notifications.position(),
+                    self.notifications.bar_style(),
+                    self.notifications.show_icons(),
+                );
+            }
+            ConfigChange::NotificationPosition(position) => {
+                self.notifications = self.notifications.with_presentation(
+                    self.notifications.verbosity(),
+                    *position,
+                    self.notifications.bar_style(),
+                    self.notifications.show_icons(),
+                );
+            }
+            ConfigChange::NotificationBarStyle(style) => {
+                self.notifications = self.notifications.with_presentation(
+                    self.notifications.verbosity(),
+                    self.notifications.position(),
+                    *style,
+                    self.notifications.show_icons(),
+                );
+            }
+            ConfigChange::NotificationShowIcons(show) => {
+                self.notifications = self.notifications.with_presentation(
+                    self.notifications.verbosity(),
+                    self.notifications.position(),
+                    self.notifications.bar_style(),
+                    *show,
                 );
             }
             ConfigChange::NotificationAnimation(enabled) => {
@@ -297,6 +341,12 @@ impl ShellState {
                     self.notifications.duration().get(),
                     self.notifications.desktop(),
                     *enabled,
+                )
+                .with_presentation(
+                    self.notifications.verbosity(),
+                    self.notifications.position(),
+                    self.notifications.bar_style(),
+                    self.notifications.show_icons(),
                 );
             }
             ConfigChange::ContextMenuDocument(document) => {
@@ -635,7 +685,11 @@ impl ShellState {
             ConfigChange::SmoothScrolling(self.smooth_scrolling),
             ConfigChange::SmoothScrollMs(self.smooth_scroll_ms),
             ConfigChange::NotificationDurationMs(notifications.duration().get()),
+            ConfigChange::NotificationVerbosity(notifications.verbosity()),
             ConfigChange::NotificationDesktop(notifications.desktop()),
+            ConfigChange::NotificationPosition(notifications.position()),
+            ConfigChange::NotificationBarStyle(notifications.bar_style()),
+            ConfigChange::NotificationShowIcons(notifications.show_icons()),
             ConfigChange::NotificationAnimation(notifications.animation()),
             ConfigChange::Thumbnails(self.thumbnails),
             ConfigChange::ThumbnailFileCap(self.thumbnail_file_cap),

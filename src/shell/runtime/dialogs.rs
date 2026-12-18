@@ -267,7 +267,7 @@ impl ShellRuntime {
                             .state
                             .apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document));
                         self.apply_shell_effects(cx, effects);
-                        self.push_success(cx.app(), "Command saved", &format!("'{label}' is saved."));
+                        self.push_success(cx.app(), &format!("Saved the '{label}' command."));
                     }
                     Err(_) => self.replace_dialog(cx, dialog),
                 }
@@ -335,7 +335,7 @@ impl ShellRuntime {
                 let effects =
                     self.state.apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document));
                 self.apply_shell_effects(cx, effects);
-                self.push_info(cx.app(), "Command deleted", "Every menu was updated.");
+                self.push_info(cx.app(), "Deleted the command; every menu was updated.");
             }
             DialogFollowup::ResetAllMenus => {
                 let count = self.state.context_settings().commands().len();
@@ -351,8 +351,7 @@ impl ShellRuntime {
                 self.apply_shell_effects(cx, effects);
                 self.push_info(
                     cx.app(),
-                    "Menus reset",
-                    &format!("Removed {count} command{}.", if count == 1 { "" } else { "s" }),
+                    &format!("Menus reset; removed {count} command{}.", if count == 1 { "" } else { "s" }),
                 );
             }
         }
@@ -448,7 +447,7 @@ impl ShellRuntime {
 
     pub(super) fn empty_trash(&mut self, cx: &mut Cx<'_>) {
         let Some(environment) = self.places_environment.as_ref() else {
-            self.push_error(cx.app(), "Couldn't empty Trash", "The home folder is not set.");
+            self.push_error(cx.app(), "Couldn't empty the Trash: the home folder is not set.");
             return;
         };
         let table = crate::sys::mounts::MountTable::read().unwrap_or_default();
@@ -508,14 +507,14 @@ impl ShellRuntime {
         });
         if jobs.is_empty() {
             if let Some(message) = unreadable_message.as_deref() {
-                self.push_error(cx.app(), "Couldn't restore", message);
+                self.push_error(cx.app(), &format!("Couldn't restore: {}", super::notify_ops::ended(message)));
             } else {
-                self.push_info(cx.app(), "Nothing to restore", "The selection has no Trash item.");
+                self.push_info(cx.app(), "Nothing to restore: the selection has no Trash item.");
             }
             return;
         }
         if let Some(message) = unreadable_message.as_deref() {
-            self.push_info(cx.app(), "Skipped some items", message);
+            self.push_info(cx.app(), &format!("Skipped some items: {}", super::notify_ops::ended(message)));
         }
         self.start_job_batch(
             cx.app(),

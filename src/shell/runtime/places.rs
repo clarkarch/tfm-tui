@@ -90,7 +90,7 @@ impl ShellRuntime {
         let data = places::load(&environment).with_devices(self.places.data().devices().to_vec());
         let effects =
             self.places.transition(places::Event::Loaded { data, visibility: self.state.sidebar().visibility() });
-        self.push_success(app, "Places reloaded", "The sidebar refreshed.");
+        self.push_success(app, "Places reloaded; the sidebar refreshed.");
         // Applied after the reload notice so a cursor repair outranks it.
         self.apply_places_effects(app, effects);
         if self.devices_probe {
@@ -154,12 +154,12 @@ impl ShellRuntime {
                 places::Effect::Navigate { target } => match target {
                     places::PlaceTarget::Openable(location) => self.navigate_unfocused(app, location),
                     places::PlaceTarget::Unmounted { device } => {
-                        self.push_info(app, "Mount unavailable", &format!("Mounting {device} is not available yet."));
+                        self.push_info(app, &format!("Can't mount {device} yet."));
                     }
                 },
                 places::Effect::CursorRepaired => {
                     if self.state.focus_target() == FocusTarget::Workspace(WorkspaceRegion::Sidebar) {
-                        self.push_error(app, "Place unavailable", "The selected place is no longer available.");
+                        self.push_error(app, "Can't open the selected place: it is no longer available.");
                     }
                 }
             }

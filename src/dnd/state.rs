@@ -763,11 +763,6 @@ pub(super) fn count(payload: &Payload) -> u32 {
     u32::try_from(payload.len()).unwrap_or(u32::MAX)
 }
 
-/// One `"N item(s)"` label.
-pub(super) fn item_count(items: usize) -> String {
-    if items == 1 { "1 item".to_owned() } else { format!("{items} items") }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Dnd, DndEffect, DndEvent, Op, Payload, PendingItem, PendingToggle, PressMods, Target};

@@ -58,7 +58,7 @@ impl ShellRuntime {
         self.sync_menu();
         let writer = self.writer.as_ref().map(Arc::clone);
         self.save.submit_reset(writer);
-        self.push_success(cx.app(), "Settings reset", "All settings are back to their defaults.");
+        self.push_success(cx.app(), "Settings reset to their defaults.");
     }
 
     pub(super) fn show_notice(&mut self, app: &App, message: String) {
@@ -303,9 +303,20 @@ impl ShellRuntime {
                 self.sync_menu();
             }
             ConfigChange::NotificationDurationMs(_)
+            | ConfigChange::NotificationVerbosity(_)
             | ConfigChange::NotificationDesktop(_)
+            | ConfigChange::NotificationPosition(_)
+            | ConfigChange::NotificationBarStyle(_)
+            | ConfigChange::NotificationShowIcons(_)
             | ConfigChange::NotificationAnimation(_) => {
                 self.notify.set_settings(self.state.notifications());
+                // A changed icon column or bar style changes the text budget, so
+                // re-wrap the visible toasts instead of leaving them at the old
+                // width.
+                let (width, height) = cx.app().size();
+                let measure = |text: &str| crate::shell::label::width_of(cx.app(), text);
+                let effects = self.notify.relayout(width, height, &measure);
+                self.apply_toast_effects(cx.app(), effects);
                 self.sync_toasts(cx.app());
                 self.sync_menu();
             }
@@ -386,7 +397,8 @@ impl ShellRuntime {
             Err(error) => {
                 if !self.config_watch_error {
                     self.config_watch_error = true;
-                    self.push_error(cx.app(), "Couldn't load settings", &error.to_string());
+                    let text = format!("Couldn't load the settings: {}.", super::notify_ops::ended(&error.to_string()));
+                    self.push_error(cx.app(), &text);
                 }
             }
         }
@@ -618,6 +630,18 @@ impl ShellRuntime {
         if notifications.desktop() != config.notifications.desktop() {
             changes.push(ConfigChange::NotificationDesktop(config.notifications.desktop()));
         }
+        if notifications.verbosity() != config.notifications.verbosity() {
+            changes.push(ConfigChange::NotificationVerbosity(config.notifications.verbosity()));
+        }
+        if notifications.position() != config.notifications.position() {
+            changes.push(ConfigChange::NotificationPosition(config.notifications.position()));
+        }
+        if notifications.bar_style() != config.notifications.bar_style() {
+            changes.push(ConfigChange::NotificationBarStyle(config.notifications.bar_style()));
+        }
+        if notifications.show_icons() != config.notifications.show_icons() {
+            changes.push(ConfigChange::NotificationShowIcons(config.notifications.show_icons()));
+        }
         if notifications.animation() != config.notifications.animation() {
             changes.push(ConfigChange::NotificationAnimation(config.notifications.animation()));
         }
@@ -640,8 +664,7 @@ impl ShellRuntime {
         if !changes.is_empty() {
             self.push_info(
                 cx.app(),
-                "Settings updated",
-                &format!("{} setting{} changed.", changes.len(), if changes.len() == 1 { "" } else { "s" }),
+                &format!("Updated {} setting{}.", changes.len(), if changes.len() == 1 { "" } else { "s" }),
             );
         }
         for change in changes {

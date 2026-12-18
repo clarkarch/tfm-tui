@@ -221,7 +221,7 @@ fn the_settings_category_shows_the_tabs() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");
@@ -312,7 +312,7 @@ fn a_right_click_on_a_menu_row_runs_it() -> TestResult {
     right_click_text(&app, "Copy");
     app.advance(Duration::from_millis(80));
     assert!(!app.render().text().contains("Move to Trash"), "the menu closes");
-    assert!(wait(&app, "1 item copied"), "the row ran");
+    assert!(wait(&app, "Copied 1 item"), "the row ran");
     Ok(())
 }
 
@@ -709,7 +709,7 @@ fn toggling_row_options_remounts_the_next_menu() -> TestResult {
     app.advance(Duration::from_millis(30));
     app.press("enter");
     app.advance(Duration::from_millis(60));
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
         app.advance(Duration::from_millis(20));
     }
@@ -859,7 +859,7 @@ fn shift_delete_outside_the_trash_reports_and_a_right_click_still_opens() -> Tes
     let noticed = app.wait_until(Duration::from_secs(5), || {
         app.advance(Duration::from_millis(20));
         let text = app.render().text();
-        text.contains("Can't delete") && text.contains("Open Trash first.")
+        text.contains("Can't delete") && text.contains("Trash first.")
     });
     assert!(noticed, "the notice shows:\n{}", app.render().text());
     app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);

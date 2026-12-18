@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn a_fixed_key_hashes_to_a_fixed_name() {
         let key = key("rs", 8, 16);
-        assert_eq!(IconDiskTier::file_name(&key), "fee31e421832f551.tfi");
+        assert_eq!(IconDiskTier::file_name(&key), "fee31c421832f1eb.tfi");
     }
 
     #[test]

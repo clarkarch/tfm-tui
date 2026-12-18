@@ -161,6 +161,24 @@ fn the_overflow_row_survives_a_card_removal() -> TestResult {
 }
 
 #[test]
+fn a_bottom_right_stack_anchors_to_the_bottom_edge() -> TestResult {
+    use tfm::config::notification::{BarStyle, NotificationVerbosity, ToastPosition};
+
+    let app = TestApp::new(80, 20);
+    let tree = TempTree::new("bottom-right")?;
+    let settings =
+        quiet().with_presentation(NotificationVerbosity::All, ToastPosition::BottomRight, BarStyle::Blocks, false);
+    let handle = build(&app, &tree, settings)?;
+    wait_listing(&app);
+    handle.notify(Level::Info, "", "Anchored at the bottom.")?;
+    app.advance(Duration::from_millis(250));
+    let frame = app.render();
+    let (_, y) = find(&frame, "Anchored at the bottom.")?;
+    assert!(y >= 17, "the toast sits at the bottom edge, not the top: row {y}");
+    Ok(())
+}
+
+#[test]
 fn clicks_reach_the_menu_below_a_visible_toast() -> TestResult {
     let app = TestApp::new(120, 30);
     let tree = TempTree::new("below-menu")?;
@@ -204,9 +222,13 @@ fn level_cards_share_the_accent_surface_and_color_the_title() -> TestResult {
 
 #[test]
 fn a_level_card_tints_its_icon_beside_the_title_and_mutes_the_body() -> TestResult {
+    use tfm::config::notification::{BarStyle, NotificationVerbosity, ToastPosition};
+
     let app = TestApp::new(120, 30);
     let tree = TempTree::new("icon")?;
-    let handle = build(&app, &tree, quiet())?;
+    let settings =
+        quiet().with_presentation(NotificationVerbosity::All, ToastPosition::TopRight, BarStyle::Blocks, true);
+    let handle = build(&app, &tree, settings)?;
     wait_listing(&app);
     // Test timers ride the manual clock, so walk past both protocol deadline ticks
     // before any icon cell is read.
@@ -553,7 +575,7 @@ fn a_progress_card_shows_bar_counts_and_plain_controls() -> TestResult {
     app.render();
     let frame = app.render();
     assert!(find(&frame, "Copying").is_ok());
-    assert!(find(&frame, "0/10").is_ok());
+    assert!(find(&frame, "0 of 10 items").is_ok());
     assert!(find(&frame, "Pause").is_ok(), "pause label:\n{}", frame.text());
     assert!(find(&frame, "Cancel").is_ok());
     assert!(frame.text().contains('█') || frame.text().contains('░'), "a block bar is painted");
@@ -585,7 +607,8 @@ fn a_single_item_failure_uses_singular_grammar() -> TestResult {
     app.press("ctrl+d");
     assert!(wait_text(&app, "Couldn't duplicate"));
     let frame = app.render();
-    assert!(frame.text().contains("Kept 0 of 1 item."), "{}", frame.text());
+    assert!(frame.text().contains("1 item"), "{}", frame.text());
+    assert!(!frame.text().contains("1 items"), "{}", frame.text());
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o644))?;
     Ok(())
 }

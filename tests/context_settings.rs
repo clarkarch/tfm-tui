@@ -106,7 +106,7 @@ fn open_page_with(
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");
@@ -370,7 +370,7 @@ fn reset_all_asks_and_restores_the_defaults() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..8 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("enter");

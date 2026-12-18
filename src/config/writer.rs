@@ -190,8 +190,16 @@ pub enum ConfigChange {
     ArchiveIndexCache(crate::thumbs::CacheMode),
     /// Change the toast duration.
     NotificationDurationMs(u16),
+    /// Change which plain-toast levels are shown.
+    NotificationVerbosity(super::notification::NotificationVerbosity),
     /// Change the desktop-notice policy.
     NotificationDesktop(super::notification::DesktopNoticePolicy),
+    /// Change the toast stack corner.
+    NotificationPosition(super::notification::ToastPosition),
+    /// Change the progress bar glyph pair.
+    NotificationBarStyle(super::notification::BarStyle),
+    /// Change whether the level icon column is shown.
+    NotificationShowIcons(bool),
     /// Change whether toast motion is enabled.
     NotificationAnimation(bool),
     /// Replace the complete right-click menu document.
@@ -282,7 +290,11 @@ impl ConfigChange {
             Self::IconCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::IconCache),
             Self::ArchiveIndexCache(_) => ConfigKey::Performance(super::schema::PerformanceKey::ArchiveIndexCache),
             Self::NotificationDurationMs(_) => ConfigKey::Notification(super::schema::NotificationKey::DurationMs),
+            Self::NotificationVerbosity(_) => ConfigKey::Notification(super::schema::NotificationKey::Verbosity),
             Self::NotificationDesktop(_) => ConfigKey::Notification(super::schema::NotificationKey::Desktop),
+            Self::NotificationPosition(_) => ConfigKey::Notification(super::schema::NotificationKey::Position),
+            Self::NotificationBarStyle(_) => ConfigKey::Notification(super::schema::NotificationKey::BarStyle),
+            Self::NotificationShowIcons(_) => ConfigKey::Notification(super::schema::NotificationKey::ShowIcons),
             Self::NotificationAnimation(_) => ConfigKey::Notification(super::schema::NotificationKey::Animation),
             Self::ContextMenuDocument(_) => ConfigKey::ContextMenu(super::schema::ContextMenuKey::Enabled),
         }
@@ -297,6 +309,9 @@ impl ConfigChange {
             Self::StatusBarClick(value) => Some(value.as_str()),
             Self::StatusBarPosition(value) => Some(value.as_str()),
             Self::NotificationDesktop(value) => Some(value.as_str()),
+            Self::NotificationVerbosity(value) => Some(value.as_str()),
+            Self::NotificationPosition(value) => Some(value.as_str()),
+            Self::NotificationBarStyle(value) => Some(value.as_str()),
             Self::DebugOverlayCorner(value) => Some(value.as_str()),
             Self::PreviewInfo(value) => Some(value.as_str()),
             Self::PreviewFolderStyle(value) => Some(value.as_str()),
@@ -363,6 +378,7 @@ impl ConfigChange {
             | Self::IconCache(_)
             | Self::ArchiveIndexCache(_)
             | Self::NotificationDurationMs(_)
+            | Self::NotificationShowIcons(_)
             | Self::NotificationAnimation(_)
             | Self::TerminalHeight(_)
             | Self::TerminalInsideFileView(_)
@@ -426,6 +442,7 @@ impl ConfigChange {
             | Self::StreamedLoading(enabled)
             | Self::SmoothScrolling(enabled)
             | Self::Thumbnails(enabled)
+            | Self::NotificationShowIcons(enabled)
             | Self::NotificationAnimation(enabled)
             | Self::TerminalInsideFileView(enabled)
             | Self::TerminalThemeSync(enabled)
@@ -455,6 +472,9 @@ impl ConfigChange {
             | Self::StatusBarClick(_)
             | Self::StatusBarPosition(_)
             | Self::NotificationDesktop(_)
+            | Self::NotificationVerbosity(_)
+            | Self::NotificationPosition(_)
+            | Self::NotificationBarStyle(_)
             | Self::DebugOverlayCorner(_)
             | Self::PreviewInfo(_)
             | Self::PreviewFolderStyle(_)
@@ -1273,12 +1293,26 @@ mod tests {
             .save(&ConfigChange::NotificationDesktop(crate::config::DesktopNoticePolicy::Off))
             .expect("the policy saves");
         writer.save(&ConfigChange::NotificationAnimation(false)).expect("the animation flag saves");
+        writer
+            .save(&ConfigChange::NotificationVerbosity(crate::config::notification::NotificationVerbosity::Errors))
+            .expect("the verbosity saves");
+        writer
+            .save(&ConfigChange::NotificationPosition(crate::config::notification::ToastPosition::BottomLeft))
+            .expect("the position saves");
+        writer
+            .save(&ConfigChange::NotificationBarStyle(crate::config::notification::BarStyle::Chevrons))
+            .expect("the bar style saves");
+        writer.save(&ConfigChange::NotificationShowIcons(true)).expect("the icon column saves");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["notifications"]["duration-ms"].as_integer(), Some(2500));
         assert_eq!(table["notifications"]["desktop"].as_str(), Some("off"));
         assert_eq!(table["notifications"]["animation"].as_bool(), Some(false));
+        assert_eq!(table["notifications"]["verbosity"].as_str(), Some("errors"));
+        assert_eq!(table["notifications"]["position"].as_str(), Some("bottom-left"));
+        assert_eq!(table["notifications"]["bar-style"].as_str(), Some("chevrons"));
+        assert_eq!(table["notifications"]["show-icons"].as_bool(), Some(true));
         assert_eq!(table["notifications"]["notAKey"].as_bool(), Some(true));
         assert_eq!(table["file-view"]["folder-icons"].as_bool(), Some(false), "other sections survive");
         assert!(contents.contains("# Notification settings."));

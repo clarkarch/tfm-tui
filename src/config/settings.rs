@@ -196,8 +196,16 @@ pub(crate) enum SettingsRowId {
     SmoothScrollMs,
     /// The toast duration.
     NotificationDurationMs,
+    /// Which plain-toast levels are shown.
+    NotificationVerbosity,
     /// The desktop-notice policy.
     NotificationDesktop,
+    /// The toast stack corner.
+    NotificationPosition,
+    /// The progress bar glyph pair.
+    NotificationBarStyle,
+    /// Whether the level icon column is shown.
+    NotificationShowIcons,
     /// Whether toast motion is enabled.
     NotificationAnimation,
     /// Whether thumbnails are generated.
@@ -857,6 +865,17 @@ impl SettingsModel {
                 direction,
                 ConfigChange::NotificationDurationMs,
             )),
+            SettingsRowId::NotificationVerbosity => choice_adjustment(
+                self,
+                &[
+                    super::notification::NotificationVerbosity::All,
+                    super::notification::NotificationVerbosity::Results,
+                    super::notification::NotificationVerbosity::Errors,
+                ],
+                context.notifications().verbosity(),
+                direction,
+                ConfigChange::NotificationVerbosity,
+            ),
             SettingsRowId::NotificationDesktop => {
                 let choices = [
                     super::notification::DesktopNoticePolicy::Auto,
@@ -871,6 +890,35 @@ impl SettingsModel {
                     change: ConfigChange::NotificationDesktop(policy),
                 })
             }
+            SettingsRowId::NotificationPosition => choice_adjustment(
+                self,
+                &[
+                    super::notification::ToastPosition::TopRight,
+                    super::notification::ToastPosition::TopLeft,
+                    super::notification::ToastPosition::BottomRight,
+                    super::notification::ToastPosition::BottomLeft,
+                ],
+                context.notifications().position(),
+                direction,
+                ConfigChange::NotificationPosition,
+            ),
+            SettingsRowId::NotificationBarStyle => choice_adjustment(
+                self,
+                &[
+                    super::notification::BarStyle::Blocks,
+                    super::notification::BarStyle::Brackets,
+                    super::notification::BarStyle::Pipes,
+                    super::notification::BarStyle::Diamonds,
+                    super::notification::BarStyle::Chevrons,
+                ],
+                context.notifications().bar_style(),
+                direction,
+                ConfigChange::NotificationBarStyle,
+            ),
+            SettingsRowId::NotificationShowIcons => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::NotificationShowIcons(!context.notifications().show_icons()),
+            }),
             SettingsRowId::NotificationAnimation => Some(SettingsAdjustment {
                 settings: self.settings.clone(),
                 change: ConfigChange::NotificationAnimation(!context.notifications().animation()),
@@ -1091,10 +1139,11 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one exhaustive assertion over the visible row order")]
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 163);
+        assert_eq!(rows.len(), 167);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1166,29 +1215,33 @@ mod tests {
         assert_eq!(rows[68].id, SettingsRowId::SmoothScrolling);
         assert_eq!(rows[69].id, SettingsRowId::SmoothScrollMs);
         assert_eq!(rows[70].id, SettingsRowId::NotificationDurationMs);
-        assert_eq!(rows[71].id, SettingsRowId::NotificationDesktop);
-        assert_eq!(rows[72].id, SettingsRowId::NotificationAnimation);
-        assert_eq!(rows[73].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[74].id, SettingsRowId::ContextEnabled);
-        assert_eq!(rows[75].id, SettingsRowId::ContextShowIcons);
-        assert_eq!(rows[76].id, SettingsRowId::ContextShowShortcuts);
-        assert_eq!(rows[77].id, SettingsRowId::ContextLabelCounts);
-        assert_eq!(rows[78].id, SettingsRowId::ContextShowHeader);
-        assert_eq!(rows[79].id, SettingsRowId::ContextShowCustomizeRow);
-        assert_eq!(rows[80].id, SettingsRowId::ContextTypeAhead);
-        assert_eq!(rows[81].id, SettingsRowId::ContextAnimateReorder);
-        assert_eq!(rows[82].id, SettingsRowId::ContextReorderMs);
-        assert_eq!(rows[83].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[84].id, SettingsRowId::StreamedLoading);
-        assert_eq!(rows[85].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[86].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[87].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[88].id, SettingsRowId::IconCache);
-        assert_eq!(rows[89].id, SettingsRowId::ArchiveIndexCache);
-        assert_eq!(rows[90].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[91].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[161].id, SettingsRowId::ClearCache);
-        assert_eq!(rows[162].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[71].id, SettingsRowId::NotificationVerbosity);
+        assert_eq!(rows[72].id, SettingsRowId::NotificationDesktop);
+        assert_eq!(rows[73].id, SettingsRowId::NotificationPosition);
+        assert_eq!(rows[74].id, SettingsRowId::NotificationBarStyle);
+        assert_eq!(rows[75].id, SettingsRowId::NotificationShowIcons);
+        assert_eq!(rows[76].id, SettingsRowId::NotificationAnimation);
+        assert_eq!(rows[77].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[78].id, SettingsRowId::ContextEnabled);
+        assert_eq!(rows[79].id, SettingsRowId::ContextShowIcons);
+        assert_eq!(rows[80].id, SettingsRowId::ContextShowShortcuts);
+        assert_eq!(rows[81].id, SettingsRowId::ContextLabelCounts);
+        assert_eq!(rows[82].id, SettingsRowId::ContextShowHeader);
+        assert_eq!(rows[83].id, SettingsRowId::ContextShowCustomizeRow);
+        assert_eq!(rows[84].id, SettingsRowId::ContextTypeAhead);
+        assert_eq!(rows[85].id, SettingsRowId::ContextAnimateReorder);
+        assert_eq!(rows[86].id, SettingsRowId::ContextReorderMs);
+        assert_eq!(rows[87].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[88].id, SettingsRowId::StreamedLoading);
+        assert_eq!(rows[89].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[90].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[91].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[92].id, SettingsRowId::IconCache);
+        assert_eq!(rows[93].id, SettingsRowId::ArchiveIndexCache);
+        assert_eq!(rows[94].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[95].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[165].id, SettingsRowId::ClearCache);
+        assert_eq!(rows[166].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 71);
@@ -2225,6 +2278,7 @@ mod tests {
 #[cfg(test)]
 mod notification_tests {
     use super::tests::context_full;
+    use crate::config::schema::SettingsCategory;
     use crate::config::settings::{SettingDirection, SettingsModel, SettingsRowId};
     use crate::config::writer::ConfigChange;
     use crate::theme::ThemeSettings;
@@ -2243,11 +2297,21 @@ mod notification_tests {
             160,
         );
         let model = SettingsModel::new(ThemeSettings::default());
-        let rows = model.rows("", &context, Some(crate::config::schema::SettingsCategory::Behavior));
+        let rows = model.rows("", &context, Some(SettingsCategory::Notifications));
+        assert_eq!(rows.len(), 7, "every notification row lives in its own category");
         let duration = rows.iter().find(|row| row.id == SettingsRowId::NotificationDurationMs).expect("duration");
         assert_eq!(duration.value, "3000 ms");
+        let verbosity = rows.iter().find(|row| row.id == SettingsRowId::NotificationVerbosity).expect("verbosity");
+        assert_eq!(verbosity.value, "All");
         let desktop = rows.iter().find(|row| row.id == SettingsRowId::NotificationDesktop).expect("desktop");
         assert_eq!(desktop.value, "Auto");
+        assert_eq!(desktop.label, "Desktop notices");
+        let position = rows.iter().find(|row| row.id == SettingsRowId::NotificationPosition).expect("position");
+        assert_eq!(position.value, "Top right");
+        let bar = rows.iter().find(|row| row.id == SettingsRowId::NotificationBarStyle).expect("bar style");
+        assert_eq!(bar.value, "Blocks");
+        let icons = rows.iter().find(|row| row.id == SettingsRowId::NotificationShowIcons).expect("show icons");
+        assert_eq!(icons.value, "Off");
         let animation = rows.iter().find(|row| row.id == SettingsRowId::NotificationAnimation).expect("animation");
         assert_eq!(animation.value, "On");
 
@@ -2257,14 +2321,48 @@ mod notification_tests {
             .change;
         assert_eq!(change, ConfigChange::NotificationDurationMs(3250));
         let change = model
+            .adjust(SettingsRowId::NotificationVerbosity, SettingDirection::Next, &context)
+            .expect("verbosity adjusts")
+            .change;
+        assert_eq!(
+            change,
+            ConfigChange::NotificationVerbosity(crate::config::notification::NotificationVerbosity::Results)
+        );
+        let change = model
             .adjust(SettingsRowId::NotificationDesktop, SettingDirection::Next, &context)
             .expect("desktop adjusts")
             .change;
         assert_eq!(change, ConfigChange::NotificationDesktop(crate::config::DesktopNoticePolicy::Always));
         let change = model
+            .adjust(SettingsRowId::NotificationPosition, SettingDirection::Next, &context)
+            .expect("position adjusts")
+            .change;
+        assert_eq!(change, ConfigChange::NotificationPosition(crate::config::notification::ToastPosition::TopLeft));
+        let change = model
+            .adjust(SettingsRowId::NotificationBarStyle, SettingDirection::Next, &context)
+            .expect("bar style adjusts")
+            .change;
+        assert_eq!(change, ConfigChange::NotificationBarStyle(crate::config::notification::BarStyle::Brackets));
+        let change = model
+            .adjust(SettingsRowId::NotificationShowIcons, SettingDirection::Next, &context)
+            .expect("show icons adjusts")
+            .change;
+        assert_eq!(change, ConfigChange::NotificationShowIcons(true));
+        let change = model
             .adjust(SettingsRowId::NotificationAnimation, SettingDirection::Next, &context)
             .expect("animation adjusts")
             .change;
         assert_eq!(change, ConfigChange::NotificationAnimation(false));
+    }
+
+    #[test]
+    fn the_notifications_category_appears_exactly_once_between_behavior_and_keys() {
+        let categories = SettingsModel::categories();
+        assert_eq!(categories.iter().filter(|category| **category == SettingsCategory::Notifications).count(), 1);
+        let behavior = categories.iter().position(|category| *category == SettingsCategory::Behavior);
+        let notifications = categories.iter().position(|category| *category == SettingsCategory::Notifications);
+        let keys = categories.iter().position(|category| *category == SettingsCategory::Keys);
+        assert!(behavior < notifications && notifications < keys, "the category keeps its schema order");
+        assert_eq!(SettingsCategory::Notifications.label(), "Notifications");
     }
 }

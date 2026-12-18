@@ -7,6 +7,7 @@
 use super::super::ShellRuntime;
 use crate::config::writer::ConfigChange;
 use crate::notify::progress::format_bytes;
+use crate::notify::text::items;
 use crate::theme::ThemeSettings;
 use opentui::prelude::App;
 
@@ -47,14 +48,20 @@ pub(crate) fn clear_cache(runtime: &mut ShellRuntime, app: &App) {
         }
     }
     match failure {
-        Some(error) => runtime.push_error(app, "Couldn't clear cache", &error.to_string()),
+        Some(error) => runtime.push_error(
+            app,
+            &format!("Couldn't clear the cache: {}.", super::super::notify_ops::ended(&error.to_string())),
+        ),
         None if entries == 0 => {
-            runtime.push_info(app, "Nothing to clear", "The cache is already empty.");
+            runtime.push_info(app, "Nothing to clear: the cache is already empty.");
         }
         None => runtime.push_success(
             app,
-            "Cache cleared",
-            &format!("Freed {} from {} item{}.", format_bytes(bytes), entries, if entries == 1 { "" } else { "s" }),
+            &format!(
+                "Cleared the cache: freed {} from {}.",
+                format_bytes(bytes),
+                items(usize::try_from(entries).unwrap_or(usize::MAX))
+            ),
         ),
     }
 }

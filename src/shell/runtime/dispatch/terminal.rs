@@ -25,7 +25,10 @@ pub(crate) fn pixel_resolution(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, widt
 pub(crate) fn exited(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, id: u64, status: crate::terminal::session::Exit) {
     let app = cx.app();
     for notice in runtime.terminal.exited(id, status) {
-        runtime.push_error(app, "Couldn't open terminal", &notice.message);
+        runtime.push_error(
+            app,
+            &format!("Couldn't open the terminal: {}", super::super::notify_ops::ended(&notice.message)),
+        );
     }
     runtime.view.set_terminal_title(&runtime.terminal.title());
     if runtime.terminal.is_exited() && !runtime.state.terminal().keep_open_on_exit() {

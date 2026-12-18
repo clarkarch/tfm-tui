@@ -37,7 +37,8 @@
 mod geometry;
 
 use super::desktop::DesktopOutcome;
-use super::progress::ProgressStart;
+use super::progress::{ProgressSnapshot, ProgressStart};
+use crate::config::notification::{BarStyle, ToastPosition};
 
 /// The visual and severity level of one toast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,39 +118,6 @@ pub struct ToastBody {
     compact_rows: usize,
     expanded_rows: usize,
     can_expand: bool,
-}
-
-impl ToastBody {
-    /// The number of compact body rows.
-    #[must_use]
-    pub const fn compact_rows(&self) -> usize {
-        self.compact_rows
-    }
-
-    /// The number of expanded body rows.
-    #[must_use]
-    pub const fn expanded_rows(&self) -> usize {
-        self.expanded_rows
-    }
-
-    /// Whether the message is cut in the compact view.
-    #[must_use]
-    pub const fn can_expand(&self) -> bool {
-        self.can_expand
-    }
-
-    /// The body lines for the requested presentation.
-    #[must_use]
-    pub fn lines(&self, expanded: bool, budget: usize, measure: &dyn Fn(&str) -> u32) -> Vec<String> {
-        let kept = if expanded { self.expanded_rows } else { self.compact_rows };
-        let mut lines: Vec<String> = self.full_lines.iter().take(kept).cloned().collect();
-        if self.full_lines.len() > kept
-            && let Some(last) = lines.last_mut()
-        {
-            *last = ellipsize(last, budget, measure);
-        }
-        lines
-    }
 }
 
 /// The unit a progress toast counts.
@@ -246,6 +214,12 @@ impl ToastDraft {
     #[must_use]
     pub fn new(level: Level, title: impl Into<String>, message: impl Into<String>) -> Self {
         Self { level, title: title.into(), message: message.into(), sticky: false, outcome: None }
+    }
+
+    /// Build one Style B draft: a single sentence with no title.
+    #[must_use]
+    pub fn sentence(level: Level, text: impl Into<String>) -> Self {
+        Self::new(level, "", text)
     }
 
     /// Mark the draft as sticky.
@@ -418,6 +392,9 @@ pub struct ToastModel {
     duration_ms: u64,
     animation: bool,
     focused: bool,
+    position: ToastPosition,
+    show_icons: bool,
+    bar_style: BarStyle,
 }
 
 impl Default for ToastModel {
@@ -434,6 +411,9 @@ impl Default for ToastModel {
             duration_ms: 3000,
             animation: true,
             focused: true,
+            position: ToastPosition::TopRight,
+            show_icons: false,
+            bar_style: BarStyle::Blocks,
         }
     }
 }
@@ -465,6 +445,51 @@ impl ToastModel {
     /// Replace the focus state.
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
+    }
+
+    /// Replace the stack corner.
+    pub fn set_position(&mut self, position: ToastPosition) {
+        if self.position != position {
+            self.position = position;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Replace the icon column flag.
+    ///
+    /// The flag changes the text budget, so the existing bodies keep their old
+    /// wrap until the next push, relayout, or border change re-wraps them.
+    pub fn set_show_icons(&mut self, show_icons: bool) {
+        if self.show_icons != show_icons {
+            self.show_icons = show_icons;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Replace the progress bar glyph pair.
+    pub fn set_bar_style(&mut self, bar_style: BarStyle) {
+        if self.bar_style != bar_style {
+            self.bar_style = bar_style;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// The stack corner.
+    #[must_use]
+    pub const fn position(&self) -> ToastPosition {
+        self.position
+    }
+
+    /// Whether the level icon column is shown.
+    #[must_use]
+    pub const fn show_icons(&self) -> bool {
+        self.show_icons
+    }
+
+    /// The progress bar glyph pair.
+    #[must_use]
+    pub const fn bar_style(&self) -> BarStyle {
+        self.bar_style
     }
 
     /// The current model revision.
@@ -509,25 +534,6 @@ impl ToastModel {
         self.rewrap(measure)
     }
 
-    fn rewrap(&mut self, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
-        let mut effects = self.evict_for_capacity();
-        let mut bodies = Vec::with_capacity(self.toasts.len());
-        for toast in &self.toasts {
-            bodies.push(self.body(&toast.message, measure));
-        }
-        for (toast, body) in self.toasts.iter_mut().zip(bodies) {
-            toast.body = body;
-        }
-        effects.push(self.bump());
-        effects
-    }
-
-    /// The body rows currently shown for one toast.
-    #[must_use]
-    pub fn body_rows(&self, toast: &Toast) -> usize {
-        if toast.expanded() { toast.body.expanded_rows() } else { toast.body.compact_rows() }
-    }
-
     fn bump(&mut self) -> Effect {
         self.revision = self.revision.wrapping_add(1);
         Effect::Sync
@@ -537,24 +543,14 @@ impl ToastModel {
         self.toasts.iter().position(|toast| toast.id == id)
     }
 
-    fn cap(&self) -> usize {
-        // One row is always kept for the overflow line. A card needs its
-        // chrome plus one body row, and a gap follows every card but the first.
-        const CARD_ROWS: usize = 4;
-        const GAP_ROWS: usize = 1;
-        let card_rows = CARD_ROWS.saturating_add(usize::from(self.border));
-        let available = usize::from(self.height.saturating_sub(1)).saturating_sub(usize::from(self.top_inset()));
-        available.saturating_add(GAP_ROWS).checked_div(card_rows + GAP_ROWS).unwrap_or(0).clamp(1, Self::MAX_VISIBLE)
-    }
-
     /// Make room for one new toast.
     ///
     /// The oldest non-sticky, non-error toast leaves first, then the oldest
     /// non-sticky error, and only then a sticky toast. If every entry is
     /// sticky the oldest one still leaves so a new toast always fits.
-    fn evict_for_capacity(&mut self) -> Vec<Effect> {
+    fn evict_for_capacity(&mut self, incoming_rows: u16) -> Vec<Effect> {
         let mut effects = Vec::new();
-        while self.toasts.len() >= self.cap() {
+        while self.toasts.len() >= self.cap_with(incoming_rows) {
             let evicted = self
                 .toasts
                 .iter()
@@ -582,25 +578,6 @@ impl ToastModel {
         effects
     }
 
-    fn expanded_cap(&self) -> usize {
-        let chrome = 3_u16.saturating_add(self.border);
-        let room = self.height / 2;
-        let available = room.saturating_sub(chrome);
-        usize::from(available.clamp(
-            u16::try_from(Self::COMPACT_ROWS).unwrap_or(u16::MAX),
-            u16::try_from(Self::EXPANDED_ROWS).unwrap_or(u16::MAX),
-        ))
-    }
-
-    fn body(&self, message: &str, measure: &dyn Fn(&str) -> u32) -> ToastBody {
-        let budget = self.text_budget();
-        let wrapped = wrap(message, budget, measure);
-        let expanded_cap = self.expanded_cap();
-        let compact_rows = wrapped.len().min(Self::COMPACT_ROWS);
-        let expanded_rows = wrapped.len().min(expanded_cap.max(compact_rows));
-        ToastBody { can_expand: wrapped.len() > compact_rows, compact_rows, expanded_rows, full_lines: wrapped }
-    }
-
     /// Push one draft: coalesce, enforce the cap, wrap, and arm.
     pub fn push(&mut self, draft: ToastDraft, width: u16, height: u16, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
         self.width = width;
@@ -613,12 +590,17 @@ impl ToastModel {
                 && toast.message == draft.message
         }) {
             let mut effects = Vec::new();
-            let message = self.toasts.get(index).map(|toast| toast.message.clone()).unwrap_or_default();
-            let body = self.body(&message, measure);
+            let (text, fixed) = {
+                let Some(toast) = self.toasts.get_mut(index) else {
+                    return effects;
+                };
+                toast.count = toast.count.saturating_add(1);
+                (toast.body_text(), toast.fixed_rows())
+            };
+            let body = self.body(&text, fixed, measure);
             let Some(toast) = self.toasts.get_mut(index) else {
                 return effects;
             };
-            toast.count = toast.count.saturating_add(1);
             toast.body = body;
             if let Phase::Visible { lifetime: Lifetime::Timed { remaining_ms, generation }, holds } = &mut toast.phase {
                 *remaining_ms = self.duration_ms;
@@ -642,11 +624,14 @@ impl ToastModel {
             return effects;
         }
 
-        let mut effects = self.evict_for_capacity();
+        let fixed = if draft.title.is_empty() { 2 } else { 3 };
+        let body = self.body(&draft.message, fixed, measure);
+        let incoming =
+            u16::try_from(body.compact_rows()).unwrap_or(u16::MAX).saturating_add(fixed).saturating_add(self.border);
+        let mut effects = self.evict_for_capacity(incoming);
 
         let id = ToastId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        let body = self.body(&draft.message, measure);
         let lifetime = if draft.sticky {
             Lifetime::Sticky
         } else {
@@ -886,11 +871,13 @@ impl ToastModel {
         let ProgressStart { verb, unit, total, control, width, height, measure } = start;
         self.width = width;
         self.height = height;
-        let mut effects = self.evict_for_capacity();
+        let message = ProgressSnapshot { done: 0, total, unit }.sentence(&verb, ProgressStatus::Running);
+        let body = self.body(&message, 6, measure);
+        let incoming =
+            u16::try_from(body.compact_rows()).unwrap_or(u16::MAX).saturating_add(6).saturating_add(self.border);
+        let mut effects = self.evict_for_capacity(incoming);
         let id = ToastId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        let message = String::new();
-        let body = self.body(&message, measure);
         self.toasts.push(Toast {
             id,
             level: Level::Info,
@@ -909,63 +896,70 @@ impl ToastModel {
     }
 
     /// Apply one progress counter or state event.
+    ///
+    /// Every event rebuilds the sentence and re-wraps the body, so the card
+    /// grows and shrinks with its text.
     pub fn progress(&mut self, id: ToastId, event: ProgressEvent, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
         let Some(index) = self.find(id) else {
             return Vec::new();
         };
-        let Some(toast) = self.toasts.get_mut(index) else {
-            return Vec::new();
-        };
-        let ToastKind::Progress { done, total, status, .. } = &mut toast.kind else {
-            return Vec::new();
-        };
         let mut effects = Vec::new();
-        match event {
-            ProgressEvent::Counted { done: next, total: next_total } => {
-                *done = next;
-                if let Some(next_total) = next_total {
-                    *total = Some(next_total);
+        {
+            let Some(toast) = self.toasts.get_mut(index) else {
+                return Vec::new();
+            };
+            let ToastKind::Progress { done, total, status, .. } = &mut toast.kind else {
+                return Vec::new();
+            };
+            match event {
+                ProgressEvent::Counted { done: next, total: next_total } => {
+                    *done = next;
+                    if let Some(next_total) = next_total {
+                        *total = Some(next_total);
+                    }
                 }
-                effects.push(self.bump());
-            }
-            ProgressEvent::Paused => {
-                *status = ProgressStatus::Paused;
-                effects.push(self.bump());
-            }
-            ProgressEvent::Resumed => {
-                *status = ProgressStatus::Running;
-                effects.push(self.bump());
-            }
-            ProgressEvent::Settled(outcome) => {
-                *status = match outcome {
-                    ProgressOutcome::Done => ProgressStatus::Done,
-                    ProgressOutcome::Failed => ProgressStatus::Failed,
-                    ProgressOutcome::Cancelled => ProgressStatus::Cancelled,
-                };
-                if matches!(outcome, ProgressOutcome::Done | ProgressOutcome::Cancelled) {
-                    // Keep pointer and expansion holds; only the focus hold is
-                    // rebuilt for the new timed phase.
-                    let mut holds = match &toast.phase {
-                        Phase::Visible { holds, .. } => holds.clone(),
-                        Phase::Fading { .. } => std::collections::BTreeSet::new(),
+                ProgressEvent::Paused => *status = ProgressStatus::Paused,
+                ProgressEvent::Resumed => *status = ProgressStatus::Running,
+                ProgressEvent::Settled(outcome) => {
+                    *status = match outcome {
+                        ProgressOutcome::Done => ProgressStatus::Done,
+                        ProgressOutcome::Failed => ProgressStatus::Failed,
+                        ProgressOutcome::Cancelled => ProgressStatus::Cancelled,
                     };
-                    let _ = holds.remove(&HoldReason::Unfocused);
-                    if !self.focused {
-                        let _ = holds.insert(HoldReason::Unfocused);
-                    }
-                    toast.phase =
-                        Phase::Visible { lifetime: Lifetime::Timed { remaining_ms: 1000, generation: 1 }, holds };
-                    if self.focused && !toast.expanded() {
-                        effects.push(Effect::ArmExpiry { id, generation: 1, after_ms: 1000 });
+                    if matches!(outcome, ProgressOutcome::Done | ProgressOutcome::Cancelled) {
+                        // Keep pointer and expansion holds; only the focus hold
+                        // is rebuilt for the new timed phase.
+                        let mut holds = match &toast.phase {
+                            Phase::Visible { holds, .. } => holds.clone(),
+                            Phase::Fading { .. } => std::collections::BTreeSet::new(),
+                        };
+                        let _ = holds.remove(&HoldReason::Unfocused);
+                        if !self.focused {
+                            let _ = holds.insert(HoldReason::Unfocused);
+                        }
+                        toast.phase =
+                            Phase::Visible { lifetime: Lifetime::Timed { remaining_ms: 1000, generation: 1 }, holds };
+                        if self.focused && !toast.expanded() {
+                            effects.push(Effect::ArmExpiry { id, generation: 1, after_ms: 1000 });
+                        }
                     }
                 }
-                let body = self.toasts.get(index).map(|toast| self.body(&toast.message, measure));
-                if let (Some(toast), Some(body)) = (self.toasts.get_mut(index), body) {
-                    toast.body = body;
-                }
-                effects.push(self.bump());
             }
         }
+        let sentence = self.toasts.get(index).and_then(|toast| match &toast.kind {
+            ToastKind::Progress { verb, done, total, unit, status, .. } => {
+                Some(ProgressSnapshot { done: *done, total: *total, unit: *unit }.sentence(verb, *status))
+            }
+            ToastKind::Plain => None,
+        });
+        if let Some(sentence) = sentence {
+            let body = self.body(&sentence, 6, measure);
+            if let Some(toast) = self.toasts.get_mut(index) {
+                toast.message = sentence;
+                toast.body = body;
+            }
+        }
+        effects.push(self.bump());
         effects
     }
 
@@ -1013,12 +1007,6 @@ pub enum ProgressOutcome {
     Failed,
     /// Cancelled.
     Cancelled,
-}
-
-use crate::text::{ellipsize, wrap};
-
-fn body_rows(toast: &Toast) -> usize {
-    if toast.expanded() { toast.body.expanded_rows() } else { toast.body.compact_rows() }
 }
 
 /// A simple ASCII and wide-character measure for model-only tests.
@@ -1348,7 +1336,7 @@ mod tests {
         model.push(ToastDraft::new(Level::Info, "a", "/a/very/long/path/without/spaces"), 10, 24, &width);
         assert_eq!(model.card_width(), 10);
         assert!(model.card_width() <= 10);
-        assert_eq!(model.text_budget(), 5);
+        assert_eq!(model.text_budget(), 8, "a hidden icon column gives its cells back to the text");
         let lines = model.toasts()[0].body().lines(false, model.text_budget(), &width);
         assert!(lines.len() <= ToastModel::COMPACT_ROWS);
         assert!(lines[lines.len() - 1].ends_with('…'));
@@ -1357,6 +1345,11 @@ mod tests {
         model.relayout(80, 24, &width);
         assert_eq!(model.card_width(), 32);
         assert_eq!(model.right_inset(), 2);
+
+        let mut icons = ToastModel::default();
+        icons.set_show_icons(true);
+        icons.push(ToastDraft::new(Level::Info, "a", "/a/very/long/path/without/spaces"), 10, 24, &width);
+        assert_eq!(icons.text_budget(), 5, "the icon column and its gap take three cells");
     }
 
     #[test]
@@ -1502,5 +1495,85 @@ mod tests {
         if let ToastKind::Progress { status, .. } = model.toasts()[0].kind() {
             assert_eq!(*status, ProgressStatus::Failed);
         }
+    }
+
+    #[test]
+    fn a_sentence_draft_has_no_title() {
+        let draft = ToastDraft::sentence(Level::Error, "Couldn't open a.txt: Permission denied.");
+        assert_eq!(draft.title, "");
+        assert_eq!(draft.message, "Couldn't open a.txt: Permission denied.");
+    }
+
+    #[test]
+    fn a_one_line_sentence_card_is_body_plus_two() {
+        let mut model = ToastModel::default();
+        model.push(ToastDraft::sentence(Level::Info, "Copied 3 items."), 80, 24, &width);
+        assert_eq!(model.toasts()[0].body().compact_rows(), 1);
+        assert_eq!(model.card_height(&model.toasts()[0]), 3, "one body row plus two padding rows");
+        let _ = model.set_border(2, &width);
+        assert_eq!(model.card_height(&model.toasts()[0]), 5, "the border adds two rows");
+    }
+
+    #[test]
+    fn a_one_line_progress_card_is_seven_rows() {
+        let mut model = ToastModel::default();
+        let control: Arc<dyn ProgressControl> = FakeControl::new();
+        let _ = start_progress(&mut model, ProgressUnit::Members, Some(5), control);
+        let toast = &model.toasts()[0];
+        assert_eq!(toast.body().compact_rows(), 1);
+        assert_eq!(model.card_height(toast), 7, "one body row, the bar, the controls, both blanks, and padding");
+        let _ = model.set_border(2, &width);
+        assert_eq!(model.card_height(&model.toasts()[0]), 9);
+    }
+
+    #[test]
+    fn a_progress_event_rewraps_the_sentence() {
+        let mut model = ToastModel::default();
+        let control: Arc<dyn ProgressControl> = FakeControl::new();
+        let (id, _) = start_progress(&mut model, ProgressUnit::Members, Some(5), control);
+        model.progress(id, ProgressEvent::Counted { done: 2, total: Some(5) }, &width);
+        assert_eq!(model.toasts()[0].message(), "Copying 2 of 5 items.");
+        model.progress(id, ProgressEvent::Paused, &width);
+        assert_eq!(model.toasts()[0].message(), "Copying 2 of 5 items, paused.");
+        model.progress(id, ProgressEvent::Settled(ProgressOutcome::Done), &width);
+        assert_eq!(model.toasts()[0].message(), "Copied 2 items.");
+    }
+
+    #[test]
+    fn a_coalesced_sentence_renders_the_count_in_front() {
+        let mut model = ToastModel::default();
+        model.push(ToastDraft::sentence(Level::Error, "Couldn't open a.txt: Permission denied."), 80, 24, &width);
+        model.push(ToastDraft::sentence(Level::Error, "Couldn't open a.txt: Permission denied."), 80, 24, &width);
+        assert_eq!(model.toasts()[0].count(), 2);
+        let lines = model.toasts()[0].body().lines(false, model.text_budget(), &width);
+        assert!(lines[0].starts_with("×2 Couldn't open"), "{lines:?}");
+    }
+
+    #[test]
+    fn every_position_anchors_on_its_side() {
+        use crate::config::notification::ToastPosition;
+        let mut model = ToastModel::default();
+        model.set_position(ToastPosition::TopRight);
+        assert_eq!(model.right_inset(), 2);
+        assert_eq!(model.left_inset(), model.width - model.card_width() - 2);
+        model.set_position(ToastPosition::TopLeft);
+        assert_eq!(model.left_inset(), 2);
+        assert_eq!(model.right_inset(), model.width - model.card_width() - 2);
+        model.set_position(ToastPosition::BottomRight);
+        assert!(model.position().is_bottom());
+        assert_eq!(model.right_inset(), 2, "a bottom corner keeps the same horizontal anchor");
+    }
+
+    #[test]
+    fn a_tall_progress_card_lowers_the_visible_cap() {
+        let mut model = ToastModel::default();
+        for index in 0..3 {
+            model.push(ToastDraft::new(Level::Info, format!("a{index}"), "a"), 80, 24, &width);
+        }
+        let before = model.cap();
+        let control: Arc<dyn ProgressControl> = FakeControl::new();
+        let _ = start_progress(&mut model, ProgressUnit::Members, Some(5), control);
+        assert!(model.cap() < before, "the progress card is taller than a plain one");
+        assert!(model.toasts().len() <= model.cap(), "the stack never exceeds the new cap");
     }
 }

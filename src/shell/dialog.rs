@@ -638,6 +638,28 @@ impl Dialog {
         }
     }
 
+    /// Moves the action cursor to one flat action index under the pointer.
+    ///
+    /// The index is clamped to the action count, so a stale hover can never
+    /// point past the rows. A disabled action may take the cursor; activation
+    /// stays blocked by [`Self::apply_enabled`] at the call site.
+    pub fn action_hover(&mut self, index: usize) {
+        let total = self.actions().len();
+        if total == 0 {
+            return;
+        }
+        let index = index.min(total - 1);
+        if let DialogKind::Command(editor) = &mut self.kind {
+            let actions: Vec<EditorField> =
+                EditorField::fields(editor.existing).into_iter().filter(|field| field.is_action()).collect();
+            if let Some(field) = actions.get(index) {
+                editor.focus = *field;
+            }
+            return;
+        }
+        self.selected = index;
+    }
+
     /// Settles one picker generation. Returns whether it applied.
     pub fn settle_picker(&mut self, generation: u64, outcome: PickerOutcome) -> bool {
         self.picker_mut().is_some_and(|picker| picker.settle(generation, outcome))
@@ -924,6 +946,32 @@ mod tests {
         assert_eq!(dialog.selected(), 4);
         dialog.move_selection(Move::Up);
         assert_eq!(dialog.selected(), 1, "up returns to the same column");
+    }
+
+    #[test]
+    fn hovering_an_action_moves_the_cursor_and_clamps() {
+        let mut dialog = Dialog::conflict("a.txt", true);
+        assert_eq!(dialog.selected(), 1, "the conflict starts on Keep both");
+        dialog.action_hover(4);
+        assert_eq!(dialog.selected(), 4, "hover sets the same cursor the arrows move");
+        dialog.action_hover(99);
+        assert_eq!(dialog.selected(), 5, "a stale index clamps to the last action");
+    }
+
+    #[test]
+    fn hovering_an_action_focuses_it_in_the_command_editor() {
+        let mut dialog = Dialog::command(CommandEditor::new());
+        dialog.action_hover(2);
+        assert_eq!(dialog.editor().map(|editor| editor.focus), Some(EditorField::Cancel));
+    }
+
+    #[test]
+    fn a_disabled_action_can_take_the_cursor_but_stays_unactivatable() {
+        let mut dialog = Dialog::bulk(vec![std::path::PathBuf::from("/a.txt")]);
+        assert!(!dialog.apply_enabled(), "an empty stem keeps Rename disabled");
+        dialog.action_hover(1);
+        assert_eq!(dialog.selected(), 1, "the disabled action still takes the cursor");
+        assert!(!dialog.apply_enabled(), "activation stays blocked by the enabled check");
     }
 
     #[test]
