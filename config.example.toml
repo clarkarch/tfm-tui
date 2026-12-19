@@ -81,6 +81,8 @@ recursive-search = false           # Search every folder inside this one, not ju
 match-highlight = true             # Tint the matched characters in search results.
 hidden-muted = true                # Dim dotfiles and their icons.
 folder-icons = true                # Show identity, lock, and link artwork on folder tiles.
+tab-bar = false                    # Always show the tab strip, even with one tab.
+dual-pane = false                  # Show two file panes side by side.
 
 [sidebar]
 # Places sidebar settings.
@@ -149,6 +151,7 @@ loading-delay-ms = 150             # Delay before the loading screen appears, fr
 wheel-step = 1                     # Wheel notch step, from 1 to 20: rows in list view, cells in grid view.
 smooth-scrolling = false           # Glide wheel notches and focus reveals instead of jumping.
 smooth-scroll-ms = 160             # How long a scroll takes to settle, from 0 to 800; 0 is instant.
+restore-session = false            # Reopen the last session's tabs on startup.
 
 [notifications]
 # Notification settings.
@@ -229,6 +232,7 @@ preset = "tfm"                     # Choose the TfM or Yazi shortcuts.
 # "pane.switch" = ["tab"]          # Move focus to the other pane.
 # "pane.copy" = ["f5"]             # Copy the selection to the other pane.
 # "pane.move" = ["f6"]             # Move the selection to the other pane.
+# "pane.open" = []                 # Open the focused item in the other pane.
 # terminal actions
 # "terminal.toggle" = ["f4", "ctrl+`"]# Open or close the shell.
 # archive actions

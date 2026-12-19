@@ -3,18 +3,15 @@
   "files": {
     "src/browser/mod.rs": 1127,
     "src/config/context_menu/mod.rs": 972,
-    "src/config/loader.rs": 1263,
-    "src/config/schema/mod.rs": 2323,
-    "src/config/settings.rs": 779,
-    "src/config/writer.rs": 831,
+    "src/config/loader.rs": 1217,
+    "src/config/schema/mod.rs": 2160,
+    "src/config/settings.rs": 725,
+    "src/config/writer.rs": 813,
     "src/icons/state.rs": 833,
     "src/notify/model.rs": 753,
     "src/ops/mod.rs": 814,
     "src/shell/context_menu_view.rs": 618,
     "src/shell/context_settings_view.rs": 750,
-    "src/shell/runtime/settings.rs": 647,
-    "src/shell/state/mod.rs": 603,
-    "src/shell/state/settings.rs": 671,
     "src/shell/top_bar.rs": 745,
     "src/theme/assets.rs": 3648
   }

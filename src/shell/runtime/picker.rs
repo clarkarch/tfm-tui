@@ -119,7 +119,7 @@ impl ShellRuntime {
 
     /// The focused file, when the file area holds one that is not a folder.
     pub(super) fn open_with_target(&self) -> Option<PathBuf> {
-        let crate::browser::Focus::Entry { path, .. } = self.browser.focus() else {
+        let crate::browser::Focus::Entry { path, .. } = self.active_pane().tabs.browser().focus() else {
             return None;
         };
         let is_file = crate::sys::stat::stat(path).is_ok_and(|stat| !crate::sys::stat::is_dir(&stat));

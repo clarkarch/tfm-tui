@@ -4,12 +4,13 @@
 //! router and the effect sink live in the parent module.
 
 use super::{
-    App, AppProxy, Arc, Browser, CaptureGate, ClickState, ConfigWriter, Engine, GraphicsSupport, GridView, KeyBindings,
-    ListView, Location, MenuView, NotificationApi, OpEventSink, ResolveState, RuntimeEvent, SaveState, ShellEvent,
-    ShellLayout, ShellNotice, ShellNoticeKind, ShellRuntime, ShellStartup, ShellState, ShellView, SidebarView,
-    StatusModel, Target, ThemeController, ThumbnailState, ToastGate, ToastView, TopBarView, effects, icons, input,
-    navigation, places, theme_adapter, topbar, watch,
+    App, AppProxy, Arc, Browser, CaptureGate, ConfigWriter, Engine, GraphicsSupport, GridView, KeyBindings, ListView,
+    Location, MenuView, NotificationApi, OpEventSink, ResolveState, RuntimeEvent, SaveState, ShellEvent, ShellLayout,
+    ShellNotice, ShellNoticeKind, ShellRuntime, ShellStartup, ShellState, ShellView, SidebarView, Target,
+    ThemeController, ThumbnailState, ToastGate, ToastView, TopBarView, effects, icons, input, navigation, places,
+    theme_adapter, topbar,
 };
+use crate::panes::layout::PaneSide;
 
 impl ShellRuntime {
     #[allow(clippy::too_many_lines, reason = "one startup sequence keeps every mount and guard in order")]
@@ -75,13 +76,17 @@ impl ShellRuntime {
         );
         view.apply_theme(open_theme);
         view.show_sidebar_title(state.sidebar().title());
-        view.apply_layout(ShellLayout::calculate(
+        view.apply_layout(
+            ShellLayout::calculate(
+                state.viewport(),
+                state.sidebar_width(),
+                state.preview_open(),
+                state.preview_width(),
+                state.terminal().height(),
+            ),
             state.viewport(),
-            state.sidebar_width(),
-            state.preview_open(),
-            state.preview_width(),
-            state.terminal().height(),
-        ));
+            false,
+        );
         let terminal_open = state.terminal_open();
         view.set_terminal_visible(terminal_open);
         let embedded_terminal =
@@ -92,7 +97,7 @@ impl ShellRuntime {
         embedded_terminal.sync_theme(&resolved, state.transparent_bg());
         view.set_notice(state.notice());
         let initial_focus = state.focus_target();
-        view.set_focus(initial_focus);
+        view.set_focus(initial_focus, PaneSide::First);
 
         let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport(), ui.style());
         menu.apply_theme(open_theme);
@@ -135,19 +140,33 @@ impl ShellRuntime {
         thumbs.set_cell(cell.width(), cell.height());
         icon_runtime.set_raster_workers(thumbs.cpu(), proxy.clone());
 
-        let grid = GridView::new(app, proxy, resolved);
-        let list = ListView::new(app, proxy, resolved);
-        view.mount_file_area(grid.widget(), list.widget());
+        let grid = GridView::new(app, proxy, resolved, PaneSide::First);
+        let list = ListView::new(app, proxy, resolved, PaneSide::First);
+        view.mount_file_area(PaneSide::First, grid.widget(), list.widget());
         let sidebar_view = SidebarView::new(app, proxy);
         view.mount_sidebar(sidebar_view.widget());
         let top_bar = TopBarView::new(app, proxy, &open_theme);
-        view.mount_top_bar(top_bar.widget());
+        view.mount_top_bar(PaneSide::First, top_bar.widget());
+        let tab_strip = crate::shell::tab_strip_view::TabStripView::new(app, proxy, PaneSide::First);
+        view.mount_tab_strip(PaneSide::First, tab_strip.widget());
         let (browser_state, effect) = Browser::start_with_selection(
             Location::Directory(target.directory.clone()),
             browser.preferences(),
             target.selected.clone(),
         );
         let history = navigation::seed_history(target);
+        let first_tabs = crate::panes::tabs::TabSet::new(browser_state, history);
+        // The second pane starts as a full copy: its own tab set, views, and
+        // jobs. The first enable seeds it from the active pane, and later
+        // enables keep wherever the user took it.
+        let second_tabs = first_tabs.clone();
+        let second_grid = GridView::new(app, proxy, resolved, PaneSide::Second);
+        let second_list = ListView::new(app, proxy, resolved, PaneSide::Second);
+        view.mount_file_area(PaneSide::Second, second_grid.widget(), second_list.widget());
+        let second_top_bar = TopBarView::new(app, proxy, &open_theme);
+        view.mount_top_bar(PaneSide::Second, second_top_bar.widget());
+        let second_tab_strip = crate::shell::tab_strip_view::TabStripView::new(app, proxy, PaneSide::Second);
+        view.mount_tab_strip(PaneSide::Second, second_tab_strip.widget());
 
         let (places_state, places_environment) = places::bootstrap_places(places, sidebar.visibility());
 
@@ -179,21 +198,26 @@ impl ShellRuntime {
             save,
             config_watch: None,
             config_retry: None,
+            session_timer: None,
+            session_generation: 0,
+            session_pool: None,
             config_signature: None,
             config_file_signature: None,
             config_watch_error: false,
             resolve,
-            browser: browser_state,
+            panes: [
+                super::pane::PaneRuntime::new(first_tabs, grid, list, top_bar, tab_strip),
+                super::pane::PaneRuntime::new(second_tabs, second_grid, second_list, second_top_bar, second_tab_strip),
+            ],
+            layout: crate::panes::layout::PaneLayoutState::new(crate::panes::layout::PaneLayout::Single),
+            pane_stops_gate: input::PaneStopsGate::new(crate::panes::layout::PaneStops::default()),
             places: places_state,
             places_environment,
             root_label,
             devices_probe,
             device_generation: 0,
-            grid,
-            list,
             sidebar: sidebar_view,
             keybindings,
-            click_state: ClickState::None,
             dnd: crate::dnd::Dnd::new(),
             remote: super::dnd_remote::Remote::default(),
             dnd_timer: None,
@@ -206,34 +230,11 @@ impl ShellRuntime {
             type_search_gate: input::TypeSearchGate::new(browser.type_to_search()),
             search_arrow_gate: input::SearchArrowGate::new(browser.search_arrow_navigation()),
             proxy: proxy.clone(),
-            search_timer: None,
-            search_cancel: None,
-            search_pool: None,
-            listing_pool: None,
-            listing_cancel: None,
             listing_backend,
-            watch: watch::FolderWatch::off(),
-            loading_timer: None,
-            stats_timer: None,
-            listing_generation: 0,
-            stats_fetched: std::collections::BTreeSet::new(),
-            stats_failed: std::collections::BTreeSet::new(),
-            stats_in_flight: std::collections::BTreeSet::new(),
-            stats_complete: false,
-            stats_full_requested: false,
-            stats_full_scan: false,
-            stats_invalidated: false,
             settled: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             focus: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             device_pool: None,
             reaper: None,
-            spinner_timer: None,
-            spinner_frame: 0,
-            hovered: None,
-            history,
-            top_bar,
-            status: StatusModel::new(),
-            status_timer: None,
             memory_timer: None,
             icons_pending,
             notify,
@@ -271,7 +272,14 @@ impl ShellRuntime {
         effects::overlay::apply(&mut runtime, app, visible, corner);
         runtime.sync_file_area(app);
         runtime.sync_watch(app);
-        runtime.apply_browser_effect(app, effect);
+        let restored = runtime.state.restore_session() && !target.explicit && runtime.restore_session(app);
+        if !restored {
+            runtime.apply_browser_effect(app, effect);
+        }
+        // The setting is authoritative at startup: a restored split cannot
+        // override a configured single pane, and a configured split shows the
+        // remembered second pane after a single-pane session.
+        runtime.set_dual_pane(app, runtime.state.dual_pane());
         if runtime.places_environment.is_none() {
             runtime.show_notice(app, "No home folder is set; places are unavailable.".to_owned());
         }

@@ -98,11 +98,22 @@ impl Rows {
         } else {
             ThumbnailPriority::Backlog
         };
-        let decision =
-            context.thumbs.decide(self.style.view_mode(), index, entry, thumb_cells, context.generation, priority);
+        let decision = context.thumbs.decide(
+            context.side,
+            self.style.view_mode(),
+            index,
+            entry,
+            thumb_cells,
+            context.generation,
+            priority,
+        );
         let editing = context.inline.map(InlineEdit::editing_path) == Some(entry.path.as_path());
 
+        // Thumbnails mount raw cached pixels, so the scrim shade reaches them
+        // here, at mount time, instead of through the icon runtime.
+        let scrim = context.icon_runtime.scrim_shade();
         let Some(slot) = self.pool.get_mut(at) else { return };
+        slot.icon.set_scrim_shade(scrim);
         if slot.mounted_index != Some(index) {
             // A slide can present a slot the hook could not mount.
             slot.index.set(index);

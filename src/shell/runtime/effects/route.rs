@@ -44,6 +44,8 @@ impl ShellRuntime {
     pub(in crate::shell::runtime) fn apply_effect(&mut self, app: &App, effect: ShellEffect) {
         match effect {
             ShellEffect::Focus(target) => super::focus::focus(self, app, target),
+            ShellEffect::ActivatePane(side) => super::focus::activate_pane(self, app, side),
+            ShellEffect::ClearPaneSelection(side) => self.clear_pane_selection(app, side),
             ShellEffect::ContextMenuChanged => super::context::changed(self, app),
             ShellEffect::ContextMenuClosed => super::context::closed(self, app),
             ShellEffect::ContextPageChanged => super::menu::page_changed(self, app),

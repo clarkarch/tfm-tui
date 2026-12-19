@@ -28,6 +28,9 @@ pub(in crate::shell::runtime) fn sync(runtime: &mut ShellRuntime, app: &App) -> 
     let changed = runtime.icon_runtime.set_scrim_shade(plan.shade());
     if changed {
         runtime.repaint_icon_surfaces(app);
+        // The preview image mounts raw cached pixels too, so it needs the same
+        // remount the file rows get from the generation bump.
+        runtime.remount_preview_thumbnail();
     }
     changed
 }

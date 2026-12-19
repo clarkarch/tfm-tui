@@ -21,15 +21,16 @@ pub(crate) fn bar_transient_expired(runtime: &mut ShellRuntime, app: &App, gener
 
 pub(crate) fn apply_event(runtime: &mut ShellRuntime, app: &App, event: StatusEvent) {
     let settings = runtime.state.status_bar();
-    for effect in runtime.status.transition(event, settings) {
+    for effect in runtime.active_pane_mut().status.transition(event, settings) {
         match effect {
             StatusEffect::Repaint => runtime.sync_file_area(app),
             StatusEffect::Deadline(generation) => {
                 cancel_timer(runtime, app);
                 let proxy = runtime.proxy.clone();
                 let ms = u64::from(runtime.state.status_bar().transient_ms());
-                runtime.status_timer = Some(app.set_timeout(Duration::from_millis(ms), move |_| {
-                    let _ = proxy.send(super::super::RuntimeEvent::StatusBarTransientExpired { generation });
+                let side = runtime.active_side();
+                runtime.active_pane_mut().status_timer = Some(app.set_timeout(Duration::from_millis(ms), move |_| {
+                    let _ = proxy.send(super::super::RuntimeEvent::StatusBarTransientExpired { side, generation });
                 }));
             }
         }
@@ -60,7 +61,7 @@ pub(crate) fn show_progress(runtime: &mut ShellRuntime, app: &App, stage: Progre
     if !runtime.state.status_bar().transient() {
         return;
     }
-    let message = StatusMessage::Progress { stage, frame: runtime.spinner_frame };
+    let message = StatusMessage::Progress { stage, frame: runtime.active_pane().spinner_frame };
     apply_event(runtime, app, StatusEvent::ProgressUpdated(message));
 }
 
@@ -81,7 +82,7 @@ pub(crate) fn clear_progress(runtime: &mut ShellRuntime, app: &App) {
 
 /// Return the bar to its summary after a gesture, if a drag owned it.
 pub(crate) fn clear(runtime: &mut ShellRuntime, app: &App) {
-    if !runtime.status.is_drag() {
+    if !runtime.active_pane_mut().status.is_drag() {
         return;
     }
     apply_event(runtime, app, StatusEvent::TransientCleared);
@@ -89,7 +90,7 @@ pub(crate) fn clear(runtime: &mut ShellRuntime, app: &App) {
 
 /// Cancel the running status transient timer.
 pub(crate) fn cancel_timer(runtime: &mut ShellRuntime, app: &App) {
-    if let Some(timer) = runtime.status_timer.take() {
+    if let Some(timer) = runtime.active_pane_mut().status_timer.take() {
         app.cancel_timer(timer);
     }
 }

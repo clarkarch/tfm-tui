@@ -180,6 +180,8 @@ pub(crate) struct RowPaint<'a> {
     pub(crate) smooth_scrolling: bool,
     /// The drain budget for one scroll burst in milliseconds.
     pub(crate) smooth_scroll_ms: u16,
+    /// The pane whose rows this pass paints.
+    pub(crate) side: crate::panes::layout::PaneSide,
     /// One owner per visible thumbnail slot.
     pub(crate) thumbs: &'a mut ThumbnailState,
 }
@@ -206,6 +208,7 @@ struct RowContext<'a> {
     inline: Option<&'a InlineEdit>,
     drop_hover: Option<&'a Target>,
     thumbs: &'a mut ThumbnailState,
+    side: crate::panes::layout::PaneSide,
 }
 
 /// What one row was last mounted with.
@@ -269,6 +272,7 @@ struct Rows {
     focused: Option<u32>,
     hovered: Option<u32>,
     style: RowStyle,
+    side: crate::panes::layout::PaneSide,
     stride: u32,
     entry_count: u32,
     viewport_rows: u32,
@@ -386,12 +390,18 @@ impl RowView {
     }
 
     /// Build the scrollable container for one style.
-    pub(crate) fn new(app: &App, proxy: &AppProxy, resolved: ResolvedTheme, style: RowStyle) -> Self {
+    pub(crate) fn new(
+        app: &App,
+        proxy: &AppProxy,
+        resolved: ResolvedTheme,
+        style: RowStyle,
+        side: crate::panes::layout::PaneSide,
+    ) -> Self {
         let scroll = ScrollBox::new(app).direction(FlexDirection::Column).gap(0).focusable(false);
         let wheel_cells = Rc::new(Cell::new(1));
         let empty_proxy = proxy.clone();
         scroll.on_click(move |_, _| {
-            let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick);
+            let _ = empty_proxy.send(RuntimeEvent::FileEmptyClick { side });
         });
         // The three left arms arm, extend, and commit a rubber band. They do
         // not stop propagation, so the click that ends a press without motion
@@ -399,17 +409,17 @@ impl RowView {
         let empty_pointer = proxy.clone();
         scroll.on_mouse(move |cx, event| match event.kind {
             opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left) => {
-                let _ = empty_pointer.send(RuntimeEvent::BackgroundPress { column: event.x, row: event.y });
+                let _ = empty_pointer.send(RuntimeEvent::BackgroundPress { side, column: event.x, row: event.y });
             }
             opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left) => {
-                let _ = empty_pointer.send(RuntimeEvent::BackgroundDrag { column: event.x, row: event.y });
+                let _ = empty_pointer.send(RuntimeEvent::BackgroundDrag { side, column: event.x, row: event.y });
             }
             opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left) => {
-                let _ = empty_pointer.send(RuntimeEvent::BackgroundRelease { column: event.x, row: event.y });
+                let _ = empty_pointer.send(RuntimeEvent::BackgroundRelease { side, column: event.x, row: event.y });
             }
             opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Right) => {
                 cx.stop_propagation();
-                let _ = empty_pointer.send(RuntimeEvent::ContextEmptyClick { column: event.x, row: event.y });
+                let _ = empty_pointer.send(RuntimeEvent::ContextEmptyClick { side, column: event.x, row: event.y });
             }
             _ => {}
         });
@@ -435,6 +445,7 @@ impl RowView {
                 focused: None,
                 hovered: None,
                 style,
+                side,
                 stride: 1,
                 entry_count: 0,
                 viewport_rows: 1,
@@ -643,6 +654,14 @@ impl RowView {
         Some(slot.icon.presentation())
     }
 
+    /// Whether one index's icon currently carries the scrim exemption, for tests.
+    #[cfg(test)]
+    pub(crate) fn icon_dim_exempt(&self, index: u32) -> Option<bool> {
+        let rows = self.rows.borrow();
+        let slot = rows.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        Some(slot.icon.is_dim_exempt())
+    }
+
     /// The raster cell box for one index, for tests.
     #[cfg(test)]
     pub(crate) fn icon_raster_cells(&self, index: u32) -> Option<(u16, u16)> {
@@ -838,6 +857,7 @@ impl RowView {
             inline,
             drop_hover,
             thumbs: paint.thumbs,
+            side: paint.side,
         };
         rows.apply(&effect);
         rows.present_window(browser, &entries, &mut context);
@@ -865,12 +885,14 @@ macro_rules! row_view_wrapper {
                 app: &opentui::prelude::App,
                 proxy: &opentui::prelude::AppProxy,
                 resolved: $crate::theme::ResolvedTheme,
+                side: crate::panes::layout::PaneSide,
             ) -> Self {
                 Self($crate::shell::row_view::RowView::new(
                     app,
                     proxy,
                     resolved,
                     $crate::shell::row_view::RowStyle::$style,
+                    side,
                 ))
             }
         }
@@ -962,7 +984,7 @@ mod tests {
 
     fn harness() -> (TestApp, RowView) {
         let app = TestApp::new(40, 20);
-        let view = RowView::new(&app, &app.proxy(), resolved(), RowStyle::Grid);
+        let view = RowView::new(&app, &app.proxy(), resolved(), RowStyle::Grid, crate::panes::layout::PaneSide::First);
         view.set_viewport_height(20);
         view.widget().content_view().height(1000).width(40);
         {
@@ -1021,13 +1043,13 @@ mod tests {
 
     fn grid_view() -> (TestApp, RowView) {
         let app = TestApp::new(120, 40);
-        let view = RowView::new(&app, &app.proxy(), resolved(), RowStyle::Grid);
+        let view = RowView::new(&app, &app.proxy(), resolved(), RowStyle::Grid, crate::panes::layout::PaneSide::First);
         (app, view)
     }
 
     fn list_view() -> (TestApp, RowView) {
         let app = TestApp::new(120, 40);
-        let view = RowView::new(&app, &app.proxy(), resolved(), RowStyle::List);
+        let view = RowView::new(&app, &app.proxy(), resolved(), RowStyle::List, crate::panes::layout::PaneSide::First);
         (app, view)
     }
 
@@ -1086,7 +1108,7 @@ mod tests {
     fn a_reused_slot_reports_the_new_index_on_click() {
         for style in [RowStyle::Grid, RowStyle::List] {
             let app = TestApp::new(40, 20);
-            let view = RowView::new(&app, &app.proxy(), resolved(), style);
+            let view = RowView::new(&app, &app.proxy(), resolved(), style, crate::panes::layout::PaneSide::First);
             let seen = std::rc::Rc::new(std::cell::Cell::new(u32::MAX));
             let sink = std::rc::Rc::clone(&seen);
             app.on_message(move |_, event: &crate::shell::runtime::RuntimeEvent| {
@@ -1203,7 +1225,7 @@ mod tests {
     #[test]
     fn a_list_row_ends_with_its_metadata_at_the_right_edge() {
         let app = TestApp::new(40, 6);
-        let view = RowView::new(&app, &app.proxy(), resolved(), RowStyle::List);
+        let view = RowView::new(&app, &app.proxy(), resolved(), RowStyle::List, crate::panes::layout::PaneSide::First);
         view.set_viewport_height(6);
         app.root().add(view.widget());
         {

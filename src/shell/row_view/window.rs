@@ -141,11 +141,11 @@ impl Rows {
             let rows = self.window.rows().unwrap_or(0..0);
             if self.outside(index, &rows) {
                 self.hovered = None;
-                let _ = self.proxy.send(RuntimeEvent::FileHover(None));
+                let _ = self.proxy.send(RuntimeEvent::FileHover { side: self.side, index: None });
             }
         }
         probe::note_scroll_report();
-        let _ = self.proxy.send(RuntimeEvent::FileViewScrolled(view));
+        let _ = self.proxy.send(RuntimeEvent::FileViewScrolled { side: self.side, view });
         self.write_probe();
     }
 

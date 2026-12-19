@@ -53,6 +53,8 @@ mod memory;
 mod navigation;
 mod notify_ops;
 mod palette;
+mod pane;
+mod pane_layout;
 mod picker;
 mod places;
 mod preview;
@@ -61,7 +63,9 @@ mod reload;
 mod resolve;
 mod save;
 mod search;
+mod session;
 mod settings;
+mod tabs;
 mod terminal;
 pub(crate) mod thumbs;
 mod topbar;
@@ -90,6 +94,7 @@ use crate::keys::runtime_bindings::KeyBindings;
 use crate::launch::Target;
 use crate::notify::{NotificationApi, ToastDraft, ToastId};
 use crate::ops::{Engine, EventSink as OpEventSink};
+use crate::panes::layout::PaneSide;
 use crate::places::{PlacesEnvironment, PlacesState};
 pub(crate) use crate::shell::state::menu_settings::selected_settings_row;
 use crate::theme::{ResolvedTheme, TerminalThemeInput, ThemeController, ThemeEvent};
@@ -99,7 +104,6 @@ use opentui::app::TimerId;
 use opentui::prelude::{App, AppProxy};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 /// The runtime event enum, one owner of every accepted message.
@@ -108,10 +112,10 @@ pub use handle::ShellHandle;
 use input::{CaptureGate, ToastGate};
 pub(super) use install::{ShellInstall, install};
 pub use listing::{ListingBackend, SystemListingBackend};
+use pane::PaneRuntime;
 use places::DeviceJob;
 use resolve::ResolveState;
 use save::SaveState;
-use search::SearchJob;
 pub(crate) use thumbs::{ThumbnailDecision, ThumbnailState};
 pub(crate) use topbar::RootLabel;
 
@@ -220,6 +224,12 @@ struct ShellRuntime {
     config_watch: Option<TimerId>,
     /// The armed one-shot retry after a failed save.
     config_retry: Option<TimerId>,
+    /// The armed session-save debounce.
+    session_timer: Option<TimerId>,
+    /// The newest session-save generation.
+    session_generation: u64,
+    /// The bounded writer for session documents.
+    session_pool: Option<Arc<WorkPool<session::SessionJob>>>,
     /// The parsed signature last seen, so a no-op write changes nothing.
     config_signature: Option<crate::config::Config>,
     /// The file stat last seen by the watcher.
@@ -227,18 +237,20 @@ struct ShellRuntime {
     /// Whether the current parse failure was already reported.
     config_watch_error: bool,
     resolve: ResolveState,
-    browser: Browser,
+    /// Both panes, indexed by side. The layout names the active one.
+    panes: [PaneRuntime; 2],
+    /// The split layout, its second-pane memory, and its viewport fit.
+    layout: crate::panes::layout::PaneLayoutState,
+    /// Boundary gate exposing the focus stops to the key closure.
+    pane_stops_gate: input::PaneStopsGate,
     places: PlacesState,
     places_environment: Option<PlacesEnvironment>,
     /// The resolved root crumb label, when one is available.
     root_label: Option<String>,
     devices_probe: bool,
     device_generation: u64,
-    grid: GridView,
-    list: ListView,
     sidebar: SidebarView,
     keybindings: KeyBindings,
-    click_state: ClickState,
     /// The local pointer gesture.
     dnd: crate::dnd::Dnd,
     /// The incoming-drop staging and request timers.
@@ -258,45 +270,13 @@ struct ShellRuntime {
     type_search_gate: input::TypeSearchGate,
     search_arrow_gate: input::SearchArrowGate,
     proxy: AppProxy,
-    search_timer: Option<TimerId>,
-    search_cancel: Option<Arc<AtomicBool>>,
-    search_pool: Option<Arc<WorkPool<SearchJob>>>,
-    listing_pool: Option<Arc<WorkPool<listing::ListingJob>>>,
-    listing_cancel: Option<Arc<AtomicBool>>,
     listing_backend: Arc<dyn ListingBackend>,
-    /// The live folder watch for the active directory.
-    watch: watch::FolderWatch,
-    /// The armed loading delay, stamped by its generation.
-    loading_timer: Option<(TimerId, u64)>,
-    /// The armed stats debounce.
-    stats_timer: Option<TimerId>,
-    /// The generation the fetched and failed sets belong to.
-    listing_generation: u64,
-    stats_fetched: std::collections::BTreeSet<PathBuf>,
-    stats_failed: std::collections::BTreeSet<PathBuf>,
-    stats_in_flight: std::collections::BTreeSet<PathBuf>,
-    /// A full metadata pass already landed for this generation.
-    stats_complete: bool,
-    /// A full metadata pass is queued or in flight for this generation.
-    stats_full_requested: bool,
-    /// The live scan itself stats every entry, so its pages settle the pass.
-    stats_full_scan: bool,
-    /// A metadata change landed while a full pass was in flight, so the pass
-    /// must not mark the generation complete.
-    stats_invalidated: bool,
     settled: Arc<std::sync::atomic::AtomicU64>,
     /// The one place the keyboard owner is published for outside readers.
     focus: Arc<std::sync::atomic::AtomicU8>,
     device_pool: Option<Arc<WorkPool<DeviceJob>>>,
     /// One worker waiting out opened children so they never become zombies.
     reaper: Option<Arc<WorkPool<std::process::Child>>>,
-    spinner_timer: Option<TimerId>,
-    spinner_frame: u8,
-    hovered: Option<usize>,
-    history: crate::browser::history::History,
-    top_bar: TopBarView,
-    status: StatusModel,
-    status_timer: Option<TimerId>,
     memory_timer: Option<TimerId>,
     icons_pending: Arc<std::sync::atomic::AtomicUsize>,
     notify: NotificationApi,
@@ -330,6 +310,34 @@ struct ShellRuntime {
 }
 
 impl ShellRuntime {
+    /// The side that owns the keyboard right now.
+    fn active_side(&self) -> PaneSide {
+        self.layout.resolved_active()
+    }
+
+    /// The pane that owns the keyboard.
+    fn active_pane(&self) -> &PaneRuntime {
+        self.pane(self.active_side())
+    }
+
+    /// The pane that owns the keyboard, mutably.
+    fn active_pane_mut(&mut self) -> &mut PaneRuntime {
+        let side = self.active_side();
+        self.pane_mut(side)
+    }
+
+    /// One pane by side, whether or not it is active.
+    #[allow(clippy::indexing_slicing, reason = "the side index is 0 or 1 and the array has two panes")]
+    fn pane(&self, side: PaneSide) -> &PaneRuntime {
+        &self.panes[side.index()]
+    }
+
+    /// One pane by side, mutably.
+    #[allow(clippy::indexing_slicing, reason = "the side index is 0 or 1 and the array has two panes")]
+    fn pane_mut(&mut self, side: PaneSide) -> &mut PaneRuntime {
+        &mut self.panes[side.index()]
+    }
+
     /// Stop every worker and wait for the pending save before the app ends.
     fn shutdown_work(&mut self, app: &App) {
         if self.shut_down {
@@ -341,12 +349,41 @@ impl ShellRuntime {
         let _ = self.terminal.close();
         dnd::shutdown(self, app);
         dnd_remote::shutdown(self, app);
-        self.watch.shutdown(app);
+        // Both panes' timers and jobs are canceled directly before the
+        // workers stop; only one pane is on the active path.
+
+        for pane in &mut self.panes {
+            pane.watch.shutdown(app);
+            for timer in [
+                pane.spinner_timer.take(),
+                pane.status_timer.take(),
+                pane.stats_timer.take(),
+                pane.search_timer.take(),
+                pane.loading_timer.take().map(|(timer, _)| timer),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                app.cancel_timer(timer);
+            }
+            for cancel in [pane.search_cancel.take(), pane.listing_cancel.take()].into_iter().flatten() {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         effects::quit::cancel_config_retry(self, app);
         self.cancel_search_work(app);
         self.cancel_loading_work(app);
         self.cancel_listing_scan(app);
         self.cancel_stats_timer(app);
+        self.cancel_session_timer(app);
+        // Join the pending session writer before the final synchronous write,
+        // so an older document can never rename over the newest one.
+        if let Some(mut pool) = self.session_pool.take()
+            && let Some(pool) = Arc::get_mut(&mut pool)
+        {
+            pool.shutdown();
+        }
+        self.save_session_now();
         dispatch::status::cancel_timer(self, app);
         if let Some(timer) = self.memory_timer.take() {
             app.cancel_timer(timer);
@@ -424,8 +461,9 @@ mod tests {
     use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
     use crate::keys::config::KeyConfig;
     use crate::launch::Target;
+    use crate::panes::layout::PaneSide;
     use crate::places;
-    use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent, ShellNotice, ShellNoticeKind};
+    use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind};
     use crate::theme::ThemeSettings;
     use opentui::prelude::{Event, KeyCode, KeyEvent, Modifiers};
     use opentui::testing::TestApp;
@@ -525,13 +563,14 @@ mod tests {
             app,
             &app.proxy(),
             &runtime.menu.input_adapter(),
-            &runtime.top_bar.input_adapter(),
+            &runtime.active_pane().top_bar.input_adapter(),
             runtime.view.focus_adapter(),
             runtime.keybindings.keymap(),
             runtime.capture_gate.clone(),
             runtime.repeat_gate.clone(),
             runtime.type_search_gate.clone(),
             runtime.search_arrow_gate.clone(),
+            runtime.pane_stops_gate.clone(),
             runtime.toast_gate.clone(),
             runtime.gesture_gate.clone(),
             runtime.context_gate.clone(),
@@ -642,7 +681,7 @@ mod tests {
     fn wait_listing_ready(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) {
         for _ in 0..1000 {
             app.advance(Duration::from_millis(5));
-            if matches!(runtime.borrow().browser.phase(), crate::browser::Phase::Ready { .. }) {
+            if matches!(runtime.borrow().active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. }) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -766,6 +805,446 @@ mod tests {
             "the failure settles on the event thread"
         );
         assert_eq!(runtime.borrow().state.save_error(), Some("Settings not saved: denied."));
+    }
+
+    #[test]
+    fn a_row_click_in_the_second_pane_activates_and_presents_it() {
+        use crate::fs::location::Location;
+        use opentui::prelude::Widget;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("the sub folder creates");
+        std::fs::write(sub.join("inside.txt"), b"x").expect("the inner file writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        open_preview(&app, &runtime);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.navigate_fresh(&app, Location::Directory(sub.clone()), None);
+        });
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::First));
+        let _ = app.render();
+
+        let rect = runtime.borrow().pane(PaneSide::Second).grid.widget().rect();
+        let column = crate::shell::layout::screen_cell(rect.screen_x).saturating_add(2);
+        let row = crate::shell::layout::screen_cell(rect.screen_y).saturating_add(1);
+        app.proxy()
+            .send(super::RuntimeEvent::FilePress {
+                side: PaneSide::Second,
+                index: 0,
+                modifiers: Modifiers::NONE,
+                column,
+                row,
+            })
+            .expect("the press sends");
+        app.advance(Duration::ZERO);
+
+        let runtime = runtime.borrow();
+        assert_eq!(runtime.layout.resolved_active(), PaneSide::Second, "the clicked pane is active");
+        assert_eq!(
+            runtime.view.focus_adapter().target(),
+            crate::shell::state::FocusTarget::Workspace(crate::shell::state::WorkspaceRegion::Files),
+            "the file area owns focus"
+        );
+        assert_eq!(runtime.view.focused_file_side(), Some(PaneSide::Second), "the view focuses the clicked pane");
+        assert!(
+            runtime.preview.target_path().is_some_and(|path| path.starts_with(&sub)),
+            "the preview follows the clicked pane: {:?}",
+            runtime.preview.target_path()
+        );
+    }
+
+    #[test]
+    fn tab_strip_input_routes_to_its_pane_and_updates_the_tab_set() {
+        use crate::shell::tab_strip_view::TabInput;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().open_tab(&app);
+        runtime.borrow_mut().open_tab(&app);
+        assert_eq!(runtime.borrow().pane(PaneSide::First).tabs.len(), 3);
+        assert_eq!(runtime.borrow().pane(PaneSide::First).tabs.active_index(), 2);
+
+        let send = |input| {
+            app.proxy().send(super::RuntimeEvent::Tab { side: PaneSide::First, input }).expect("the strip input sends");
+            app.advance(Duration::ZERO);
+        };
+
+        send(TabInput::Activate { index: 0 });
+        assert_eq!(runtime.borrow().pane(PaneSide::First).tabs.active_index(), 0, "activate selects a chip");
+
+        send(TabInput::New);
+        assert_eq!(runtime.borrow().pane(PaneSide::First).tabs.len(), 4, "new adds a tab");
+        assert_eq!(runtime.borrow().pane(PaneSide::Second).tabs.len(), 1, "the other pane is untouched");
+
+        send(TabInput::Close { index: 1 });
+        assert_eq!(runtime.borrow().pane(PaneSide::First).tabs.len(), 3, "close removes a tab");
+
+        let active_id = runtime.borrow().pane(PaneSide::First).tabs.active().id();
+        send(TabInput::Reorder { from: 0, to: 2 });
+        assert_eq!(runtime.borrow().pane(PaneSide::First).tabs.active_index(), 0, "active shifts left by one");
+        assert_eq!(
+            runtime.borrow().pane(PaneSide::First).tabs.active().id(),
+            active_id,
+            "reorder keeps the same active tab"
+        );
+
+        let generation = runtime.borrow().pane(PaneSide::First).tabs.browser().listing_generation();
+        let active = runtime.borrow().pane(PaneSide::First).tabs.active_index();
+        send(TabInput::Hover { index: 2, hovered: true });
+        assert_eq!(runtime.borrow().pane(PaneSide::First).tab_hovered, Some(2));
+        assert_eq!(runtime.borrow().pane(PaneSide::First).tabs.active_index(), active, "hover changes no tab");
+        assert_eq!(
+            runtime.borrow().pane(PaneSide::First).tabs.browser().listing_generation(),
+            generation,
+            "hover only repaints the strip"
+        );
+    }
+
+    #[test]
+    fn a_chip_drag_reorders_the_tabs_and_keeps_the_active_tab() {
+        use opentui::prelude::Widget;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        for name in ["b", "c"] {
+            std::fs::create_dir(tree.root.join(name)).expect("the tab folder creates");
+        }
+        let runtime = thumbnail_runtime(&app, &tree);
+        let active = runtime.borrow().active_side();
+        for name in ["b", "c"] {
+            runtime.borrow_mut().open_tab_at(&app, Location::Directory(tree.root.join(name)), None);
+        }
+        let _ = app.render();
+        assert_eq!(runtime.borrow().pane(active).tabs.len(), 3);
+
+        let (row, columns) = {
+            let runtime = runtime.borrow();
+            let strip = &runtime.pane(active).tab_strip;
+            let rect = strip.widget().rect();
+            let row = crate::shell::layout::screen_cell(rect.screen_y);
+            let start = crate::shell::layout::screen_cell(rect.screen_x);
+            let end = start.saturating_add(crate::shell::layout::screen_cell(f64::from(rect.width)));
+            let mut columns = [None; 3];
+            for column in start..end {
+                if let Some(index) = strip.chip_at(column, row)
+                    && let Some(slot) = columns.get_mut(index)
+                    && slot.is_none()
+                {
+                    *slot = Some(column);
+                }
+            }
+            (row, columns)
+        };
+        let columns = columns.map(|column| column.expect("every chip resolves a cell"));
+
+        app.drag((columns[0], row), (columns[2], row));
+        app.advance(Duration::ZERO);
+
+        let runtime = runtime.borrow();
+        let pane = runtime.pane(active);
+        let paths: Vec<PathBuf> = pane.tabs.iter().map(|tab| location_path(tab.browser().location())).collect();
+        assert_eq!(
+            paths,
+            vec![tree.root.join("b"), tree.root.join("c"), tree.root.clone()],
+            "the dragged chip lands at the target index"
+        );
+        assert_eq!(pane.tabs.active_index(), 1, "the active tab follows its new index");
+        assert_eq!(location_path(pane.tabs.browser().location()), tree.root.join("c"), "the active tab is unchanged");
+    }
+
+    #[test]
+    fn a_hidden_tab_strip_no_longer_resolves_its_stale_chip_cell() {
+        use opentui::prelude::Widget;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().open_tab(&app);
+        let _ = app.render();
+
+        let rect = runtime.borrow().pane(PaneSide::First).tab_strip.widget().rect();
+        let start = crate::shell::layout::screen_cell(rect.screen_x);
+        let end = start.saturating_add(crate::shell::layout::screen_cell(f64::from(rect.width)));
+        let row = crate::shell::layout::screen_cell(rect.screen_y);
+        let column = (start..end)
+            .find(|column| runtime.borrow().pane(PaneSide::First).tab_strip.chip_at(*column, row).is_some())
+            .unwrap_or(start);
+        assert!(
+            runtime.borrow().pane(PaneSide::First).tab_strip.chip_at(column, row).is_some(),
+            "a visible chip resolves at {column},{row} in {rect:?} visible={} tabs={}",
+            runtime.borrow().pane(PaneSide::First).tab_strip.widget().is_visible(),
+            runtime.borrow().pane(PaneSide::First).tabs.len()
+        );
+
+        app.proxy().send(super::RuntimeEvent::Action(crate::keys::action::Action::CloseTab)).expect("the close sends");
+        app.advance(Duration::ZERO);
+        let _ = app.render();
+
+        assert_eq!(runtime.borrow().pane(PaneSide::First).tabs.len(), 1);
+        assert_eq!(
+            runtime.borrow().pane(PaneSide::First).tab_strip.chip_at(column, row),
+            None,
+            "a hidden strip resolves no chip"
+        );
+    }
+
+    #[test]
+    fn a_keyboard_pane_switch_clears_the_outgoing_selection_but_a_click_keeps_it() {
+        use crate::browser::Event as BrowserEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.txt"), b"a").expect("the first file writes");
+        std::fs::write(tree.root.join("b.txt"), b"b").expect("the second file writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        let a = tree.root.join("a.txt");
+        let b = tree.root.join("b.txt");
+        runtime.borrow_mut().in_pane(&app, PaneSide::First, false, |this| {
+            this.apply_browser_event(&app, BrowserEvent::SetSelection(vec![a.clone()]));
+        });
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.apply_browser_event(&app, BrowserEvent::SetSelection(vec![b.clone()]));
+        });
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::First));
+        let selection =
+            |side| runtime.borrow().pane(side).tabs.browser().selection().iter().cloned().collect::<Vec<PathBuf>>();
+        assert_eq!(selection(PaneSide::First), vec![a.clone()]);
+
+        let stops = runtime.borrow().layout.stops();
+        app.proxy().send(super::RuntimeEvent::State(ShellEvent::FocusNext { stops })).expect("the tab key sends");
+        app.advance(Duration::ZERO);
+
+        assert!(selection(PaneSide::First).is_empty(), "the pane left by tab loses its selection");
+        assert_eq!(selection(PaneSide::Second), vec![b], "the entering pane keeps its own");
+
+        // Select again in A, then click into B: the pointer path keeps it.
+        runtime.borrow_mut().in_pane(&app, PaneSide::First, false, |this| {
+            this.apply_browser_event(&app, BrowserEvent::SetSelection(vec![a.clone()]));
+        });
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::First));
+        app.proxy().send(super::RuntimeEvent::State(ShellEvent::FocusPane(PaneSide::Second))).expect("the click sends");
+        app.advance(Duration::ZERO);
+
+        assert_eq!(selection(PaneSide::First), vec![a], "a pointer click does not clear the pane it left");
+    }
+
+    #[test]
+    fn open_tab_at_opens_the_named_folder_in_a_new_tab() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("the sub folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        runtime.borrow_mut().open_tab_at(&app, Location::Directory(sub.clone()), None);
+
+        let runtime = runtime.borrow();
+        assert_eq!(runtime.active_pane().tabs.len(), 2, "a new tab opens");
+        assert_eq!(location_path(runtime.active_pane().tabs.browser().location()), sub);
+    }
+
+    #[test]
+    fn open_location_in_other_pane_enables_the_split_and_navigates_the_other_side() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("the sub folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        let other = runtime.borrow_mut().open_location_in_other_pane(&app, Location::Directory(sub.clone()), None);
+        assert_eq!(other, PaneSide::Second, "from single mode the other pane is the second");
+        assert!(runtime.borrow().layout.split_visible());
+        assert_eq!(location_path(runtime.borrow().pane(PaneSide::Second).tabs.browser().location()), sub);
+
+        // The activation left the second pane active, so the next request
+        // targets the first one.
+        let other =
+            runtime.borrow_mut().open_location_in_other_pane(&app, Location::Directory(tree.root.clone()), None);
+        assert_eq!(other, PaneSide::First);
+        assert_eq!(location_path(runtime.borrow().pane(PaneSide::First).tabs.browser().location()), tree.root);
+    }
+
+    #[test]
+    fn showing_a_pane_resumes_its_loading_tab() {
+        use crate::browser::Browser;
+        use crate::fs::location::Location;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("the sub folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        let preferences = *runtime.borrow().pane(PaneSide::First).tabs.browser().preferences();
+        let (browser, _effect) = Browser::start(Location::Directory(sub), preferences);
+        *runtime.borrow_mut().pane_mut(PaneSide::Second).tabs.browser_mut() = browser;
+
+        runtime.borrow_mut().set_dual_pane(&app, false);
+        assert!(
+            matches!(
+                runtime.borrow().pane(PaneSide::Second).tabs.browser().phase(),
+                crate::browser::Phase::Loading { .. }
+            ),
+            "the hidden pane is still loading"
+        );
+
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                matches!(
+                    runtime.borrow().pane(PaneSide::Second).tabs.browser().phase(),
+                    crate::browser::Phase::Ready { .. } | crate::browser::Phase::Streaming { .. }
+                )
+            }),
+            "showing the pane resumes its read"
+        );
+    }
+
+    #[test]
+    fn a_background_result_for_the_second_pane_leaves_the_preview_on_the_first() {
+        use crate::fs::location::Location;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("the sub folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        open_preview(&app, &runtime);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.navigate_fresh(&app, Location::Directory(sub.clone()), None);
+        });
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::First));
+        let before = runtime.borrow().preview.target_path().map(Path::to_path_buf);
+        assert!(before.as_ref().is_some_and(|path| !path.starts_with(&sub)), "the preview starts on the first pane");
+
+        let (epoch, generation) = {
+            let runtime = runtime.borrow();
+            (
+                runtime.pane(PaneSide::Second).listing_epoch,
+                runtime.pane(PaneSide::Second).tabs.browser().listing_generation(),
+            )
+        };
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, true, |this| {
+            this.apply_stats_settle(&app, epoch, generation, &[], true);
+        });
+
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First, "the context is restored");
+        assert_eq!(
+            runtime.borrow().preview.target_path().map(Path::to_path_buf),
+            before,
+            "the shared preview stays on the active pane"
+        );
+    }
+
+    #[test]
+    fn a_drop_on_the_inactive_pane_resolves_that_panes_folder() {
+        use crate::dnd::Target;
+        use crate::fs::location::Location;
+        use opentui::prelude::Widget;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("the sub folder creates");
+        // A non-empty folder keeps the centered empty state from hiding the grid.
+        std::fs::write(sub.join("inside.txt"), b"x").expect("the inner file writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.navigate_fresh(&app, Location::Directory(sub.clone()), None);
+        });
+        // Let the second pane finish its read and mount its grid; a hidden
+        // view has no layout rect to hit-test.
+        for _ in 0..100 {
+            let _ = app.render();
+            if runtime.borrow().pane(PaneSide::Second).grid.widget().rect().width > 1.0 {
+                break;
+            }
+            app.advance(Duration::from_millis(20));
+        }
+        let rect = runtime.borrow().pane(PaneSide::Second).grid.widget().rect();
+        assert!(
+            rect.width > 1.0,
+            "the second pane mounts its grid: {rect:?} visible={} active={:?}",
+            runtime.borrow().pane(PaneSide::Second).grid.widget().is_visible(),
+            runtime.borrow().layout.resolved_active()
+        );
+        let column = crate::shell::layout::screen_cell(rect.screen_x).saturating_add(2);
+        let row = crate::shell::layout::screen_cell(rect.screen_y).saturating_add(1);
+        let target = runtime.borrow().drop_target(column, row);
+
+        assert!(
+            matches!(&target, Some(Target::Folder { path, .. }) if *path == sub),
+            "the second pane body is its own drop target: {target:?}"
+        );
+    }
+
+    #[test]
+    fn closing_the_last_tab_of_a_pane_closes_the_pane_instead_of_quitting() {
+        use crate::keys::action::Action;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        app.proxy().send(super::RuntimeEvent::Action(Action::ToggleDualPane)).expect("the toggle sends");
+        app.advance(Duration::ZERO);
+        assert!(runtime.borrow().state.dual_pane(), "the setting is on first");
+
+        app.proxy().send(super::RuntimeEvent::Action(Action::CloseTab)).expect("the close sends");
+        app.advance(Duration::ZERO);
+
+        assert!(!runtime.borrow().layout.is_split(), "the split closes instead of the app");
+        assert!(!runtime.borrow().state.dual_pane(), "the setting follows the pane close");
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+    }
+
+    #[test]
+    fn closing_the_active_second_panes_last_tab_keeps_the_survivor_visible() {
+        use crate::keys::action::Action;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        app.proxy().send(super::RuntimeEvent::Action(Action::ToggleDualPane)).expect("the toggle sends");
+        app.advance(Duration::ZERO);
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::Second));
+        runtime.borrow_mut().pane_mut(PaneSide::Second).listing_epoch = 9;
+
+        app.proxy().send(super::RuntimeEvent::Action(Action::CloseTab)).expect("the close sends");
+        app.advance(Duration::ZERO);
+
+        assert!(!runtime.borrow().layout.is_split());
+        assert!(!runtime.borrow().state.dual_pane(), "the setting follows the pane close");
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+        assert_eq!(runtime.borrow().panes[0].listing_epoch, 9, "the focused pane is the visible one");
+    }
+
+    #[test]
+    fn toggling_dual_pane_flips_the_setting_and_persists_it() {
+        use crate::keys::action::Action;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let path = tree.root.join("config.toml");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().writer =
+            Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+        assert!(!runtime.borrow().state.dual_pane());
+
+        app.proxy().send(super::RuntimeEvent::Action(Action::ToggleDualPane)).expect("the action sends");
+        app.advance(Duration::ZERO);
+
+        assert!(runtime.borrow().state.dual_pane(), "the setting flips");
+        assert!(runtime.borrow().layout.is_split(), "the layout follows");
+        assert!(app.wait_until(Duration::from_secs(5), || path.exists()), "the save is queued and written");
+        let text = std::fs::read_to_string(&path).expect("the config reads");
+        assert!(text.contains("dual-pane = true"), "the new value is persisted:\n{text}");
     }
 
     #[test]
@@ -919,7 +1398,7 @@ mod tests {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
-        let root = runtime.borrow().browser.location().clone();
+        let root = runtime.borrow().active_pane().tabs.browser().location().clone();
         let (processor, jobs, outcome) = held_resolve_processor();
         runtime.borrow_mut().resolve.replace_processor(processor);
         let _ = runtime.borrow_mut().state.transition(ShellEvent::OpenPathEditor { draft: String::new() });
@@ -934,7 +1413,7 @@ mod tests {
             }),
             "the marker event after the stale settle ran"
         );
-        assert_eq!(runtime.borrow().browser.location(), &root, "the late resolve cannot navigate");
+        assert_eq!(runtime.borrow().active_pane().tabs.browser().location(), &root, "the late resolve cannot navigate");
         assert_eq!(
             runtime.borrow().state.notice().map(|notice| notice.kind),
             Some(ShellNoticeKind::Startup),
@@ -947,7 +1426,7 @@ mod tests {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
-        let root = runtime.borrow().browser.location().clone();
+        let root = runtime.borrow().active_pane().tabs.browser().location().clone();
         let (processor, jobs, outcome) = held_resolve_processor();
         runtime.borrow_mut().resolve.replace_processor(processor);
         let _ = runtime.borrow_mut().state.transition(ShellEvent::OpenPathEditor { draft: String::new() });
@@ -963,7 +1442,11 @@ mod tests {
             }),
             "the marker event after the stale settle ran"
         );
-        assert_eq!(runtime.borrow().browser.location(), &root, "the first editor's resolve cannot navigate");
+        assert_eq!(
+            runtime.borrow().active_pane().tabs.browser().location(),
+            &root,
+            "the first editor's resolve cannot navigate"
+        );
     }
 
     #[test]
@@ -1001,23 +1484,23 @@ mod tests {
         let runtime = thumbnail_runtime(&app, &tree);
 
         assert!(
-            runtime.borrow().grid.icon_presentation(0).is_some(),
+            runtime.borrow().active_pane().grid.icon_presentation(0).is_some(),
             "the tile is mounted, as an icon or once its size lands"
         );
         assert!(wait_thumbnail_ready(&app, &runtime), "the decode settles");
 
         let (thumb, plan, generation) = {
             let runtime = runtime.borrow();
-            let Some((plan, thumb, fit, generation)) = runtime.grid.thumbnail_descriptor(0) else {
+            let Some((plan, thumb, fit, generation)) = runtime.active_pane().grid.thumbnail_descriptor(0) else {
                 panic!("index zero is mounted as a thumbnail");
             };
             assert_eq!(fit, crate::config::ThumbnailFit::Fit);
-            assert_eq!(runtime.grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
+            assert_eq!(runtime.active_pane().grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
             (thumb, plan, generation)
         };
         let key = thumb.expect("the thumbnail key exists");
         let plan = plan.expect("the thumbnail plan exists");
-        let stale = runtime.borrow_mut().grid.mount_thumbnail(
+        let stale = runtime.borrow_mut().active_pane_mut().grid.mount_thumbnail(
             0,
             &key,
             &plan,
@@ -1038,8 +1521,9 @@ mod tests {
 
         let (before, generation) = {
             let runtime = runtime.borrow();
-            let (_, _, _, generation) = runtime.grid.thumbnail_descriptor(0).expect("index zero is mounted");
-            (runtime.grid.icon_raster_cells(0).expect("the raster exists"), generation)
+            let (_, _, _, generation) =
+                runtime.active_pane().grid.thumbnail_descriptor(0).expect("index zero is mounted");
+            (runtime.active_pane().grid.icon_raster_cells(0).expect("the raster exists"), generation)
         };
         let effects = runtime
             .borrow_mut()
@@ -1050,10 +1534,11 @@ mod tests {
         }
         runtime.borrow_mut().refresh_thumbnail_policy(&app);
         let runtime = runtime.borrow();
-        let (_, _, fit, after_generation) = runtime.grid.thumbnail_descriptor(0).expect("index zero is mounted");
+        let (_, _, fit, after_generation) =
+            runtime.active_pane().grid.thumbnail_descriptor(0).expect("index zero is mounted");
         assert_eq!(fit, crate::config::ThumbnailFit::Crop);
         assert_eq!(after_generation, generation, "a fit change keeps the generation");
-        assert_ne!(runtime.grid.icon_raster_cells(0), Some(before), "crop fills the slot");
+        assert_ne!(runtime.active_pane().grid.icon_raster_cells(0), Some(before), "crop fills the slot");
     }
 
     #[test]
@@ -1072,7 +1557,7 @@ mod tests {
         {
             let runtime = runtime.borrow();
             assert_eq!(runtime.thumbs.owner_count(), 0);
-            assert_eq!(runtime.grid.thumbnail_descriptor(0).and_then(|(_, thumb, _, _)| thumb), None);
+            assert_eq!(runtime.active_pane().grid.thumbnail_descriptor(0).and_then(|(_, thumb, _, _)| thumb), None);
         }
 
         let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::Thumbnails(true));
@@ -1109,11 +1594,11 @@ mod tests {
 
         assert!(!runtime.borrow().thumbs.active());
         assert_eq!(
-            runtime.borrow().list.icon_raster_cells(0),
+            runtime.borrow().active_pane().list.icon_raster_cells(0),
             Some((2, 1)),
             "forced glyphs use the 2:1 icon slot, not the 4:2 thumbnail slot"
         );
-        assert_eq!(runtime.borrow().browser.preferences().view, ViewMode::List);
+        assert_eq!(runtime.borrow().active_pane().tabs.browser().preferences().view, ViewMode::List);
 
         let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::IconMode(IconMode::Raster));
         for effect in effects {
@@ -1123,7 +1608,7 @@ mod tests {
         let _ = app.render();
         assert!(runtime.borrow().thumbs.active());
         assert_eq!(
-            runtime.borrow().list.icon_raster_cells(0).map(|(width, _)| width),
+            runtime.borrow().active_pane().list.icon_raster_cells(0).map(|(width, _)| width),
             Some(4),
             "the wide slot returns when thumbnails are active again"
         );
@@ -1171,7 +1656,7 @@ mod tests {
         let runtime = runtime.borrow();
         assert_eq!(runtime.thumbs.owner_count(), 0);
         assert!(matches!(
-            runtime.grid.icon_presentation(0),
+            runtime.active_pane().grid.icon_presentation(0),
             Some(IconSlotPresentation::Glyph(_) | IconSlotPresentation::Raster)
         ));
     }
@@ -1186,26 +1671,36 @@ mod tests {
         std::fs::create_dir(&sub).expect("the sub directory writes");
         std::fs::write(sub.join("new.txt"), b"2").expect("the entry writes");
         let runtime = thumbnail_runtime(&app, &tree);
-        assert!(matches!(runtime.borrow().browser.phase(), crate::browser::Phase::Ready { .. }));
-        let stale = runtime.borrow().browser.listing_generation();
+        assert!(matches!(runtime.borrow().active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. }));
+        let stale = runtime.borrow().active_pane().tabs.browser().listing_generation();
 
         runtime
             .borrow_mut()
             .apply_browser_event(&app, BrowserEvent::Navigate { location: Location::Directory(sub), selected: None });
-        assert!(app.wait_until(Duration::from_secs(5), || runtime.borrow().browser.phase().clone().eq(
-            &crate::browser::Phase::Ready {
-                entries: Arc::from(runtime.borrow().browser.visible_entries().into_iter().cloned().collect::<Vec<_>>())
-            }
-        )));
-        let current = runtime.borrow().browser.listing_generation();
+        assert!(app.wait_until(Duration::from_secs(5), || {
+            runtime.borrow().active_pane().tabs.browser().phase().clone().eq(&crate::browser::Phase::Ready {
+                entries: Arc::from(
+                    runtime
+                        .borrow()
+                        .active_pane()
+                        .tabs
+                        .browser()
+                        .visible_entries()
+                        .into_iter()
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                ),
+            })
+        }));
+        let current = runtime.borrow().active_pane().tabs.browser().listing_generation();
         runtime.borrow_mut().arm_loading_timer(&app, current, 150);
-        runtime.borrow_mut().show_loading_placeholder(&app, stale);
-        assert!(runtime.borrow().loading_timer.is_some(), "the stale event leaves the newer timer armed");
+        runtime.borrow_mut().show_loading_placeholder(&app, 0, stale);
+        assert!(runtime.borrow().active_pane().loading_timer.is_some(), "the stale event leaves the newer timer armed");
 
         let text = app.render().text();
         assert!(!text.contains("loading "), "the stale timer never paints:\n{text}");
         assert!(text.contains("new.txt"), "the new folder stays:\n{text}");
-        assert_eq!(runtime.borrow().browser.preferences().view, ViewMode::Grid);
+        assert_eq!(runtime.borrow().active_pane().tabs.browser().preferences().view, ViewMode::Grid);
     }
 
     #[test]
@@ -1225,7 +1720,7 @@ mod tests {
         let path = tree.root.join("one.txt");
 
         assert!(runtime.stat_candidates().0.contains(&path), "an unfetched visible path is a candidate");
-        runtime.stats_fetched.insert(path.clone());
+        runtime.active_pane_mut().stats_fetched.insert(path.clone());
         assert!(!runtime.stat_candidates().0.contains(&path), "a fetched path is not asked for again");
     }
 
@@ -1294,7 +1789,7 @@ mod tests {
         for _ in 0..500 {
             let _ = app.render().text();
             app.advance(Duration::from_millis(10));
-            let ready = match runtime.borrow().browser.search() {
+            let ready = match runtime.borrow().active_pane().tabs.browser().search() {
                 crate::browser::Search::Open {
                     scope: crate::browser::SearchScope::Recursive(crate::browser::SearchPhase::Ready { hits }),
                     ..
@@ -1309,7 +1804,10 @@ mod tests {
         }
 
         assert!(found, "the walk pool settles the hit");
-        assert!(runtime.borrow().search_pool.is_some(), "the long-lived pool exists after the first walk");
+        assert!(
+            runtime.borrow().active_pane().search_pool.is_some(),
+            "the long-lived pool exists after the first walk"
+        );
     }
 
     #[derive(Clone, Default)]
@@ -1357,7 +1855,7 @@ mod tests {
         app.advance(Duration::from_millis(200));
         let settled = app.wait_until(Duration::from_secs(5), || {
             matches!(
-                runtime.borrow().browser.search(),
+                runtime.borrow().active_pane().tabs.browser().search(),
                 crate::browser::Search::Open {
                     scope: crate::browser::SearchScope::Recursive(crate::browser::SearchPhase::Ready { .. }),
                     ..
@@ -1487,23 +1985,27 @@ mod tests {
         std::fs::create_dir(&documents).expect("the folder tile should exist");
         let runtime = thumbnail_runtime(&app, &tree);
 
-        assert_eq!(runtime.borrow().grid.role_for_index(0).as_deref(), Some("folder"));
+        assert_eq!(runtime.borrow().active_pane().grid.role_for_index(0).as_deref(), Some("folder"));
 
         let config = tree.places_home.join(".config");
         std::fs::write(config.join("user-dirs.dirs"), format!("XDG_DOCUMENTS_DIR=\"{}\"\n", documents.display()))
             .expect("the user dirs file should be written");
-        let location = runtime.borrow().browser.location().clone();
+        let location = runtime.borrow().active_pane().tabs.browser().location().clone();
 
         runtime.borrow_mut().reload_places(&app);
 
-        assert_eq!(runtime.borrow().browser.location(), &location, "the load does not navigate");
+        assert_eq!(runtime.borrow().active_pane().tabs.browser().location(), &location, "the load does not navigate");
         assert_eq!(
-            runtime.borrow().grid.role_for_index(0).as_deref(),
+            runtime.borrow().active_pane().grid.role_for_index(0).as_deref(),
             Some("folder-documents"),
             "the mounted tile takes the identity badge"
         );
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(crate::config::BrowserView::List));
-        assert_eq!(runtime.borrow().list.role_for_index(0).as_deref(), Some("folder-documents"), "the list matches");
+        assert_eq!(
+            runtime.borrow().active_pane().list.role_for_index(0).as_deref(),
+            Some("folder-documents"),
+            "the list matches"
+        );
     }
 
     #[test]
@@ -1526,7 +2028,7 @@ mod tests {
             app.advance(Duration::from_millis(5));
             let done = {
                 let runtime = runtime.borrow();
-                let entries = runtime.browser.visible_entries();
+                let entries = runtime.active_pane().tabs.browser().visible_entries();
                 entries.len() == 3 && entries.iter().all(|entry| entry.access != EntryAccess::Unknown)
             };
             if done {
@@ -1538,7 +2040,7 @@ mod tests {
 
         let (locked_index, link_index) = {
             let runtime = runtime.borrow();
-            let entries = runtime.browser.visible_entries();
+            let entries = runtime.active_pane().tabs.browser().visible_entries();
             let at = |name: &str| {
                 u32::try_from(entries.iter().position(|entry| entry.name.to_str() == Some(name)).expect("listed"))
                     .expect("index fits")
@@ -1546,8 +2048,8 @@ mod tests {
             (at("locked"), at("link"))
         };
 
-        assert_eq!(runtime.borrow().grid.role_for_index(locked_index).as_deref(), Some("folder-lock"));
-        assert_eq!(runtime.borrow().grid.role_for_index(link_index).as_deref(), Some("folder-link"));
+        assert_eq!(runtime.borrow().active_pane().grid.role_for_index(locked_index).as_deref(), Some("folder-lock"));
+        assert_eq!(runtime.borrow().active_pane().grid.role_for_index(link_index).as_deref(), Some("folder-link"));
     }
 
     #[test]
@@ -2022,11 +2524,11 @@ mod tests {
             let runtime = runtime.borrow();
             assert_eq!(runtime.icon_runtime.protocol_settlement(), ProtocolSettlement::Pending);
             assert_eq!(runtime.icon_runtime.pending_count(), 0, "no raster waits on the nominal cell");
-            let mounted = runtime.grid.mounted_indices();
+            let mounted = runtime.active_pane().grid.mounted_indices();
             assert!(!mounted.is_empty(), "the rows are mounted");
             for index in mounted {
                 assert_eq!(
-                    runtime.grid.icon_presentation(index),
+                    runtime.active_pane().grid.icon_presentation(index),
                     Some(IconSlotPresentation::Pending),
                     "a cached icon still waits for the protocol"
                 );
@@ -2039,8 +2541,8 @@ mod tests {
         let generation = {
             let runtime = runtime.borrow();
             assert_eq!(runtime.icon_runtime.protocol_settlement(), ProtocolSettlement::Settled);
-            for index in runtime.grid.mounted_indices() {
-                assert_eq!(runtime.grid.icon_presentation(index), Some(IconSlotPresentation::Raster));
+            for index in runtime.active_pane().grid.mounted_indices() {
+                assert_eq!(runtime.active_pane().grid.icon_presentation(index), Some(IconSlotPresentation::Raster));
             }
             assert_eq!(runtime.icon_runtime.pending_count(), 0, "the settled rasters are done");
             runtime.icon_runtime.generation()
@@ -2063,7 +2565,7 @@ mod tests {
         let generation = {
             let runtime = runtime.borrow();
             assert_eq!(
-                runtime.view.message_icon_presentation(),
+                runtime.view.message_icon_presentation(PaneSide::First),
                 IconSlotPresentation::Pending,
                 "the empty-state icon waits for the protocol"
             );
@@ -2077,7 +2579,7 @@ mod tests {
         let runtime = runtime.borrow();
         assert_eq!(runtime.icon_runtime.generation(), generation, "settlement does not advance the generation");
         assert_eq!(
-            runtime.view.message_icon_presentation(),
+            runtime.view.message_icon_presentation(PaneSide::First),
             IconSlotPresentation::Raster,
             "a pending empty-state icon re-presents after settlement"
         );
@@ -2095,10 +2597,13 @@ mod tests {
         let generation = runtime.borrow().icon_runtime.generation();
         let pending: usize = runtime
             .borrow()
+            .active_pane()
             .grid
             .mounted_indices()
             .into_iter()
-            .filter(|index| runtime.borrow().grid.icon_presentation(*index) == Some(IconSlotPresentation::Pending))
+            .filter(|index| {
+                runtime.borrow().active_pane().grid.icon_presentation(*index) == Some(IconSlotPresentation::Pending)
+            })
             .count();
         assert!(pending >= 3, "every visible icon waits: {pending}");
 
@@ -2108,10 +2613,11 @@ mod tests {
 
         let runtime = runtime.borrow();
         let rasters = runtime
+            .active_pane()
             .grid
             .mounted_indices()
             .into_iter()
-            .filter(|index| runtime.grid.icon_presentation(*index) == Some(IconSlotPresentation::Raster))
+            .filter(|index| runtime.active_pane().grid.icon_presentation(*index) == Some(IconSlotPresentation::Raster))
             .count();
         assert_eq!(rasters, pending, "one repaint mounts every pending icon");
         assert!(runtime.icon_runtime.generation() >= generation);
@@ -2139,7 +2645,7 @@ mod tests {
         app.advance(Duration::from_millis(60));
         assert_eq!(runtime.borrow().icon_runtime.protocol_settlement(), ProtocolSettlement::Settled);
         wait_icons_rc(&app, &runtime);
-        assert_eq!(runtime.borrow().grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
+        assert_eq!(runtime.borrow().active_pane().grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
     }
 
     #[test]
@@ -2276,18 +2782,28 @@ mod tests {
         runtime.borrow_mut().sync_top_bar(&app);
         wait_icons_rc(&app, &runtime);
 
-        assert_eq!(runtime.borrow().top_bar.nav_presentation(NavButton::Back), IconSlotPresentation::Raster);
-        assert_eq!(runtime.borrow().top_bar.nav_presentation(NavButton::Forward), IconSlotPresentation::Raster);
-        let labels = runtime.borrow().top_bar.visible_crumb_labels();
+        assert_eq!(
+            runtime.borrow().active_pane().top_bar.nav_presentation(NavButton::Back),
+            IconSlotPresentation::Raster
+        );
+        assert_eq!(
+            runtime.borrow().active_pane().top_bar.nav_presentation(NavButton::Forward),
+            IconSlotPresentation::Raster
+        );
+        let labels = runtime.borrow().active_pane().top_bar.visible_crumb_labels();
         let base = tree.root.file_name().expect("a root name").to_string_lossy().into_owned();
         assert!(labels.iter().any(|label| label == &base), "the current crumb shows: {labels:?}");
-        assert_eq!(runtime.borrow().top_bar.sort_control_width(), SORT_ICON_WIDTH, "the sort control is icon-only");
         assert_eq!(
-            runtime.borrow().top_bar.search_presentation(),
+            runtime.borrow().active_pane().top_bar.sort_control_width(),
+            SORT_ICON_WIDTH,
+            "the sort control is icon-only"
+        );
+        assert_eq!(
+            runtime.borrow().active_pane().top_bar.search_presentation(),
             IconSlotPresentation::Raster,
             "the search control is a raster"
         );
-        assert!(!runtime.borrow().top_bar.popup_visible());
+        assert!(!runtime.borrow().active_pane().top_bar.popup_visible());
     }
 
     #[test]
@@ -2301,22 +2817,22 @@ mod tests {
 
         // The tree lives outside the injected home, so the base crumb is the
         // root crumb and it keeps the machine icon.
-        assert!(runtime.top_bar.crumb_has_icon(0), "the root crumb carries its icon");
-        assert_eq!(runtime.top_bar.crumb_emphasis(0), Some(CrumbEmphasis::Parent));
+        assert!(runtime.active_pane().top_bar.crumb_has_icon(0), "the root crumb carries its icon");
+        assert_eq!(runtime.active_pane().top_bar.crumb_emphasis(0), Some(CrumbEmphasis::Parent));
 
         // The home directory is one crumb, and it keeps its home icon even
         // though it is also the current location.
         runtime.navigate_fresh(&app, Location::Directory(tree.places_home.clone()), None);
-        assert_eq!(runtime.top_bar.crumb_count(), 1, "the home directory is one crumb");
-        assert!(runtime.top_bar.crumb_has_icon(0), "the home crumb keeps its icon as the current crumb");
-        assert_eq!(runtime.top_bar.crumb_emphasis(0), Some(CrumbEmphasis::Current));
+        assert_eq!(runtime.active_pane().top_bar.crumb_count(), 1, "the home directory is one crumb");
+        assert!(runtime.active_pane().top_bar.crumb_has_icon(0), "the home crumb keeps its icon as the current crumb");
+        assert_eq!(runtime.active_pane().top_bar.crumb_emphasis(0), Some(CrumbEmphasis::Current));
 
         // A path below home keeps the home crumb muted and the leaf lit.
         runtime.navigate_fresh(&app, Location::Directory(child), None);
-        let last = runtime.top_bar.crumb_count().saturating_sub(1);
-        assert_eq!(runtime.top_bar.crumb_emphasis(0), Some(CrumbEmphasis::Parent));
-        assert_eq!(runtime.top_bar.crumb_emphasis(last), Some(CrumbEmphasis::Current));
-        assert!(!runtime.top_bar.crumb_has_icon(last), "a path segment stays text-only");
+        let last = runtime.active_pane().top_bar.crumb_count().saturating_sub(1);
+        assert_eq!(runtime.active_pane().top_bar.crumb_emphasis(0), Some(CrumbEmphasis::Parent));
+        assert_eq!(runtime.active_pane().top_bar.crumb_emphasis(last), Some(CrumbEmphasis::Current));
+        assert!(!runtime.active_pane().top_bar.crumb_has_icon(last), "a path segment stays text-only");
     }
 
     #[test]
@@ -2327,22 +2843,22 @@ mod tests {
         std::fs::create_dir(&child).expect("the child directory should be created");
         let mut runtime = top_bar_runtime(&app, &tree);
 
-        assert!(!runtime.top_bar.nav_enabled(NavButton::Back), "back starts disabled");
-        assert!(!runtime.top_bar.nav_enabled(NavButton::Forward), "forward starts disabled");
+        assert!(!runtime.active_pane().top_bar.nav_enabled(NavButton::Back), "back starts disabled");
+        assert!(!runtime.active_pane().top_bar.nav_enabled(NavButton::Forward), "forward starts disabled");
 
         runtime.navigate_fresh(&app, Location::Directory(child.clone()), None);
-        assert!(runtime.top_bar.nav_enabled(NavButton::Back), "a fresh visit enables back");
-        assert!(!runtime.top_bar.nav_enabled(NavButton::Forward));
+        assert!(runtime.active_pane().top_bar.nav_enabled(NavButton::Back), "a fresh visit enables back");
+        assert!(!runtime.active_pane().top_bar.nav_enabled(NavButton::Forward));
 
         runtime.navigate_history(&app, false);
-        assert!(!runtime.top_bar.nav_enabled(NavButton::Back), "back at the start disables again");
-        assert!(runtime.top_bar.nav_enabled(NavButton::Forward), "back enables forward");
-        assert_eq!(runtime.browser.location(), &Location::Directory(tree.root.clone()));
+        assert!(!runtime.active_pane().top_bar.nav_enabled(NavButton::Back), "back at the start disables again");
+        assert!(runtime.active_pane().top_bar.nav_enabled(NavButton::Forward), "back enables forward");
+        assert_eq!(runtime.active_pane().tabs.browser().location(), &Location::Directory(tree.root.clone()));
 
         runtime.navigate_history(&app, true);
-        assert_eq!(runtime.browser.location(), &Location::Directory(child));
-        assert!(runtime.top_bar.nav_enabled(NavButton::Back));
-        assert!(!runtime.top_bar.nav_enabled(NavButton::Forward));
+        assert_eq!(runtime.active_pane().tabs.browser().location(), &Location::Directory(child));
+        assert!(runtime.active_pane().top_bar.nav_enabled(NavButton::Back));
+        assert!(!runtime.active_pane().top_bar.nav_enabled(NavButton::Forward));
     }
 
     #[test]
@@ -2362,8 +2878,8 @@ mod tests {
         std::fs::create_dir(&fork).expect("the fork directory should be created");
         runtime.navigate_fresh(&app, Location::Directory(fork), None);
 
-        assert!(!runtime.history.can_forward(), "the forward branch is truncated");
-        assert!(runtime.history.can_back());
+        assert!(!runtime.active_pane().tabs.history().can_forward(), "the forward branch is truncated");
+        assert!(runtime.active_pane().tabs.history().can_back());
     }
 
     #[test]
@@ -2372,27 +2888,27 @@ mod tests {
         let tree = TempTree::new();
         let mut runtime = top_bar_runtime(&app, &tree);
         runtime.sync_top_bar(&app);
-        assert!(!runtime.top_bar.search_visible(), "the field starts closed");
-        assert_eq!(runtime.top_bar.search_input_width(), 0, "a closed field takes no room");
-        assert!(runtime.top_bar.crumbs_visible());
-        assert!(runtime.top_bar.crumb_count() > 0);
+        assert!(!runtime.active_pane().top_bar.search_visible(), "the field starts closed");
+        assert_eq!(runtime.active_pane().top_bar.search_input_width(), 0, "a closed field takes no room");
+        assert!(runtime.active_pane().top_bar.crumbs_visible());
+        assert!(runtime.active_pane().top_bar.crumb_count() > 0);
 
         let _ = runtime.state.transition(ShellEvent::OpenSearch);
         runtime.sync_top_bar(&app);
-        assert!(runtime.top_bar.search_visible(), "the field opens with the search");
-        assert_eq!(runtime.top_bar.search_input_width(), 16, "the field keeps its fixed width");
-        assert_eq!(runtime.top_bar.search_value(), "", "the field starts empty");
-        assert!(runtime.top_bar.crumbs_visible(), "the crumbs stay while the box is open");
+        assert!(runtime.active_pane().top_bar.search_visible(), "the field opens with the search");
+        assert_eq!(runtime.active_pane().top_bar.search_input_width(), 16, "the field keeps its fixed width");
+        assert_eq!(runtime.active_pane().top_bar.search_value(), "", "the field starts empty");
+        assert!(runtime.active_pane().top_bar.crumbs_visible(), "the crumbs stay while the box is open");
 
         let _ = runtime.state.transition(ShellEvent::CloseToolbar);
         runtime.sync_top_bar(&app);
-        assert!(!runtime.top_bar.search_visible());
+        assert!(!runtime.active_pane().top_bar.search_visible());
 
         runtime.state.transition(ShellEvent::OpenPathEditor { draft: String::new() });
         runtime.sync_top_bar(&app);
-        assert!(!runtime.top_bar.search_visible(), "the search field stays closed");
-        assert_eq!(runtime.top_bar.search_input_width(), 0);
-        assert!(!runtime.top_bar.crumbs_visible(), "the path editor takes the crumb area");
+        assert!(!runtime.active_pane().top_bar.search_visible(), "the search field stays closed");
+        assert_eq!(runtime.active_pane().top_bar.search_input_width(), 0);
+        assert!(!runtime.active_pane().top_bar.crumbs_visible(), "the path editor takes the crumb area");
     }
 
     #[test]
@@ -2405,15 +2921,15 @@ mod tests {
 
         runtime.state.transition(ShellEvent::OpenPathEditor { draft: tree.root.to_string_lossy().into_owned() });
         runtime.sync_top_bar(&app);
-        assert_eq!(runtime.top_bar.input_value(), tree.root.to_string_lossy().into_owned());
+        assert_eq!(runtime.active_pane().top_bar.input_value(), tree.root.to_string_lossy().into_owned());
 
         runtime.state.transition(ShellEvent::ChangePathDraft { draft: child.to_string_lossy().into_owned() });
         runtime.sync_top_bar(&app);
-        assert_eq!(runtime.top_bar.input_value(), child.to_string_lossy().into_owned());
+        assert_eq!(runtime.active_pane().top_bar.input_value(), child.to_string_lossy().into_owned());
 
         let effects =
             runtime.state.transition(ShellEvent::CommitPathEditor { location: Location::Directory(child.clone()) });
-        assert!(effects.iter().any(|effect| matches!(effect, super::ShellEffect::NavigatePath(_))));
+        assert!(effects.iter().any(|effect| matches!(effect, ShellEffect::NavigatePath(_))));
         assert!(runtime.state.toolbar_mode().is_none());
     }
 
@@ -2430,7 +2946,7 @@ mod tests {
             open(&mut runtime);
             runtime.sync_top_bar(app);
             let mode = runtime.state.toolbar_mode().cloned();
-            runtime.top_bar.focus_toolbar(mode.as_ref());
+            runtime.active_pane().top_bar.focus_toolbar(mode.as_ref());
             assert!(mode.is_some(), "the toolbar opened");
         }
         runtime
@@ -2458,7 +2974,7 @@ mod tests {
         app.press("end");
         app.press("ctrl+a");
         app.type_text("x");
-        assert_eq!(runtime.borrow().top_bar.input_value(), "x", "Ctrl+A selected the whole path");
+        assert_eq!(runtime.borrow().active_pane().top_bar.input_value(), "x", "Ctrl+A selected the whole path");
     }
 
     #[test]
@@ -2469,7 +2985,7 @@ mod tests {
         app.press("end");
         app.press("ctrl+a");
         app.type_text("x");
-        assert_eq!(runtime.borrow().top_bar.search_value(), "x", "Ctrl+A selected the whole query");
+        assert_eq!(runtime.borrow().active_pane().top_bar.search_value(), "x", "Ctrl+A selected the whole query");
     }
 
     #[test]
@@ -2480,7 +2996,11 @@ mod tests {
         app.press("end");
         app.press("ctrl+shift+left");
         app.type_text("x");
-        assert_eq!(runtime.borrow().top_bar.input_value(), "alpha x", "one word was selected, not one cell");
+        assert_eq!(
+            runtime.borrow().active_pane().top_bar.input_value(),
+            "alpha x",
+            "one word was selected, not one cell"
+        );
     }
 
     /// Dispatches keys without settling the proxy, as fast typing does: each
@@ -2500,7 +3020,7 @@ mod tests {
         type_without_settling(&app, "a");
         // The shell draft is still "x": the change event has not been drained.
         runtime.borrow_mut().sync_top_bar(&app);
-        assert_eq!(runtime.borrow().top_bar.input_value(), "xa", "the focused widget owns its text");
+        assert_eq!(runtime.borrow().active_pane().top_bar.input_value(), "xa", "the focused widget owns its text");
     }
 
     #[test]
@@ -2510,13 +3030,13 @@ mod tests {
         let runtime = path_editor_runtime(&app, &tree, "x");
         app.press("end");
         type_without_settling(&app, "abc");
-        assert_eq!(runtime.borrow().top_bar.input_value(), "xabc", "every key reached the field");
+        assert_eq!(runtime.borrow().active_pane().top_bar.input_value(), "xabc", "every key reached the field");
         // Settle the queued change events, then undo. Each stale sync used to
         // rewrite the field with the lagging draft and clear the undo history.
         app.press("left");
         app.press("right");
         app.press("ctrl+z");
-        assert_eq!(runtime.borrow().top_bar.input_value(), "xab", "Ctrl+Z undid the last rapid edit");
+        assert_eq!(runtime.borrow().active_pane().top_bar.input_value(), "xab", "Ctrl+Z undid the last rapid edit");
     }
 
     #[test]
@@ -2527,9 +3047,9 @@ mod tests {
         // The open editor pre-selects the path, so collapse it first.
         app.press("end");
         app.type_text("a");
-        assert_eq!(runtime.borrow().top_bar.input_value(), "xa");
+        assert_eq!(runtime.borrow().active_pane().top_bar.input_value(), "xa");
         app.press("ctrl+z");
-        assert_eq!(runtime.borrow().top_bar.input_value(), "x", "Ctrl+Z undid the typed text");
+        assert_eq!(runtime.borrow().active_pane().top_bar.input_value(), "x", "Ctrl+Z undid the typed text");
         assert!(!app.is_quitting(), "Ctrl+Z did not fall through to the app default");
     }
 
@@ -2540,12 +3060,12 @@ mod tests {
         let runtime = path_editor_runtime(&app, &tree, "abc");
         app.press("ctrl+a");
         app.press("ctrl+c");
-        assert_eq!(runtime.borrow().top_bar.input_value(), "abc", "Copy keeps the text");
+        assert_eq!(runtime.borrow().active_pane().top_bar.input_value(), "abc", "Copy keeps the text");
         assert!(!app.is_quitting(), "Ctrl+C did not quit the app");
         // Copy keeps the selection, so the next character replaces it. The
         // clipboard itself is not observable headless; the text effect is.
         app.type_text("x");
-        assert_eq!(runtime.borrow().top_bar.input_value(), "x");
+        assert_eq!(runtime.borrow().active_pane().top_bar.input_value(), "x");
     }
 
     #[test]
@@ -2555,9 +3075,9 @@ mod tests {
         let runtime = path_editor_runtime(&app, &tree, "abc");
         app.press("ctrl+a");
         app.press("ctrl+x");
-        assert_eq!(runtime.borrow().top_bar.input_value(), "", "Cut removed the selection");
+        assert_eq!(runtime.borrow().active_pane().top_bar.input_value(), "", "Cut removed the selection");
         app.press("ctrl+z");
-        assert_eq!(runtime.borrow().top_bar.input_value(), "abc", "Undo restored the cut text");
+        assert_eq!(runtime.borrow().active_pane().top_bar.input_value(), "abc", "Undo restored the cut text");
         assert!(!app.is_quitting());
     }
 
@@ -2569,12 +3089,12 @@ mod tests {
 
         runtime.state.transition(ShellEvent::OpenSortMenu { selected: crate::browser::SortMode::Name });
         runtime.sync_top_bar(&app);
-        assert!(runtime.top_bar.popup_visible());
+        assert!(runtime.active_pane().top_bar.popup_visible());
 
         let effects = runtime.state.transition(ShellEvent::ActivateSortMenu);
-        assert!(effects.contains(&super::ShellEffect::SortChosen(crate::browser::SortMode::Name)));
+        assert!(effects.contains(&ShellEffect::SortChosen(crate::browser::SortMode::Name)));
         runtime.sync_top_bar(&app);
-        assert!(!runtime.top_bar.popup_visible());
+        assert!(!runtime.active_pane().top_bar.popup_visible());
     }
 
     #[test]
@@ -2614,7 +3134,7 @@ mod tests {
 
         runtime.state.transition(ShellEvent::OpenSortMenu { selected: crate::browser::SortMode::Name });
         runtime.sync_top_bar(&app);
-        assert!(runtime.top_bar.popup_visible());
+        assert!(runtime.active_pane().top_bar.popup_visible());
 
         // Forced glyph mode shows the exact codepoint of every row's icon.
         let expected = [
@@ -2625,7 +3145,7 @@ mod tests {
         ];
         for (mode, glyph) in expected {
             assert_eq!(
-                runtime.top_bar.sort_row_presentation(mode),
+                runtime.active_pane().top_bar.sort_row_presentation(mode),
                 IconSlotPresentation::Glyph(glyph),
                 "the row presents its own icon"
             );
@@ -2640,17 +3160,23 @@ mod tests {
 
         runtime.state.transition(ShellEvent::OpenSortMenu { selected: crate::browser::SortMode::Name });
         runtime.sync_top_bar(&app);
-        assert!(runtime.top_bar.popup_visible());
+        assert!(runtime.active_pane().top_bar.popup_visible());
 
         // The selected row and the resting row carry their own tint and their
         // own surface.
         let theme = runtime.published_theme;
-        let (selected_tint, selected_flatten, _) =
-            runtime.top_bar.sort_row_icon(crate::browser::SortMode::Name).expect("the selected row has an icon");
+        let (selected_tint, selected_flatten, _) = runtime
+            .active_pane()
+            .top_bar
+            .sort_row_icon(crate::browser::SortMode::Name)
+            .expect("the selected row has an icon");
         assert_eq!(selected_tint, theme.text_selected, "the selected icon uses the selected text color");
         assert_eq!(selected_flatten, theme.surface_selected, "the selected icon flattens onto the selection");
-        let (resting_tint, resting_flatten, _) =
-            runtime.top_bar.sort_row_icon(crate::browser::SortMode::Size).expect("the resting row has an icon");
+        let (resting_tint, resting_flatten, _) = runtime
+            .active_pane()
+            .top_bar
+            .sort_row_icon(crate::browser::SortMode::Size)
+            .expect("the resting row has an icon");
         assert_eq!(resting_tint, theme.text_base, "a resting icon uses the primary text color");
         assert_eq!(resting_flatten, theme.surface_raised, "a resting icon flattens onto the popup surface");
     }
@@ -2660,17 +3186,20 @@ mod tests {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
-        assert_eq!(runtime.borrow().top_bar.sort_control_width(), SORT_ICON_WIDTH);
+        assert_eq!(runtime.borrow().active_pane().top_bar.sort_control_width(), SORT_ICON_WIDTH);
 
         let _ = runtime.borrow_mut().state.transition(ShellEvent::ViewportResized { width: 20, height: 24 });
         runtime.borrow_mut().sync_top_bar(&app);
         wait_icons_rc(&app, &runtime);
         assert_eq!(
-            runtime.borrow().top_bar.sort_control_width(),
+            runtime.borrow().active_pane().top_bar.sort_control_width(),
             SORT_ICON_WIDTH,
             "the narrow bar keeps the icon-only sort"
         );
-        assert_eq!(runtime.borrow().top_bar.nav_presentation(NavButton::Back), IconSlotPresentation::Raster);
+        assert_eq!(
+            runtime.borrow().active_pane().top_bar.nav_presentation(NavButton::Back),
+            IconSlotPresentation::Raster
+        );
     }
 
     #[test]
@@ -2686,19 +3215,19 @@ mod tests {
 
         // The first sync builds generation 1; its hover lands.
         runtime.handle_top_bar_hover(&app, TopBarHover::Crumb { generation: 1, index: 0 }, true);
-        assert!(runtime.top_bar.crumb_hovered(0), "the current generation hovers");
+        assert!(runtime.active_pane().top_bar.crumb_hovered(0), "the current generation hovers");
 
         // A rebuild resets every crumb to resting and advances the generation.
         runtime.navigate_fresh(&app, Location::Directory(child), None);
-        assert!(!runtime.top_bar.crumb_hovered(0), "rebuilt crumbs start resting");
+        assert!(!runtime.active_pane().top_bar.crumb_hovered(0), "rebuilt crumbs start resting");
 
         // A late hover from the old generation must not paint a replacement.
         runtime.handle_top_bar_hover(&app, TopBarHover::Crumb { generation: 1, index: 2 }, true);
-        assert!(!runtime.top_bar.crumb_hovered(2), "a stale hover changes nothing");
+        assert!(!runtime.active_pane().top_bar.crumb_hovered(2), "a stale hover changes nothing");
 
         // The new generation still hovers its own crumb.
         runtime.handle_top_bar_hover(&app, TopBarHover::Crumb { generation: 2, index: 2 }, true);
-        assert!(runtime.top_bar.crumb_hovered(2), "the current generation still hovers");
+        assert!(runtime.active_pane().top_bar.crumb_hovered(2), "the current generation still hovers");
     }
 
     fn overlay_runtime(app: &TestApp, tree: &TempTree, advanced: crate::config::AdvancedSettings) -> ShellRuntime {
@@ -2862,13 +3391,13 @@ mod tests {
         {
             let runtime = runtime.borrow();
             assert_eq!(
-                runtime.grid.icon_presentation(0),
+                runtime.active_pane().grid.icon_presentation(0),
                 Some(IconSlotPresentation::Empty),
                 "an eligible row waits with the wide slot empty"
             );
-            let width = runtime.grid.icon_raster_cells(0).expect("the row is mounted").0;
+            let width = runtime.active_pane().grid.icon_raster_cells(0).expect("the row is mounted").0;
             assert!(width > 2, "the wide slot is reserved from the first paint: {width}");
-            assert!(!runtime.grid.mounted_indices().is_empty(), "the grid reports its mounted rows");
+            assert!(!runtime.active_pane().grid.mounted_indices().is_empty(), "the grid reports its mounted rows");
         }
         {
             let mut runtime = runtime.borrow_mut();
@@ -2877,9 +3406,9 @@ mod tests {
         let _ = app.render();
         {
             let runtime = runtime.borrow();
-            assert_eq!(runtime.list.icon_presentation(0), Some(IconSlotPresentation::Empty));
+            assert_eq!(runtime.active_pane().list.icon_presentation(0), Some(IconSlotPresentation::Empty));
             assert_eq!(
-                runtime.list.thumbnail_descriptor(0).and_then(|(plan, _, _, _)| plan),
+                runtime.active_pane().list.thumbnail_descriptor(0).and_then(|(plan, _, _, _)| plan),
                 Some(crate::thumbs::ThumbnailPlan::Shape)
             );
         }
@@ -2889,7 +3418,7 @@ mod tests {
         for _ in 0..2000 {
             let _ = app.render();
             app.advance(Duration::from_millis(10));
-            if runtime.borrow().list.icon_presentation(0) == Some(IconSlotPresentation::Raster) {
+            if runtime.borrow().active_pane().list.icon_presentation(0) == Some(IconSlotPresentation::Raster) {
                 mounted = true;
                 break;
             }
@@ -2918,9 +3447,40 @@ mod tests {
         let _ = app.render();
         assert!(runtime.borrow().state.menu_view().is_some(), "the menu opened");
         wait_icons_rc(&app, &runtime);
-        assert_eq!(runtime.borrow().grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
+        assert_eq!(runtime.borrow().active_pane().grid.icon_presentation(0), Some(IconSlotPresentation::Raster));
         assert_eq!(runtime.borrow().thumbs.ready_count(), 1, "no re-plan replaced the ready owner");
         assert_eq!(runtime.borrow().thumbs.enqueued(), enqueued, "the scrim did not re-enqueue the decode");
+    }
+
+    #[test]
+    fn opening_the_menu_re_shades_icons_in_both_panes() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.txt"), b"a").expect("the entry writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        let _ = app.render();
+        wait_icons_rc(&app, &runtime);
+        for side in [PaneSide::First, PaneSide::Second] {
+            assert_eq!(runtime.borrow().pane(side).grid.icon_dim_exempt(0), Some(false), "no scrim yet in {side:?}");
+        }
+
+        let settings = runtime.borrow().theme.request().settings();
+        let effects =
+            runtime.borrow_mut().state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings });
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        let _ = app.render();
+        wait_icons_rc(&app, &runtime);
+
+        for side in [PaneSide::First, PaneSide::Second] {
+            assert_eq!(
+                runtime.borrow().pane(side).grid.icon_dim_exempt(0),
+                Some(true),
+                "the scrim re-shades {side:?} too"
+            );
+        }
     }
 
     #[test]
@@ -3015,7 +3575,7 @@ mod tests {
         {
             let mut runtime = runtime.borrow_mut();
             runtime.thumbs.clear_slots();
-            runtime.stats_complete = true;
+            runtime.active_pane_mut().stats_complete = true;
             runtime.sync_file_view(&app);
         }
         let _ = app.render();
@@ -3024,7 +3584,7 @@ mod tests {
         for _ in 0..2000 {
             let _ = app.render();
             app.advance(Duration::from_millis(10));
-            if runtime.borrow().grid.icon_presentation(0) == Some(IconSlotPresentation::Raster) {
+            if runtime.borrow().active_pane().grid.icon_presentation(0) == Some(IconSlotPresentation::Raster) {
                 mounted = true;
                 break;
             }
@@ -3032,7 +3592,7 @@ mod tests {
         }
         assert!(mounted, "the first image decodes under a shape plan");
         assert_eq!(
-            runtime.borrow().grid.thumbnail_descriptor(0).and_then(|(plan, ..)| plan),
+            runtime.borrow().active_pane().grid.thumbnail_descriptor(0).and_then(|(plan, ..)| plan),
             Some(crate::thumbs::ThumbnailPlan::Shape)
         );
 
@@ -3045,7 +3605,7 @@ mod tests {
         let _ = app.render();
         assert!(
             matches!(
-                runtime.borrow().grid.icon_presentation(0),
+                runtime.borrow().active_pane().grid.icon_presentation(0),
                 // A cached preview may already fill the slot; the point is
                 // that neither an empty nor a half-block slot may survive.
                 Some(IconSlotPresentation::Empty | IconSlotPresentation::Raster)
@@ -3066,7 +3626,7 @@ mod tests {
             let mut runtime = runtime.borrow_mut();
             runtime.apply_browser_event(&app, crate::browser::Event::SetView(crate::browser::ViewMode::List));
             runtime.thumbs.clear_slots();
-            runtime.stats_complete = true;
+            runtime.active_pane_mut().stats_complete = true;
             runtime.sync_file_view(&app);
         }
         let _ = app.render();
@@ -3075,7 +3635,7 @@ mod tests {
         for _ in 0..2000 {
             let _ = app.render();
             app.advance(Duration::from_millis(10));
-            if runtime.borrow().list.icon_presentation(0) == Some(IconSlotPresentation::Raster) {
+            if runtime.borrow().active_pane().list.icon_presentation(0) == Some(IconSlotPresentation::Raster) {
                 mounted = true;
                 break;
             }
@@ -3083,7 +3643,7 @@ mod tests {
         }
         assert!(mounted, "the first image decodes under a shape plan");
         assert_eq!(
-            runtime.borrow().list.thumbnail_descriptor(0).and_then(|(plan, ..)| plan),
+            runtime.borrow().active_pane().list.thumbnail_descriptor(0).and_then(|(plan, ..)| plan),
             Some(crate::thumbs::ThumbnailPlan::Shape)
         );
 
@@ -3093,7 +3653,7 @@ mod tests {
         let _ = app.render();
         assert!(
             matches!(
-                runtime.borrow().list.icon_presentation(0),
+                runtime.borrow().active_pane().list.icon_presentation(0),
                 // A cached preview may already fill the slot; the point is
                 // that neither an empty nor a half-block slot may survive.
                 Some(IconSlotPresentation::Empty | IconSlotPresentation::Raster)
@@ -3124,10 +3684,11 @@ mod tests {
             let presentations: Vec<_> = {
                 let runtime = runtime.borrow();
                 runtime
+                    .active_pane()
                     .list
                     .mounted_indices()
                     .into_iter()
-                    .filter_map(|index| runtime.list.icon_presentation(index).map(|p| (index, p)))
+                    .filter_map(|index| runtime.active_pane().list.icon_presentation(index).map(|p| (index, p)))
                     .collect()
             };
             assert!(!presentations.is_empty(), "the scroll mounted rows");
@@ -3154,7 +3715,7 @@ mod tests {
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
         let _ = app.render();
 
-        let mounted = runtime.borrow().list.mounted_indices();
+        let mounted = runtime.borrow().active_pane().list.mounted_indices();
         assert!(mounted.len() > 20, "the mounted window includes overscan");
         let (window, _) = runtime.borrow().stat_candidates();
         let overscan = mounted
@@ -3162,7 +3723,9 @@ mod tests {
             .filter_map(|index| {
                 runtime
                     .borrow()
-                    .browser
+                    .active_pane()
+                    .tabs
+                    .browser()
                     .visible_entries()
                     .get(usize::try_from(index).unwrap_or(usize::MAX))
                     .map(|entry| entry.path.clone())
@@ -3170,10 +3733,10 @@ mod tests {
             .find(|path| window.contains(path))
             .expect("a mounted overscan path is a candidate");
 
-        runtime.borrow_mut().stats_fetched.insert(overscan.clone());
+        runtime.borrow_mut().active_pane_mut().stats_fetched.insert(overscan.clone());
         assert!(!runtime.borrow().stat_candidates().0.contains(&overscan), "a fetched path is skipped");
         let in_flight = runtime.borrow().stat_candidates().0.into_iter().next().expect("another candidate remains");
-        runtime.borrow_mut().stats_in_flight.insert(in_flight.clone());
+        runtime.borrow_mut().active_pane_mut().stats_in_flight.insert(in_flight.clone());
         assert!(!runtime.borrow().stat_candidates().0.contains(&in_flight), "an in-flight path is skipped");
 
         // The grid still needs the window stat: the listed size is the
@@ -3182,13 +3745,16 @@ mod tests {
         let _ = app.render();
         let mounted: Vec<_> = runtime
             .borrow()
+            .active_pane()
             .grid
             .mounted_indices()
             .into_iter()
             .filter_map(|index| {
                 runtime
                     .borrow()
-                    .browser
+                    .active_pane()
+                    .tabs
+                    .browser()
                     .visible_entries()
                     .get(usize::try_from(index).unwrap_or(usize::MAX))
                     .map(|entry| entry.path.clone())
@@ -3213,7 +3779,7 @@ mod tests {
         // Let the startup window pass quiesce before measuring one debounce.
         for _ in 0..500 {
             app.advance(Duration::from_millis(5));
-            if runtime.borrow().stats_in_flight.is_empty() {
+            if runtime.borrow().active_pane().stats_in_flight.is_empty() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -3225,25 +3791,31 @@ mod tests {
             let armed = app.now();
             runtime.request_window_stats(&app);
             runtime.request_window_stats(&app);
-            assert!(runtime.stats_timer.is_some(), "the second request re-arms");
+            assert!(runtime.active_pane().stats_timer.is_some(), "the second request re-arms");
             (window.len() + selected.len(), armed)
         };
         assert!(expected > 0);
-        let before_fetched = runtime.borrow().stats_fetched.len();
+        let before_fetched = runtime.borrow().active_pane().stats_fetched.len();
 
         app.advance(Duration::from_millis(24));
-        assert!(runtime.borrow().stats_in_flight.is_empty(), "no pass starts before the quiet period ends");
+        assert!(
+            runtime.borrow().active_pane().stats_in_flight.is_empty(),
+            "no pass starts before the quiet period ends"
+        );
         let mut elapsed = Duration::ZERO;
         for _ in 0..40 {
             app.advance(Duration::from_millis(1));
             elapsed = app.now().saturating_duration_since(armed);
-            if !runtime.borrow().stats_in_flight.is_empty() || runtime.borrow().stats_fetched.len() > before_fetched {
+            if !runtime.borrow().active_pane().stats_in_flight.is_empty()
+                || runtime.borrow().active_pane().stats_fetched.len() > before_fetched
+            {
                 break;
             }
         }
         assert!(elapsed >= Duration::from_millis(25), "the due event waits out the quiet period: {elapsed:?}");
         assert!(
-            !runtime.borrow().stats_in_flight.is_empty() || runtime.borrow().stats_fetched.len() > before_fetched,
+            !runtime.borrow().active_pane().stats_in_flight.is_empty()
+                || runtime.borrow().active_pane().stats_fetched.len() > before_fetched,
             "one due event starts the pass"
         );
     }
@@ -3285,6 +3857,95 @@ mod tests {
         assert!(
             app.wait_until(Duration::from_secs(10), || !a_copy.exists()),
             "undo removes the member that fully landed"
+        );
+    }
+
+    #[test]
+    fn f5_copies_the_selection_into_the_other_pane_and_f6_moves_it() {
+        use crate::browser::Event as BrowserEvent;
+        use crate::fs::location::Location;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("copy.txt"), b"copy").expect("the copy source writes");
+        std::fs::write(tree.root.join("move.txt"), b"move").expect("the move source writes");
+        let destination = tree.root.join("dest");
+        std::fs::create_dir(&destination).expect("the destination creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.navigate_fresh(&app, Location::Directory(destination.clone()), None);
+        });
+        runtime.borrow_mut().in_pane(&app, PaneSide::First, false, |this| {
+            this.apply_browser_event(&app, BrowserEvent::SetSelection(vec![tree.root.join("copy.txt")]));
+        });
+
+        // The batch runs on the ops worker and reports through the proxy, so
+        // advance the app until the landing is visible instead of sleeping.
+        let drive = |path: &Path| {
+            for _ in 0..100 {
+                if path.exists() {
+                    return true;
+                }
+                app.advance(Duration::from_millis(100));
+            }
+            false
+        };
+
+        runtime.borrow_mut().transfer_to_other_pane(&app, false);
+        assert!(drive(&destination.join("copy.txt")), "f5 copies into the other pane");
+        assert!(tree.root.join("copy.txt").exists(), "a copy keeps the source");
+
+        runtime.borrow_mut().in_pane(&app, PaneSide::First, false, |this| {
+            this.apply_browser_event(&app, BrowserEvent::SetSelection(vec![tree.root.join("move.txt")]));
+        });
+        runtime.borrow_mut().transfer_to_other_pane(&app, true);
+        assert!(drive(&destination.join("move.txt")), "f6 moves into the other pane");
+        assert!(app.wait_until(Duration::from_secs(5), || runtime.borrow().batches.is_empty()), "the batches settle");
+        assert!(!tree.root.join("move.txt").exists(), "a move removes the source");
+    }
+
+    #[test]
+    fn a_cross_pane_transfer_without_a_split_is_refused() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.txt"), b"a").expect("the file writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        runtime.borrow_mut().transfer_to_other_pane(&app, false);
+        app.advance(Duration::ZERO);
+
+        assert!(runtime.borrow().batches.is_empty(), "no batch starts without a split");
+        assert!(!runtime.borrow().layout.is_split());
+    }
+
+    #[test]
+    fn open_in_other_pane_enables_the_split_and_focuses_the_target() {
+        use crate::fs::location::Location;
+        use crate::keys::action::Action;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("the sub folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        app.proxy().send(super::RuntimeEvent::Action(Action::OpenInOtherPane)).expect("the action sends");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || runtime.borrow().layout.split_visible()),
+            "the split turns on from single mode"
+        );
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::Second);
+
+        runtime.borrow_mut().in_pane(&app, PaneSide::First, false, |this| {
+            this.navigate_fresh(&app, Location::Directory(sub.clone()), None);
+        });
+        app.proxy().send(super::RuntimeEvent::Action(Action::OpenInOtherPane)).expect("the action sends");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                matches!(runtime.borrow().pane(PaneSide::Second).tabs.browser().location(), Location::Directory(path) if *path == sub)
+            }),
+            "the other pane follows the focused folder from an existing split"
         );
     }
 
@@ -3523,12 +4184,12 @@ mod tests {
     /// The centre cell of one mounted row.
     fn row_cell(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>, index: u32) -> (u16, u16) {
         let _ = app.render();
-        runtime.borrow().grid.cell_for_index(index).expect("the row is mounted for the hit test")
+        runtime.borrow().active_pane().grid.cell_for_index(index).expect("the row is mounted for the hit test")
     }
 
     /// The selected paths of one runtime.
     fn selection(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> Vec<PathBuf> {
-        runtime.borrow().browser.selection().iter().cloned().collect()
+        runtime.borrow().active_pane().tabs.browser().selection().iter().cloned().collect()
     }
 
     /// The active file pane's top-left and bottom-right cells.
@@ -3541,9 +4202,9 @@ mod tests {
     fn pane_corners(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> ((u16, u16), (u16, u16)) {
         use opentui::widget::Widget;
         let runtime = runtime.borrow();
-        let rect = match runtime.browser.preferences().view {
-            crate::browser::ViewMode::Grid => runtime.grid.widget().rect(),
-            crate::browser::ViewMode::List => runtime.list.widget().rect(),
+        let rect = match runtime.active_pane().tabs.browser().preferences().view {
+            crate::browser::ViewMode::Grid => runtime.active_pane().grid.widget().rect(),
+            crate::browser::ViewMode::List => runtime.active_pane().list.widget().rect(),
         };
         let left = u16::try_from(rect.screen_x.round().max(0.0) as u64).unwrap_or(0);
         let top = u16::try_from(rect.screen_y.round().max(0.0) as u64).unwrap_or(0);
@@ -3644,8 +4305,17 @@ mod tests {
     /// Select two entries through the browser and press the first one plainly.
     fn multi_press(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>, index: u32) -> (u16, u16) {
         let cell = row_cell(app, runtime, index);
-        let selection: Vec<PathBuf> =
-            runtime.borrow().browser.visible_entries().iter().skip(1).take(2).map(|e| e.path.clone()).collect();
+        let selection: Vec<PathBuf> = runtime
+            .borrow()
+            .active_pane()
+            .tabs
+            .browser()
+            .visible_entries()
+            .iter()
+            .skip(1)
+            .take(2)
+            .map(|e| e.path.clone())
+            .collect();
         runtime.borrow_mut().apply_browser_event(app, BrowserEvent::SetSelection(selection));
         pointer(
             app,
@@ -3683,7 +4353,7 @@ mod tests {
         let folder = row_cell(&app, &runtime, 0);
         dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", folder.0, folder.1)));
         // The row widget's click fires on the same release, after the drop.
-        let _ = app.proxy().send(super::RuntimeEvent::FileEmptyClick);
+        let _ = app.proxy().send(super::RuntimeEvent::FileEmptyClick { side: PaneSide::First });
         app.advance(Duration::ZERO);
         assert_eq!(selection(&runtime).len(), 2, "the click does not wipe the dragged selection");
         dnd_reply(&app, &dnd_frame(&format!("t=M:x={}:y={}", folder.0, folder.1)));
@@ -3779,7 +4449,7 @@ mod tests {
             Modifiers::NONE,
         );
         assert!(
-            matches!(runtime.borrow().browser.location(), Location::Directory(path) if path == &tree.root.join("a-folder")),
+            matches!(runtime.borrow().active_pane().tabs.browser().location(), Location::Directory(path) if path == &tree.root.join("a-folder")),
             "the second plain press opens the folder"
         );
 
@@ -3806,7 +4476,7 @@ mod tests {
             Modifiers::SHIFT,
         );
         assert!(
-            matches!(runtime.borrow().browser.location(), Location::Directory(path) if path == &tree.root),
+            matches!(runtime.borrow().active_pane().tabs.browser().location(), Location::Directory(path) if path == &tree.root),
             "a modified second press stays in the folder"
         );
     }
@@ -3878,7 +4548,7 @@ mod tests {
         let tree = gesture_tree();
         let runtime = thumbnail_runtime(&app, &tree);
         let cell = row_cell(&app, &runtime, 1);
-        let before = runtime.borrow().grid.mounted_indices();
+        let before = runtime.borrow().active_pane().grid.mounted_indices();
         pointer(
             &app,
             opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
@@ -3892,7 +4562,7 @@ mod tests {
             Modifiers::NONE,
         );
         let _ = app.render();
-        assert_eq!(runtime.borrow().grid.mounted_indices(), before, "the frozen window keeps its rows");
+        assert_eq!(runtime.borrow().active_pane().grid.mounted_indices(), before, "the frozen window keeps its rows");
         pointer(
             &app,
             opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
@@ -4023,19 +4693,19 @@ mod tests {
         let runtime = thumbnail_runtime(&app, &tree);
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
         let _ = app.render();
-        let first = runtime.borrow().list.mounted_indices().into_iter().min().expect("a mounted row");
-        let before = runtime.borrow().list.mounted_indices().into_iter().max().expect("a mounted row");
+        let first = runtime.borrow().active_pane().list.mounted_indices().into_iter().min().expect("a mounted row");
+        let before = runtime.borrow().active_pane().list.mounted_indices().into_iter().max().expect("a mounted row");
         let ((left, top), (right, bottom)) = pane_corners(&runtime);
         // The pane's last row cell, stepping up past any padding below it.
         let target = (top..=bottom)
             .rev()
             .find_map(|row| {
                 (left..=right)
-                    .find(|column| runtime.borrow().list.index_for_point(*column, row).is_some())
+                    .find(|column| runtime.borrow().active_pane().list.index_for_point(*column, row).is_some())
                     .map(|column| (column, row))
             })
             .expect("a mounted row touches the pane bottom");
-        let start = runtime.borrow().list.cell_for_index(first).expect("the first row mounts");
+        let start = runtime.borrow().active_pane().list.cell_for_index(first).expect("the first row mounts");
         pointer(
             &app,
             opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
@@ -4067,7 +4737,7 @@ mod tests {
         let reached = reached.expect("the hover reaches a row that was off-screen");
         assert!(reached > initial, "the hover moves down the list");
         assert!(
-            runtime.borrow().list.mounted_indices().into_iter().max().unwrap_or(0) > before,
+            runtime.borrow().active_pane().list.mounted_indices().into_iter().max().unwrap_or(0) > before,
             "the window scrolled past its old last row"
         );
         assert!(runtime.borrow().edge_scroll_cell.is_some(), "the edge timer keeps following");
@@ -4105,10 +4775,14 @@ mod tests {
         let tree = gesture_tree();
         let runtime = thumbnail_runtime(&app, &tree);
         let _ = app.render();
-        let before = runtime.borrow().grid.mounted_indices();
+        let before = runtime.borrow().active_pane().grid.mounted_indices();
         let _ = band_drag(&app, &runtime);
         let _ = app.render();
-        assert_eq!(runtime.borrow().grid.mounted_indices(), before, "the marquee only moves its own node");
+        assert_eq!(
+            runtime.borrow().active_pane().grid.mounted_indices(),
+            before,
+            "the marquee only moves its own node"
+        );
     }
 
     /// Drain every queued terminal write and return the OSC 72 frames in order.
@@ -4944,7 +5618,12 @@ mod tests {
         for row in 0..4 {
             let mut found = None;
             for column in 0..120 {
-                if runtime.top_bar.crumb_at(column, row).is_some_and(|(_, location)| location.as_path() == Some(path)) {
+                if runtime
+                    .active_pane()
+                    .top_bar
+                    .crumb_at(column, row)
+                    .is_some_and(|(_, location)| location.as_path() == Some(path))
+                {
                     found = Some((column, row));
                 }
             }
@@ -5348,7 +6027,7 @@ mod tests {
         let runtime = thumbnail_runtime(&app, &tree);
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
         let _ = app.render();
-        let pressed = runtime.borrow().list.cell_for_index(1).expect("the pressed row mounts");
+        let pressed = runtime.borrow().active_pane().list.cell_for_index(1).expect("the pressed row mounts");
         pointer(
             &app,
             opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
@@ -5358,7 +6037,7 @@ mod tests {
         dnd_reply(&app, &dnd_frame("t=o:x=1"));
         let _ = dnd_frames(&app);
 
-        let folder = runtime.borrow().list.cell_for_index(0).expect("the folder row mounts");
+        let folder = runtime.borrow().active_pane().list.cell_for_index(0).expect("the folder row mounts");
         dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", folder.0, folder.1)));
         assert!(
             matches!(
@@ -5385,15 +6064,15 @@ mod tests {
     /// app, so the real scan cannot settle over the synthetic pages.
     fn begin_stream(runtime: &Rc<std::cell::RefCell<ShellRuntime>>, app: &TestApp) -> u64 {
         runtime.borrow_mut().apply_browser_event(app, BrowserEvent::Refresh);
-        runtime.borrow().browser.listing_generation()
+        runtime.borrow().active_pane().tabs.browser().listing_generation()
     }
 
     fn visible_paths(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> Vec<PathBuf> {
-        runtime.borrow().browser.visible_entries().iter().map(|entry| entry.path.clone()).collect()
+        runtime.borrow().active_pane().tabs.browser().visible_entries().iter().map(|entry| entry.path.clone()).collect()
     }
 
     fn progress_entries(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> Option<usize> {
-        match runtime.borrow().status.content() {
+        match runtime.borrow().active_pane().status.content() {
             crate::shell::status::StatusContent::Transient {
                 message:
                     crate::shell::status::StatusMessage::Progress {
@@ -5407,7 +6086,7 @@ mod tests {
     }
 
     fn progress_walking(runtime: &Rc<std::cell::RefCell<ShellRuntime>>) -> Option<(usize, usize)> {
-        match runtime.borrow().status.content() {
+        match runtime.borrow().active_pane().status.content() {
             crate::shell::status::StatusContent::Transient {
                 message:
                     crate::shell::status::StatusMessage::Progress {
@@ -5427,12 +6106,12 @@ mod tests {
         let runtime = thumbnail_runtime(&app, &tree);
         let generation = begin_stream(&runtime, &app);
 
-        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("a")], false);
-        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("b")], false);
+        runtime.borrow_mut().apply_listing_batch(&app, 0, generation, vec![listing_entry("a")], false);
+        runtime.borrow_mut().apply_listing_batch(&app, 0, generation, vec![listing_entry("b")], false);
 
         assert_eq!(visible_paths(&runtime), vec![PathBuf::from("a"), PathBuf::from("b")]);
         let stale = generation.checked_sub(1).expect("a previous generation exists");
-        runtime.borrow_mut().apply_listing_batch(&app, stale, vec![listing_entry("zzz")], false);
+        runtime.borrow_mut().apply_listing_batch(&app, 0, stale, vec![listing_entry("zzz")], false);
         assert_eq!(
             visible_paths(&runtime),
             vec![PathBuf::from("a"), PathBuf::from("b")],
@@ -5446,13 +6125,13 @@ mod tests {
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
         let generation = begin_stream(&runtime, &app);
-        assert!(runtime.borrow().loading_timer.is_some(), "the caption delay is armed at the start");
+        assert!(runtime.borrow().active_pane().loading_timer.is_some(), "the caption delay is armed at the start");
 
-        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("alpha.txt")], false);
+        runtime.borrow_mut().apply_listing_batch(&app, 0, generation, vec![listing_entry("alpha.txt")], false);
 
-        assert!(runtime.borrow().loading_timer.is_none(), "the first page cancels the caption delay");
+        assert!(runtime.borrow().active_pane().loading_timer.is_none(), "the first page cancels the caption delay");
         // The due event cannot resurrect it once tiles are painted.
-        runtime.borrow_mut().show_loading_placeholder(&app, generation);
+        runtime.borrow_mut().show_loading_placeholder(&app, 0, generation);
         let text = app.render().text();
         assert!(text.contains("alpha.txt"), "the page paints:\n{text}");
         assert!(!text.contains("loading "), "no caption lands after tiles:\n{text}");
@@ -5465,12 +6144,18 @@ mod tests {
         let runtime = thumbnail_runtime(&app, &tree);
         let generation = begin_stream(&runtime, &app);
 
-        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("a")], false);
+        runtime.borrow_mut().apply_listing_batch(&app, 0, generation, vec![listing_entry("a")], false);
         assert_eq!(progress_entries(&runtime), Some(1));
-        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("b"), listing_entry("c")], false);
+        runtime.borrow_mut().apply_listing_batch(
+            &app,
+            0,
+            generation,
+            vec![listing_entry("b"), listing_entry("c")],
+            false,
+        );
         assert_eq!(progress_entries(&runtime), Some(3), "the count grows with the settled side");
 
-        runtime.borrow_mut().apply_listing_batch(&app, generation, Vec::new(), true);
+        runtime.borrow_mut().apply_listing_batch(&app, 0, generation, Vec::new(), true);
         assert_eq!(progress_entries(&runtime), None, "the final page closes the progress line");
     }
 
@@ -5479,8 +6164,13 @@ mod tests {
         runtime
             .borrow_mut()
             .apply_browser_event(app, BrowserEvent::OpenSearch { query: "needle".to_owned(), recursive: true });
-        let generation = runtime.borrow().browser.search_generation();
-        let _ = runtime.borrow_mut().browser.transition(BrowserEvent::SearchDue { generation });
+        let generation = runtime.borrow().active_pane().tabs.browser().search_generation();
+        let _ = runtime
+            .borrow_mut()
+            .active_pane_mut()
+            .tabs
+            .browser_mut()
+            .transition(BrowserEvent::SearchDue { generation });
         generation
     }
 
@@ -5505,6 +6195,7 @@ mod tests {
 
         app.proxy()
             .send(super::RuntimeEvent::SearchBatch {
+                side: PaneSide::First,
                 generation,
                 hits: vec![search_hit("one"), search_hit("two")],
                 visited: 17,
@@ -5514,13 +6205,19 @@ mod tests {
         assert_eq!(progress_walking(&runtime), Some((17, 2)));
 
         app.proxy()
-            .send(super::RuntimeEvent::SearchBatch { generation, hits: vec![search_hit("three")], visited: 33 })
+            .send(super::RuntimeEvent::SearchBatch {
+                side: PaneSide::First,
+                generation,
+                hits: vec![search_hit("three")],
+                visited: 33,
+            })
             .expect("the batch sends");
         app.advance(Duration::ZERO);
         assert_eq!(progress_walking(&runtime), Some((33, 3)), "the count updates in place");
 
         app.proxy()
             .send(super::RuntimeEvent::SearchSettled {
+                side: PaneSide::First,
                 generation,
                 outcome: crate::fs::search::SearchOutcome::Found(Vec::new()),
             })
@@ -5530,7 +6227,12 @@ mod tests {
 
         let generation = walking_search(&runtime, &app);
         app.proxy()
-            .send(super::RuntimeEvent::SearchBatch { generation, hits: vec![search_hit("again")], visited: 4 })
+            .send(super::RuntimeEvent::SearchBatch {
+                side: PaneSide::First,
+                generation,
+                hits: vec![search_hit("again")],
+                visited: 4,
+            })
             .expect("the batch sends");
         app.advance(Duration::ZERO);
         assert_eq!(progress_walking(&runtime), Some((4, 1)));
@@ -5545,17 +6247,21 @@ mod tests {
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
         let generation = begin_stream(&runtime, &app);
-        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("partial")], false);
+        runtime.borrow_mut().apply_listing_batch(&app, 0, generation, vec![listing_entry("partial")], false);
         assert_eq!(progress_entries(&runtime), Some(1));
 
         runtime.borrow_mut().apply_listing_failed(
             &app,
+            0,
             generation,
             crate::fs::listing::ListingError::Open { path: tree.root.clone(), source: rustix::io::Errno::ACCESS },
         );
 
         assert_eq!(visible_paths(&runtime), vec![PathBuf::from("partial")], "the partial listing stays");
-        assert!(matches!(runtime.borrow().browser.phase(), crate::browser::Phase::Streaming { .. }));
+        assert!(matches!(
+            runtime.borrow().active_pane().tabs.browser().phase(),
+            crate::browser::Phase::Streaming { .. }
+        ));
         assert_eq!(progress_entries(&runtime), None, "a failure closes the progress line");
     }
 
@@ -5566,10 +6272,10 @@ mod tests {
         let runtime = thumbnail_runtime(&app, &tree);
         let generation = begin_stream(&runtime, &app);
 
-        runtime.borrow_mut().apply_listing_batch(&app, generation, vec![listing_entry("a")], false);
+        runtime.borrow_mut().apply_listing_batch(&app, 0, generation, vec![listing_entry("a")], false);
 
         assert!(
-            runtime.borrow().stats_timer.is_some(),
+            runtime.borrow().active_pane().stats_timer.is_some(),
             "a page in the window is stat'ed while the directory is still arriving"
         );
     }
@@ -5587,22 +6293,22 @@ mod tests {
         assert!(
             app.wait_until(Duration::from_secs(5), || {
                 let runtime = runtime.borrow();
-                runtime.stats_complete && matches!(runtime.browser.phase(), crate::browser::Phase::Ready { .. })
+                runtime.active_pane().stats_complete
+                    && matches!(runtime.active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. })
             }),
             "the streamed pass settles the metadata and the listing"
         );
 
         let sizes: Vec<Option<u64>> =
-            runtime.borrow().browser.visible_entries().iter().map(|entry| entry.size).collect();
+            runtime.borrow().active_pane().tabs.browser().visible_entries().iter().map(|entry| entry.size).collect();
         assert_eq!(sizes, vec![Some(10), Some(1)], "pages arrive already ordered by size");
-        assert!(!runtime.borrow().stats_full_requested, "the pass is not queued a second time");
-        assert!(!runtime.borrow().stats_full_scan, "the scan no longer owns the pass");
+        assert!(!runtime.borrow().active_pane().stats_full_requested, "the pass is not queued a second time");
+        assert!(!runtime.borrow().active_pane().stats_full_scan, "the scan no longer owns the pass");
     }
 
     #[test]
     fn streamed_loading_off_applies_one_page() {
         use std::sync::Mutex;
-        use std::sync::atomic::AtomicBool;
 
         struct Paged {
             page_sent: Mutex<Sender<()>>,
@@ -5614,7 +6320,7 @@ mod tests {
                 &self,
                 _location: &Location,
                 _places: Option<&places::PlacesEnvironment>,
-                _cancel: &AtomicBool,
+                _cancel: &std::sync::atomic::AtomicBool,
                 _stats: bool,
                 emit: &mut dyn FnMut(Vec<crate::fs::listing::Entry>, bool),
             ) -> Result<(), crate::fs::listing::ListingError> {
@@ -5646,15 +6352,15 @@ mod tests {
 
         page_seen.recv_timeout(Duration::from_secs(5)).expect("the worker sends its first page");
         assert!(
-            matches!(runtime.borrow().browser.phase(), crate::browser::Phase::Loading { .. }),
+            matches!(runtime.borrow().active_pane().tabs.browser().phase(), crate::browser::Phase::Loading { .. }),
             "with streaming off the first page waits for the read to end"
         );
-        assert_eq!(runtime.borrow().browser.visible_entries().len(), 0);
+        assert_eq!(runtime.borrow().active_pane().tabs.browser().visible_entries().len(), 0);
 
         release.send(()).expect("the worker is released");
         assert!(
             app.wait_until(Duration::from_secs(5), || matches!(
-                runtime.borrow().browser.phase(),
+                runtime.borrow().active_pane().tabs.browser().phase(),
                 crate::browser::Phase::Ready { .. }
             )),
             "the collected page applies once"
@@ -5687,8 +6393,8 @@ mod tests {
         assert!(
             app.wait_until(Duration::from_secs(5), || {
                 let runtime = runtime.borrow();
-                matches!(runtime.browser.location(), Location::Archive { .. })
-                    && matches!(runtime.browser.phase(), crate::browser::Phase::Ready { .. })
+                matches!(runtime.active_pane().tabs.browser().location(), Location::Archive { .. })
+                    && matches!(runtime.active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. })
             }),
             "the archive opens as a location"
         );
@@ -5698,7 +6404,7 @@ mod tests {
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::OpenFocused);
         assert!(
             app.wait_until(Duration::from_secs(5), || {
-                matches!(runtime.borrow().browser.location(), Location::Archive { inner, .. } if inner == Path::new("dir"))
+                matches!(runtime.borrow().active_pane().tabs.browser().location(), Location::Archive { inner, .. } if inner == Path::new("dir"))
             }),
             "a directory member navigates deeper"
         );
@@ -5706,14 +6412,14 @@ mod tests {
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::GoToParent);
         assert!(
             app.wait_until(Duration::from_secs(5), || {
-                matches!(runtime.borrow().browser.location(), Location::Archive { inner, .. } if inner.as_os_str().is_empty())
+                matches!(runtime.borrow().active_pane().tabs.browser().location(), Location::Archive { inner, .. } if inner.as_os_str().is_empty())
             }),
             "parent steps out of the inner directory"
         );
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::GoToParent);
         assert!(
             app.wait_until(Duration::from_secs(5), || {
-                matches!(runtime.borrow().browser.location(), Location::Directory(path) if path == &tree.root)
+                matches!(runtime.borrow().active_pane().tabs.browser().location(), Location::Directory(path) if path == &tree.root)
             }),
             "parent leaves to the archive file's real directory"
         );
@@ -5733,7 +6439,7 @@ mod tests {
         runtime.borrow_mut().navigate_fresh(&app, Location::archive(zip.clone(), PathBuf::new()), None);
         assert!(
             app.wait_until(Duration::from_secs(5), || matches!(
-                runtime.borrow().browser.phase(),
+                runtime.borrow().active_pane().tabs.browser().phase(),
                 crate::browser::Phase::Ready { .. }
             )),
             "the archive lists"
@@ -5788,7 +6494,7 @@ mod tests {
             "a corrupt archive fails instead of showing an empty pane"
         );
         assert!(
-            matches!(runtime.borrow().browser.location(), Location::Directory(_)),
+            matches!(runtime.borrow().active_pane().tabs.browser().location(), Location::Directory(_)),
             "the failed archive load rolls back to the previous directory"
         );
     }
@@ -5837,7 +6543,7 @@ mod tests {
         runtime.borrow_mut().navigate_fresh(&app, Location::archive(zip.clone(), PathBuf::new()), None);
         assert!(
             app.wait_until(Duration::from_secs(5), || matches!(
-                runtime.borrow().browser.phase(),
+                runtime.borrow().active_pane().tabs.browser().phase(),
                 crate::browser::Phase::Ready { .. }
             )),
             "the archive lists"
@@ -5866,7 +6572,7 @@ mod tests {
         runtime.borrow_mut().navigate_fresh(&app, Location::archive(zip.clone(), PathBuf::from("inner")), None);
         assert!(
             app.wait_until(Duration::from_secs(5), || matches!(
-                runtime.borrow().browser.phase(),
+                runtime.borrow().active_pane().tabs.browser().phase(),
                 crate::browser::Phase::Ready { .. }
             )),
             "the archive lists"
@@ -6030,7 +6736,7 @@ mod tests {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
-        let before = runtime.borrow().browser.preferences().show_hidden;
+        let before = runtime.borrow().active_pane().tabs.browser().preferences().show_hidden;
 
         send_palette_key(&app, super::RuntimeEvent::Action(Action::Palette));
         send_palette_key(&app, super::RuntimeEvent::ChoiceQuery("dotfiles".to_owned()));
@@ -6038,7 +6744,7 @@ mod tests {
 
         let held = runtime.borrow();
         assert!(held.state.dialog().is_none(), "the chosen action closes the palette");
-        assert_eq!(held.browser.preferences().show_hidden, !before, "Toggle hidden ran");
+        assert_eq!(held.active_pane().tabs.browser().preferences().show_hidden, !before, "Toggle hidden ran");
     }
 
     #[test]
@@ -6047,7 +6753,7 @@ mod tests {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
-        let before = runtime.borrow().browser.preferences().show_hidden;
+        let before = runtime.borrow().active_pane().tabs.browser().preferences().show_hidden;
 
         send_palette_key(&app, super::RuntimeEvent::Action(Action::Palette));
         send_palette_key(&app, super::RuntimeEvent::ChoiceQuery("zzzz-no-such-command".to_owned()));
@@ -6055,7 +6761,7 @@ mod tests {
 
         let held = runtime.borrow();
         assert!(held.state.dialog().and_then(crate::shell::dialog::Dialog::palette).is_some(), "it stays open");
-        assert_eq!(held.browser.preferences().show_hidden, before, "nothing ran");
+        assert_eq!(held.active_pane().tabs.browser().preferences().show_hidden, before, "nothing ran");
     }
 
     #[test]
@@ -6167,5 +6873,275 @@ mod tests {
         let dialog = held.state.dialog().expect("the confirm stays");
         assert!(dialog.palette().is_none(), "the palette cannot replace an open dialog");
         assert_eq!(dialog.title(), "Reset");
+    }
+
+    #[test]
+    fn tab_actions_open_cycle_and_close() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert_eq!(runtime.borrow().active_pane().tabs.len(), 1);
+
+        let _ = app.proxy().send(super::RuntimeEvent::Action(crate::keys::action::Action::NewTab));
+        app.advance(Duration::from_millis(20));
+        assert_eq!(runtime.borrow().active_pane().tabs.len(), 2);
+        assert_eq!(runtime.borrow().active_pane().tabs.active_index(), 1);
+
+        let _ = app.proxy().send(super::RuntimeEvent::Action(crate::keys::action::Action::NextTab));
+        app.advance(Duration::from_millis(20));
+        assert_eq!(runtime.borrow().active_pane().tabs.active_index(), 0, "next wraps");
+
+        let _ = app.proxy().send(super::RuntimeEvent::Action(crate::keys::action::Action::PreviousTab));
+        app.advance(Duration::from_millis(20));
+        assert_eq!(runtime.borrow().active_pane().tabs.active_index(), 1, "previous wraps");
+
+        let _ = app.proxy().send(super::RuntimeEvent::Action(crate::keys::action::Action::CloseTab));
+        app.advance(Duration::from_millis(20));
+        assert_eq!(runtime.borrow().active_pane().tabs.len(), 1);
+        assert_eq!(runtime.borrow().active_pane().tabs.active_index(), 0);
+    }
+
+    #[test]
+    fn dual_pane_toggles_and_keeps_the_focused_pane_when_it_closes() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        assert!(runtime.borrow().layout.split_visible());
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+        assert_eq!(
+            runtime.borrow().pane(PaneSide::Second).tabs.browser().location(),
+            runtime.borrow().pane(PaneSide::First).tabs.browser().location(),
+            "a first enable seeds the second pane from the active one"
+        );
+
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::Second));
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::Second);
+        runtime.borrow_mut().pane_mut(PaneSide::Second).listing_epoch = 7;
+
+        runtime.borrow_mut().set_dual_pane(&app, false);
+        assert!(!runtime.borrow().layout.is_split());
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+        assert_eq!(runtime.borrow().panes[0].listing_epoch, 7, "the visible pane is the one that had focus");
+    }
+
+    #[test]
+    fn a_second_enable_remembers_where_the_second_pane_was_taken() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().pane_mut(PaneSide::Second).listing_epoch = 3;
+        runtime.borrow_mut().set_dual_pane(&app, false);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        assert_eq!(runtime.borrow().pane(PaneSide::Second).listing_epoch, 3, "a remembered pane is not reseeded");
+    }
+
+    #[test]
+    fn a_late_listing_settle_from_the_second_pane_cannot_land_in_the_first() {
+        use crate::fs::listing::{EntryAccess, StatUpdate};
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+
+        let (epoch, generation) = {
+            let runtime = runtime.borrow();
+            (
+                runtime.pane(PaneSide::Second).listing_epoch,
+                runtime.pane(PaneSide::Second).tabs.browser().listing_generation(),
+            )
+        };
+        let path = tree.root.join("late.txt");
+        let update = StatUpdate {
+            path: path.clone(),
+            access: EntryAccess::Unknown,
+            executable: false,
+            size: Some(5),
+            modified: None,
+            kind: None,
+        };
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, true, |this| {
+            this.apply_stats_settle(&app, epoch, generation, &[update], false);
+        });
+
+        assert!(runtime.borrow().pane(PaneSide::Second).stats_fetched.contains(&path), "the owner applies it");
+        assert!(
+            !runtime.borrow().pane(PaneSide::First).stats_fetched.contains(&path),
+            "pane B's settle never lands in pane A"
+        );
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First, "the context is restored");
+    }
+
+    #[test]
+    fn a_click_row_event_addresses_the_pane_it_came_from() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().pane_mut(PaneSide::First).hovered = Some(1);
+
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.active_pane_mut().hovered = Some(9);
+        });
+
+        assert_eq!(runtime.borrow().pane(PaneSide::Second).hovered, Some(9));
+        assert_eq!(runtime.borrow().pane(PaneSide::First).hovered, Some(1), "the first pane is untouched");
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::Second, "the click keeps its pane active");
+    }
+
+    #[test]
+    fn a_search_batch_from_the_second_pane_cannot_land_in_the_first() {
+        use crate::browser::{Event as BrowserEvent, Search, SearchPhase, SearchScope};
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        for side in [PaneSide::First, PaneSide::Second] {
+            let mut runtime = runtime.borrow_mut();
+            let pane = runtime.pane_mut(side);
+            pane.tabs.browser_mut().transition(BrowserEvent::OpenSearch { query: "x".to_owned(), recursive: true });
+            let generation = pane.tabs.browser().search_generation();
+            pane.tabs.browser_mut().transition(BrowserEvent::SearchDue { generation });
+        }
+        let generation = runtime.borrow().pane(PaneSide::Second).tabs.browser().search_generation();
+        assert_eq!(
+            generation,
+            runtime.borrow().pane(PaneSide::First).tabs.browser().search_generation(),
+            "both panes share a search generation, the case the pane context must separate"
+        );
+
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, true, |this| {
+            this.search_batch(&app, generation, vec![search_hit("hit")], 7);
+        });
+
+        let walking = |side| match runtime.borrow().pane(side).tabs.browser().search() {
+            Search::Open { scope: SearchScope::Recursive(SearchPhase::Walking { hits, visited }), .. } => {
+                Some((*visited, hits.len()))
+            }
+            _ => None,
+        };
+        assert_eq!(walking(PaneSide::Second), Some((7, 1)), "the owner applies the batch");
+        assert_eq!(walking(PaneSide::First), Some((0, 0)), "the other pane keeps its own progress");
+    }
+
+    #[test]
+    fn the_strip_is_adaptive_unless_tab_bar_forces_it() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert!(!runtime.borrow().tab_strip_visible(), "one tab stays hidden");
+
+        let _ = app.proxy().send(super::RuntimeEvent::Action(crate::keys::action::Action::NewTab));
+        app.advance(Duration::from_millis(20));
+        assert!(runtime.borrow().tab_strip_visible(), "two tabs show the strip");
+
+        let _ = app.proxy().send(super::RuntimeEvent::Action(crate::keys::action::Action::CloseTab));
+        app.advance(Duration::from_millis(20));
+        assert!(!runtime.borrow().tab_strip_visible());
+
+        let _ = runtime.borrow_mut().state.apply_config_change(ConfigChange::TabBar(true));
+        assert!(runtime.borrow().tab_strip_visible(), "the setting forces the strip with one tab");
+    }
+
+    #[test]
+    fn a_crafted_v3_session_restores_its_tabs_and_the_quit_write_persists_them() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let environment = tree.places();
+        let directory = environment.state_home().join("tfm");
+        std::fs::create_dir_all(&directory).expect("the state directory");
+        let first = tree.root.display();
+        let second = tree.places_home.display();
+        let document = format!(
+            r#"{{"version":3,"activePane":0,"split":false,"panes":[{{"activeTab":1,"tabs":[{{"cursor":0,"history":[{{"path":"{first}","selected":null}}]}},{{"cursor":1,"history":[{{"path":"{first}","selected":null}},{{"path":"{second}","selected":null}}]}}]}}]}}"#
+        );
+        std::fs::write(directory.join("session.json"), document).expect("the session writes");
+
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let _ = runtime.state.apply_config_change(ConfigChange::RestoreSession(true));
+            assert!(runtime.restore_session(&app), "the crafted session is adopted");
+            runtime.save_session_now();
+        }
+        assert_eq!(runtime.borrow().active_pane().tabs.len(), 2);
+        assert_eq!(runtime.borrow().active_pane().tabs.active_index(), 1);
+        let written = std::fs::read_to_string(directory.join("session.json")).expect("the session was rewritten");
+        assert!(written.contains("\"version\":3"), "the writer uses version 3: {written}");
+        assert!(written.contains("\"panes\""));
+    }
+
+    fn write_session(tree: &TempTree, document: &str) -> PathBuf {
+        let directory = tree.places().state_home().join("tfm");
+        std::fs::create_dir_all(&directory).expect("the state directory");
+        let path = directory.join("session.json");
+        std::fs::write(&path, document).expect("the session writes");
+        path
+    }
+
+    fn location_path(location: &Location) -> PathBuf {
+        match location {
+            Location::Directory(path) => path.clone(),
+            other => PathBuf::from(other.label()),
+        }
+    }
+
+    #[test]
+    fn a_restored_split_does_not_override_a_single_pane_setting() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let first = tree.root.display();
+        let second = tree.places_home.display();
+        write_session(
+            &tree,
+            &format!(
+                r#"{{"version":3,"activePane":1,"split":true,"panes":[{{"activeTab":0,"tabs":[{{"cursor":0,"history":[{{"path":"{first}","selected":null}}]}}]}},{{"activeTab":0,"tabs":[{{"cursor":0,"history":[{{"path":"{second}","selected":null}}]}}]}}]}}"#
+            ),
+        );
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().state.apply_config_change(ConfigChange::RestoreSession(true));
+        assert!(runtime.borrow_mut().restore_session(&app), "the split session restores");
+
+        // Boot applies the configured single-pane value over the restored split.
+        runtime.borrow_mut().set_dual_pane(&app, false);
+
+        assert!(!runtime.borrow().layout.is_split(), "the setting wins");
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+        assert_eq!(
+            location_path(runtime.borrow().active_pane().tabs.browser().location()),
+            tree.places_home,
+            "the focused pane's tabs survive the close"
+        );
+    }
+
+    #[test]
+    fn a_configured_split_after_a_single_session_shows_the_remembered_second_pane() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let first = tree.root.display();
+        let second = tree.places_home.display();
+        write_session(
+            &tree,
+            &format!(
+                r#"{{"version":3,"activePane":0,"split":false,"panes":[{{"activeTab":0,"tabs":[{{"cursor":0,"history":[{{"path":"{first}","selected":null}}]}}]}},{{"activeTab":0,"tabs":[{{"cursor":0,"history":[{{"path":"{second}","selected":null}}]}}]}}]}}"#
+            ),
+        );
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().state.apply_config_change(ConfigChange::RestoreSession(true));
+        assert!(runtime.borrow_mut().restore_session(&app));
+
+        runtime.borrow_mut().set_dual_pane(&app, true);
+
+        assert!(runtime.borrow().layout.split_visible());
+        assert_eq!(
+            location_path(runtime.borrow().pane(PaneSide::Second).tabs.browser().location()),
+            tree.places_home,
+            "the second pane is remembered, not reseeded"
+        );
     }
 }

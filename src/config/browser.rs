@@ -96,6 +96,8 @@ pub struct BrowserSettings {
     hidden_muted: bool,
     folder_icons: bool,
     thumbnail_fit: ThumbnailFit,
+    tab_bar: bool,
+    dual_pane: bool,
 }
 
 impl Default for BrowserSettings {
@@ -114,6 +116,8 @@ impl Default for BrowserSettings {
             hidden_muted: true,
             folder_icons: true,
             thumbnail_fit: ThumbnailFit::Fit,
+            tab_bar: false,
+            dual_pane: false,
         }
     }
 }
@@ -137,6 +141,8 @@ impl BrowserSettings {
         hidden_muted: bool,
         folder_icons: bool,
         thumbnail_fit: ThumbnailFit,
+        tab_bar: bool,
+        dual_pane: bool,
     ) -> Self {
         Self {
             show_hidden,
@@ -152,6 +158,8 @@ impl BrowserSettings {
             hidden_muted,
             folder_icons,
             thumbnail_fit,
+            tab_bar,
+            dual_pane,
         }
     }
 
@@ -244,6 +252,18 @@ impl BrowserSettings {
     pub const fn thumbnail_fit(self) -> ThumbnailFit {
         self.thumbnail_fit
     }
+
+    /// Whether the tab strip is forced visible with one tab.
+    #[must_use]
+    pub const fn tab_bar(self) -> bool {
+        self.tab_bar
+    }
+
+    /// Whether two file panes are shown side by side.
+    #[must_use]
+    pub const fn dual_pane(self) -> bool {
+        self.dual_pane
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +314,8 @@ mod tests {
             true,
             true,
             ThumbnailFit::Fit,
+            false,
+            false,
         );
         assert_eq!(settings.preferences().view, BrowserView::List);
     }

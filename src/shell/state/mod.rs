@@ -48,6 +48,7 @@ use crate::config::settings::{SettingDirection, SettingsModel, SettingsRowId};
 use crate::config::{StatusBarSettings, TransparentBg, UiStyle};
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
+use crate::panes::layout::{PaneSide, PaneStops};
 use crate::theme::ThemeSettings;
 
 mod capture;
@@ -234,11 +235,19 @@ impl FocusTarget {
 #[allow(clippy::large_enum_variant, reason = "a menu payload is one live mode")]
 pub(crate) enum ShellEvent {
     /// Move focus to the next visible workspace region.
-    FocusNext,
+    FocusNext {
+        /// Whether both panes are visible and which side is active.
+        stops: PaneStops,
+    },
     /// Move focus to the previous visible workspace region.
-    FocusPrevious,
+    FocusPrevious {
+        /// Whether both panes are visible and which side is active.
+        stops: PaneStops,
+    },
     /// Move focus to one workspace region.
     FocusRegion(WorkspaceRegion),
+    /// Move focus to the file region and make one pane active.
+    FocusPane(PaneSide),
     /// Move focus to the open terminal drawer.
     FocusTerminal,
     /// Open and focus the terminal drawer, or close it.
@@ -554,6 +563,12 @@ pub(crate) struct ShellState {
     match_highlight: bool,
     hidden_muted: bool,
     folder_icons: bool,
+    /// Whether the tab strip is forced visible with one tab.
+    tab_bar: bool,
+    /// Whether two file panes are shown side by side.
+    dual_pane: bool,
+    /// Whether the last session is restored on startup.
+    restore_session: bool,
     status_bar: StatusBarSettings,
     overlay: OverlayState,
     windowed_rendering: bool,
@@ -576,9 +591,10 @@ impl ShellState {
     #[allow(clippy::too_many_lines, reason = "one exhaustive event table keeps every transition together")]
     pub(crate) fn transition(&mut self, event: ShellEvent) -> Vec<ShellEffect> {
         match event {
-            ShellEvent::FocusNext => self.focus_next(),
-            ShellEvent::FocusPrevious => self.focus_previous(),
+            ShellEvent::FocusNext { stops } => self.focus_next(stops),
+            ShellEvent::FocusPrevious { stops } => self.focus_previous(stops),
             ShellEvent::FocusRegion(region) => self.focus_region(region),
+            ShellEvent::FocusPane(side) => self.focus_pane(side),
             ShellEvent::FocusTerminal => self.focus_terminal(),
             ShellEvent::ToggleTerminal => self.toggle_terminal(),
             ShellEvent::CloseTerminal => self.close_terminal(),
@@ -797,6 +813,7 @@ mod tests {
     use crate::config::settings::{SettingDirection, SettingsRowId};
     use crate::config::writer::ConfigChange;
     use crate::icons::{IconSettings, IconStyle};
+    use crate::panes::layout::{PaneSide, PaneStops};
     use crate::shell::layout::ShellViewport;
     use crate::theme::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 
@@ -1207,13 +1224,66 @@ mod tests {
         let mut state = state(120, 24);
         state.transition(ShellEvent::TogglePreview);
 
-        state.transition(ShellEvent::FocusNext);
+        state.transition(ShellEvent::FocusNext { stops: PaneStops::default() });
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
 
-        state.transition(ShellEvent::FocusNext);
+        state.transition(ShellEvent::FocusNext { stops: PaneStops::default() });
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
 
-        state.transition(ShellEvent::FocusPrevious);
+        state.transition(ShellEvent::FocusPrevious { stops: PaneStops::default() });
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+    }
+
+    #[test]
+    fn the_split_focus_order_visits_both_file_panes_forward_and_backward() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        let first = PaneStops::new(true, PaneSide::First);
+
+        let effects = state.transition(ShellEvent::FocusNext { stops: first });
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(!effects.iter().any(|effect| matches!(effect, ShellEffect::ActivatePane(_))), "already first");
+
+        let effects = state.transition(ShellEvent::FocusNext { stops: first });
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert_eq!(
+            effects,
+            vec![ShellEffect::ClearPaneSelection(PaneSide::First), ShellEffect::ActivatePane(PaneSide::Second)]
+        );
+
+        let second = PaneStops::new(true, PaneSide::Second);
+        let effects = state.transition(ShellEvent::FocusNext { stops: second });
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
+        assert_eq!(effects, vec![ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Preview))]);
+
+        let effects = state.transition(ShellEvent::FocusPrevious { stops: second });
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(
+            !effects.iter().any(|effect| matches!(effect, ShellEffect::ActivatePane(_))),
+            "the second pane is already active"
+        );
+
+        let effects = state.transition(ShellEvent::FocusPrevious { stops: second });
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert_eq!(
+            effects,
+            vec![ShellEffect::ClearPaneSelection(PaneSide::Second), ShellEffect::ActivatePane(PaneSide::First)]
+        );
+
+        let effects = state.transition(ShellEvent::FocusPrevious { stops: first });
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
+        assert_eq!(effects, vec![ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Sidebar))]);
+    }
+
+    #[test]
+    fn a_narrow_layout_uses_the_single_pane_stops() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        // The layout collapsed: the fact says one pane even if a split is stored.
+        let narrow = PaneStops::new(false, PaneSide::First);
+
+        state.transition(ShellEvent::FocusNext { stops: narrow });
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
     }
 
@@ -2068,7 +2138,7 @@ mod tests {
     fn tab_closes_the_toolbar_and_restores_file_focus() {
         let mut state = state(120, 24);
         open_editor(&mut state);
-        state.transition(ShellEvent::FocusNext);
+        state.transition(ShellEvent::FocusNext { stops: PaneStops::default() });
         assert!(state.toolbar_mode().is_none());
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
     }

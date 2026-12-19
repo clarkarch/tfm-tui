@@ -32,6 +32,7 @@ use super::{RuntimeEvent, ShellRuntime};
 use crate::browser::{Event as BrowserEvent, Preferences, Search, SearchPhase, SearchScope};
 use crate::fs::listing::Entry;
 use crate::fs::search::{SearchDir, SearchHit, SearchOptions, SearchOutcome, SearchSession, SearchSink, open_root};
+use crate::panes::layout::PaneSide;
 use crate::shell::state::ShellEvent;
 use crate::shell::status::ProgressStage;
 use crate::work::{Priority, WorkPool};
@@ -58,6 +59,7 @@ pub(super) struct SearchDirJob {
 
 /// One filtered rank handed to a search worker.
 pub(super) struct RankJob {
+    side: PaneSide,
     entries: Arc<[Entry]>,
     query: String,
     preferences: Preferences,
@@ -83,6 +85,7 @@ enum CompletionState {
 struct SearchCompletion {
     state: Mutex<CompletionState>,
     proxy: AppProxy,
+    side: PaneSide,
     generation: u64,
     pool: Arc<WorkPool<SearchJob>>,
 }
@@ -125,7 +128,8 @@ impl SearchCompletion {
             Err(_) => false,
         };
         if send {
-            let _ = self.proxy.send(RuntimeEvent::SearchSettled { generation: self.generation, outcome });
+            let _ =
+                self.proxy.send(RuntimeEvent::SearchSettled { side: self.side, generation: self.generation, outcome });
         }
     }
 
@@ -147,8 +151,11 @@ impl SearchCompletion {
             Err(_) => false,
         };
         if last {
-            let _ =
-                self.proxy.send(RuntimeEvent::SearchSettled { generation: self.generation, outcome: session.finish() });
+            let _ = self.proxy.send(RuntimeEvent::SearchSettled {
+                side: self.side,
+                generation: self.generation,
+                outcome: session.finish(),
+            });
         }
     }
 }
@@ -168,6 +175,7 @@ fn process_rank_job(job: RankJob) {
     let paths: Vec<std::path::PathBuf> =
         indices.into_iter().filter_map(|index| job.entries.get(index).map(|entry| entry.path.clone())).collect();
     let _ = job.proxy.send(RuntimeEvent::FilterRanked {
+        side: job.side,
         generation: job.generation,
         listing_generation: job.listing_generation,
         paths,
@@ -236,7 +244,7 @@ impl ShellRuntime {
     /// Start or extend the query from one printable key.
     pub(super) fn type_search(&mut self, cx: &mut Cx<'_>, character: char) {
         if self.state.toolbar_mode() == Some(&crate::shell::state::ToolbarMode::Search) {
-            let mut query = self.browser.query().unwrap_or_default().to_owned();
+            let mut query = self.active_pane_mut().tabs.browser().query().unwrap_or_default().to_owned();
             query.push(character);
             self.replace_search(cx.app(), query);
         } else {
@@ -271,13 +279,13 @@ impl ShellRuntime {
 
     /// Stop any pending timer and running walk without joining the pool.
     pub(super) fn cancel_search_work(&mut self, app: &App) {
-        if let Some(timer) = self.search_timer.take() {
+        if let Some(timer) = self.active_pane_mut().search_timer.take() {
             app.cancel_timer(timer);
         }
-        if let Some(cancel) = self.search_cancel.take() {
+        if let Some(cancel) = self.active_pane_mut().search_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
-        if let Some(pool) = &self.search_pool {
+        if let Some(pool) = &self.active_pane_mut().search_pool {
             pool.clear();
         }
         super::dispatch::status::clear_progress(self, app);
@@ -286,34 +294,40 @@ impl ShellRuntime {
     fn schedule_search(&mut self, app: &App, generation: u64) {
         self.cancel_search_work(app);
         let proxy = self.proxy.clone();
-        self.search_timer = Some(app.set_timeout(DEBOUNCE, move |_| {
-            let _ = proxy.send(RuntimeEvent::SearchDue { generation });
+        let side = self.active_side();
+        self.active_pane_mut().search_timer = Some(app.set_timeout(DEBOUNCE, move |_| {
+            let _ = proxy.send(RuntimeEvent::SearchDue { side, generation });
         }));
     }
 
     fn spawn_search(&mut self, app: &App, root: &std::path::Path, query: &str, generation: u64, hidden: bool) {
         self.cancel_search_work(app);
         let pool = self.ensure_search_pool();
+        let side = self.active_side();
         let dir = match open_root(root) {
             Ok(dir) => dir,
             Err(error) => {
-                let _ =
-                    self.proxy.send(RuntimeEvent::SearchSettled { generation, outcome: SearchOutcome::Failed(error) });
+                let _ = self.proxy.send(RuntimeEvent::SearchSettled {
+                    side,
+                    generation,
+                    outcome: SearchOutcome::Failed(error),
+                });
                 return;
             }
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        self.search_cancel = Some(Arc::clone(&cancel));
+        self.active_pane_mut().search_cancel = Some(Arc::clone(&cancel));
         let streamed = self.state.streamed_loading();
         let proxy = self.proxy.clone();
         let emit: Box<dyn FnMut(Vec<SearchHit>, usize) + Send + Sync> = Box::new(move |hits, visited| {
-            let _ = proxy.send(RuntimeEvent::SearchBatch { generation, hits, visited });
+            let _ = proxy.send(RuntimeEvent::SearchBatch { side, generation, hits, visited });
         });
         let sink = Arc::new(if streamed { SearchSink::new(emit) } else { SearchSink::held(emit) });
         let session = Arc::new(SearchSession::with_sink(query, SearchOptions { show_hidden: hidden }, cancel, sink));
         let completion = Arc::new(SearchCompletion {
             state: Mutex::new(CompletionState::Running { remaining: 1 }),
             proxy: self.proxy.clone(),
+            side,
             generation,
             pool,
         });
@@ -325,17 +339,17 @@ impl ShellRuntime {
     /// A stale generation, or a batch that arrives after the walk settled,
     /// changes nothing and leaves the bar alone.
     pub(super) fn search_batch(&mut self, app: &App, generation: u64, hits: Vec<SearchHit>, visited: usize) {
-        if generation != self.browser.search_generation() {
+        if generation != self.active_pane_mut().tabs.browser().search_generation() {
             return;
         }
         if !matches!(
-            self.browser.search(),
+            self.active_pane_mut().tabs.browser().search(),
             Search::Open { scope: SearchScope::Recursive(SearchPhase::Walking { .. }), .. }
         ) {
             return;
         }
         self.apply_browser_event(app, BrowserEvent::SearchBatch { generation, hits, visited });
-        let stage = match self.browser.search() {
+        let stage = match self.active_pane_mut().tabs.browser().search() {
             Search::Open { scope: SearchScope::Recursive(SearchPhase::Walking { hits, visited }), .. } => {
                 Some(ProgressStage::Walking { visited: *visited, hits: hits.len() })
             }
@@ -348,13 +362,14 @@ impl ShellRuntime {
 
     /// Enqueue one filtered rank on the search pool.
     fn spawn_rank(&mut self, generation: u64, listing_generation: u64, entries: Arc<[Entry]>) {
-        let Some(query) = self.browser.query().map(str::to_owned) else {
+        let Some(query) = self.active_pane_mut().tabs.browser().query().map(str::to_owned) else {
             return;
         };
-        let preferences = *self.browser.preferences();
+        let preferences = *self.active_pane_mut().tabs.browser().preferences();
         let pool = self.ensure_search_pool();
         pool.enqueue(
             SearchJob::Rank(RankJob {
+                side: self.active_side(),
                 entries,
                 query,
                 preferences,
@@ -369,7 +384,8 @@ impl ShellRuntime {
 
     /// The one long-lived search pool, spawned on the first walk or rank.
     fn ensure_search_pool(&mut self) -> Arc<WorkPool<SearchJob>> {
-        self.search_pool
+        self.active_pane_mut()
+            .search_pool
             .get_or_insert_with(|| Arc::new(WorkPool::new(search_workers(), Arc::new(process_search_pool_job))))
             .clone()
     }
@@ -377,7 +393,7 @@ impl ShellRuntime {
     /// The centered state for the current search phase.
     pub(super) fn search_state(&self) -> Option<super::files::FileState> {
         use crate::browser::FilterPhase;
-        let Search::Open { query, scope } = self.browser.search() else {
+        let Search::Open { query, scope } = self.active_pane().tabs.browser().search() else {
             return None;
         };
         if query.is_empty() {
@@ -389,7 +405,7 @@ impl ShellRuntime {
             // previous tiles to keep, the no-match state stays put instead of
             // flashing the empty-folder pane.
             SearchScope::Filter(FilterPhase::Pending | FilterPhase::Ranking { .. }) => {
-                (self.browser.visible_entries().is_empty()).then(|| super::files::FileState {
+                (self.active_pane().tabs.browser().visible_entries().is_empty()).then(|| super::files::FileState {
                     role: crate::icons::catalog::SEARCH_ROLE,
                     caption: "No matches".to_owned(),
                     detail,
@@ -399,7 +415,7 @@ impl ShellRuntime {
             }
             SearchScope::Recursive(SearchPhase::Pending) => Some(super::files::FileState {
                 role: crate::icons::catalog::SEARCH_ROLE,
-                caption: format!("{} Searching…", super::files::spinner_frame(self.spinner_frame)),
+                caption: format!("{} Searching…", super::files::spinner_frame(self.active_pane().spinner_frame)),
                 detail,
                 danger: false,
                 spinning: true,
@@ -407,7 +423,7 @@ impl ShellRuntime {
             SearchScope::Recursive(SearchPhase::Walking { hits, .. }) if hits.is_empty() => {
                 Some(super::files::FileState {
                     role: crate::icons::catalog::SEARCH_ROLE,
-                    caption: format!("{} Searching…", super::files::spinner_frame(self.spinner_frame)),
+                    caption: format!("{} Searching…", super::files::spinner_frame(self.active_pane().spinner_frame)),
                     detail,
                     danger: false,
                     spinning: true,
@@ -423,7 +439,7 @@ impl ShellRuntime {
                 danger: true,
                 spinning: false,
             }),
-            _ if self.browser.visible_entries().is_empty() => Some(super::files::FileState {
+            _ if self.active_pane().tabs.browser().visible_entries().is_empty() => Some(super::files::FileState {
                 role: crate::icons::catalog::SEARCH_ROLE,
                 caption: "No matches".to_owned(),
                 detail,

@@ -128,6 +128,37 @@ impl History {
         }
     }
 
+    /// Every recorded entry, oldest first.
+    #[must_use]
+    pub fn entries(&self) -> &[HistoryEntry] {
+        match self {
+            Self::Empty => &[],
+            Self::Ready { entries, .. } => entries,
+        }
+    }
+
+    /// The index of the current entry, or zero for an empty history.
+    #[must_use]
+    pub fn cursor(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Ready { cursor, .. } => *cursor,
+        }
+    }
+
+    /// Rebuild a history from restored entries.
+    ///
+    /// An empty list restores `Empty`; a cursor out of range clamps to the
+    /// last entry, so a restored tab can never name a missing entry.
+    #[must_use]
+    pub fn restore(entries: Vec<HistoryEntry>, cursor: usize) -> Self {
+        if entries.is_empty() {
+            return Self::Empty;
+        }
+        let cursor = cursor.min(entries.len().saturating_sub(1));
+        Self::Ready { entries, cursor }
+    }
+
     /// The current entry, when one exists.
     #[must_use]
     pub fn current(&self) -> Option<&HistoryEntry> {
@@ -292,6 +323,21 @@ mod tests {
         history.transition(HistoryEvent::Visit { location: dir("/a"), selected: Some(PathBuf::from("/a/new")) });
         assert_eq!(history.current().expect("an entry").selected, Some(PathBuf::from("/a/new")));
         assert!(!history.can_back());
+    }
+
+    #[test]
+    fn a_restored_history_clamps_its_cursor_and_rejects_an_empty_list() {
+        let entries = vec![
+            super::HistoryEntry { location: dir("/a"), selected: None },
+            super::HistoryEntry { location: dir("/b"), selected: Some(PathBuf::from("/b/x")) },
+        ];
+        let restored = History::restore(entries, 9);
+        assert_eq!(restored.cursor(), 1);
+        assert_eq!(restored.entries().len(), 2);
+        assert!(restored.can_back());
+        assert!(!restored.can_forward());
+
+        assert_eq!(History::restore(Vec::new(), 3), History::Empty);
     }
 
     #[test]

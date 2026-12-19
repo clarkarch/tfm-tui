@@ -29,7 +29,9 @@ impl ShellRuntime {
             return false;
         };
         let index = self
-            .browser
+            .active_pane()
+            .tabs
+            .browser()
             .visible_entries()
             .iter()
             .position(|entry| entry.path == path)
@@ -37,9 +39,9 @@ impl ShellRuntime {
         let Some(index) = index else {
             return false;
         };
-        match self.browser.preferences().view {
-            crate::browser::ViewMode::Grid => self.grid.reveal(index),
-            crate::browser::ViewMode::List => self.list.reveal(index),
+        match self.active_pane_mut().tabs.browser().preferences().view {
+            crate::browser::ViewMode::Grid => self.active_pane_mut().grid.reveal(index),
+            crate::browser::ViewMode::List => self.active_pane_mut().list.reveal(index),
         }
     }
 
@@ -49,16 +51,17 @@ impl ShellRuntime {
         // The pool can still hold the previous location's rows for a frame, so
         // a mount only counts while the path is in the live listing.
         let present = path.as_deref().is_some_and(|path| {
-            let in_location = match self.browser.location() {
+            let in_location = match self.active_pane_mut().tabs.browser().location() {
                 crate::fs::location::Location::Directory(directory) => path.parent() == Some(directory.as_path()),
                 _ => true,
             };
-            in_location && self.browser.visible_entries().iter().any(|entry| entry.path == path)
+            in_location
+                && self.active_pane_mut().tabs.browser().visible_entries().iter().any(|entry| entry.path == path)
         });
         let focused = present
-            && match self.browser.preferences().view {
-                crate::browser::ViewMode::Grid => self.grid.focus_inline(path.as_deref()),
-                crate::browser::ViewMode::List => self.list.focus_inline(path.as_deref()),
+            && match self.active_pane_mut().tabs.browser().preferences().view {
+                crate::browser::ViewMode::Grid => self.active_pane_mut().grid.focus_inline(path.as_deref()),
+                crate::browser::ViewMode::List => self.active_pane_mut().list.focus_inline(path.as_deref()),
             };
         self.view.focus_adapter().set_inline_focused(focused);
         focused
@@ -67,9 +70,9 @@ impl ShellRuntime {
     /// Copy the focused row editor's selection.
     pub(super) fn copy_inline(&mut self, app: &App) {
         let path = self.state.inline_path().map(std::path::Path::to_path_buf);
-        let selected = match self.browser.preferences().view {
-            crate::browser::ViewMode::Grid => self.grid.inline_selection(path.as_deref()),
-            crate::browser::ViewMode::List => self.list.inline_selection(path.as_deref()),
+        let selected = match self.active_pane_mut().tabs.browser().preferences().view {
+            crate::browser::ViewMode::Grid => self.active_pane_mut().grid.inline_selection(path.as_deref()),
+            crate::browser::ViewMode::List => self.active_pane_mut().list.inline_selection(path.as_deref()),
         };
         if let Some(text) = selected {
             app.copy_to_clipboard(&text);

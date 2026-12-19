@@ -46,6 +46,7 @@ use crate::fs::listing::{
 };
 use crate::fs::location::Location;
 use crate::fs::virtual_places::{read_recent, read_starred};
+use crate::panes::layout::PaneSide;
 use crate::places::PlacesEnvironment;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::AppProxy;
@@ -202,6 +203,10 @@ pub(crate) enum ListingJob {
         location: Location,
         /// The stamped listing generation.
         generation: u64,
+        /// The pane that owns the load.
+        side: PaneSide,
+        /// The pane epoch that owns the load.
+        epoch: u64,
         /// The per-generation cancel flag.
         cancel: Arc<AtomicBool>,
         /// The injected place environment for Recent and Starred.
@@ -219,6 +224,10 @@ pub(crate) enum ListingJob {
         dir: PathBuf,
         /// The listing generation the stats belong to.
         generation: u64,
+        /// The pane that owns the load.
+        side: PaneSide,
+        /// The pane epoch that owns the load.
+        epoch: u64,
         /// The names in the window.
         names: Vec<OsString>,
         /// Whether this pass covers every name and re-sorts on settle.
@@ -230,7 +239,7 @@ pub(crate) enum ListingJob {
 #[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
 pub(super) fn process_job(job: ListingJob) {
     match job {
-        ListingJob::Scan { context, location, generation, cancel, places, full_stats, streamed } => {
+        ListingJob::Scan { context, location, generation, side, epoch, cancel, places, full_stats, streamed } => {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
@@ -244,7 +253,7 @@ pub(super) fn process_job(job: ListingJob) {
                 if done {
                     tail = Some(entries);
                 } else if streamed {
-                    let _ = proxy.send(RuntimeEvent::ListingBatch { generation, entries, done: false });
+                    let _ = proxy.send(RuntimeEvent::ListingBatch { side, epoch, generation, entries, done: false });
                 } else {
                     collected.extend(entries);
                 }
@@ -254,20 +263,32 @@ pub(super) fn process_job(job: ListingJob) {
                 Ok(()) => {
                     let tail = tail.unwrap_or_default();
                     if streamed {
-                        let _ = proxy.send(RuntimeEvent::ListingBatch { generation, entries: tail, done: true });
+                        let _ = proxy.send(RuntimeEvent::ListingBatch {
+                            side,
+                            epoch,
+                            generation,
+                            entries: tail,
+                            done: true,
+                        });
                     } else {
                         collected.extend(tail);
-                        let _ = proxy.send(RuntimeEvent::ListingBatch { generation, entries: collected, done: true });
+                        let _ = proxy.send(RuntimeEvent::ListingBatch {
+                            side,
+                            epoch,
+                            generation,
+                            entries: collected,
+                            done: true,
+                        });
                     }
                 }
                 Err(error) => {
-                    let _ = proxy.send(RuntimeEvent::ListingFailed { generation, error });
+                    let _ = proxy.send(RuntimeEvent::ListingFailed { side, epoch, generation, error });
                 }
             }
         }
-        ListingJob::Stats { context, dir, generation, names, full } => {
+        ListingJob::Stats { context, dir, generation, side, epoch, names, full } => {
             let updates = context.backend.stats(&dir, &names);
-            let _ = context.proxy.send(RuntimeEvent::StatsSettled { generation, updates, full });
+            let _ = context.proxy.send(RuntimeEvent::StatsSettled { side, epoch, generation, updates, full });
         }
     }
 }
@@ -291,6 +312,7 @@ mod tests {
     use super::{ListingBackend, ListingContext, ListingJob, new_pool};
     use crate::fs::listing::{Entry, ListingError, StatUpdate};
     use crate::fs::location::Location;
+    use crate::panes::layout::PaneSide;
     use crate::places::PlacesEnvironment;
     use crate::work::Priority;
     use opentui::testing::TestApp;
@@ -338,6 +360,8 @@ mod tests {
         let pool = new_pool();
         pool.enqueue(
             ListingJob::Scan {
+                side: PaneSide::First,
+                epoch: 0,
                 context: Arc::new(ListingContext { proxy: app.proxy(), backend: backend.clone() }),
                 location: Location::Directory(Path::new("/tmp").to_path_buf()),
                 generation: 1,

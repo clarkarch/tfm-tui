@@ -10,9 +10,8 @@
 //! - [`BuiltinCommand::ALL`] holds every variant exactly once.
 //! - A token round-trips through [`BuiltinCommand::name`] and
 //!   [`BuiltinCommand::parse`].
-//! - A row that ships but whose subsystem is missing reports a
-//!   [`BuiltinCommand::planned_reason`]; the row is built disabled with that
-//!   text, never dropped.
+//! - Every shipped row has a working runtime action; a row whose target does
+//!   not fit is disabled by the live menu, never dropped from the catalog.
 
 use super::MenuSurface;
 
@@ -255,8 +254,7 @@ impl BuiltinCommand {
     /// Whether the row ships.
     ///
     /// Availability means the row exists in the catalog and the default or inserted
-    /// layout may hold it, not that its subsystem is finished. A shipped row whose
-    /// subsystem is missing is built disabled with [`Self::planned_reason`].
+    /// layout may hold it. The live menu decides per target whether it is enabled.
     #[must_use]
     pub const fn available(self) -> bool {
         matches!(
@@ -290,16 +288,6 @@ impl BuiltinCommand {
                 | Self::NoActions
                 | Self::Customize
         )
-    }
-
-    /// Why a shipped row is disabled until its subsystem lands.
-    #[must_use]
-    pub const fn planned_reason(self) -> Option<&'static str> {
-        match self {
-            Self::OpenInNewTab => Some("No tabs yet"),
-            Self::OpenInNewPane => Some("No panes yet"),
-            _ => None,
-        }
     }
 
     /// Whether a menu on this surface may offer this command.

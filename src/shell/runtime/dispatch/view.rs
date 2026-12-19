@@ -4,8 +4,9 @@ use super::super::ShellRuntime;
 use opentui::prelude::App;
 
 pub(crate) fn spinner_tick(runtime: &mut ShellRuntime, app: &App) {
-    runtime.spinner_timer = None;
-    runtime.spinner_frame = runtime.spinner_frame.wrapping_add(1);
+    let pane = runtime.active_pane_mut();
+    pane.spinner_timer = None;
+    pane.spinner_frame = pane.spinner_frame.wrapping_add(1);
     runtime.sync_file_area(app);
 }
 

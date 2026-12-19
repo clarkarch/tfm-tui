@@ -210,6 +210,14 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::FolderIcons(!context.folder_icons()),
             }),
+            SettingsRowId::TabBar => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::TabBar(!context.tab_bar()),
+            }),
+            SettingsRowId::DualPane => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::DualPane(!context.dual_pane()),
+            }),
             SettingsRowId::TruncatePosition => {
                 let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
                 let current_index = choices.iter().position(|choice| *choice == context.layout().truncate())?;

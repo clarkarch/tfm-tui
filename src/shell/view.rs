@@ -8,6 +8,7 @@ use super::runtime::RuntimeEvent;
 use super::sidebar_title::SidebarTitleView;
 use super::state::{FocusTarget, ShellEvent, ShellNotice, WorkspaceRegion};
 use super::status::StatusTone;
+use super::tab_strip_view::TAB_STRIP_PAD_X;
 use crate::config::status_bar::{BarPosition, StatusBarSettings};
 use crate::config::{SidebarTitle, TransparentBg, UiStyle};
 use crate::icons::IconSettings;
@@ -15,6 +16,7 @@ use crate::icons::catalog::CLOSE_ROLE;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::launch::Target;
+use crate::panes::layout::PaneSide;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::native::EmbeddedTerminalOptions;
 use opentui::prelude::{
@@ -37,9 +39,10 @@ struct SidebarWidgets {
     title: SidebarTitleView,
 }
 
-/// The widgets mounted in the file browser.
+/// The widgets mounted in one file pane.
 struct FileWidgets {
     root: View,
+    tab_strip: View,
     directory_bar: View,
     body: View,
     /// The border-only rubber-band marquee, painted over the rows.
@@ -50,6 +53,8 @@ struct FileWidgets {
     list: Option<ScrollBox>,
     status: View,
     status_text: Text,
+    /// The current status text tone for this pane.
+    status_tone: StatusTone,
 }
 
 /// One centered file-area state.
@@ -135,7 +140,10 @@ pub(crate) struct ShellView {
     notice_text: Text,
     workspace: View,
     sidebar: SidebarWidgets,
-    files: FileWidgets,
+    /// One mounted file area per pane.
+    files: [FileWidgets; 2],
+    /// The one-cell separator that takes the split gutter.
+    divider: View,
     preview: PreviewView,
     terminal: View,
     terminal_header: View,
@@ -145,12 +153,13 @@ pub(crate) struct ShellView {
     terminal_view: TerminalView,
     /// Whether the drawer is mounted inside the file-area column.
     terminal_inside: bool,
+    /// The pane whose file column carries the drawer.
+    terminal_side: PaneSide,
     theme: Theme,
     resolved: ResolvedTheme,
     ui_style: UiStyle,
     transparent_bg: TransparentBg,
     status: StatusBarSettings,
-    status_tone: StatusTone,
     status_text_color: OpenColor,
     status_muted_color: OpenColor,
     focus_adapter: ShellFocusAdapter,
@@ -158,6 +167,18 @@ pub(crate) struct ShellView {
 }
 
 impl ShellView {
+    /// One pane's mounted widgets.
+    #[allow(clippy::indexing_slicing, reason = "PaneSide has exactly two variants")]
+    fn file_area(&self, side: PaneSide) -> &FileWidgets {
+        &self.files[side.index()]
+    }
+
+    /// One pane's mounted widgets, mutably.
+    #[allow(clippy::indexing_slicing, reason = "PaneSide has exactly two variants")]
+    fn file_area_mut(&mut self, side: PaneSide) -> &mut FileWidgets {
+        &mut self.files[side.index()]
+    }
+
     /// Build the shell widget tree and attach it to the app root.
     #[allow(
         clippy::too_many_arguments,
@@ -184,16 +205,23 @@ impl ShellView {
             View::new(app).row().height(1).bg(theme.background).padding_x(1).visible(false).child(&notice_text);
 
         let sidebar = build_sidebar(app, &theme, &resolved);
-        let files = build_files(app, target, &theme, &resolved, proxy);
+        let files =
+            [build_files(app, target, &theme, &resolved, proxy), build_files(app, target, &theme, &resolved, proxy)];
 
         let preview = PreviewView::new(app, theme, resolved);
+
+        // The split gutter is one real column, not blank canvas: the divider
+        // takes it so the two panes read as separate surfaces in every style.
+        let divider = View::new(app).width(0).bg(theme.border).visible(false);
 
         let workspace = View::new(app)
             .row()
             .grow(1.0)
             .bg(theme.background)
             .child(&sidebar.root)
-            .child(&files.root)
+            .child(&files[0].root)
+            .child(&divider)
+            .child(&files[1].root)
             .child(preview.root());
 
         let terminal_title = Text::new(app, "Terminal").fg(theme.muted).selectable(false).grow(1.0);
@@ -233,13 +261,19 @@ impl ShellView {
         root.add(&notice);
         root.add(&workspace);
         if terminal_inside {
-            files.root.add(&terminal);
+            files[0].root.add(&terminal);
         } else {
             root.add(&terminal);
         }
         root.add(ghost.widget());
 
-        pointer::attach_click_handlers(&sidebar.root, &files.root, preview.root(), &terminal, proxy);
+        pointer::attach_click_handlers(
+            &sidebar.root,
+            [&files[0].root, &files[1].root],
+            preview.root(),
+            &terminal,
+            proxy,
+        );
 
         let mut view = Self {
             root,
@@ -248,6 +282,7 @@ impl ShellView {
             workspace,
             sidebar,
             files,
+            divider,
             preview,
             terminal,
             terminal_header,
@@ -256,12 +291,12 @@ impl ShellView {
             terminal_close_icon,
             terminal_view,
             terminal_inside,
+            terminal_side: PaneSide::First,
             theme,
             resolved,
             ui_style,
             transparent_bg,
             status,
-            status_tone: StatusTone::Summary,
             status_text_color: theme.foreground,
             status_muted_color: theme.muted,
             focus_adapter: ShellFocusAdapter::new(),
@@ -289,11 +324,13 @@ impl ShellView {
 
         self.sidebar.title.apply_theme(&self.resolved);
         self.notice_text.fg(theme.warning);
-        self.files.title.fg(theme.muted);
-        self.files.band.border_color(super::theme_adapter::to_open_color(self.resolved.accent));
+        for files in &self.files {
+            files.title.fg(theme.muted);
+            files.band.border_color(super::theme_adapter::to_open_color(self.resolved.accent));
+            files.message.caption.fg(theme.muted);
+            files.message.detail.fg(theme.muted);
+        }
         self.ghost.apply_theme(&theme);
-        self.files.message.caption.fg(theme.muted);
-        self.files.message.detail.fg(theme.muted);
         self.preview.set_resolved_theme(self.resolved);
         self.preview.apply_theme(theme);
         self.terminal_title.fg(theme.muted);
@@ -362,15 +399,18 @@ impl ShellView {
             .border_sides(border_sides);
         self.sidebar.header.bg(chrome);
         self.sidebar.body.bg(chrome);
-        self.files
-            .root
-            .bg(file_surface)
-            .border_color(self.theme.border)
-            .border(BorderStyle::Rounded)
-            .border_sides(border_sides);
-        self.files.directory_bar.bg(file_surface);
-        self.files.body.bg(file_surface);
+        for files in &self.files {
+            files
+                .root
+                .bg(file_surface)
+                .border_color(self.theme.border)
+                .border(BorderStyle::Rounded)
+                .border_sides(border_sides);
+            files.directory_bar.bg(file_surface);
+            files.body.bg(file_surface);
+        }
         self.apply_status_style();
+        self.divider.bg(self.theme.border);
         self.preview.apply_surface(chrome, self.theme.border, border_sides);
         self.terminal
             .bg(chrome)
@@ -387,10 +427,40 @@ impl ShellView {
     }
 
     /// Apply responsive region sizes and visibility.
-    pub(crate) fn apply_layout(&self, layout: ShellLayout) {
+    pub(crate) fn apply_layout(&self, layout: ShellLayout, viewport: crate::shell::layout::ShellViewport, split: bool) {
         self.sidebar.root.visible(layout.shows_sidebar()).width(layout.sidebar_width());
         self.preview.root().visible(layout.shows_preview()).width(layout.preview_width());
         self.terminal.height(layout.terminal_height());
+        let columns = layout.file_columns(viewport, split);
+        // The resolved columns are the real split: a requested split that no
+        // longer fits collapses to one pane and must not reserve a gutter.
+        let split_columns = matches!(columns, super::layout::PaneColumns::Split { .. });
+        for (index, files) in self.files.iter().enumerate() {
+            let side = if index == 0 { PaneSide::First } else { PaneSide::Second };
+            let visible = side == PaneSide::First || split;
+            // The divider owns the gutter cell between the panes, so neither
+            // pane carries a margin and the reserved cell is never doubled.
+            // An explicit width must not also grow: the free cell left by the
+            // divider would be handed to the left pane and unbalance the split.
+            files
+                .root
+                .visible(visible)
+                .grow(if split { 0.0 } else { 1.0 })
+                .width(columns.width(side))
+                .margin_edge(Edge::Right, 0);
+        }
+        self.divider.visible(split_columns).width(if split_columns { super::layout::PANE_GUTTER } else { 0 });
+    }
+
+    /// The pane whose file column carries the terminal drawer.
+    pub(crate) fn terminal_side(&self) -> PaneSide {
+        self.terminal_side
+    }
+
+    /// Which file area currently holds native focus, for a mounted test.
+    #[cfg(test)]
+    pub(crate) fn focused_file_side(&self) -> Option<PaneSide> {
+        [PaneSide::First, PaneSide::Second].into_iter().find(|side| self.file_area(*side).root.is_focused())
     }
 
     /// Show or hide the terminal drawer.
@@ -440,6 +510,27 @@ impl ShellView {
         self.terminal_title.set_text(title.to_owned());
     }
 
+    /// Swap the two mounted file areas.
+    ///
+    /// Each pane's widgets travel with its runtime, and the workspace row is
+    /// reordered so the left-to-right paint order still follows the sides.
+    pub(crate) fn swap_file_areas(&mut self) {
+        self.files.swap(0, 1);
+        self.terminal_side = self.terminal_side.other();
+        self.reorder_workspace();
+        self.apply_status_order(self.status.position());
+    }
+
+    /// Re-add the workspace children in side order.
+    fn reorder_workspace(&self) {
+        self.workspace.clear();
+        self.workspace.add(&self.sidebar.root);
+        self.workspace.add(&self.files[0].root);
+        self.workspace.add(&self.divider);
+        self.workspace.add(&self.files[1].root);
+        self.workspace.add(self.preview.root());
+    }
+
     /// Mount the sidebar body in place of the placeholder region.
     pub(crate) fn mount_sidebar(&mut self, scroll: &ScrollBox) {
         self.sidebar.body.clear();
@@ -447,15 +538,16 @@ impl ShellView {
     }
 
     /// Mount the grid and list containers in place of the file-region placeholder.
-    pub(crate) fn mount_file_area(&mut self, grid: &ScrollBox, list: &ScrollBox) {
-        self.files.body.clear();
-        self.files.body.add(&self.files.message.root);
-        self.files.body.add(grid);
-        self.files.body.add(list);
+    pub(crate) fn mount_file_area(&mut self, side: PaneSide, grid: &ScrollBox, list: &ScrollBox) {
+        let files = self.file_area_mut(side);
+        files.body.clear();
+        files.body.add(&files.message.root);
+        files.body.add(grid);
+        files.body.add(list);
         // Last, so it paints over every row.
-        self.files.body.add(&self.files.band);
-        self.files.grid = Some(grid.clone());
-        self.files.list = Some(list.clone());
+        files.body.add(&files.band);
+        files.grid = Some(grid.clone());
+        files.list = Some(list.clone());
     }
 
     /// Paint the floating drag label, or hide it for `None`.
@@ -468,14 +560,15 @@ impl ShellView {
     /// The rectangle arrives in screen cells; it is clamped to the file body
     /// and translated into body-relative coordinates. A non-empty rectangle
     /// always paints at least one cell.
-    pub(crate) fn set_band(&self, rect: Option<(u16, u16, u16, u16)>) {
+    pub(crate) fn set_band(&self, side: PaneSide, rect: Option<(u16, u16, u16, u16)>) {
+        let files = self.file_area(side);
         let Some((left, top, right, bottom)) = rect else {
-            self.files.band.visible(false);
+            files.band.visible(false);
             return;
         };
-        let body = self.files.body.rect();
+        let body = files.body.rect();
         if body.width < 1.0 || body.height < 1.0 {
-            self.files.band.visible(false);
+            files.band.visible(false);
             return;
         }
         let body_left = super::layout::screen_cell(body.screen_x);
@@ -488,7 +581,7 @@ impl ShellView {
         let bottom = bottom.clamp(top, body_bottom.max(top));
         let width = right.saturating_sub(left).saturating_add(1);
         let height = bottom.saturating_sub(top).saturating_add(1);
-        self.files
+        files
             .band
             .position(Edge::Left, u32::from(left.saturating_sub(body_left)))
             .position(Edge::Top, u32::from(top.saturating_sub(body_top)))
@@ -496,42 +589,49 @@ impl ShellView {
             .visible(true);
     }
 
-    /// Show the active file view and hide the other.
-    pub(crate) fn set_active_view(&self, mode: crate::browser::ViewMode) {
-        if let Some(grid) = &self.files.grid {
+    /// Show one pane's active file view and hide the other.
+    pub(crate) fn set_active_view(&self, side: PaneSide, mode: crate::browser::ViewMode) {
+        let files = self.file_area(side);
+        if let Some(grid) = &files.grid {
             grid.visible(mode == crate::browser::ViewMode::Grid);
         }
-        if let Some(list) = &self.files.list {
+        if let Some(list) = &files.list {
             list.visible(mode == crate::browser::ViewMode::List);
         }
     }
 
     /// Show a centered state instead of the file views.
-    pub(crate) fn set_file_message(&mut self, state: Option<FileMessage<'_>>, paint: &mut FileMessagePaint<'_>) {
+    pub(crate) fn set_file_message(
+        &mut self,
+        side: PaneSide,
+        state: Option<FileMessage<'_>>,
+        paint: &mut FileMessagePaint<'_>,
+    ) {
+        let files = self.file_area_mut(side);
         let Some(state) = state else {
-            self.files.message.root.visible(false);
-            self.files.message.mounted = None;
+            files.message.root.visible(false);
+            files.message.mounted = None;
             return;
         };
-        self.files.message.root.visible(true);
-        if let Some(grid) = &self.files.grid {
+        files.message.root.visible(true);
+        if let Some(grid) = &files.grid {
             grid.visible(false);
         }
-        if let Some(list) = &self.files.list {
+        if let Some(list) = &files.list {
             list.visible(false);
         }
-        self.files.message.caption.set_text(state.caption.to_owned());
+        files.message.caption.set_text(state.caption.to_owned());
         let caption_color = if state.danger { paint.resolved.text_danger } else { paint.resolved.text_muted };
-        self.files.message.caption.fg(crate::shell::theme_adapter::to_open_color(caption_color));
-        self.files.message.detail.set_text(state.detail.unwrap_or_default().to_owned());
-        self.files.message.detail.visible(state.detail.is_some());
-        self.files.message.detail.fg(crate::shell::theme_adapter::to_open_color(paint.resolved.text_faint));
+        files.message.caption.fg(crate::shell::theme_adapter::to_open_color(caption_color));
+        files.message.detail.set_text(state.detail.unwrap_or_default().to_owned());
+        files.message.detail.visible(state.detail.is_some());
+        files.message.detail.fg(crate::shell::theme_adapter::to_open_color(paint.resolved.text_faint));
 
         let tint = caption_color;
         let flatten = paint.resting_base;
         let generation = paint.icon_runtime.generation();
-        let needs_present = self.files.message.icon.is_pending()
-            || self.files.message.mounted.as_ref().is_none_or(|mounted| {
+        let needs_present = files.message.icon.is_pending()
+            || files.message.mounted.as_ref().is_none_or(|mounted| {
                 mounted.role != state.role
                     || mounted.tint != tint
                     || mounted.flatten != flatten
@@ -539,18 +639,18 @@ impl ShellView {
             });
         if needs_present {
             let request = IconSemanticRequest::new(state.role, MESSAGE_ICON_SLOT, paint.icons, tint, flatten, false);
-            if paint.icon_runtime.present_semantic(&mut self.files.message.icon, request).is_ok() {
-                self.files.message.mounted = Some(MessageMounted { role: state.role, tint, flatten, generation });
+            if paint.icon_runtime.present_semantic(&mut files.message.icon, request).is_ok() {
+                files.message.mounted = Some(MessageMounted { role: state.role, tint, flatten, generation });
             } else {
-                self.files.message.mounted = None;
+                files.message.mounted = None;
             }
         }
     }
 
     /// The centered-state icon presentation, for tests.
     #[cfg(test)]
-    pub(crate) fn message_icon_presentation(&self) -> crate::icons::view::IconSlotPresentation {
-        self.files.message.icon.presentation()
+    pub(crate) fn message_icon_presentation(&self, side: PaneSide) -> crate::icons::view::IconSlotPresentation {
+        self.file_area(side).message.icon.presentation()
     }
 
     /// The mounted preview pane, for body and image changes.
@@ -559,30 +659,51 @@ impl ShellView {
     }
 
     /// Mount the top-bar widgets inside the directory bar.
-    pub(crate) fn mount_top_bar(&mut self, bar: &View) {
-        self.files.directory_bar.clear();
-        self.files.directory_bar.add(bar);
+    pub(crate) fn mount_top_bar(&mut self, side: PaneSide, bar: &View) {
+        let files = self.file_area_mut(side);
+        files.directory_bar.clear();
+        files.directory_bar.add(bar);
     }
 
-    /// Update the file-region status text.
-    pub(crate) fn set_status(&mut self, text: String, align: crate::config::Alignment, tone: StatusTone) {
-        self.status_tone = tone;
-        self.files.status_text.set_text(text);
-        self.files.status_text.align(match align {
+    /// Mount the tab strip above the directory bar.
+    pub(crate) fn mount_tab_strip(&mut self, side: PaneSide, strip: &View) {
+        let files = self.file_area_mut(side);
+        files.tab_strip.clear();
+        files.tab_strip.add(strip);
+    }
+
+    /// Show or hide one pane's tab-strip row.
+    ///
+    /// The mounted strip hides its own contents; the row container is what
+    /// reserves the cell, so it follows the same decision.
+    pub(crate) fn set_tab_strip_visible(&self, side: PaneSide, visible: bool) {
+        self.file_area(side).tab_strip.visible(visible);
+    }
+
+    /// Update one file pane's status text.
+    pub(crate) fn set_status(
+        &mut self,
+        side: PaneSide,
+        text: String,
+        align: crate::config::Alignment,
+        tone: StatusTone,
+    ) {
+        let color = Self::status_fg(tone, self.status_text_color, self.status_muted_color);
+        let files = self.file_area_mut(side);
+        files.status_tone = tone;
+        files.status_text.set_text(text);
+        files.status_text.align(match align {
             crate::config::Alignment::Left => Alignment::Left,
             crate::config::Alignment::Center => Alignment::Center,
             crate::config::Alignment::Right => Alignment::Right,
         });
-        self.files.status_text.fg(match tone {
-            StatusTone::Summary => self.status_muted_color,
-            StatusTone::Transient => self.status_text_color,
-        });
+        files.status_text.fg(color);
     }
 
-    fn status_fg(&self) -> OpenColor {
-        match self.status_tone {
-            StatusTone::Summary => self.status_muted_color,
-            StatusTone::Transient => self.status_text_color,
+    fn status_fg(tone: StatusTone, text: OpenColor, muted: OpenColor) -> OpenColor {
+        match tone {
+            StatusTone::Summary => muted,
+            StatusTone::Transient => text,
         }
     }
 
@@ -593,15 +714,17 @@ impl ShellView {
             super::surfaces::status_colors(settings.surface(), &self.resolved, file_surface);
         self.status_text_color = text;
         self.status_muted_color = muted;
-        self.files.status.bg(background);
-        self.files.status.padding_x(settings.padding());
-        self.files.status.visible(settings.enabled());
-        self.files.status.mouse_pointer(if settings.click() == crate::config::StatusClick::None {
-            MousePointer::DEFAULT
-        } else {
-            MousePointer::POINTER
-        });
-        self.files.status_text.fg(self.status_fg());
+        for files in &self.files {
+            files.status.bg(background);
+            files.status.padding_x(settings.padding());
+            files.status.visible(settings.enabled());
+            files.status.mouse_pointer(if settings.click() == crate::config::StatusClick::None {
+                MousePointer::DEFAULT
+            } else {
+                MousePointer::POINTER
+            });
+            files.status_text.fg(Self::status_fg(files.status_tone, text, muted));
+        }
         self.apply_status_order(settings.position());
     }
 
@@ -618,8 +741,10 @@ impl ShellView {
             super::surfaces::status_colors(self.status.surface(), &self.resolved, file_surface);
         self.status_text_color = text;
         self.status_muted_color = muted;
-        self.files.status.bg(background);
-        self.files.status_text.fg(self.status_fg());
+        for files in &self.files {
+            files.status.bg(background);
+            files.status_text.fg(Self::status_fg(files.status_tone, text, muted));
+        }
     }
 
     /// Store the published resolved theme used for status contrast repair.
@@ -649,23 +774,28 @@ impl ShellView {
 
     /// Reorder the file-region children for the bar position.
     fn apply_status_order(&self, position: BarPosition) {
-        self.files.root.clear();
-        match position {
-            BarPosition::Bottom => {
-                self.files.root.add(&self.files.directory_bar);
-                self.files.root.add(&self.files.body);
-                self.files.root.add(&self.files.status);
+        for (index, files) in self.files.iter().enumerate() {
+            files.root.clear();
+            // The tab strip is above the directory bar in both orders; the
+            // status bar is the only child that moves.
+            files.root.add(&files.tab_strip);
+            match position {
+                BarPosition::Bottom => {
+                    files.root.add(&files.directory_bar);
+                    files.root.add(&files.body);
+                    files.root.add(&files.status);
+                }
+                BarPosition::Top => {
+                    files.root.add(&files.status);
+                    files.root.add(&files.directory_bar);
+                    files.root.add(&files.body);
+                }
             }
-            BarPosition::Top => {
-                self.files.root.add(&self.files.status);
-                self.files.root.add(&self.files.directory_bar);
-                self.files.root.add(&self.files.body);
+            // The drawer is the last row of the file column, below the status
+            // bar, so it never splits the bars from the rows they describe.
+            if self.terminal_inside && index == self.terminal_side.index() {
+                files.root.add(&self.terminal);
             }
-        }
-        // The drawer is the last row of the file column, below the status bar,
-        // so it never splits the bars from the rows they describe.
-        if self.terminal_inside {
-            self.files.root.add(&self.terminal);
         }
     }
 
@@ -694,11 +824,11 @@ impl ShellView {
     ///
     /// Region focus has no color cue: the workspace reads as one surface.
     /// The adapter and native focus still drive input routing.
-    pub(crate) fn set_focus(&mut self, target: FocusTarget) {
+    pub(crate) fn set_focus(&mut self, target: FocusTarget, active: PaneSide) {
         self.focus_adapter.set(target);
         match target {
             FocusTarget::Workspace(WorkspaceRegion::Sidebar) => self.sidebar.root.focus(),
-            FocusTarget::Workspace(WorkspaceRegion::Files) => self.files.root.focus(),
+            FocusTarget::Workspace(WorkspaceRegion::Files) => self.file_area(active).root.focus(),
             FocusTarget::Workspace(WorkspaceRegion::Preview) => self.preview.root().focus(),
             FocusTarget::Terminal
             | FocusTarget::Menu
@@ -736,6 +866,8 @@ fn build_sidebar(app: &App, theme: &Theme, resolved: &ResolvedTheme) -> SidebarW
 }
 
 fn build_files(app: &App, _target: &Target, theme: &Theme, resolved: &ResolvedTheme, proxy: &AppProxy) -> FileWidgets {
+    let tab_strip =
+        View::new(app).row().height(1).min_height(1).bg(theme.background).padding_x(TAB_STRIP_PAD_X).visible(false);
     let directory_bar = View::new(app).row().height(1).bg(theme.background).padding_x(1);
     let title = Text::new(app, "Files").fg(theme.muted).selectable(false);
     let empty = Text::new(app, "Files can't be shown yet.").fg(theme.muted).selectable(false);
@@ -776,11 +908,25 @@ fn build_files(app: &App, _target: &Target, theme: &Theme, resolved: &ResolvedTh
         .grow(1.0)
         .bg(theme.background)
         .focusable(true)
+        .child(&tab_strip)
         .child(&directory_bar)
         .child(&body)
         .child(&status);
 
-    FileWidgets { root, directory_bar, body, band, title, message, grid: None, list: None, status, status_text }
+    FileWidgets {
+        root,
+        tab_strip,
+        directory_bar,
+        body,
+        band,
+        title,
+        message,
+        grid: None,
+        list: None,
+        status,
+        status_text,
+        status_tone: StatusTone::Summary,
+    }
 }
 
 fn build_message(app: &App, theme: &Theme) -> MessageWidgets {
@@ -866,6 +1012,161 @@ mod tests {
         frame.row(row).chars().take(24).collect()
     }
 
+    #[test]
+    fn a_mounted_tab_strip_chip_resolves() {
+        use crate::panes::layout::PaneSide;
+        use crate::shell::tab_strip_view::{TabStripModel, TabStripPaint, TabStripView};
+
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        view.apply_layout(layout_for(24), ShellViewport { width: 120, height: 24 }, false);
+        let mut strip = TabStripView::new(&app, &app.proxy(), PaneSide::First);
+        view.mount_tab_strip(PaneSide::First, strip.widget());
+        view.set_tab_strip_visible(PaneSide::First, true);
+        let titles = vec!["a".to_owned(), "b".to_owned()];
+        let resolved = resolved_theme();
+        let mut icons = crate::icons::runtime::IconRuntime::new();
+        strip.sync(
+            &TabStripModel { titles: &titles, active: 0, forced: false, hovered: None, avail: 80 },
+            &mut TabStripPaint {
+                app: &app,
+                resolved: &resolved,
+                icons: crate::icons::IconSettings::default(),
+                icon_runtime: &mut icons,
+                background: resolved.surface_base.bumped(),
+            },
+        );
+        let _ = app.render();
+        let rect = strip.widget().rect();
+        assert!(rect.width > 0.0, "the mounted strip has a width: {rect:?}");
+        assert!(strip.chip_at(crate::shell::layout::screen_cell(rect.screen_x), 0).is_some());
+    }
+
+    #[test]
+    fn the_tab_strip_takes_its_row_when_shown() {
+        let app = TestApp::new(120, 24);
+        let view = build(&app);
+        view.apply_layout(layout_for(24), ShellViewport { width: 80, height: 24 }, false);
+        view.files[0].tab_strip.visible(true);
+        let _ = app.render();
+        let rect = view.files[0].tab_strip.rect();
+        assert_eq!(rect.height, 1.0, "the strip keeps its row: {rect:?}");
+        assert!(rect.width > 0.0, "the strip spans the pane: {rect:?}");
+    }
+
+    #[test]
+    fn a_split_mounts_two_panes_with_a_gutter_before_the_preview() {
+        use crate::browser::geometry::{GridGeometry, tile_metrics};
+        use crate::panes::layout::PaneSide;
+        use crate::shell::layout::{MIN_PANE_WIDTH, PANE_GUTTER, screen_cell};
+
+        let app = TestApp::new(120, 24);
+        let view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
+        );
+        view.apply_layout(layout, viewport, true);
+        let _ = app.render();
+
+        let columns = layout.file_columns(viewport, true);
+        let left = view.files[0].root.rect();
+        let right = view.files[1].root.rect();
+        assert_eq!(screen_cell(f64::from(left.width)), columns.width(PaneSide::First));
+        assert_eq!(screen_cell(f64::from(right.width)), columns.width(PaneSide::Second));
+        assert_eq!(
+            screen_cell(right.screen_x),
+            screen_cell(left.screen_x) + screen_cell(f64::from(left.width)) + PANE_GUTTER,
+            "the gutter separates the pane rects"
+        );
+        let divider = view.divider.rect();
+        assert!(view.divider.is_shown(), "the divider is visible in a split");
+        assert_eq!(
+            screen_cell(divider.screen_x),
+            screen_cell(left.screen_x) + screen_cell(f64::from(left.width)),
+            "the divider takes exactly the reserved gutter column"
+        );
+        assert_eq!(divider.width, 1.0, "the divider is one cell wide");
+        assert_eq!(divider.height, view.workspace.rect().height, "the divider spans the workspace height");
+        assert_eq!(
+            screen_cell(view.preview.root().rect().screen_x),
+            screen_cell(right.screen_x) + screen_cell(f64::from(right.width)),
+            "the preview starts after the right pane"
+        );
+
+        for side in [PaneSide::First, PaneSide::Second] {
+            let (width, height) = layout.pane_content_size(viewport, true, side, false, UiStyle::Solid, 0, 0);
+            assert!(width >= MIN_PANE_WIDTH - 2, "each pane keeps its minimum body width");
+            let metrics = tile_metrics(crate::browser::geometry::BrowserLayout::default(), 0);
+            let columns =
+                GridGeometry::new(width.saturating_sub(1), height, metrics.width(), metrics.height(), 1).columns();
+            assert!(columns * metrics.width() <= width, "grid columns fit inside the pane");
+        }
+    }
+
+    #[test]
+    fn a_single_pane_hides_the_divider() {
+        let app = TestApp::new(120, 24);
+        let view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
+        );
+        view.apply_layout(layout, viewport, false);
+        let _ = app.render();
+
+        assert!(!view.divider.is_shown(), "no split, no divider");
+        assert_eq!(
+            crate::shell::layout::screen_cell(f64::from(view.files[0].root.rect().width)),
+            layout.file_columns(viewport, false).width(crate::panes::layout::PaneSide::First),
+            "the single pane takes the whole file region"
+        );
+    }
+
+    #[test]
+    fn the_split_divider_survives_both_interface_styles() {
+        use crate::shell::layout::PANE_GUTTER;
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
+        );
+        view.apply_layout(layout, viewport, true);
+        for style in [UiStyle::Solid, UiStyle::Outline] {
+            view.apply_ui_style(style);
+            let _ = app.render();
+            assert!(view.divider.is_shown(), "the divider paints in {style:?}");
+            assert_eq!(view.divider.rect().width, 1.0, "the divider keeps its gutter cell in {style:?}");
+        }
+        // Swapping the panes reorders the workspace and moving the terminal
+        // rewrites its child order; the divider stays between the two panes.
+        view.swap_file_areas();
+        view.set_terminal_placement(false);
+        view.apply_layout(layout, viewport, true);
+        let _ = app.render();
+        assert!(view.divider.is_shown(), "the divider survives a swap and a terminal move");
+        assert_eq!(
+            crate::shell::layout::screen_cell(view.files[1].root.rect().screen_x),
+            crate::shell::layout::screen_cell(view.files[0].root.rect().screen_x)
+                + crate::shell::layout::screen_cell(f64::from(view.files[0].root.rect().width))
+                + PANE_GUTTER,
+            "the divider still takes the single gutter cell"
+        );
+    }
+
     fn layout_for(height: u16) -> ShellLayout {
         ShellLayout::calculate(
             ShellViewport { width: 80, height },
@@ -892,7 +1193,7 @@ mod tests {
             crate::config::PREVIEW_WIDTH_DEFAULT,
             crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
-        view.apply_layout(layout);
+        view.apply_layout(layout, viewport, false);
         let notice_rows = view.notice_rows();
         view.preview_mut().apply_layout(
             layout,
@@ -918,7 +1219,7 @@ mod tests {
             let app = TestApp::new(80, height);
             let view = build(&app);
             view.set_terminal_visible(true);
-            view.apply_layout(layout_for(height));
+            view.apply_layout(layout_for(height), ShellViewport { width: 80, height }, false);
             let _ = app.render();
 
             let rows = view.terminal.rect().height;
@@ -932,7 +1233,7 @@ mod tests {
         let app = TestApp::new(80, 24);
         let view = build(&app);
         view.set_terminal_visible(true);
-        view.apply_layout(layout_for(24));
+        view.apply_layout(layout_for(24), ShellViewport { width: 80, height: 24 }, false);
         let _ = app.render();
 
         assert_eq!(view.terminal_header.rect().height, 1.0, "the header is exactly one row");
@@ -962,7 +1263,7 @@ mod tests {
         let app = TestApp::new(80, 24);
         let view = build(&app);
         view.set_terminal_visible(true);
-        view.apply_layout(layout_for(24));
+        view.apply_layout(layout_for(24), ShellViewport { width: 80, height: 24 }, false);
         view.terminal_view.write("hello");
         let frame = app.render();
 
@@ -975,11 +1276,11 @@ mod tests {
         let app = TestApp::new(80, 24);
         let view = build(&app);
         view.set_terminal_visible(true);
-        view.apply_layout(layout_for(24));
+        view.apply_layout(layout_for(24), ShellViewport { width: 80, height: 24 }, false);
         let _ = app.render();
 
         let drawer = view.terminal.rect();
-        let files = view.files.root.rect();
+        let files = view.files[0].root.rect();
         assert!(drawer.screen_x >= files.screen_x, "the drawer starts inside the file column");
         assert_eq!(
             drawer.screen_y + f64::from(drawer.height),
@@ -994,7 +1295,7 @@ mod tests {
         let mut view = build(&app);
         view.set_terminal_visible(true);
         view.set_terminal_placement(false);
-        view.apply_layout(layout_for(24));
+        view.apply_layout(layout_for(24), ShellViewport { width: 80, height: 24 }, false);
         let _ = app.render();
 
         let drawer = view.terminal.rect();
@@ -1055,13 +1356,17 @@ mod tests {
         let app = TestApp::new(80, 24);
         let mut view = build(&app);
         view.show_sidebar_title(SidebarTitle::Files);
-        view.apply_layout(ShellLayout::calculate(
+        view.apply_layout(
+            ShellLayout::calculate(
+                ShellViewport { width: 80, height: 24 },
+                12,
+                false,
+                crate::config::PREVIEW_WIDTH_DEFAULT,
+                crate::config::TERMINAL_HEIGHT_DEFAULT,
+            ),
             ShellViewport { width: 80, height: 24 },
-            12,
             false,
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-            crate::config::TERMINAL_HEIGHT_DEFAULT,
-        ));
+        );
         let frame = app.render();
 
         assert_eq!(view.sidebar.header.rect().width, 12.0);

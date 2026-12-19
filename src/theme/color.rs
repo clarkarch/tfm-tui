@@ -115,6 +115,12 @@ impl Color {
     /// Used to bake a translucent overlay's darkening into icon pixels, so a
     /// raster dims by the same factor as the cells behind it instead of
     /// alpha-fading over a different backdrop. The alpha channel is kept.
+    ///
+    /// A black overlay at alpha `a` leaves `remaining = 255 - a`, and
+    /// `channel * remaining / 255` is exactly that channel composited under
+    /// black at `a`. The baked shade and the live overlay therefore agree on
+    /// opaque pixels; keeping this identity in one place stops the two paths
+    /// from drifting.
     pub fn shaded(self, remaining: u8) -> Self {
         let channel = |value: u8| u8::try_from((u16::from(value) * u16::from(remaining) + 127) / 255).unwrap_or(255);
         Self::from_rgba(channel(self.red), channel(self.green), channel(self.blue), self.alpha)
@@ -330,6 +336,20 @@ mod tests {
         assert_eq!(translucent.shaded(128).alpha(), 64);
         assert_eq!(translucent.bumped().alpha(), 64);
         assert_eq!(translucent.bumped().to_hex(), "#c8643340");
+    }
+
+    #[test]
+    fn shading_by_the_remaining_factor_matches_compositing_black() {
+        let color = Color::from_rgb(200, 100, 50);
+        for alpha in 0..=255_u8 {
+            let remaining = 255 - alpha;
+            let channel = |value: u8| {
+                u8::try_from((u16::from(value) * u16::from(remaining) + 127) / 255)
+                    .expect("a channel product fits a byte")
+            };
+            let over_black = Color::from_rgb(channel(color.red()), channel(color.green()), channel(color.blue()));
+            assert_eq!(color.shaded(remaining), over_black, "black at alpha {alpha}");
+        }
     }
 
     #[test]

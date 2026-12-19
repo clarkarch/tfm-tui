@@ -170,11 +170,11 @@ impl ShellRuntime {
 
     /// The properties target: the whole selection, or the focused entry.
     pub(super) fn props_target(&self) -> Option<PropsTarget> {
-        let selection = self.browser.selection();
+        let selection = self.active_pane().tabs.browser().selection();
         if selection.len() > 1 {
             return Some(PropsTarget::Multi(selection.iter().cloned().collect::<Vec<_>>().into()));
         }
-        match self.browser.focus() {
+        match self.active_pane().tabs.browser().focus() {
             crate::browser::Focus::Entry { path, .. } => Some(PropsTarget::Single(path.clone())),
             crate::browser::Focus::None => None,
         }

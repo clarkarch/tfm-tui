@@ -57,6 +57,9 @@ impl ShellState {
         self.match_highlight = true;
         self.hidden_muted = true;
         self.folder_icons = true;
+        self.tab_bar = false;
+        self.dual_pane = false;
+        self.restore_session = false;
         self.status_bar = status;
         self.overlay = overlay;
         self.windowed_rendering = crate::config::WINDOWED_RENDERING_DEFAULT;
@@ -131,6 +134,9 @@ impl ShellState {
             ConfigChange::MatchHighlight(self.match_highlight),
             ConfigChange::HiddenMuted(self.hidden_muted),
             ConfigChange::FolderIcons(self.folder_icons),
+            ConfigChange::TabBar(self.tab_bar),
+            ConfigChange::DualPane(self.dual_pane),
+            ConfigChange::RestoreSession(self.restore_session),
             ConfigChange::StatusBarEnabled(status.enabled()),
             ConfigChange::StatusBarAlign(status.align()),
             ConfigChange::StatusBarPadding(status.padding()),

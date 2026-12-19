@@ -342,6 +342,42 @@ fn the_open_flyout_hides_open_with_default_app_on_a_folder() -> TestResult {
 }
 
 #[test]
+fn open_in_new_tab_opens_the_clicked_folder_in_a_second_tab() -> TestResult {
+    let tree = Tree::new("new-tab-click")?;
+    fs::create_dir(tree.root.join("folder"))?;
+    let app = TestApp::new(100, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "folder"), "the listing settles");
+
+    open_flyout(&app, "folder");
+    assert!(wait(&app, "Open in New Tab"), "the flyout opens:\n{}", app.render().text());
+    click_text(&app, "Open in New Tab");
+    app.advance(Duration::from_millis(80));
+
+    assert!(wait(&app, "Tab 2/2"), "a second tab opens at the folder:\n{}", app.render().text());
+    Ok(())
+}
+
+#[test]
+fn open_in_new_pane_turns_on_the_split_and_shows_the_folder() -> TestResult {
+    let tree = Tree::new("new-pane-click")?;
+    fs::create_dir(tree.root.join("folder"))?;
+    let app = TestApp::new(120, 30);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "folder"), "the listing settles");
+
+    open_flyout(&app, "folder");
+    assert!(wait(&app, "Open in New Pane"), "the flyout opens:\n{}", app.render().text());
+    click_text(&app, "Open in New Pane");
+    app.advance(Duration::from_millis(120));
+
+    let text = app.render().text();
+    assert!(text.contains("alpha.txt"), "the first pane stays at the root:\n{text}");
+    assert!(text.contains("This folder is empty"), "the other pane shows the folder:\n{text}");
+    Ok(())
+}
+
+#[test]
 fn open_with_default_app_on_a_file_closes_the_menu() -> TestResult {
     let tree = Tree::new("open-default-file")?;
     let app = TestApp::new(100, 30);

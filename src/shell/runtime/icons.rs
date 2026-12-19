@@ -181,5 +181,13 @@ impl ShellRuntime {
         self.view.sync_terminal_close(&mut self.icon_runtime, settings);
         self.toasts.invalidate();
         self.sync_toasts(app);
+        // A scrim change re-presents every mounted icon, not only the active
+        // pane's. Repaint the other visible pane through its own context so its
+        // rows, tab strip, top bar, and status follow the same shade; `in_pane`
+        // restores the active side afterwards.
+        if self.layout.split_visible() {
+            let other = self.active_side().other();
+            self.in_pane(app, other, true, |this| this.sync_file_area(app));
+        }
     }
 }

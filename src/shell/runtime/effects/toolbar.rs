@@ -10,7 +10,7 @@ pub(crate) fn changed(runtime: &mut ShellRuntime, app: &App) {
     // Leaving Search mode always closes its browser query, so the
     // box and the results can never drift apart.
     let searching = runtime.state.toolbar_mode() == Some(&ToolbarMode::Search);
-    if !searching && matches!(runtime.browser.search(), crate::browser::Search::Open { .. }) {
+    if !searching && matches!(runtime.active_pane_mut().tabs.browser().search(), crate::browser::Search::Open { .. }) {
         runtime.apply_browser_event(app, BrowserEvent::CloseSearch);
     }
 }

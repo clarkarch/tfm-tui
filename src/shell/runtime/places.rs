@@ -137,8 +137,8 @@ impl ShellRuntime {
     /// Replace both views' folder hints and repaint the file area when they change.
     pub(super) fn refresh_folder_hints(&mut self, app: &App) {
         let hints = places::FolderHints::from_places(self.places.data());
-        let grid_changed = self.grid.set_folder_hints(hints.clone());
-        let list_changed = self.list.set_folder_hints(hints);
+        let grid_changed = self.active_pane_mut().grid.set_folder_hints(hints.clone());
+        let list_changed = self.active_pane_mut().list.set_folder_hints(hints);
         if grid_changed || list_changed {
             self.sync_file_area(app);
         }
@@ -184,6 +184,11 @@ impl ShellRuntime {
         );
         self.sidebar.set_viewport_height(area.1);
         let resolved = self.published_theme;
+        let current_location = self.active_pane().tabs.browser().location().clone();
+        let drop_index = self.dnd_hover.as_ref().and_then(|target| match target {
+            crate::dnd::Target::Place { key, .. } => self.places.places().iter().position(|place| place.key() == *key),
+            crate::dnd::Target::Folder { .. } | crate::dnd::Target::Terminal | crate::dnd::Target::Tab { .. } => None,
+        });
         // Outline resting surfaces are transparent; the theme background is
         // the best available backdrop estimate (TD-021). The selected blend
         // uses the same base as the Settings category column.
@@ -201,13 +206,8 @@ impl ShellRuntime {
             resting_base,
             selection_base,
             area,
-            current_location: self.browser.location(),
-            drop_index: self.dnd_hover.as_ref().and_then(|target| match target {
-                crate::dnd::Target::Place { key, .. } => {
-                    self.places.places().iter().position(|place| place.key() == *key)
-                }
-                crate::dnd::Target::Folder { .. } | crate::dnd::Target::Terminal => None,
-            }),
+            current_location: &current_location,
+            drop_index,
         };
         self.sidebar.sync(&self.places, &mut paint);
     }

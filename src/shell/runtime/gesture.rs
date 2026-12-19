@@ -32,6 +32,7 @@ use crate::dnd::{DndEffect, DndEvent, Payload, PendingItem, PendingToggle, Point
 use crate::fs::location::Location;
 use crate::fs::virtual_places::trash_files_dir;
 use crate::notify::Level;
+use crate::panes::layout::PaneSide;
 use crate::places::PlaceTarget;
 use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
 use opentui::prelude::{App, Cx, Modifiers};
@@ -86,14 +87,14 @@ impl ShellRuntime {
     /// lands in between unmounts the row that was pressed. The slot index then
     /// points past the new listing; the cell under the pointer does not.
     pub(super) fn pressed_entry(&self, index: usize, column: u16, row: u16) -> Option<PathBuf> {
-        if let Some(entry) = self.browser.visible_entries().get(index) {
+        if let Some(entry) = self.active_pane().tabs.browser().visible_entries().get(index) {
             return Some(entry.path.clone());
         }
-        let current = match self.browser.preferences().view {
-            crate::browser::ViewMode::Grid => self.grid.index_for_point(column, row),
-            crate::browser::ViewMode::List => self.list.index_for_point(column, row),
+        let current = match self.active_pane().tabs.browser().preferences().view {
+            crate::browser::ViewMode::Grid => self.active_pane().grid.index_for_point(column, row),
+            crate::browser::ViewMode::List => self.active_pane().list.index_for_point(column, row),
         }?;
-        self.browser.visible_entries().get(current).map(|entry| entry.path.clone())
+        self.active_pane().tabs.browser().visible_entries().get(current).map(|entry| entry.path.clone())
     }
 
     /// The keyboard owner for one uncovered press cell.
@@ -116,8 +117,8 @@ impl ShellRuntime {
             self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
         } else if self.view.preview_contains_point(column, row) {
             self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Preview));
-        } else if self.view.files_contains_point(column, row) {
-            self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        } else if let Some(side) = self.view.files_contains_point(column, row) {
+            self.apply_state_event(cx, ShellEvent::FocusPane(side));
         }
     }
 
@@ -143,39 +144,59 @@ impl ShellRuntime {
             };
             return Some(Target::Place { key: place.key(), trash: self.in_trash_files(path) });
         }
-        // An ancestor crumb is a real directory destination and outranks the
-        // rows and the pane under it.
-        if let Some((_, path)) = self.top_bar.droppable_crumb(column, row) {
-            return Some(Target::Folder { path: path.clone(), trash: self.in_trash_files(&path) });
-        }
-        // A directory row is its own target; anything else falls through to
-        // the pane, which is a target only for a real directory. Only the
-        // active view is consulted: the hidden view keeps stale row rects.
-        let row_index = match self.browser.preferences().view {
-            crate::browser::ViewMode::Grid => self.grid.index_for_point(column, row),
-            crate::browser::ViewMode::List => self.list.index_for_point(column, row),
-        };
-        if let Some(entry) =
-            row_index.and_then(|index| self.browser.visible_entries().get(index).map(|entry| (*entry).clone()))
-        {
-            // The session payload matters too: an accepted offer clears the
-            // local gesture, so without it a dragged folder becomes its own
-            // target again and the drop is filtered out.
-            let armed = self.dnd.payload().is_some_and(|payload| payload.contains(entry.path.as_path()))
-                || self.dnd.session_payload().is_some_and(|payload| payload.contains(entry.path.as_path()));
-            if entry.is_directory() && !armed {
-                return Some(Target::Folder { path: entry.path.clone(), trash: self.in_trash_files(&entry.path) });
+        // The file region is two panes: resolve the pane by its own rect before
+        // anything resolves a row, so a drop on the inactive pane lands there.
+        for side in [PaneSide::First, PaneSide::Second] {
+            if side == PaneSide::Second && !self.layout.split_visible() {
+                continue;
             }
-        }
-        let in_pane = match self.browser.preferences().view {
-            crate::browser::ViewMode::Grid => self.grid.contains_point(column, row),
-            crate::browser::ViewMode::List => self.list.contains_point(column, row),
-        };
-        if in_pane {
-            let Location::Directory(cwd) = self.browser.location() else {
-                return None;
+            let pane = self.pane(side);
+            // An ancestor crumb is a real directory destination and outranks
+            // the rows and the pane under it.
+            if let Some((_, path)) = pane.top_bar.droppable_crumb(column, row) {
+                return Some(Target::Folder { path: path.clone(), trash: self.in_trash_files(&path) });
+            }
+            // A chip takes a single dragged folder and opens it in that tab.
+            if let Some(index) = pane.tab_strip.chip_at(column, row) {
+                let dragged = self.dnd.payload().or_else(|| self.dnd.session_payload());
+                let only = dragged.and_then(|payload| {
+                    let mut paths = payload.paths();
+                    if paths.len() == 1 { paths.pop() } else { None }
+                });
+                if let Some(path) = only
+                    && crate::sys::stat::stat(&path).is_ok_and(|metadata| crate::sys::stat::is_dir(&metadata))
+                {
+                    return Some(Target::Tab { index, path });
+                }
+            }
+            // A directory row is its own target; anything else falls through
+            // to the pane, which is a target only for a real directory.
+            let row_index = match pane.tabs.browser().preferences().view {
+                crate::browser::ViewMode::Grid => pane.grid.index_for_point(column, row),
+                crate::browser::ViewMode::List => pane.list.index_for_point(column, row),
             };
-            return Some(Target::Folder { path: cwd.clone(), trash: self.in_trash_files(cwd) });
+            if let Some(entry) = row_index
+                .and_then(|index| pane.tabs.browser().visible_entries().get(index).map(|entry| (*entry).clone()))
+            {
+                // The session payload matters too: an accepted offer clears
+                // the local gesture, so without it a dragged folder becomes
+                // its own target again and the drop is filtered out.
+                let armed = self.dnd.payload().is_some_and(|payload| payload.contains(entry.path.as_path()))
+                    || self.dnd.session_payload().is_some_and(|payload| payload.contains(entry.path.as_path()));
+                if entry.is_directory() && !armed {
+                    return Some(Target::Folder { path: entry.path.clone(), trash: self.in_trash_files(&entry.path) });
+                }
+            }
+            let in_pane = match pane.tabs.browser().preferences().view {
+                crate::browser::ViewMode::Grid => pane.grid.contains_point(column, row),
+                crate::browser::ViewMode::List => pane.list.contains_point(column, row),
+            };
+            if in_pane {
+                let Location::Directory(cwd) = pane.tabs.browser().location() else {
+                    continue;
+                };
+                return Some(Target::Folder { path: cwd.clone(), trash: self.in_trash_files(cwd) });
+            }
         }
         None
     }
@@ -196,7 +217,13 @@ impl ShellRuntime {
     /// explicit `(archive, member)` pair the payload carries. The member is
     /// never reduced to its archive alone.
     fn payload_item(&self, path: &Path) -> PendingItem {
-        let is_dir = self.browser.visible_entries().iter().any(|entry| entry.path == path && entry.is_directory());
+        let is_dir = self
+            .active_pane()
+            .tabs
+            .browser()
+            .visible_entries()
+            .iter()
+            .any(|entry| entry.path == path && entry.is_directory());
         if let Some((archive, member)) = member_source(path) {
             return PendingItem::member(archive, member, is_dir);
         }
@@ -205,7 +232,7 @@ impl ShellRuntime {
 
     /// The armed payload for the live selection.
     fn selection_payload(&self) -> Vec<PendingItem> {
-        self.browser.selection().iter().map(|path| self.payload_item(path)).collect()
+        self.active_pane().tabs.browser().selection().iter().map(|path| self.payload_item(path)).collect()
     }
 
     /// The configured drag threshold in cells.
@@ -238,12 +265,12 @@ impl ShellRuntime {
                     self.dnd_hover = target;
                     self.view.set_terminal_drop(matches!(self.dnd_hover, Some(Target::Terminal)));
                     let crumb = self.dnd_hover.as_ref().and(self.dnd_hover_crumb);
-                    self.top_bar.set_drop_crumb(crumb);
+                    self.active_pane_mut().top_bar.set_drop_crumb(crumb);
                     sync = true;
                 }
                 DndEffect::Freeze(frozen) => {
-                    self.grid.freeze_window(frozen);
-                    self.list.freeze_window(frozen);
+                    self.active_pane_mut().grid.freeze_window(frozen);
+                    self.active_pane_mut().list.freeze_window(frozen);
                 }
                 DndEffect::Ghost(at) => self.view.set_drag_ghost(at),
                 DndEffect::Collapse(path) => {
@@ -290,8 +317,8 @@ impl ShellRuntime {
         if !self.dnd.owns_pointer() {
             return false;
         }
-        self.click_state = ClickState::None;
-        self.view.set_band(None);
+        self.active_pane_mut().click_state = ClickState::None;
+        self.view.set_band(self.active_side(), None);
         self.feed_dnd(app, DndEvent::Cancel);
         true
     }
@@ -314,7 +341,7 @@ impl ShellRuntime {
             return;
         };
         self.dnd.log(&format!("press index={index} cell={column},{row} path={}", path.display()));
-        let selected = self.browser.selection().contains(&path);
+        let selected = self.active_pane_mut().tabs.browser().selection().contains(&path);
         let at: Point = (column, row);
         let ctrl = modifiers.contains(Modifiers::CTRL);
         let extend = modifiers.contains(Modifiers::SHIFT) || modifiers.contains(Modifiers::ALT);
@@ -325,7 +352,7 @@ impl ShellRuntime {
             if !selected {
                 items.push(self.payload_item(&path));
             }
-            self.click_state = ClickState::None;
+            self.active_pane_mut().click_state = ClickState::None;
             self.feed_dnd(
                 app,
                 DndEvent::PressEntry {
@@ -339,7 +366,7 @@ impl ShellRuntime {
             return;
         }
         if extend {
-            self.click_state = ClickState::None;
+            self.active_pane_mut().click_state = ClickState::None;
             self.apply_browser_event(app, BrowserEvent::RangeTo { path: path.clone() });
             let items = self.selection_payload();
             self.feed_dnd(
@@ -349,33 +376,34 @@ impl ShellRuntime {
             return;
         }
         let now = Instant::now();
+        let window = self.double_click_window();
         let double_click = matches!(
-            &self.click_state,
+            &self.active_pane_mut().click_state,
             ClickState::Armed { path: previous, at }
-                if *previous == path && now.duration_since(*at) <= self.double_click_window()
+                if *previous == path && now.duration_since(*at) <= window
         );
         // A press on one of several selected entries keeps the selection, so
         // the drag carries all of them; a plain release then collapses to the
         // pressed entry like any other click.
-        let keeps_selection = !double_click && selected && self.browser.selection().len() > 1;
+        let keeps_selection = !double_click && selected && self.active_pane_mut().tabs.browser().selection().len() > 1;
         let items = if keeps_selection {
-            self.click_state = ClickState::Armed { path: path.clone(), at: now };
+            self.active_pane_mut().click_state = ClickState::Armed { path: path.clone(), at: now };
             self.apply_browser_event(app, BrowserEvent::FocusAt { path: path.clone() });
             self.selection_payload()
         } else {
             self.apply_browser_event(app, BrowserEvent::Click { path: path.clone() });
             if double_click {
-                self.click_state = ClickState::None;
+                self.active_pane_mut().click_state = ClickState::None;
                 vec![self.payload_item(&path)]
             } else {
-                self.click_state = ClickState::Armed { path: path.clone(), at: now };
+                self.active_pane_mut().click_state = ClickState::Armed { path: path.clone(), at: now };
                 // The press moved native focus to the tile; hand it back so the
                 // search box keeps owning the typing.
                 let toolbar_mode = self.state.toolbar_mode().cloned();
                 if toolbar_mode == Some(crate::shell::state::ToolbarMode::Search) {
-                    self.top_bar.focus_toolbar(toolbar_mode.as_ref());
+                    self.active_pane_mut().top_bar.focus_toolbar(toolbar_mode.as_ref());
                 }
-                let selection = self.browser.selection();
+                let selection = self.active_pane_mut().tabs.browser().selection();
                 if selected && selection.len() > 1 { self.selection_payload() } else { vec![self.payload_item(&path)] }
             }
         };
@@ -397,7 +425,7 @@ impl ShellRuntime {
         if !self.dnd.is_live() {
             return;
         }
-        self.dnd_hover_crumb = self.top_bar.droppable_crumb(column, row).map(|(index, _)| index);
+        self.dnd_hover_crumb = self.active_pane_mut().top_bar.droppable_crumb(column, row).map(|(index, _)| index);
         let target = self.drop_target(column, row);
         self.feed_dnd(app, DndEvent::Hover(target));
         self.follow_edge(app, column, row);
@@ -412,10 +440,10 @@ impl ShellRuntime {
         let app = cx.app();
         self.dnd.log(&format!("release cell={column},{row}"));
         self.stop_edge_scroll(app);
-        self.view.set_band(None);
+        self.view.set_band(self.active_side(), None);
         self.feed_dnd(app, DndEvent::Release((column, row)));
         if let Some(pending) = self.dnd.pending().cloned() {
-            self.click_state = ClickState::None;
+            self.active_pane_mut().click_state = ClickState::None;
             self.apply_browser_event(app, BrowserEvent::ToggleAt { path: pending.path });
         }
         self.sync_file_area(app);
@@ -425,7 +453,7 @@ impl ShellRuntime {
     pub(super) fn background_press(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
         let app = cx.app();
         self.cancel_dnd(app);
-        self.view.set_band(None);
+        self.view.set_band(self.active_side(), None);
         self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
         self.feed_dnd(app, DndEvent::PressBackground((column, row)));
     }
@@ -441,7 +469,7 @@ impl ShellRuntime {
         self.dnd.set_band_hits(hits);
         // The marquee is its own absolute node, so a cell of motion only moves
         // it instead of rebuilding the row window.
-        self.view.set_band(self.dnd.band_rect());
+        self.view.set_band(self.active_side(), self.dnd.band_rect());
     }
 
     /// The left button came up after a background press.
@@ -459,16 +487,16 @@ impl ShellRuntime {
         self.feed_dnd(app, DndEvent::Move((column, row)));
         let hits = self.dnd.band_rect().map(|rect| self.band_paths(rect)).unwrap_or_default();
         self.dnd.set_band_hits(hits);
-        self.view.set_band(None);
+        self.view.set_band(self.active_side(), None);
         self.feed_dnd(app, DndEvent::Release((column, row)));
     }
 
     /// The paths whose mounted rows overlap one inclusive cell rectangle.
     fn band_paths(&self, rect: (u16, u16, u16, u16)) -> Vec<PathBuf> {
-        let entries = self.browser.visible_entries();
-        let indexes = match self.browser.preferences().view {
-            crate::browser::ViewMode::Grid => self.grid.indexes_in_rect(rect),
-            crate::browser::ViewMode::List => self.list.indexes_in_rect(rect),
+        let entries = self.active_pane().tabs.browser().visible_entries();
+        let indexes = match self.active_pane().tabs.browser().preferences().view {
+            crate::browser::ViewMode::Grid => self.active_pane().grid.indexes_in_rect(rect),
+            crate::browser::ViewMode::List => self.active_pane().list.indexes_in_rect(rect),
         };
         indexes.into_iter().filter_map(|index| entries.get(index).map(|entry| entry.path.clone())).collect()
     }
@@ -495,9 +523,9 @@ impl ShellRuntime {
 
     /// The scroll direction a pane edge cell asks for: -1 up, 1 down.
     fn edge_direction(&self, column: u16, row: u16) -> Option<i32> {
-        match self.browser.preferences().view {
-            crate::browser::ViewMode::Grid => self.grid.edge_scroll(column, row),
-            crate::browser::ViewMode::List => self.list.edge_scroll(column, row),
+        match self.active_pane().tabs.browser().preferences().view {
+            crate::browser::ViewMode::Grid => self.active_pane().grid.edge_scroll(column, row),
+            crate::browser::ViewMode::List => self.active_pane().list.edge_scroll(column, row),
         }
     }
 
@@ -519,9 +547,9 @@ impl ShellRuntime {
             self.edge_scroll_cell = None;
             return;
         };
-        match self.browser.preferences().view {
-            crate::browser::ViewMode::Grid => self.grid.scroll_rows(direction),
-            crate::browser::ViewMode::List => self.list.scroll_rows(direction),
+        match self.active_pane_mut().tabs.browser().preferences().view {
+            crate::browser::ViewMode::Grid => self.active_pane_mut().grid.scroll_rows(direction),
+            crate::browser::ViewMode::List => self.active_pane_mut().list.scroll_rows(direction),
         }
         self.sync_file_view(app);
     }
@@ -535,7 +563,7 @@ impl ShellRuntime {
             self.stop_edge_scroll(app);
             return;
         }
-        self.dnd_hover_crumb = self.top_bar.droppable_crumb(column, row).map(|(index, _)| index);
+        self.dnd_hover_crumb = self.active_pane_mut().top_bar.droppable_crumb(column, row).map(|(index, _)| index);
         let target = self.drop_target(column, row);
         if self.dnd.is_live() {
             self.feed_dnd(app, DndEvent::Hover(target));
@@ -550,7 +578,7 @@ impl ShellRuntime {
 pub(super) fn resolve_drop_target(runtime: &ShellRuntime, target: &Target) -> Option<PathBuf> {
     match target {
         Target::Folder { path, .. } => Some(path.clone()),
-        Target::Terminal => None,
+        Target::Terminal | Target::Tab { .. } => None,
         Target::Place { key, .. } => {
             let index = runtime.places.places().iter().position(|place| place.key() == *key)?;
             let PlaceTarget::Openable(Location::Directory(path)) = &runtime.places.place_at(index)?.target else {

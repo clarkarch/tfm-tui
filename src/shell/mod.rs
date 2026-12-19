@@ -101,6 +101,7 @@ mod sidebar_title;
 mod state;
 mod status;
 mod surfaces;
+mod tab_strip_view;
 mod theme_adapter;
 mod top_bar;
 mod view;

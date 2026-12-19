@@ -11,35 +11,64 @@ impl ShellRuntime {
             RuntimeEvent::Theme(event) => super::theme::handle(self, cx, event),
             RuntimeEvent::State(event) => super::input::state(self, cx, event),
             RuntimeEvent::Action(action) => super::input::action(self, cx, *action),
+            RuntimeEvent::Tab { side, input } => {
+                let (side, input) = (*side, *input);
+                self.in_pane(cx.app(), side, false, |this| super::tabs::input(this, cx, input));
+            }
             RuntimeEvent::KeyChange(change) => super::input::key_change(self, cx, change),
             RuntimeEvent::CapturePress(shortcut) => super::input::capture_press(self, cx, shortcut),
             RuntimeEvent::Capture(event) => super::input::capture(self, cx, event),
-            RuntimeEvent::FileHover(index) => super::files::hover(self, cx, *index),
-            RuntimeEvent::FileViewScrolled(view) => super::files::view_scrolled(self, cx, *view),
-            RuntimeEvent::FileEmptyClick => super::files::empty_click(self, cx),
-            RuntimeEvent::FilePress { index, modifiers, column, row } => {
-                super::gesture::press(self, cx, *index, *modifiers, *column, *row);
+            RuntimeEvent::FileHover { side, index } => {
+                let (side, index) = (*side, *index);
+                self.in_pane(cx.app(), side, true, |this| super::files::hover(this, cx, index));
             }
-            RuntimeEvent::FileDrag { column, row } => super::gesture::drag(self, cx, *column, *row),
-            RuntimeEvent::FileRelease { column, row } => super::gesture::release(self, cx, *column, *row),
-            RuntimeEvent::BackgroundPress { column, row } => {
-                super::gesture::background_press(self, cx, *column, *row);
+            RuntimeEvent::FileViewScrolled { side, view } => {
+                let (side, view) = (*side, *view);
+                self.in_pane(cx.app(), side, true, |this| super::files::view_scrolled(this, cx, view));
+            }
+            RuntimeEvent::FileEmptyClick { side } => {
+                let side = *side;
+                self.in_pane(cx.app(), side, false, |this| super::files::empty_click(this, cx));
+            }
+            RuntimeEvent::FilePress { side, index, modifiers, column, row } => {
+                let (side, index, modifiers, column, row) = (*side, *index, *modifiers, *column, *row);
+                self.in_pane(cx.app(), side, false, |this| {
+                    super::gesture::press(this, cx, index, modifiers, column, row);
+                });
+            }
+            RuntimeEvent::FileDrag { side, column, row } => {
+                let (side, column, row) = (*side, *column, *row);
+                self.in_pane(cx.app(), side, false, |this| super::gesture::drag(this, cx, column, row));
+            }
+            RuntimeEvent::FileRelease { side, column, row } => {
+                let (side, column, row) = (*side, *column, *row);
+                self.in_pane(cx.app(), side, false, |this| super::gesture::release(this, cx, column, row));
+            }
+            RuntimeEvent::BackgroundPress { side, column, row } => {
+                let (side, column, row) = (*side, *column, *row);
+                self.in_pane(cx.app(), side, false, |this| super::gesture::background_press(this, cx, column, row));
             }
             RuntimeEvent::RegionPress { column, row } => super::gesture::region_press(self, cx, *column, *row),
-            RuntimeEvent::BackgroundDrag { column, row } => super::gesture::background_drag(self, cx, *column, *row),
-            RuntimeEvent::BackgroundRelease { column, row } => {
-                super::gesture::background_release(self, cx, *column, *row);
+            RuntimeEvent::BackgroundDrag { side, column, row } => {
+                let (side, column, row) = (*side, *column, *row);
+                self.in_pane(cx.app(), side, false, |this| super::gesture::background_drag(this, cx, column, row));
+            }
+            RuntimeEvent::BackgroundRelease { side, column, row } => {
+                let (side, column, row) = (*side, *column, *row);
+                self.in_pane(cx.app(), side, false, |this| super::gesture::background_release(this, cx, column, row));
             }
             RuntimeEvent::GestureCancel => super::gesture::cancel(self, cx),
             RuntimeEvent::DndReply(reply) => super::super::dnd::reply(self, cx, reply),
             RuntimeEvent::DndTimer { token } => super::super::dnd::timer(self, cx, *token),
             RuntimeEvent::DragEdgeScroll => super::gesture::edge_scroll(self, cx),
             RuntimeEvent::RemoteTimer { token } => super::super::dnd_remote::timeout(self, cx.app(), *token),
-            RuntimeEvent::ContextClick { index, column, row } => {
-                super::context::click(self, cx, *index, *column, *row);
+            RuntimeEvent::ContextClick { side, index, column, row } => {
+                let (side, index, column, row) = (*side, *index, *column, *row);
+                self.in_pane(cx.app(), side, false, |this| super::context::click(this, cx, index, column, row));
             }
-            RuntimeEvent::ContextEmptyClick { column, row } => {
-                super::context::empty_click(self, cx, *column, *row);
+            RuntimeEvent::ContextEmptyClick { side, column, row } => {
+                let (side, column, row) = (*side, *column, *row);
+                self.in_pane(cx.app(), side, false, |this| super::context::empty_click(this, cx, column, row));
             }
             RuntimeEvent::ContextPlaceClick { index, column, row } => {
                 super::context::place_click(self, cx, *index, *column, *row);
@@ -87,8 +116,11 @@ impl ShellRuntime {
             RuntimeEvent::InlineBackspace => super::inline::backspace(self, cx),
             RuntimeEvent::InlinePaste(text) => super::inline::paste(self, cx, text),
             RuntimeEvent::StatusBarClick => super::status::click(self, cx),
-            RuntimeEvent::StatusBarTransientExpired { generation } => {
-                super::status::bar_transient_expired(self, cx.app(), *generation);
+            RuntimeEvent::StatusBarTransientExpired { side, generation } => {
+                let (side, generation) = (*side, *generation);
+                self.in_pane(cx.app(), side, true, |this| {
+                    super::status::bar_transient_expired(this, cx.app(), generation);
+                });
             }
 
             RuntimeEvent::PlaceClick { index } => super::places::click(self, cx, *index),
@@ -111,9 +143,13 @@ impl ShellRuntime {
             RuntimeEvent::ToolbarSubmit(value) => super::topbar::toolbar_submit(self, cx, value),
             RuntimeEvent::SearchTyped(character) => super::search::type_char(self, cx, *character),
             RuntimeEvent::SearchSubmit => super::search::submit(self, cx),
-            RuntimeEvent::SpinnerTick => {
-                super::status::tick_progress(self, cx.app(), self.spinner_frame);
-                super::view::spinner_tick(self, cx.app());
+            RuntimeEvent::SpinnerTick { side } => {
+                let side = *side;
+                self.in_pane(cx.app(), side, true, |this| {
+                    let frame = this.active_pane().spinner_frame;
+                    super::status::tick_progress(this, cx.app(), frame);
+                    super::view::spinner_tick(this, cx.app());
+                });
             }
             RuntimeEvent::ThumbnailSettled(result) => super::view::thumbnail_settled(self, cx.app(), result),
             RuntimeEvent::PreviewDue { generation } => self.preview_due(cx.app(), *generation),
@@ -130,32 +166,66 @@ impl ShellRuntime {
             }
             RuntimeEvent::ConfigWatch => super::config::watch(self, cx),
             RuntimeEvent::ConfigRetry => super::config::retry(self, cx),
-            RuntimeEvent::FolderPoll { generation } => super::super::watch::poll(self, cx.app(), *generation),
-            RuntimeEvent::FolderChangedDue { generation, kind } => {
-                super::super::watch::due(self, cx.app(), *generation, *kind);
+            RuntimeEvent::SessionSaveDue { generation } => super::session::save_due(self, cx, *generation),
+            RuntimeEvent::SessionSaved { generation, result } => {
+                super::session::saved(self, cx, *generation, result);
             }
-            RuntimeEvent::SearchDue { generation } => super::search::due(self, cx, *generation),
-            RuntimeEvent::FilterRanked { generation, listing_generation, paths } => {
-                super::search::filter_ranked(self, cx, *generation, *listing_generation, paths);
+            RuntimeEvent::FolderPoll { side, generation } => {
+                let (side, generation) = (*side, *generation);
+                self.in_pane(cx.app(), side, true, |this| super::super::watch::poll(this, cx.app(), generation));
             }
-            RuntimeEvent::SearchBatch { generation, hits, visited } => {
-                super::search::batch(self, cx, *generation, hits.clone(), *visited);
+            RuntimeEvent::FolderChangedDue { side, generation, kind } => {
+                let (side, generation, kind) = (*side, *generation, *kind);
+                self.in_pane(cx.app(), side, true, |this| super::super::watch::due(this, cx.app(), generation, kind));
             }
-            RuntimeEvent::SearchSettled { generation, outcome } => {
-                super::search::settled(self, cx, *generation, outcome);
+            RuntimeEvent::SearchDue { side, generation } => {
+                let (side, generation) = (*side, *generation);
+                self.in_pane(cx.app(), side, true, |this| super::search::due(this, cx, generation));
             }
-            RuntimeEvent::ListingBatch { generation, entries, done } => {
-                super::listing::listing_batch(self, cx, *generation, entries, *done);
+            RuntimeEvent::FilterRanked { side, generation, listing_generation, paths } => {
+                let (side, generation, listing_generation, paths) =
+                    (*side, *generation, *listing_generation, paths.clone());
+                self.in_pane(cx.app(), side, true, |this| {
+                    super::search::filter_ranked(this, cx, generation, listing_generation, &paths);
+                });
             }
-            RuntimeEvent::ListingFailed { generation, error } => {
-                super::listing::listing_failed(self, cx, *generation, error);
+            RuntimeEvent::SearchBatch { side, generation, hits, visited } => {
+                let (side, generation, hits, visited) = (*side, *generation, hits.clone(), *visited);
+                self.in_pane(cx.app(), side, true, |this| super::search::batch(this, cx, generation, hits, visited));
             }
-            RuntimeEvent::LoadingPlaceholderDue { generation } => {
-                super::listing::loading_placeholder_due(self, cx, *generation);
+            RuntimeEvent::SearchSettled { side, generation, outcome } => {
+                let (side, generation) = (*side, *generation);
+                self.in_pane(cx.app(), side, true, |this| super::search::settled(this, cx, generation, outcome));
             }
-            RuntimeEvent::StatsDue { generation } => super::listing::stats_due(self, cx, *generation),
-            RuntimeEvent::StatsSettled { generation, updates, full } => {
-                super::listing::stats_settled(self, cx, *generation, updates, *full);
+            RuntimeEvent::ListingBatch { side, epoch, generation, entries, done } => {
+                let (side, epoch, generation, done) = (*side, *epoch, *generation, *done);
+                let entries = entries.clone();
+                self.in_pane(cx.app(), side, true, |this| {
+                    super::listing::listing_batch(this, cx, epoch, generation, &entries, done);
+                });
+            }
+            RuntimeEvent::ListingFailed { side, epoch, generation, error } => {
+                let (side, epoch, generation) = (*side, *epoch, *generation);
+                self.in_pane(cx.app(), side, true, |this| {
+                    super::listing::listing_failed(this, cx, epoch, generation, error);
+                });
+            }
+            RuntimeEvent::LoadingPlaceholderDue { side, epoch, generation } => {
+                let (side, epoch, generation) = (*side, *epoch, *generation);
+                self.in_pane(cx.app(), side, true, |this| {
+                    super::listing::loading_placeholder_due(this, cx, epoch, generation);
+                });
+            }
+            RuntimeEvent::StatsDue { side, epoch, generation } => {
+                let (side, epoch, generation) = (*side, *epoch, *generation);
+                self.in_pane(cx.app(), side, true, |this| super::listing::stats_due(this, cx, epoch, generation));
+            }
+            RuntimeEvent::StatsSettled { side, epoch, generation, updates, full } => {
+                let (side, epoch, generation, full) = (*side, *epoch, *generation, *full);
+                let updates = updates.clone();
+                self.in_pane(cx.app(), side, true, |this| {
+                    super::listing::stats_settled(this, cx, epoch, generation, &updates, full);
+                });
             }
             RuntimeEvent::ToastPush(draft) => super::notify::push(self, cx.app(), draft.clone()),
             RuntimeEvent::ToastProgressStart { verb, unit, total, control } => {

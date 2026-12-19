@@ -2,25 +2,48 @@
 
 use super::super::ShellRuntime;
 use crate::config::UiStyle;
-use crate::shell::layout::ShellLayout;
+use crate::panes::layout::{LayoutEffect, LayoutEvent, PaneSide};
+use crate::shell::layout::{PaneColumns, ShellLayout};
 use crate::shell::menu_view::MenuPanelKind;
-use crate::shell::state::MenuView as MenuState;
+use crate::shell::state::{FocusTarget, MenuView as MenuState, WorkspaceRegion};
 use opentui::prelude::App;
 
 pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
+    let viewport = runtime.state.viewport();
     let layout = ShellLayout::calculate(
-        runtime.state.viewport(),
+        viewport,
         runtime.state.sidebar_width(),
         runtime.state.preview_open(),
         runtime.state.preview_width(),
         runtime.state.terminal().height(),
     );
-    runtime.view.apply_layout(layout);
-    runtime.menu.apply_layout(runtime.state.viewport(), menu_panel_kind(runtime.state.menu_view()));
+    // The viewport fact is part of the layout state: below the minimum pane
+    // width the split collapses visually but is not destroyed.
+    let wide_enough = matches!(layout.file_columns(viewport, true), PaneColumns::Split { .. });
+    let effect = runtime.layout.transition(LayoutEvent::Viewport { wide_enough });
+    runtime.pane_stops_gate.sync(runtime.layout.stops());
+    if effect == LayoutEffect::FocusRepaired {
+        // Focus repairs to the first pane while the stored active side stays.
+        runtime.publish_focus(FocusTarget::Workspace(WorkspaceRegion::Files));
+        runtime.view.set_focus(FocusTarget::Workspace(WorkspaceRegion::Files), PaneSide::First);
+    }
+    let split = runtime.layout.split_visible();
+    if !split {
+        // The second pane is hidden: its watch must not keep firing.
+        runtime.pane_mut(PaneSide::Second).watch.shutdown(app);
+    }
+    runtime.view.apply_layout(layout, viewport, split);
+    runtime.menu.apply_layout(viewport, menu_panel_kind(runtime.state.menu_view()));
     // A layout moves the file area, so its geometry, the status width, the top
     // bar, and the sidebar all have to follow in the same update. A keyboard
     // preview toggle takes this path with no further sync of its own.
     runtime.sync_file_area(app);
+    if split {
+        // Both panes are visible, so both must re-derive their geometry before
+        // the next paint, not only whichever one happens to be active.
+        let other = runtime.active_side().other();
+        runtime.in_pane(app, other, true, |this| this.sync_file_area(app));
+    }
 }
 
 /// Apply one interface style to every surface whose geometry or fill it changes.
@@ -62,7 +85,7 @@ pub(crate) fn terminal_visibility(runtime: &mut ShellRuntime, app: &App, visible
 /// virtual location.
 fn terminal_cwd(runtime: &ShellRuntime) -> std::path::PathBuf {
     terminal_start(
-        runtime.browser.location().as_path(),
+        runtime.active_pane().tabs.browser().location().as_path(),
         runtime.state.terminal().open_at_home(),
         home_directory(runtime),
     )

@@ -5,11 +5,12 @@ Run from the repo root after any config change: python3 scripts/gen-config-examp
 The schema drift tests in src/config/schema/ fail if the result is stale.
 Description comments sit on the setting line, aligned to one column.
 """
+import glob
 import re
 
-schema = (open('src/config/schema/mod.rs').read()
-          + open('src/config/schema/performance.rs').read()
-          + open('src/config/schema/preview.rs').read())
+# Every schema source, wherever a settings category lives. The order inside a
+# section follows the file order, so keep it stable and sorted.
+schema = ''.join(open(path).read() for path in sorted(glob.glob('src/config/schema/*.rs')))
 specs = []
 for m in re.finditer(r'const (\w+_SPEC): SettingSpec = SettingSpec \{(.*?)\n\};', schema, re.S):
     body = m.group(2)

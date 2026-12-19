@@ -7,6 +7,7 @@
 use super::{MenuKey, RuntimeEvent};
 use crate::keys::action::Action;
 use crate::keys::capture::{CaptureEvent, CaptureState};
+use crate::panes::layout::PaneStops;
 use crate::shell::menu_view::{MenuInputAdapter, menu_key};
 use crate::shell::state::{FocusTarget, ShellEvent};
 use crate::shell::top_bar::{ToolbarInputAdapter, sort_move_for_key};
@@ -75,6 +76,25 @@ impl SearchArrowGate {
 
     pub(super) fn sync(&self, enabled: bool) {
         self.0.set(enabled);
+    }
+}
+
+/// Framework-boundary gate so the key closure knows the pane focus stops
+/// without reaching into the layout state.
+#[derive(Debug, Clone)]
+pub(super) struct PaneStopsGate(Rc<Cell<PaneStops>>);
+
+impl PaneStopsGate {
+    pub(super) fn new(stops: PaneStops) -> Self {
+        Self(Rc::new(Cell::new(stops)))
+    }
+
+    fn get(&self) -> PaneStops {
+        self.0.get()
+    }
+
+    pub(super) fn sync(&self, stops: PaneStops) {
+        self.0.set(stops);
     }
 }
 
@@ -173,6 +193,7 @@ pub(super) fn install_input_handlers(
     repeat: RepeatGate,
     type_search: TypeSearchGate,
     search_arrows: SearchArrowGate,
+    pane_stops: PaneStopsGate,
     toast_gate: ToastGate,
     gesture_gate: super::gesture::GestureGate,
     context_gate: super::super::context_menu_view::ContextMenuGate,
@@ -182,6 +203,7 @@ pub(super) fn install_input_handlers(
     let key_menu_input = menu_input.clone();
     let key_toolbar = toolbar_input.clone();
     let key_search_arrows = search_arrows;
+    let key_pane_stops = pane_stops;
     let key_context = context_gate;
     let key_dialog = dialog_gate;
     app.on_key_capture(move |cx, key| {
@@ -470,9 +492,9 @@ pub(super) fn install_input_handlers(
         // Region cycling stays structural; every other key, including quit,
         // help, and terminal, resolves through the live binding table.
         let event = if key.matches("shift+tab") {
-            Some(ShellEvent::FocusPrevious)
+            Some(ShellEvent::FocusPrevious { stops: key_pane_stops.get() })
         } else if key.matches("tab") {
-            Some(ShellEvent::FocusNext)
+            Some(ShellEvent::FocusNext { stops: key_pane_stops.get() })
         } else {
             None
         };

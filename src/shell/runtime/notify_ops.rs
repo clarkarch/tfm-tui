@@ -153,17 +153,24 @@ pub(super) struct BatchTag {
     pub(super) stages: Vec<StageSource>,
     /// Extras the final summary appends, such as skipped member counts.
     pub(super) notes: Vec<String>,
+    /// Whether the inactive pane must refresh too after the batch settles.
+    pub(super) refresh_other: bool,
 }
 
 impl BatchTag {
     /// A tag for a batch that lands an extraction.
     pub(super) const fn extracted(stages: Vec<StageSource>) -> Self {
-        Self { policy: LandingPolicy::Extracted, stages, notes: Vec::new() }
+        Self { policy: LandingPolicy::Extracted, stages, notes: Vec::new(), refresh_other: false }
     }
 
     /// A tag for a batch that created one archive.
     pub(super) const fn compressed() -> Self {
-        Self { policy: LandingPolicy::Compressed, stages: Vec::new(), notes: Vec::new() }
+        Self { policy: LandingPolicy::Compressed, stages: Vec::new(), notes: Vec::new(), refresh_other: false }
+    }
+
+    /// A tag for a cross-pane transfer that refreshes both panes.
+    pub(super) const fn cross_pane() -> Self {
+        Self { policy: LandingPolicy::Transfer, stages: Vec::new(), notes: Vec::new(), refresh_other: true }
     }
 }
 
@@ -407,6 +414,67 @@ impl ShellRuntime {
             destination,
             entries,
             BatchTag::default(),
+        );
+    }
+
+    /// Copy or move the active selection into the other pane's folder.
+    ///
+    /// The shared transfer path carries the conflict dialog, progress, and undo;
+    /// only the destination differs from a paste. Virtual, archive, and Trash
+    /// sources or destinations are refused with one notice.
+    pub(super) fn transfer_to_other_pane(&mut self, app: &App, moving: bool) {
+        let verb = if moving { "Move" } else { "Copy" };
+        if !self.layout.split_visible() {
+            self.push_info(app, &format!("Can't {verb}: turn on dual pane first."));
+            return;
+        }
+        if self.refuse_archive_write(app, verb) || !self.require_real(app, verb) {
+            return;
+        }
+        let other = self.active_side().other();
+        let destination = match self.pane(other).tabs.browser().location() {
+            Location::Directory(path) if !self.is_trash_path(path) => path.clone(),
+            Location::Directory(_) => {
+                self.push_info(app, &format!("Can't {verb}: the other pane is in the Trash."));
+                return;
+            }
+            Location::Recent | Location::Starred | Location::Archive { .. } => {
+                self.push_info(app, &format!("Can't {verb}: the other pane is not a folder."));
+                return;
+            }
+        };
+        let sources = self.operation_paths(app);
+        if sources.is_empty() {
+            self.push_info(app, "Select a file or folder first.");
+            return;
+        }
+        let mut entries = Vec::with_capacity(sources.len());
+        for from in sources {
+            if moving
+                && (from == destination
+                    || from.parent() == Some(destination.as_path())
+                    || crate::ops::is_within_or_equal(&from, &destination))
+            {
+                continue;
+            }
+            let Some(name) = from.file_name().map(ToOwned::to_owned) else {
+                continue;
+            };
+            entries.push((from, destination.join(name)));
+        }
+        if entries.is_empty() {
+            self.push_info(app, "Nothing to do: the selection is already in that folder.");
+            return;
+        }
+        self.start_batch(
+            app,
+            if moving { "Moving" } else { "Copying" },
+            if moving { "Move" } else { "Copy" },
+            if moving { ProgressUnit::Members } else { ProgressUnit::Bytes },
+            moving,
+            destination,
+            entries,
+            BatchTag::cross_pane(),
         );
     }
 
@@ -1490,6 +1558,12 @@ impl ShellRuntime {
             let landed = batch.successes.clone();
             self.apply_browser_event(app, crate::browser::Event::Refresh);
             self.apply_browser_event(app, crate::browser::Event::SetSelection(landed));
+            if batch.tag.refresh_other {
+                let other = self.active_side().other();
+                self.in_pane(app, other, true, |this| {
+                    this.apply_browser_event(app, crate::browser::Event::Refresh);
+                });
+            }
         }
         if let Some(timer) = batch.timer.take() {
             app.cancel_timer(timer);
@@ -1579,24 +1653,24 @@ impl ShellRuntime {
 
     pub(super) fn operation_paths(&mut self, app: &App) -> Vec<PathBuf> {
         self.seed_file_focus_for_operation(app);
-        let selected: Vec<PathBuf> = self.browser.selection().iter().cloned().collect();
+        let selected: Vec<PathBuf> = self.active_pane_mut().tabs.browser().selection().iter().cloned().collect();
         if !selected.is_empty() {
             return selected;
         }
-        match self.browser.focus() {
+        match self.active_pane_mut().tabs.browser().focus() {
             crate::browser::Focus::Entry { path, .. } => vec![path.clone()],
             crate::browser::Focus::None => Vec::new(),
         }
     }
 
     fn seed_file_focus_for_operation(&mut self, app: &App) {
-        if matches!(self.browser.focus(), crate::browser::Focus::None) {
+        if matches!(self.active_pane_mut().tabs.browser().focus(), crate::browser::Focus::None) {
             self.apply_browser_event(app, crate::browser::Event::FocusFirst);
         }
     }
 
     pub(super) fn directory(&self) -> Option<PathBuf> {
-        match self.browser.location() {
+        match self.active_pane().tabs.browser().location() {
             Location::Directory(path) => Some(path.clone()),
             Location::Recent | Location::Starred | Location::Archive { .. } => None,
         }
@@ -1608,7 +1682,7 @@ impl ShellRuntime {
     /// path, member entries are synthetic and `ReadOnly`, and every mutating
     /// entry point asks here first.
     pub(super) fn refuse_archive_write(&mut self, app: &App, action: &str) -> bool {
-        if self.browser.location().is_archive().is_none() {
+        if self.active_pane_mut().tabs.browser().location().is_archive().is_none() {
             return false;
         }
         self.push_info(
@@ -1769,7 +1843,7 @@ pub(super) fn unique_path(path: &Path, _kind: &str) -> PathBuf {
 impl ShellRuntime {
     /// Classify the current location once for action guards.
     pub(super) fn operation_place(&self) -> OperationPlace {
-        match self.browser.location() {
+        match self.active_pane().tabs.browser().location() {
             // An archive is read-only like a virtual place: no operation may
             // target a synthetic member URI.
             Location::Recent | Location::Starred | Location::Archive { .. } => OperationPlace::Virtual,

@@ -1,6 +1,7 @@
 //! The `OpenTUI` adapter for raster and fallback icon slots.
 
 use super::raster::RgbaPixels;
+use crate::config::ScrimShade;
 use crate::theme::Color;
 use opentui::native::{Context, Image, ImageFit, ImageProtocol};
 use opentui::prelude::{Align, Alignment, App, Color as OpenColor, Container, ImageView, Justify, Text, View, Widget};
@@ -86,8 +87,13 @@ pub struct IconView {
     mounted: MountedIcon,
     pending: Option<u64>,
     dim_exemption: DimExemption,
+    /// The scrim shade baked into the next thumbnail mount.
+    scrim: Option<ScrimShade>,
     #[cfg(test)]
     mount_fault: MountFault,
+    /// The last mounted raster, so a test can assert its pixels are not blank.
+    #[cfg(test)]
+    raster_pixels: Option<RgbaPixels>,
 }
 
 impl fmt::Debug for IconView {
@@ -135,8 +141,11 @@ impl IconView {
             mounted: MountedIcon::Empty { generation: 0 },
             pending: None,
             dim_exemption: DimExemption::Inherit,
+            scrim: None,
             #[cfg(test)]
             mount_fault: MountFault::None,
+            #[cfg(test)]
+            raster_pixels: None,
         }
     }
 
@@ -194,6 +203,14 @@ impl IconView {
         self.sync_placement_opacity();
     }
 
+    /// Set the scrim shade the next thumbnail mount bakes into its pixels.
+    ///
+    /// The shared thumbnail cache stays unshaded: only the mounted copy is
+    /// darkened, so switching the scrim never rewrites cached pixels.
+    pub fn set_scrim_shade(&mut self, shade: Option<ScrimShade>) {
+        self.scrim = shade;
+    }
+
     /// Whether this slot currently keeps its raster opaque through a scrim.
     #[cfg(test)]
     #[must_use]
@@ -207,6 +224,17 @@ impl IconView {
             DimExemption::Scrim | DimExemption::Permanent => Some(1.0),
         };
         self.raster.placement_opacity(opacity);
+    }
+
+    /// Return a thumbnail slot to the scrim's own treatment.
+    ///
+    /// A thumbnail paints no opaque slot surface, so that paint is cleared. A
+    /// thumbnail with a baked shade carries the dim in its pixels exactly like
+    /// an icon and opts out of the workspace opacity; without a shade it follows
+    /// the scrim like any other cell content.
+    fn clear_scrim_paint(&mut self) {
+        self.set_scrim_surface(false, None);
+        self.set_scrim_exempt(self.scrim.is_some());
     }
 
     /// Paint an opaque slot background for a scrim-shaded or floating icon.
@@ -268,10 +296,25 @@ impl IconView {
         image.info().ok().map(|info| (info.width, info.height))
     }
 
+    /// The last mounted raster's pixels, for a content assertion.
+    #[cfg(test)]
+    pub(crate) fn raster_pixels(&self) -> Option<&RgbaPixels> {
+        self.raster_pixels.as_ref()
+    }
+
     /// The raster cell box the slot currently asks for.
     #[cfg(test)]
     pub(crate) fn raster_cells(&self) -> (u16, u16) {
         self.raster_cells
+    }
+
+    /// The mounted raster's RGBA bytes, for pixel assertions in tests.
+    #[cfg(test)]
+    pub(crate) fn mounted_pixels(&self) -> Option<Vec<u8>> {
+        let MountedIcon::Raster { image, .. } = &self.mounted else {
+            return None;
+        };
+        image.copy_pixels(opentui::native::PixelFormat::Rgba8).ok()
     }
 
     /// Resize the raster; the empty and glyph states use the full slot.
@@ -314,6 +357,7 @@ impl IconView {
         if self.is_stale(generation) {
             return MountOutcome::Stale;
         }
+        self.clear_scrim_paint();
         self.thumbnail_cells = Some((width_cells, height_cells));
         self.thumbnail_fit = fit;
         self.root.width(width_cells).height(height_cells);
@@ -370,7 +414,11 @@ impl IconView {
         if self.is_stale(generation) {
             return Ok(MountOutcome::Stale);
         }
-        let image = Image::from_rgba(&self.context, pixels.width(), pixels.height(), pixels.bytes())?;
+        self.clear_scrim_paint();
+        // Shade only the mounted copy; the shared cache keeps the raw pixels.
+        let shaded = self.scrim.map(|shade| pixels.shaded(shade.foreground));
+        let source = shaded.as_ref().unwrap_or(pixels);
+        let image = Image::from_rgba(&self.context, source.width(), source.height(), source.bytes())?;
         self.thumbnail_fit = fit;
         self.raster.fit(fit);
         self.raster.image(Some(image.clone()));
@@ -380,6 +428,10 @@ impl IconView {
         self.fallback.visible(false);
         self.pending = None;
         self.mounted = MountedIcon::Raster { generation, image };
+        #[cfg(test)]
+        {
+            self.raster_pixels = Some(pixels.clone());
+        }
         Ok(MountOutcome::Accepted)
     }
 
@@ -460,6 +512,10 @@ impl IconView {
         self.fallback.visible(false);
         self.pending = None;
         self.mounted = MountedIcon::Raster { generation, image };
+        #[cfg(test)]
+        {
+            self.raster_pixels = Some(pixels.clone());
+        }
         Ok(MountOutcome::Accepted)
     }
 
@@ -477,6 +533,10 @@ impl IconView {
         self.fallback.visible(true);
         self.pending = None;
         self.mounted = MountedIcon::Glyph { generation, glyph };
+        #[cfg(test)]
+        {
+            self.raster_pixels = None;
+        }
         MountOutcome::Accepted
     }
 
@@ -493,6 +553,10 @@ impl IconView {
         self.fallback.visible(false);
         self.pending = None;
         self.mounted = MountedIcon::Empty { generation };
+        #[cfg(test)]
+        {
+            self.raster_pixels = None;
+        }
         MountOutcome::Accepted
     }
 
@@ -532,9 +596,10 @@ impl From<opentui::Error> for IconViewError {
 #[cfg(test)]
 mod tests {
     use super::{DimExemption, IconSlotPresentation, IconView, MountOutcome};
+    use crate::config::{ScrimSettings, ScrimStyle};
     use crate::icons::raster::RgbaPixels;
     use opentui::native::ImageFit;
-    use opentui::prelude::{Container, Widget};
+    use opentui::prelude::{Color as OpenColor, Container, Widget};
     use opentui::testing::TestApp;
 
     #[test]
@@ -732,5 +797,73 @@ mod tests {
 
         icon.mount_thumbnail(&raster(8, 2), ImageFit::Contain, 1).expect("the thumbnail mounts");
         assert_eq!(icon.presentation(), IconSlotPresentation::Raster);
+    }
+
+    #[test]
+    fn a_thumbnail_clears_a_recycled_slot_scrim_paint() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+        app.root().add(icon.slot());
+        let surface = crate::theme::Color::from_rgb(10, 20, 30);
+        let painted = OpenColor::rgba(surface.red(), surface.green(), surface.blue(), surface.alpha());
+        icon.set_scrim_surface(true, Some(surface));
+        icon.set_scrim_exempt(true);
+
+        icon.prepare_thumbnail(8, 2, ImageFit::Contain, 1);
+
+        assert_eq!(icon.dim_exemption, DimExemption::Inherit, "a thumbnail is dimmed by the scrim");
+        let frame = app.render();
+        assert!(frame.cells.iter().all(|cell| cell.bg != painted), "a thumbnail paints no slot surface");
+
+        icon.set_scrim_surface(true, Some(surface));
+        icon.set_scrim_exempt(true);
+        icon.mount_thumbnail(&raster(8, 2), ImageFit::Contain, 1).expect("the thumbnail mounts");
+        assert_eq!(icon.dim_exemption, DimExemption::Inherit, "mounting clears it again");
+    }
+
+    fn mean_rgb(bytes: &[u8]) -> u32 {
+        let total: u32 = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2]))
+            .sum();
+        let channels = u32::try_from(bytes.len() / 4 * 3).unwrap_or(u32::MAX);
+        total / channels.max(1)
+    }
+
+    #[test]
+    fn a_stronger_scrim_mounts_a_darker_thumbnail() {
+        let app = TestApp::new(20, 5);
+        let pixels = RgbaPixels::from_rgba(1, 1, vec![200, 120, 60, 255]).expect("the pixel is valid");
+        let brightness = |strength| {
+            let mut icon = IconView::new(&app, 8, 2);
+            icon.set_scrim_shade(ScrimSettings::new(ScrimStyle::Fill, strength).plan().shade());
+            icon.prepare_thumbnail(8, 2, ImageFit::Contain, 1);
+            icon.mount_thumbnail(&pixels, ImageFit::Contain, 1).expect("the thumbnail mounts");
+            mean_rgb(&icon.mounted_pixels().expect("the mounted image keeps its pixels"))
+        };
+
+        let light = brightness(10);
+        let middle = brightness(50);
+        let heavy = brightness(80);
+        assert!(heavy < middle && middle < light, "80 < 50 < 10: {heavy} < {middle} < {light}");
+    }
+
+    #[test]
+    fn a_dimmed_thumbnail_bakes_one_shade_and_skips_the_content_dim() {
+        let app = TestApp::new(20, 5);
+        let pixels = RgbaPixels::from_rgba(1, 1, vec![200, 200, 200, 255]).expect("the pixel is valid");
+        let shade = ScrimSettings::new(ScrimStyle::Dim, 80).plan().shade().expect("dim shades rasters");
+        let mut icon = IconView::new(&app, 8, 2);
+        icon.set_scrim_shade(Some(shade));
+        icon.prepare_thumbnail(8, 2, ImageFit::Contain, 1);
+        icon.mount_thumbnail(&pixels, ImageFit::Contain, 1).expect("the thumbnail mounts");
+
+        let bytes = icon.mounted_pixels().expect("the mounted image keeps its pixels");
+        // One application: 200 * 51 / 255 rounds to 40. Applying the 20 percent
+        // workspace opacity on top would round it to 8.
+        assert_eq!(bytes[0], 40, "the shade is baked exactly once");
+        assert!(icon.is_dim_exempt(), "the placement opts out of the workspace opacity");
     }
 }

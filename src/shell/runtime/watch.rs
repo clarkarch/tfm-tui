@@ -137,13 +137,13 @@ impl ShellRuntime {
     /// reported. The mount table is read only when the path actually changes:
     /// the same armed directory keeps its fd and generation.
     pub(super) fn sync_watch(&mut self, app: &App) {
-        let location = self.browser.location().clone();
-        let current = match &self.watch.state {
+        let location = self.active_pane_mut().tabs.browser().location().clone();
+        let current = match &self.active_pane_mut().watch.state {
             State::Armed { path, .. } | State::Skipped { path } | State::Dead { path, .. } => Some(path.clone()),
             State::Off => None,
         };
         if current.as_deref() == location.as_path() {
-            match &self.watch.state {
+            match &self.active_pane_mut().watch.state {
                 State::Armed { .. } => {
                     self.rearm_pending_settle(app);
                     return;
@@ -168,28 +168,29 @@ impl ShellRuntime {
             Some(path) => self.arm_watch(app, path),
             None => match location.as_path() {
                 Some(path) => self.skip_watch(app, path.to_path_buf()),
-                None => self.watch.disarm(app),
+                None => self.active_pane_mut().watch.disarm(app),
             },
         }
     }
 
     /// Stop watching a real directory that has no reliable watcher.
     fn skip_watch(&mut self, app: &App, path: PathBuf) {
-        self.watch.disarm(app);
-        self.watch.state = State::Skipped { path };
+        self.active_pane_mut().watch.disarm(app);
+        self.active_pane_mut().watch.state = State::Skipped { path };
     }
 
     /// Arm one directory, replacing whatever was armed.
     fn arm_watch(&mut self, app: &App, path: PathBuf) {
-        let prior_warned = matches!(&self.watch.state, State::Dead { path: dead, warned } if *dead == path && *warned);
-        self.watch.disarm(app);
-        let generation = self.watch.next_generation();
+        let prior_warned = matches!(&self.active_pane_mut().watch.state, State::Dead { path: dead, warned } if *dead == path && *warned);
+        self.active_pane_mut().watch.disarm(app);
+        let generation = self.active_pane_mut().watch.next_generation();
         if let Ok(watch) = crate::sys::watch::Watch::open(&path) {
             let proxy = self.proxy.clone();
+            let side = self.active_side();
             let poll = app.set_interval(WATCH_POLL, move |_| {
-                let _ = proxy.send(super::RuntimeEvent::FolderPoll { generation });
+                let _ = proxy.send(super::RuntimeEvent::FolderPoll { side, generation });
             });
-            self.watch.state = State::Armed {
+            self.active_pane_mut().watch.state = State::Armed {
                 path,
                 generation,
                 watch,
@@ -200,14 +201,14 @@ impl ShellRuntime {
                 settle: None,
             };
         } else {
-            self.watch.state = State::Dead { path, warned: prior_warned };
+            self.active_pane_mut().watch.state = State::Dead { path, warned: prior_warned };
             self.warn_watch_dead(app);
         }
     }
 
     /// Toast once for a dead watch, never once per retry.
     fn warn_watch_dead(&mut self, app: &App) {
-        let State::Dead { warned, .. } = &mut self.watch.state else {
+        let State::Dead { warned, .. } = &mut self.active_pane_mut().watch.state else {
             return;
         };
         if *warned {
@@ -220,7 +221,7 @@ impl ShellRuntime {
     /// Re-arm the settle timer for the pending set, restarting its debounce.
     fn rearm_pending_settle(&mut self, app: &App) {
         let now = Instant::now();
-        let next = match &self.watch.state {
+        let next = match &self.active_pane_mut().watch.state {
             State::Armed { generation, pending, first_change, last_change, .. } => pending.pending().and_then(|kind| {
                 settle_delay(now, *first_change, *last_change).map(|delay| (*generation, kind, delay))
             }),
@@ -233,25 +234,26 @@ impl ShellRuntime {
 
     /// Replace the armed settle timer.
     fn arm_settle(&mut self, app: &App, generation: u64, kind: RefreshKind, delay: Duration) {
-        let State::Armed { settle, .. } = &mut self.watch.state else {
+        let State::Armed { settle, .. } = &mut self.active_pane_mut().watch.state else {
             return;
         };
         if let Some(timer) = settle.take() {
             app.cancel_timer(timer);
         }
         let proxy = self.proxy.clone();
+        let side = self.active_side();
         let timer = app.set_timeout(delay, move |_| {
-            let _ = proxy.send(super::RuntimeEvent::FolderChangedDue { generation, kind });
+            let _ = proxy.send(super::RuntimeEvent::FolderChangedDue { side, generation, kind });
         });
-        if let State::Armed { settle, .. } = &mut self.watch.state {
+        if let State::Armed { settle, .. } = &mut self.active_pane_mut().watch.state {
             *settle = Some(timer);
         }
     }
 
     /// Turn a dead or invalidated arm into `Dead`, keeping the path for retry.
     fn watch_dead(&mut self, app: &App, path: PathBuf) {
-        self.watch.disarm(app);
-        self.watch.state = State::Dead { path, warned: false };
+        self.active_pane_mut().watch.disarm(app);
+        self.active_pane_mut().watch.state = State::Dead { path, warned: false };
         self.warn_watch_dead(app);
     }
 
@@ -260,13 +262,13 @@ impl ShellRuntime {
     /// The window pass skips paths it already fetched, so a file that changed
     /// on disk would otherwise never be read again for this listing.
     fn invalidate_window_stats(&mut self) {
-        self.stats_fetched.clear();
-        self.stats_failed.clear();
-        self.stats_complete = false;
-        if self.stats_full_requested || self.stats_full_scan {
+        self.active_pane_mut().stats_fetched.clear();
+        self.active_pane_mut().stats_failed.clear();
+        self.active_pane_mut().stats_complete = false;
+        if self.active_pane_mut().stats_full_requested || self.active_pane_mut().stats_full_scan {
             // The in-flight pass may already have read the changed path, so its
             // final page must not mark the generation complete.
-            self.stats_invalidated = true;
+            self.active_pane_mut().stats_invalidated = true;
         }
     }
 }
@@ -275,7 +277,7 @@ impl ShellRuntime {
 pub(super) fn poll(runtime: &mut ShellRuntime, app: &App, generation: u64) {
     let mut failed_path = None;
     {
-        let FolderWatch { state, ignored, .. } = &mut runtime.watch;
+        let FolderWatch { state, ignored, .. } = &mut runtime.active_pane_mut().watch;
         let State::Armed { path, generation: armed, watch, pending, first_change, last_change, .. } = state else {
             return;
         };
@@ -308,7 +310,8 @@ pub(super) fn poll(runtime: &mut ShellRuntime, app: &App, generation: u64) {
 /// Apply one settled change for the live arm generation.
 pub(super) fn due(runtime: &mut ShellRuntime, app: &App, generation: u64, kind: RefreshKind) {
     let (path, pending) = {
-        let State::Armed { path, generation: armed, pending, settle, .. } = &mut runtime.watch.state else {
+        let State::Armed { path, generation: armed, pending, settle, .. } = &mut runtime.active_pane_mut().watch.state
+        else {
             return;
         };
         if *armed != generation {
@@ -317,7 +320,7 @@ pub(super) fn due(runtime: &mut ShellRuntime, app: &App, generation: u64, kind: 
         *settle = None;
         (path.clone(), *pending)
     };
-    if runtime.browser.location().as_path() != Some(path.as_path()) {
+    if runtime.active_pane_mut().tabs.browser().location().as_path() != Some(path.as_path()) {
         return;
     }
     if pending.is_invalidated() {
@@ -325,7 +328,7 @@ pub(super) fn due(runtime: &mut ShellRuntime, app: &App, generation: u64, kind: 
         return;
     }
     if pending.is_empty() {
-        if let State::Armed { first_change, last_change, .. } = &mut runtime.watch.state {
+        if let State::Armed { first_change, last_change, .. } = &mut runtime.active_pane_mut().watch.state {
             *first_change = None;
             *last_change = None;
         }
@@ -337,12 +340,12 @@ pub(super) fn due(runtime: &mut ShellRuntime, app: &App, generation: u64, kind: 
         // sync arm the settle again.
         return;
     }
-    if matches!(runtime.browser.phase(), Phase::Loading { .. } | Phase::Streaming { .. }) {
+    if matches!(runtime.active_pane_mut().tabs.browser().phase(), Phase::Loading { .. } | Phase::Streaming { .. }) {
         // A slow stream must not be cancelled by its own watcher.
         runtime.arm_settle(app, generation, kind, SETTLE);
         return;
     }
-    if let State::Armed { pending, first_change, last_change, .. } = &mut runtime.watch.state {
+    if let State::Armed { pending, first_change, last_change, .. } = &mut runtime.active_pane_mut().watch.state {
         pending.reset();
         *first_change = None;
         *last_change = None;
@@ -378,13 +381,22 @@ mod tests {
     use std::time::Duration;
 
     fn has(runtime: &Rc<RefCell<super::ShellRuntime>>, name: &str) -> bool {
-        runtime.borrow().browser.visible_entries().iter().any(|entry| entry.name == OsStr::new(name))
+        runtime
+            .borrow()
+            .active_pane()
+            .tabs
+            .browser()
+            .visible_entries()
+            .iter()
+            .any(|entry| entry.name == OsStr::new(name))
     }
 
     fn size(runtime: &Rc<RefCell<super::ShellRuntime>>, name: &str) -> Option<u64> {
         runtime
             .borrow()
-            .browser
+            .active_pane()
+            .tabs
+            .browser()
             .visible_entries()
             .iter()
             .find(|entry| entry.name == OsStr::new(name))
@@ -392,12 +404,12 @@ mod tests {
     }
 
     fn generation(runtime: &Rc<RefCell<super::ShellRuntime>>) -> u64 {
-        runtime.borrow().browser.listing_generation()
+        runtime.borrow().active_pane().tabs.browser().listing_generation()
     }
 
     fn armed(runtime: &Rc<RefCell<super::ShellRuntime>>) -> (PathBuf, u64) {
         let runtime = runtime.borrow();
-        match &runtime.watch.state {
+        match &runtime.active_pane().watch.state {
             State::Armed { path, generation, .. } => (path.clone(), *generation),
             State::Off | State::Skipped { .. } | State::Dead { .. } => panic!("the watch should be armed"),
         }
@@ -461,7 +473,7 @@ mod tests {
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
         let log = tree.root.join("tfm-dnd.log");
-        runtime.borrow_mut().watch.ignored = Ignored::from_paths([log.clone()]);
+        runtime.borrow_mut().active_pane_mut().watch.ignored = Ignored::from_paths([log.clone()]);
         let before = generation(&runtime);
 
         std::fs::write(&log, b"line").expect("the log should be written");
@@ -469,7 +481,7 @@ mod tests {
 
         assert_eq!(generation(&runtime), before, "the diagnostic sink is ignored");
         let runtime = runtime.borrow();
-        let State::Armed { pending, .. } = &runtime.watch.state else {
+        let State::Armed { pending, .. } = &runtime.active_pane().watch.state else {
             panic!("the watch stays armed");
         };
         assert!(pending.is_empty(), "no mark was gathered for the ignored name");
@@ -494,7 +506,10 @@ mod tests {
         let before = generation(&runtime);
 
         app.proxy()
-            .send(RuntimeEvent::FolderPoll { generation: arm_generation.saturating_sub(1) })
+            .send(RuntimeEvent::FolderPoll {
+                side: crate::panes::layout::PaneSide::First,
+                generation: arm_generation.saturating_sub(1),
+            })
             .expect("the stale poll sends");
         app.advance(Duration::from_millis(600));
 
@@ -508,11 +523,11 @@ mod tests {
         let sub = tree.root.join("sub");
         std::fs::create_dir(&sub).expect("the sub directory should be created");
         let runtime = thumbnail_runtime(&app, &tree);
-        runtime.borrow_mut().watch.state = State::Skipped { path: tree.root.clone() };
+        runtime.borrow_mut().active_pane_mut().watch.state = State::Skipped { path: tree.root.clone() };
 
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetView(crate::browser::ViewMode::List));
         assert!(
-            matches!(runtime.borrow().watch.state, State::Skipped { .. }),
+            matches!(runtime.borrow().active_pane().watch.state, State::Skipped { .. }),
             "an unchanged location stays skipped without re-reading the mount table"
         );
 
@@ -520,17 +535,26 @@ mod tests {
             &app,
             BrowserEvent::Navigate { location: Location::Directory(sub.clone()), selected: None },
         );
-        assert!(matches!(runtime.borrow().watch.state, State::Armed { .. }), "a new local directory arms");
+        assert!(
+            matches!(runtime.borrow().active_pane().watch.state, State::Armed { .. }),
+            "a new local directory arms"
+        );
 
         runtime.borrow_mut().apply_browser_event(
             &app,
             BrowserEvent::Navigate { location: Location::Directory(tree.root.clone()), selected: None },
         );
-        assert!(matches!(runtime.borrow().watch.state, State::Armed { .. }), "the path is re-checked on return");
+        assert!(
+            matches!(runtime.borrow().active_pane().watch.state, State::Armed { .. }),
+            "the path is re-checked on return"
+        );
 
-        runtime.borrow_mut().watch.state = State::Skipped { path: tree.root.clone() };
+        runtime.borrow_mut().active_pane_mut().watch.state = State::Skipped { path: tree.root.clone() };
         runtime.borrow_mut().shutdown_work(&app);
-        assert!(matches!(runtime.borrow().watch.state, State::Off), "shutdown still leaves the watch off");
+        assert!(
+            matches!(runtime.borrow().active_pane().watch.state, State::Off),
+            "shutdown still leaves the watch off"
+        );
     }
 
     /// A listing backend that stays in `Loading` until the test releases it.
@@ -583,7 +607,7 @@ mod tests {
         runtime.borrow_mut().listing_backend = Arc::new(held);
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Refresh);
         started.recv_timeout(Duration::from_secs(5)).expect("the held read starts");
-        assert!(matches!(runtime.borrow().browser.phase(), Phase::Loading { .. }));
+        assert!(matches!(runtime.borrow().active_pane().tabs.browser().phase(), Phase::Loading { .. }));
         let before = generation(&runtime);
 
         std::fs::write(tree.root.join("during.txt"), b"x").expect("the file should be written");
@@ -632,11 +656,11 @@ mod tests {
         let generation = generation(&runtime);
         {
             let mut runtime = runtime.borrow_mut();
-            runtime.stats_fetched.insert(path.clone());
-            runtime.stats_in_flight.insert(path.clone());
-            runtime.stats_full_requested = true;
+            runtime.active_pane_mut().stats_fetched.insert(path.clone());
+            runtime.active_pane_mut().stats_in_flight.insert(path.clone());
+            runtime.active_pane_mut().stats_full_requested = true;
             runtime.invalidate_window_stats();
-            assert!(runtime.stats_invalidated, "the in-flight pass is known to be stale");
+            assert!(runtime.active_pane_mut().stats_invalidated, "the in-flight pass is known to be stale");
         }
         let update = StatUpdate {
             path: path.clone(),
@@ -647,13 +671,13 @@ mod tests {
             kind: None,
         };
 
-        runtime.borrow_mut().apply_stats_settle(&app, generation, &[update], true);
+        runtime.borrow_mut().apply_stats_settle(&app, 0, generation, &[update], true);
 
         let runtime = runtime.borrow();
-        assert!(!runtime.stats_complete, "the stale full pass cannot settle the generation");
-        assert!(!runtime.stats_full_requested, "the pass is no longer pending");
-        assert!(!runtime.stats_invalidated, "the invalidation is consumed");
-        assert!(runtime.stats_timer.is_some(), "a window pass is re-armed for the changed path");
+        assert!(!runtime.active_pane().stats_complete, "the stale full pass cannot settle the generation");
+        assert!(!runtime.active_pane().stats_full_requested, "the pass is no longer pending");
+        assert!(!runtime.active_pane().stats_invalidated, "the invalidation is consumed");
+        assert!(runtime.active_pane().stats_timer.is_some(), "a window pass is re-armed for the changed path");
     }
 
     #[test]
@@ -662,7 +686,7 @@ mod tests {
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
         runtime.borrow_mut().shutdown_work(&app);
-        assert!(matches!(runtime.borrow().watch.state, State::Off));
+        assert!(matches!(runtime.borrow().active_pane().watch.state, State::Off));
         let before = generation(&runtime);
 
         std::fs::write(tree.root.join("after.txt"), b"x").expect("the file should be written");
@@ -681,9 +705,34 @@ mod tests {
         runtime.borrow_mut().arm_watch(&app, missing.clone());
         let toasts = runtime.borrow().notify.model().toasts().len();
         assert!(toasts > 0, "the first failure is reported");
-        assert!(matches!(runtime.borrow().watch.state, State::Dead { warned: true, .. }));
+        assert!(matches!(runtime.borrow().active_pane().watch.state, State::Dead { warned: true, .. }));
 
         runtime.borrow_mut().arm_watch(&app, missing);
         assert_eq!(runtime.borrow().notify.model().toasts().len(), toasts, "a retry does not toast again");
+    }
+
+    #[test]
+    fn a_poll_routed_to_the_second_pane_never_drains_the_first() {
+        use crate::panes::layout::PaneSide;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        let generation = match &runtime.borrow().pane(PaneSide::Second).watch.state {
+            State::Armed { generation, .. } => *generation,
+            _ => panic!("the second watch is armed"),
+        };
+        std::fs::write(tree.root.join("new.txt"), b"x").expect("the file writes");
+
+        app.proxy().send(RuntimeEvent::FolderPoll { side: PaneSide::Second, generation }).expect("the poll sends");
+        app.advance(Duration::ZERO);
+
+        let pending = |side| match &runtime.borrow().pane(side).watch.state {
+            State::Armed { pending, .. } => pending.pending(),
+            _ => None,
+        };
+        assert!(pending(PaneSide::Second).is_some(), "the owner drains its own fd");
+        assert!(pending(PaneSide::First).is_none(), "pane B's poll never drains pane A");
     }
 }

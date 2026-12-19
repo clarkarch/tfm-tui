@@ -123,6 +123,7 @@ define_actions! {
     (SwitchPane, "Switch the focused pane.", "pane.switch", "Switch pane", "Move focus to the other pane.", &["tab"]),
     (CopyToOtherPane, "Copy to the other pane.", "pane.copy", "Copy to pane", "Copy the selection to the other pane.", &["f5"]),
     (MoveToOtherPane, "Move to the other pane.", "pane.move", "Move to pane", "Move the selection to the other pane.", &["f6"]),
+    (OpenInOtherPane, "Open in the other pane.", "pane.open", "Open in other pane", "Open the focused item in the other pane.", &[]),
     (ToggleTerminal, "Toggle the terminal drawer.", "terminal.toggle", "Terminal", "Open or close the shell.", &["f4", "ctrl+`"]),
     (ExtractHere, "Extract an archive here.", "archive.extract", "Extract here", "Extract into this folder.", &["f7"]),
     (CompressTo, "Compress a selection.", "archive.compress", "Compress", "Create an archive.", &["f8"]),
@@ -149,7 +150,7 @@ mod tests {
     #[test]
     fn every_action_has_a_stable_unique_name() {
         let names: Vec<_> = Action::all().map(Action::command_name).collect();
-        assert_eq!(names.len(), 70);
+        assert_eq!(names.len(), 71);
         for name in &names {
             assert_eq!(names.iter().filter(|candidate| **candidate == *name).count(), 1);
             assert_eq!(Action::from_name(name).map(Action::command_name), Some(*name));

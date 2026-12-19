@@ -2,13 +2,10 @@
 
 use super::path::{ConfigLocation, quoted_path};
 use super::schema::{ConfigKey, SettingValue, validate};
-use super::ui::{TransparentBg, UiStyle};
 use super::writer::render::{default_table, render_table, spec_for, spec_section};
-use crate::icons::{IconMode, IconStyle};
-use crate::keys::action::Action;
-use crate::keys::presets::KeymapPreset;
+
 use crate::sys;
-use crate::theme::{ThemeMode, ThemeName, ThemeOverrides};
+use crate::theme::ThemeOverrides;
 use rustix::fd::OwnedFd;
 use rustix::io::Errno;
 use std::ffi::OsStr;
@@ -19,197 +16,13 @@ use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod change;
 mod normalize;
 mod render;
+pub use change::ConfigChange;
 use toml::{Table, Value};
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// One validated config change that the writer can persist.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConfigChange {
-    /// Change the selected theme name.
-    ThemeName(ThemeName),
-    /// Change the requested theme mode.
-    ThemeMode(ThemeMode),
-    /// Change the selected interface style.
-    UiStyle(UiStyle),
-    /// Change the workspace background treatment.
-    TransparentBg(TransparentBg),
-    /// Change the modal scrim style.
-    ScrimStyle(super::scrim::ScrimStyle),
-    /// Change the modal scrim strength in percent.
-    ScrimStrength(u8),
-    /// Change the selected icon artwork variant.
-    IconStyle(IconStyle),
-    /// Change the selected icon presentation mode.
-    IconMode(IconMode),
-    /// Change the thumbnail fit.
-    ThumbnailFit(super::browser::ThumbnailFit),
-    /// Change the keymap preset.
-    KeymapPreset(KeymapPreset),
-    /// Change one action's binding list.
-    Binding {
-        /// The action to rebind.
-        action: Action,
-        /// The new shortcut list.
-        shortcuts: Vec<String>,
-    },
-    /// Change one file-view layout setting.
-    BrowserLayout(crate::browser::geometry::LayoutChange),
-    /// Change the places sidebar width.
-    SidebarWidth(u16),
-    /// Change whether sidebar groups are named instead of divided.
-    SidebarSectionTitles(bool),
-    /// Change whether the sidebar XDG user folder icons are shown.
-    SidebarFolderIcons(bool),
-    /// Change where named section titles sit.
-    SidebarTitlePosition(super::sidebar::TitlePosition),
-    /// Change what sits above the places sidebar.
-    SidebarTitle(super::sidebar::SidebarTitle),
-    /// Change whether the Recent place is shown.
-    SidebarShowRecent(bool),
-    /// Change whether the Starred place is shown.
-    SidebarShowStarred(bool),
-    /// Change whether the Trash place is shown.
-    SidebarShowTrash(bool),
-    /// Change whether XDG user folders are shown.
-    SidebarShowUserDirs(bool),
-    /// Change whether GTK bookmarks are shown.
-    SidebarShowBookmarks(bool),
-    /// Change whether devices are shown.
-    SidebarShowDevices(bool),
-    /// Change the double-click window.
-    DoubleClickMs(u16),
-    /// Change the drag threshold in cells.
-    DragThresholdCells(u16),
-    /// Change the delay before the loading placeholder paints.
-    LoadingDelayMs(u16),
-    /// Change the wheel step per notch.
-    WheelStep(u16),
-    /// Change the preview width.
-    PreviewWidth(u16),
-    /// Change whether the preview starts open.
-    PreviewEnabled(bool),
-    /// Change how preview code wraps.
-    PreviewWrap(crate::browser::geometry::WrapMode),
-    /// Change whether the preview code gutter is shown.
-    PreviewLineNumbers(bool),
-    /// Change what the preview header shows.
-    PreviewInfo(super::preview::InfoMode),
-    /// Change whether the preview header details line is shown.
-    PreviewInfoDetails(bool),
-    /// Change whether the preview header divider is shown.
-    PreviewDivider(bool),
-    /// Change how a folder preview shows its entries.
-    PreviewFolderStyle(super::preview::FolderStyle),
-    /// Change whether the counts above a folder tree are shown.
-    PreviewFolderSummary(bool),
-    /// Change the branch connector style of a folder tree.
-    PreviewTreeStyle(super::preview::TreeStyle),
-    /// Change whether folder tree branch connectors take their entry's color.
-    PreviewTreeConnectorColor(bool),
-    /// Change whether folder preview entries show their icon.
-    PreviewFolderIcons(bool),
-    /// Change the terminal drawer height.
-    TerminalHeight(u16),
-    /// Change whether the drawer sits inside the file view.
-    TerminalInsideFileView(bool),
-    /// Change the terminal scrollback size in MiB.
-    TerminalScrollbackMb(u16),
-    /// Change whether a theme publish writes the shell palette.
-    TerminalThemeSync(bool),
-    /// Change whether the final screen stays after the shell exits.
-    TerminalKeepOpenOnExit(bool),
-    /// Change whether a drawer drop pastes quoted paths.
-    TerminalPasteOnDrop(bool),
-    /// Change whether the shell starts in the home directory.
-    TerminalOpenAtHome(bool),
-    /// Change the shell program override.
-    TerminalShell(String),
-    /// Change whether a bare printable key starts a search.
-    TypeToSearch(bool),
-    /// Change whether arrows steer the file cursor while the search box owns input.
-    SearchArrowNavigation(bool),
-    /// Change whether a search walks the subtree.
-    RecursiveSearch(bool),
-    /// Change whether matched characters are highlighted.
-    MatchHighlight(bool),
-    /// Change whether dot-prefixed folders use the muted text color.
-    HiddenMuted(bool),
-    /// Change whether folder identity, lock, and link artwork is shown.
-    FolderIcons(bool),
-    /// Change whether the status bar is visible.
-    StatusBarEnabled(bool),
-    /// Change the status bar alignment.
-    StatusBarAlign(super::status_bar::Alignment),
-    /// Change the status bar padding.
-    StatusBarPadding(u16),
-    /// Change the status bar resting surface.
-    StatusBarSurface(super::status_bar::StatusSurface),
-    /// Change how the status bar prints the selected count.
-    StatusBarCount(super::status_bar::CountStyle),
-    /// Change whether the status bar prints the selected size.
-    StatusBarShowSize(bool),
-    /// Change the selected-size format.
-    StatusBarSizeFormat(super::status_bar::SizeFormat),
-    /// Change whether the status bar counts hidden entries.
-    StatusBarShowHidden(bool),
-    /// Change whether the status bar prints a folder and file breakdown.
-    StatusBarShowBreakdown(bool),
-    /// Change whether the status bar prints the sort mode.
-    StatusBarShowSort(bool),
-    /// Change whether the status bar prints the file view.
-    StatusBarShowView(bool),
-    /// Change the status bar click action.
-    StatusBarClick(super::status_bar::StatusClick),
-    /// Change the status bar position.
-    StatusBarPosition(super::status_bar::BarPosition),
-    /// Change whether transient messages are enabled.
-    StatusBarTransient(bool),
-    /// Change the transient timeout.
-    StatusBarTransientMs(u16),
-    /// Change whether navigation opens a transient message.
-    StatusBarTransientNavigation(bool),
-    /// Change whether the debug overlay is shown.
-    DebugOverlay(bool),
-    /// Change the debug overlay corner.
-    DebugOverlayCorner(super::advanced::OverlayCorner),
-    /// Change whether only the visible rows are mounted.
-    WindowedRendering(bool),
-    /// Change whether directory pages and search hits paint as they arrive.
-    StreamedLoading(bool),
-    /// Change whether wheel and focus scrolls glide.
-    SmoothScrolling(bool),
-    /// Change the drain budget for one scroll burst.
-    SmoothScrollMs(u16),
-    /// Change whether thumbnails are generated.
-    Thumbnails(bool),
-    /// Change the largest thumbnail source in MiB.
-    ThumbnailFileCap(u16),
-    /// Change the thumbnail cache mode.
-    ThumbnailCache(crate::thumbs::CacheMode),
-    /// Change the icon cache mode.
-    IconCache(crate::thumbs::CacheMode),
-    /// Change the archive index cache mode.
-    ArchiveIndexCache(crate::thumbs::CacheMode),
-    /// Change the toast duration.
-    NotificationDurationMs(u16),
-    /// Change which plain-toast levels are shown.
-    NotificationVerbosity(super::notification::NotificationVerbosity),
-    /// Change the desktop-notice policy.
-    NotificationDesktop(super::notification::DesktopNoticePolicy),
-    /// Change the toast stack corner.
-    NotificationPosition(super::notification::ToastPosition),
-    /// Change the progress bar glyph pair.
-    NotificationBarStyle(super::notification::BarStyle),
-    /// Change whether the level icon column is shown.
-    NotificationShowIcons(bool),
-    /// Change whether toast motion is enabled.
-    NotificationAnimation(bool),
-    /// Replace the complete right-click menu document.
-    ContextMenuDocument(super::context_menu::ContextMenuSettings),
-}
 
 impl ConfigChange {
     fn key(&self) -> ConfigKey {
@@ -241,6 +54,7 @@ impl ConfigChange {
             Self::DragThresholdCells(_) => ConfigKey::Behavior(super::schema::BehaviorKey::DragThresholdCells),
             Self::LoadingDelayMs(_) => ConfigKey::Behavior(super::schema::BehaviorKey::LoadingDelayMs),
             Self::WheelStep(_) => ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep),
+            Self::RestoreSession(_) => ConfigKey::Behavior(super::schema::BehaviorKey::RestoreSession),
             Self::PreviewWidth(_) => ConfigKey::Preview(super::schema::PreviewKey::Width),
             Self::PreviewEnabled(_) => ConfigKey::Preview(super::schema::PreviewKey::Enabled),
             Self::PreviewWrap(_) => ConfigKey::Preview(super::schema::PreviewKey::Wrap),
@@ -267,6 +81,8 @@ impl ConfigChange {
             Self::MatchHighlight(_) => ConfigKey::FileView(super::schema::FileViewKey::MatchHighlight),
             Self::HiddenMuted(_) => ConfigKey::FileView(super::schema::FileViewKey::HiddenMuted),
             Self::FolderIcons(_) => ConfigKey::FileView(super::schema::FileViewKey::FolderIcons),
+            Self::TabBar(_) => ConfigKey::FileView(super::schema::FileViewKey::TabBar),
+            Self::DualPane(_) => ConfigKey::FileView(super::schema::FileViewKey::DualPane),
             Self::StatusBarEnabled(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Enabled),
             Self::StatusBarAlign(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Align),
             Self::StatusBarPadding(_) => ConfigKey::StatusBar(super::schema::StatusBarKey::Padding),
@@ -365,6 +181,9 @@ impl ConfigChange {
             | Self::MatchHighlight(_)
             | Self::HiddenMuted(_)
             | Self::FolderIcons(_)
+            | Self::TabBar(_)
+            | Self::DualPane(_)
+            | Self::RestoreSession(_)
             | Self::StatusBarEnabled(_)
             | Self::StatusBarPadding(_)
             | Self::StatusBarShowSize(_)
@@ -438,6 +257,9 @@ impl ConfigChange {
             | Self::MatchHighlight(enabled)
             | Self::HiddenMuted(enabled)
             | Self::FolderIcons(enabled)
+            | Self::TabBar(enabled)
+            | Self::DualPane(enabled)
+            | Self::RestoreSession(enabled)
             | Self::StatusBarEnabled(enabled)
             | Self::StatusBarShowSize(enabled)
             | Self::StatusBarShowHidden(enabled)

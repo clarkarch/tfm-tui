@@ -33,7 +33,8 @@ impl ShellRuntime {
         self.notify.set_focused(focused);
         let (visible, corner) = (self.state.overlay().visible(), self.state.overlay().corner());
         super::effects::overlay::apply(self, cx.app(), visible, corner);
-        let _ = self.status.transition(StatusEvent::TransientCleared, self.state.status_bar());
+        let status_bar = self.state.status_bar();
+        let _ = self.active_pane_mut().status.transition(StatusEvent::TransientCleared, status_bar);
         for effect in self.theme.transition_and_resolve(ThemeEvent::SettingsChanged(defaults.clone())) {
             if let ThemeEffect::Publish { resolution } = effect {
                 self.publish_theme(cx, resolution.theme());
@@ -196,6 +197,7 @@ impl ShellRuntime {
             | ConfigChange::DragThresholdCells(_)
             | ConfigChange::LoadingDelayMs(_)
             | ConfigChange::TypeToSearch(_)
+            | ConfigChange::RestoreSession(_)
             | ConfigChange::SearchArrowNavigation(_) => {
                 self.sync_menu();
             }
@@ -224,6 +226,15 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
+            ConfigChange::TabBar(_) => {
+                self.sync_file_area(cx.app());
+                self.sync_tab_strip(cx.app());
+                self.sync_menu();
+            }
+            ConfigChange::DualPane(enabled) => {
+                self.set_dual_pane(cx.app(), *enabled);
+                self.sync_menu();
+            }
             ConfigChange::PreviewWrap(_)
             | ConfigChange::PreviewLineNumbers(_)
             | ConfigChange::PreviewInfo(_)
@@ -241,7 +252,8 @@ impl ShellRuntime {
             | ConfigChange::StatusBarPadding(_)
             | ConfigChange::StatusBarPosition(_)
             | ConfigChange::StatusBarSurface(_) => {
-                let _ = self.status.transition(StatusEvent::SettingsChanged, self.state.status_bar());
+                let status_bar = self.state.status_bar();
+                let _ = self.active_pane_mut().status.transition(StatusEvent::SettingsChanged, status_bar);
                 self.view.apply_status_settings(self.state.status_bar());
                 if matches!(
                     change,
@@ -285,7 +297,7 @@ impl ShellRuntime {
             ConfigChange::RecursiveSearch(_) => {
                 // The scope uses the live flag directly; close an open box so
                 // its displayed scope can never contradict the setting.
-                if matches!(self.browser.search(), crate::browser::Search::Open { .. }) {
+                if matches!(self.active_pane_mut().tabs.browser().search(), crate::browser::Search::Open { .. }) {
                     self.close_search(cx);
                 }
                 self.sync_menu();
@@ -307,8 +319,8 @@ impl ShellRuntime {
             ConfigChange::SmoothScrolling(_) | ConfigChange::SmoothScrollMs(_) => {
                 // The state already holds the new pair. Stop both views so a
                 // glide armed under the old budget cannot keep ticking.
-                self.grid.stop_scroll_glide();
-                self.list.stop_scroll_glide();
+                self.active_pane_mut().grid.stop_scroll_glide();
+                self.active_pane_mut().list.stop_scroll_glide();
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
@@ -435,10 +447,10 @@ impl ShellRuntime {
         self.view.set_resolved_theme(*resolved);
         self.view.apply_theme(open_theme);
         self.menu.apply_theme(open_theme);
-        self.grid.apply_theme(&open_theme);
-        self.list.apply_theme(&open_theme);
+        self.active_pane_mut().grid.apply_theme(&open_theme);
+        self.active_pane_mut().list.apply_theme(&open_theme);
         self.sidebar.apply_theme(&open_theme);
-        self.top_bar.apply_theme(open_theme);
+        self.active_pane_mut().top_bar.apply_theme(open_theme);
         self.terminal.sync_theme(resolved, self.state.transparent_bg());
         self.published_theme = *resolved;
         // Re-apply the scrim plan on a theme change even though the fill stays

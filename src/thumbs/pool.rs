@@ -466,7 +466,7 @@ mod tests {
         );
         ThumbnailRequest {
             token,
-            slot: ThumbnailSlot::file(ViewMode::List, 0),
+            slot: ThumbnailSlot::file(crate::panes::layout::PaneSide::First, ViewMode::List, 0),
             path: path.to_owned(),
             kind: ThumbnailKind::Image,
             plan: ThumbnailPlan::Listed(key),
@@ -688,7 +688,7 @@ mod tests {
         let box_pixels = ThumbnailBox::from_cells(4, 2, 8, 16);
         ThumbnailRequest {
             token,
-            slot: ThumbnailSlot::file(ViewMode::List, 0),
+            slot: ThumbnailSlot::file(crate::panes::layout::PaneSide::First, ViewMode::List, 0),
             path: path.to_owned(),
             kind: ThumbnailKind::Image,
             plan: ThumbnailPlan::Shape,

@@ -19,6 +19,9 @@ settings_getters! {
     ShellState {
         hidden_muted: bool,
         folder_icons: bool,
+        tab_bar: bool,
+        dual_pane: bool,
+        restore_session: bool,
         status_bar: StatusBarSettings,
         windowed_rendering: bool,
         streamed_loading: bool,
@@ -186,6 +189,9 @@ impl ShellState {
         )
         .with_archive_index_cache(self.archive_index_cache)
         .with_scrim(self.scrim)
+        .with_tab_bar(self.tab_bar)
+        .with_dual_pane(self.dual_pane)
+        .with_restore_session(self.restore_session)
     }
     /// The latest Settings save failure.
     #[must_use]
@@ -252,6 +258,9 @@ impl ShellState {
             ConfigChange::MatchHighlight(enabled) => self.match_highlight = *enabled,
             ConfigChange::HiddenMuted(enabled) => self.hidden_muted = *enabled,
             ConfigChange::FolderIcons(enabled) => self.folder_icons = *enabled,
+            ConfigChange::TabBar(enabled) => self.tab_bar = *enabled,
+            ConfigChange::DualPane(enabled) => self.dual_pane = *enabled,
+            ConfigChange::RestoreSession(enabled) => self.restore_session = *enabled,
             ConfigChange::StatusBarEnabled(_)
             | ConfigChange::StatusBarAlign(_)
             | ConfigChange::StatusBarPadding(_)

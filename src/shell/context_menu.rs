@@ -608,9 +608,6 @@ impl ContextMenu {
 
     /// The enabled flag and reason of one command row.
     fn row_state(&self, command: BuiltinCommand) -> (bool, Option<&'static str>) {
-        if let Some(reason) = command.planned_reason() {
-            return (false, Some(reason));
-        }
         (self.enabled(command), self.reason(command))
     }
 
@@ -748,6 +745,7 @@ impl ContextMenu {
                 self.surface == MenuSurface::Files && self.clicked.is_some() && !self.clicked_dir
             }
             BuiltinCommand::OpenTerminalHere => self.terminal_directory().is_some(),
+            BuiltinCommand::OpenInNewTab | BuiltinCommand::OpenInNewPane => self.clicked_dir,
             BuiltinCommand::Properties => self.clicked.is_some() || self.background_directory(),
             BuiltinCommand::Paste => self.clipboard_len > 0 && self.paste_target(),
             BuiltinCommand::NewFile | BuiltinCommand::NewFolder => self.writable_background(),

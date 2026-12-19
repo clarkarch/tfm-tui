@@ -19,7 +19,7 @@ impl ShellRuntime {
             }
         }
 
-        let preferences = self.browser.preferences();
+        let preferences = self.active_pane_mut().tabs.browser().preferences();
         if *preferences != config.browser.preferences() {
             self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(config.browser.preferences(), true));
         }
@@ -95,6 +95,12 @@ impl ShellRuntime {
         if self.state.folder_icons() != config.browser.folder_icons() {
             changes.push(ConfigChange::FolderIcons(config.browser.folder_icons()));
         }
+        if self.state.tab_bar() != config.browser.tab_bar() {
+            changes.push(ConfigChange::TabBar(config.browser.tab_bar()));
+        }
+        if self.state.dual_pane() != config.browser.dual_pane() {
+            changes.push(ConfigChange::DualPane(config.browser.dual_pane()));
+        }
 
         let sidebar = self.state.sidebar();
         if sidebar.width() != config.sidebar.width() {
@@ -150,6 +156,9 @@ impl ShellRuntime {
         }
         if self.state.smooth_scroll_ms() != config.behavior.smooth_scroll_ms() {
             changes.push(ConfigChange::SmoothScrollMs(config.behavior.smooth_scroll_ms()));
+        }
+        if self.state.restore_session() != config.behavior.restore_session() {
+            changes.push(ConfigChange::RestoreSession(config.behavior.restore_session()));
         }
 
         changes.extend(super::preview::config_changes(&self.state, config));

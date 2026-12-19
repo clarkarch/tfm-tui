@@ -159,6 +159,21 @@ impl RgbaPixels {
         self.bytes
     }
 
+    /// A copy with every RGB channel darkened by `remaining / 255`.
+    ///
+    /// The alpha channel is kept, so a straight-alpha raster stays transparent
+    /// where it was. This matches [`crate::theme::Color::shaded`]: the same
+    /// rounding makes a baked shade agree with the live overlay it replaces.
+    #[must_use]
+    pub fn shaded(&self, remaining: u8) -> Self {
+        let channel = |value: u8| u8::try_from((u16::from(value) * u16::from(remaining) + 127) / 255).unwrap_or(255);
+        let mut bytes = Vec::with_capacity(self.bytes.len());
+        for &[red, green, blue, alpha] in self.bytes.as_chunks::<4>().0 {
+            bytes.extend_from_slice(&[channel(red), channel(green), channel(blue), alpha]);
+        }
+        Self { width: self.width, height: self.height, bytes }
+    }
+
     #[cfg(test)]
     pub(crate) fn test_fixture(width: u32, height: u32) -> Self {
         let bytes = [20, 40, 60, 255]
@@ -852,6 +867,16 @@ mod tests {
             codepoint: catalog.glyph(role).expect("the Rust glyph should exist").filled(),
             style: crate::icons::IconStyle::Filled,
         }
+    }
+
+    #[test]
+    fn shading_a_copy_darkens_rgb_and_keeps_alpha() {
+        let pixels = super::RgbaPixels::from_rgba(1, 1, vec![200, 100, 50, 128]).expect("the pixel is valid");
+
+        let dim = pixels.shaded(51);
+
+        assert_eq!(dim.bytes(), &[40, 20, 10, 128], "each channel follows the same rounded factor");
+        assert_eq!(pixels.shaded(255).bytes(), pixels.bytes(), "full remaining is unchanged");
     }
 
     #[test]

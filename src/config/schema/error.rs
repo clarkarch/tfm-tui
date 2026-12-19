@@ -166,6 +166,14 @@ impl ValidationError {
         Self { expected: "true or false", fallback: "true" }
     }
 
+    pub(super) fn tab_bar() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
+    pub(super) fn dual_pane() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
     pub(super) fn sidebar_width() -> Self {
         Self { expected: "an integer from 12 to 48", fallback: "24" }
     }
@@ -328,6 +336,10 @@ impl ValidationError {
 
     pub(super) fn behavior_smooth_scroll_ms() -> Self {
         Self { expected: "an integer from 0 to 800", fallback: "160" }
+    }
+
+    pub(super) fn restore_session() -> Self {
+        Self { expected: "true or false", fallback: "false" }
     }
 
     pub(super) fn thumbnail_fit() -> Self {

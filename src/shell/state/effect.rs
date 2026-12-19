@@ -12,6 +12,7 @@ use crate::browser::SortMode;
 use crate::config::OverlayCorner;
 use crate::config::writer::ConfigChange;
 use crate::fs::location::Location;
+use crate::panes::layout::PaneSide;
 use crate::theme::ThemeSettings;
 
 /// An effect that the `OpenTUI` runtime applies after a transition.
@@ -19,6 +20,10 @@ use crate::theme::ThemeSettings;
 pub(crate) enum ShellEffect {
     /// Focus moved to a new target.
     Focus(FocusTarget),
+    /// The keyboard moved to one side of a visible split.
+    ActivatePane(PaneSide),
+    /// Clear one pane's selection after a keyboard pane switch.
+    ClearPaneSelection(PaneSide),
     /// The responsive layout changed.
     Layout,
     /// The terminal drawer became visible or hidden.

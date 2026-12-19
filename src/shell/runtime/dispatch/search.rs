@@ -43,7 +43,7 @@ pub(crate) fn batch(
 
 pub(crate) fn settled(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, generation: u64, outcome: &SearchOutcome) {
     // A late settle from a replaced walk must not clear the newer walk's line.
-    let current = runtime.browser.search_generation() == generation;
+    let current = runtime.active_pane_mut().tabs.browser().search_generation() == generation;
     runtime.apply_browser_event(cx.app(), BrowserEvent::SearchLoaded { generation, outcome: outcome.clone() });
     if current {
         super::status::clear_progress(runtime, cx.app());

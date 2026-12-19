@@ -40,17 +40,19 @@ impl ShellRuntime {
         for effect in self.state.transition(ShellEvent::CloseContextMenu) {
             self.apply_effect(cx.app(), effect);
         }
-        if let Some(index) = self.grid.index_for_point(column, row) {
+        if let Some(index) = self.active_pane_mut().grid.index_for_point(column, row) {
             self.handle_context_click(cx, index, column, row);
-        } else if let Some(index) = self.list.index_for_point(column, row) {
+        } else if let Some(index) = self.active_pane_mut().list.index_for_point(column, row) {
             self.handle_context_click(cx, index, column, row);
         } else if let Some(index) = self.sidebar.place_for_point(column, row) {
             self.handle_context_place(cx, index, column, row);
-        } else if let Some(click) = self.top_bar.control_for_point(column, row) {
+        } else if let Some(click) = self.active_pane_mut().top_bar.control_for_point(column, row) {
             self.handle_top_bar_click(cx, click);
-        } else if self.view.status_contains_point(column, row) {
+        } else if self.view.status_contains_point(column, row).is_some() {
             super::dispatch::status::bar_click(self, cx.app());
-        } else if self.grid.contains_point(column, row) || self.list.contains_point(column, row) {
+        } else if self.active_pane_mut().grid.contains_point(column, row)
+            || self.active_pane_mut().list.contains_point(column, row)
+        {
             self.handle_context_empty(cx, column, row);
         }
     }
@@ -86,17 +88,19 @@ impl ShellRuntime {
         for effect in self.state.transition(ShellEvent::CloseContextMenu) {
             self.apply_effect(cx.app(), effect);
         }
-        if let Some(index) = self.grid.index_for_point(column, row) {
+        if let Some(index) = self.active_pane_mut().grid.index_for_point(column, row) {
             self.handle_file_click(cx, index, modifiers, column, row);
-        } else if let Some(index) = self.list.index_for_point(column, row) {
+        } else if let Some(index) = self.active_pane_mut().list.index_for_point(column, row) {
             self.handle_file_click(cx, index, modifiers, column, row);
         } else if let Some(index) = self.sidebar.place_for_point(column, row) {
             self.handle_place_click(cx, index);
-        } else if let Some(click) = self.top_bar.control_for_point(column, row) {
+        } else if let Some(click) = self.active_pane_mut().top_bar.control_for_point(column, row) {
             self.handle_top_bar_click(cx, click);
-        } else if self.view.status_contains_point(column, row) {
+        } else if self.view.status_contains_point(column, row).is_some() {
             super::dispatch::status::bar_click(self, cx.app());
-        } else if self.grid.contains_point(column, row) || self.list.contains_point(column, row) {
+        } else if self.active_pane_mut().grid.contains_point(column, row)
+            || self.active_pane_mut().list.contains_point(column, row)
+        {
             self.apply_state_event(cx, ShellEvent::FocusRegion(super::WorkspaceRegion::Files));
             self.apply_browser_event(cx.app(), crate::browser::Event::EmptyAreaClick);
         }
@@ -112,7 +116,7 @@ impl ShellRuntime {
         }
         // An archive member is read-only and its path is synthetic, so the
         // file-area right-click menu has nothing valid to offer there.
-        if self.browser.location().is_archive().is_some() {
+        if self.active_pane_mut().tabs.browser().location().is_archive().is_some() {
             return;
         }
         let Some(path) = self.pressed_entry(index, column, row) else {
@@ -120,7 +124,9 @@ impl ShellRuntime {
             return;
         };
         let clicked_dir = self
-            .browser
+            .active_pane()
+            .tabs
+            .browser()
             .visible_entries()
             .iter()
             .find(|entry| entry.path == path)
@@ -130,7 +136,8 @@ impl ShellRuntime {
         let surface = if trash { MenuSurface::Trash } else { MenuSurface::Files };
         // Keep the clicked item first so Open targets it, and so the menu
         // actions list the clicked item before the rest of the selection.
-        let mut items: Vec<_> = self.browser.selection().iter().filter(|entry| **entry != path).cloned().collect();
+        let mut items: Vec<_> =
+            self.active_pane_mut().tabs.browser().selection().iter().filter(|entry| **entry != path).cloned().collect();
         items.insert(0, path.clone());
         let title = title_for(&items);
         self.open_context(cx, surface, MenuTargets::Items(items), Some(path), clicked_dir, title, (column, row));
@@ -142,7 +149,7 @@ impl ShellRuntime {
             return;
         }
         // No file-area menu inside an archive: the background is read-only too.
-        if self.browser.location().is_archive().is_some() {
+        if self.active_pane_mut().tabs.browser().location().is_archive().is_some() {
             return;
         }
         self.open_empty_context(cx, column, row);
@@ -152,7 +159,8 @@ impl ShellRuntime {
         self.apply_state_event(cx, ShellEvent::FocusRegion(super::WorkspaceRegion::Files));
         // A background right click keeps the selection (Nautilus behavior);
         // the left click is the one that clears it.
-        let (surface, directory, title) = match self.browser.location() {
+        let location = self.active_pane().tabs.browser().location().clone();
+        let (surface, directory, title) = match location {
             Location::Directory(path) => {
                 if self.current_directory_is_trash() {
                     (MenuSurface::Trash, Some(path.clone()), "Trash".to_owned())
@@ -162,9 +170,7 @@ impl ShellRuntime {
             }
             Location::Recent => (MenuSurface::Background, None, "Recent".to_owned()),
             Location::Starred => (MenuSurface::Background, None, "Starred".to_owned()),
-            Location::Archive { .. } => {
-                (MenuSurface::Background, None, super::files::location_name(self.browser.location()))
-            }
+            other @ Location::Archive { .. } => (MenuSurface::Background, None, super::files::location_name(&other)),
         };
         self.open_context(cx, surface, MenuTargets::EmptyArea { directory }, None, false, title, (column, row));
     }
@@ -228,6 +234,7 @@ impl ShellRuntime {
             }
         }
         let viewport = cx.app().size();
+        let read_only = self.active_pane().tabs.browser().location().is_archive().is_some();
         let built = ContextMenu::build(Build {
             document: self.state.context_settings(),
             bindings: self.state.key_config(),
@@ -239,7 +246,7 @@ impl ShellRuntime {
             anchor,
             viewport,
             clipboard_len: self.clipboard.as_ref().map_or(0, crate::shell::runtime::notify_ops::Clipboard::len),
-            read_only: self.browser.location().is_archive().is_some(),
+            read_only,
         });
         let mut menu = built.menu;
         menu.set_anchor(anchor.0, anchor.1, viewport.0);
@@ -370,6 +377,7 @@ impl ShellRuntime {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one exhaustive builtin table keeps every row together")]
     fn run_builtin(&mut self, cx: &mut Cx<'_>, command: BuiltinCommand, targets: &MenuTargets) {
         let app = cx.app();
         match command {
@@ -431,6 +439,18 @@ impl ShellRuntime {
                     self.open_picker(cx, path);
                 }
             }
+            BuiltinCommand::OpenInNewTab => {
+                if let Some(path) = click_target(targets) {
+                    let app = cx.app();
+                    self.open_tab_at(app, Location::Directory(path), None);
+                }
+            }
+            BuiltinCommand::OpenInNewPane => {
+                if let Some(path) = click_target(targets) {
+                    let other = self.open_location_in_other_pane(cx.app(), Location::Directory(path), None);
+                    self.apply_state_event(cx, ShellEvent::FocusPane(other));
+                }
+            }
             BuiltinCommand::Properties => match targets {
                 MenuTargets::EmptyArea { directory: Some(path) }
                 | MenuTargets::Place { destination: Some(path), .. } => {
@@ -451,7 +471,7 @@ impl ShellRuntime {
             BuiltinCommand::OpenInTerminal | BuiltinCommand::OpenTerminalHere | BuiltinCommand::RunInTerminal => {
                 // A terminal opened from an archive starts in the archive
                 // file's real parent; a member URI is never a cwd.
-                let target = match self.browser.location().is_archive() {
+                let target = match self.active_pane_mut().tabs.browser().location().is_archive() {
                     Some((file, _)) => file.parent().map(|parent| (parent.to_path_buf(), TerminalRequest::Open)),
                     None => terminal_target(command, targets),
                 };
@@ -477,18 +497,16 @@ impl ShellRuntime {
             self.push_error(cx.app(), "Can't run the command: it was removed.");
             return;
         };
-        let Some(environment) = self.places_environment.as_ref() else {
+        let Some(home) = self.places_environment.as_ref().map(|environment| environment.home().to_owned()) else {
             self.push_error(cx.app(), "Couldn't run the command: the home folder is not set.");
             return;
         };
-        let cwd = match self.browser.location() {
-            Location::Directory(path) => path.clone(),
-            Location::Recent | Location::Starred => environment.home().to_owned(),
-            Location::Archive { .. } => {
-                self.browser.location().real_parent().unwrap_or_else(|| environment.home().to_owned())
-            }
+        let location = self.active_pane().tabs.browser().location().clone();
+        let cwd = match location {
+            Location::Directory(path) => path,
+            Location::Recent | Location::Starred => home.clone(),
+            Location::Archive { .. } => location.real_parent().unwrap_or_else(|| home.clone()),
         };
-        let home = environment.home().to_owned();
         let all: Vec<std::path::PathBuf> = match command.targets {
             crate::config::CommandTargets::None => vec![cwd.clone()],
             crate::config::CommandTargets::Folder => vec![
@@ -572,7 +590,7 @@ impl ShellRuntime {
     }
 
     fn current_directory_is_trash(&self) -> bool {
-        matches!(self.browser.location(), Location::Directory(path) if self.is_trash_path(path))
+        matches!(self.active_pane().tabs.browser().location(), Location::Directory(path) if self.is_trash_path(path))
     }
 
     pub(super) fn is_trash_path(&self, path: &std::path::Path) -> bool {

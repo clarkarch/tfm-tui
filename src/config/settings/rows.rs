@@ -65,6 +65,8 @@ impl SettingsModel {
                 FileViewKey::MatchHighlight => SettingsRowId::MatchHighlight,
                 FileViewKey::HiddenMuted => SettingsRowId::HiddenMuted,
                 FileViewKey::FolderIcons => SettingsRowId::FolderIcons,
+                FileViewKey::TabBar => SettingsRowId::TabBar,
+                FileViewKey::DualPane => SettingsRowId::DualPane,
                 FileViewKey::View
                 | FileViewKey::ShowHidden
                 | FileViewKey::Sort
@@ -78,6 +80,7 @@ impl SettingsModel {
                 BehaviorKey::WheelStep => SettingsRowId::WheelStep,
                 BehaviorKey::SmoothScrolling => SettingsRowId::SmoothScrolling,
                 BehaviorKey::SmoothScrollMs => SettingsRowId::SmoothScrollMs,
+                BehaviorKey::RestoreSession => SettingsRowId::RestoreSession,
             },
             ConfigKey::Terminal(terminal_key) => SettingsRowId::Terminal(terminal_key),
             ConfigKey::Preview(preview_key) => match preview_key {
@@ -212,6 +215,8 @@ impl SettingsModel {
             SettingsRowId::MatchHighlight => on_off(context.match_highlight()),
             SettingsRowId::HiddenMuted => on_off(context.hidden_muted()),
             SettingsRowId::FolderIcons => on_off(context.folder_icons()),
+            SettingsRowId::TabBar => on_off(context.tab_bar()),
+            SettingsRowId::DualPane => on_off(context.dual_pane()),
             SettingsRowId::StatusEnabled => on_off(context.status_bar().enabled()),
             SettingsRowId::StatusAlign => context.status_bar().align().label().to_owned(),
             SettingsRowId::StatusPadding => format!("{} cells", context.status_bar().padding()),
@@ -238,6 +243,7 @@ impl SettingsModel {
             | SettingsRowId::IconCache
             | SettingsRowId::ArchiveIndexCache => performance::row_value(id, context),
             SettingsRowId::SmoothScrolling => on_off(context.smooth_scrolling()),
+            SettingsRowId::RestoreSession => on_off(context.restore_session()),
             SettingsRowId::SmoothScrollMs => {
                 if context.smooth_scroll_ms() == 0 {
                     "Instant".to_owned()
@@ -375,6 +381,10 @@ pub(crate) enum SettingsRowId {
     HiddenMuted,
     /// Whether folder identity, lock, and link artwork is shown.
     FolderIcons,
+    /// Whether the tab strip is forced visible with one tab.
+    TabBar,
+    /// Whether two file panes are shown side by side.
+    DualPane,
     /// Whether the status bar is visible.
     StatusEnabled,
     /// The status bar alignment.
@@ -419,6 +429,8 @@ pub(crate) enum SettingsRowId {
     SmoothScrolling,
     /// The drain budget for one scroll burst.
     SmoothScrollMs,
+    /// Whether the last session is restored on startup.
+    RestoreSession,
     /// The toast duration.
     NotificationDurationMs,
     /// Which plain-toast levels are shown.

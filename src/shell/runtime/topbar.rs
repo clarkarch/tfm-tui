@@ -67,39 +67,43 @@ impl ShellRuntime {
         );
         let resolved = self.published_theme;
         let resting_base = self.resting_icon_base(resolved.surface_base.bumped());
-        let location = self.browser.location().clone();
         let home = self.places_environment.as_ref().map(|env| env.home().to_path_buf());
         let toolbar = self.state.toolbar_mode().cloned();
+        let ui_style = self.state.ui_style();
+        let transparent_bg = self.state.transparent_bg();
+        let notice_visible = self.state.notice().is_some();
+        let status_bar = self.state.status_bar();
+        let icons = self.state.icons();
+        let root_label = self.root_label.clone();
+        let above_bar_rows = self.tab_strip_rows()
+            + if status_bar.enabled() && status_bar.position() == crate::config::BarPosition::Top {
+                status_bar.rows()
+            } else {
+                0
+            };
+        let index = self.active_side().index();
+        #[allow(clippy::indexing_slicing, reason = "the side index is 0 or 1 and the array has two panes")]
+        let pane = &mut self.panes[index];
+        let location = pane.tabs.browser().location().clone();
         let model = TopBarModel {
             location: &location,
             home: home.as_deref(),
-            root_label: self.root_label.as_deref(),
-            history: &self.history,
-            sort: self.browser.preferences().sort,
-            direction: self.browser.preferences().direction,
+            root_label: root_label.as_deref(),
+            history: pane.tabs.history(),
+            sort: pane.tabs.browser().preferences().sort,
+            direction: pane.tabs.browser().preferences().direction,
             toolbar: toolbar.as_ref(),
-            search: self.browser.query(),
-            ui_style: self.state.ui_style(),
-            transparent_bg: self.state.transparent_bg(),
+            search: pane.tabs.browser().query(),
+            ui_style,
+            transparent_bg,
             viewport,
             layout,
-            notice_visible: self.state.notice().is_some(),
-            top_status_rows: if self.state.status_bar().enabled()
-                && self.state.status_bar().position() == crate::config::BarPosition::Top
-            {
-                self.state.status_bar().rows()
-            } else {
-                0
-            },
+            notice_visible,
+            above_bar_rows,
         };
-        let mut paint = TopBarPaint {
-            app,
-            icon_runtime: &mut self.icon_runtime,
-            icons: self.state.icons(),
-            resolved: &resolved,
-            resting_base,
-        };
-        self.top_bar.sync(&model, &mut paint);
+        let mut paint =
+            TopBarPaint { app, icon_runtime: &mut self.icon_runtime, icons, resolved: &resolved, resting_base };
+        pane.top_bar.sync(&model, &mut paint);
     }
 
     pub(super) fn handle_top_bar_click(&mut self, cx: &mut Cx<'_>, click: TopBarClick) {
@@ -115,12 +119,14 @@ impl ShellRuntime {
 
     pub(super) fn handle_top_bar_hover(&mut self, app: &App, target: TopBarHover, hovered: bool) {
         match target {
-            TopBarHover::Back => self.top_bar.set_nav_hover(NavButton::Back, hovered),
-            TopBarHover::Forward => self.top_bar.set_nav_hover(NavButton::Forward, hovered),
-            TopBarHover::Sort => self.top_bar.set_sort_hover(hovered),
-            TopBarHover::Search => self.top_bar.set_search_hover(hovered),
-            TopBarHover::Crumb { generation, index } => self.top_bar.set_crumb_hover(generation, index, hovered),
-            TopBarHover::SortRow(mode) => self.top_bar.set_row_hover(mode, hovered),
+            TopBarHover::Back => self.active_pane_mut().top_bar.set_nav_hover(NavButton::Back, hovered),
+            TopBarHover::Forward => self.active_pane_mut().top_bar.set_nav_hover(NavButton::Forward, hovered),
+            TopBarHover::Sort => self.active_pane_mut().top_bar.set_sort_hover(hovered),
+            TopBarHover::Search => self.active_pane_mut().top_bar.set_search_hover(hovered),
+            TopBarHover::Crumb { generation, index } => {
+                self.active_pane_mut().top_bar.set_crumb_hover(generation, index, hovered);
+            }
+            TopBarHover::SortRow(mode) => self.active_pane_mut().top_bar.set_row_hover(mode, hovered),
         }
         self.sync_top_bar(app);
     }
@@ -147,14 +153,14 @@ impl ShellRuntime {
         if matches!(self.state.toolbar_mode(), Some(ToolbarMode::PathEditor { .. })) {
             self.apply_state_event(cx, ShellEvent::CloseToolbar);
         }
-        let selected = self.browser.preferences().sort;
+        let selected = self.active_pane_mut().tabs.browser().preferences().sort;
         self.apply_state_event(cx, ShellEvent::OpenSortMenu { selected });
     }
 
     fn handle_crumb_click(&mut self, cx: &mut Cx<'_>, target: Location) {
         // Focus the file region; this also closes an open path editor.
         self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
-        if target == *self.browser.location() {
+        if target == *self.active_pane_mut().tabs.browser().location() {
             // The current crumb is a no-op beyond restoring file focus.
             return;
         }
@@ -163,7 +169,7 @@ impl ShellRuntime {
 
     /// Activate one sort row: a different mode sets it, the active mode reverses.
     fn activate_sort_row(&mut self, cx: &mut Cx<'_>, mode: SortMode) {
-        let event = if mode == self.browser.preferences().sort {
+        let event = if mode == self.active_pane_mut().tabs.browser().preferences().sort {
             BrowserEvent::ReverseSort
         } else {
             BrowserEvent::SetSort(mode)
@@ -174,7 +180,7 @@ impl ShellRuntime {
 
     pub(super) fn handle_path_submit(&mut self, _cx: &mut Cx<'_>, text: &str) {
         let home = self.places_environment.as_ref().map(|env| env.home().to_path_buf());
-        let current = self.browser.location().clone();
+        let current = self.active_pane_mut().tabs.browser().location().clone();
         self.resolve.submit(text.to_owned(), current, home, self.proxy.clone());
     }
 

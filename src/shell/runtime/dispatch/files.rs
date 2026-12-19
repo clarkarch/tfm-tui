@@ -7,15 +7,15 @@ use opentui::prelude::Cx;
 
 pub(crate) fn hover(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, index: Option<usize>) {
     // Motion inside one row, or a redundant enter, repaints nothing.
-    if runtime.hovered == index {
+    if runtime.active_pane_mut().hovered == index {
         return;
     }
-    runtime.hovered = index;
+    runtime.active_pane_mut().hovered = index;
     runtime.sync_file_area(cx.app());
 }
 
 pub(crate) fn view_scrolled(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, view: crate::browser::ViewMode) {
-    if runtime.browser.preferences().view == view {
+    if runtime.active_pane_mut().tabs.browser().preferences().view == view {
         runtime.sync_file_view(cx.app());
         runtime.edge_scrolled(cx.app());
     }

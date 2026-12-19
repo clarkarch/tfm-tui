@@ -1519,10 +1519,6 @@ mod tests {
             !BuiltinCommand::RunInTerminal.applies_to(MenuSurface::Sidebar),
             "the sidebar has no run path, so it is not advertised there"
         );
-        for command in [BuiltinCommand::OpenTerminalHere, BuiltinCommand::OpenInTerminal, BuiltinCommand::RunInTerminal]
-        {
-            assert_eq!(command.planned_reason(), None, "{command:?} ships");
-        }
     }
 
     #[test]
@@ -1548,16 +1544,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn planned_rows_name_their_missing_subsystem() {
-        assert_eq!(BuiltinCommand::OpenInNewTab.planned_reason(), Some("No tabs yet"));
-        assert_eq!(BuiltinCommand::OpenInNewPane.planned_reason(), Some("No panes yet"));
-        assert_eq!(BuiltinCommand::OpenTerminalHere.planned_reason(), None);
-        assert_eq!(BuiltinCommand::OpenInTerminal.planned_reason(), None);
-        assert_eq!(BuiltinCommand::RunInTerminal.planned_reason(), None);
-        assert_eq!(BuiltinCommand::Open.planned_reason(), None);
     }
 
     #[test]

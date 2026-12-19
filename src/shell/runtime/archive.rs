@@ -46,7 +46,7 @@ impl ShellRuntime {
     /// archive to the archive file's real parent.
     pub(super) fn extract_action(&mut self, cx: &mut Cx<'_>) {
         let app = cx.app();
-        if let Some((archive_file, _)) = self.browser.location().is_archive() {
+        if let Some((archive_file, _)) = self.active_pane_mut().tabs.browser().location().is_archive() {
             let archive_file = archive_file.to_path_buf();
             let Some(member) = self.focused_member() else {
                 self.push_info(app, "Focus an item first.");
@@ -80,7 +80,7 @@ impl ShellRuntime {
     /// `f8`: choose a format, then compress the real selection into one archive.
     pub(super) fn compress_action(&mut self, cx: &mut Cx<'_>) {
         let app = cx.app();
-        if self.browser.location().is_archive().is_some() {
+        if self.active_pane_mut().tabs.browser().location().is_archive().is_some() {
             self.push_info(app, "Can't compress: extract the archive first.");
             return;
         }
@@ -102,7 +102,7 @@ impl ShellRuntime {
 
     /// The focused archive member's inner path.
     fn focused_member(&self) -> Option<PathBuf> {
-        let path = match self.browser.focus() {
+        let path = match self.active_pane().tabs.browser().focus() {
             crate::browser::Focus::Entry { path, .. } => path,
             crate::browser::Focus::None => return None,
         };

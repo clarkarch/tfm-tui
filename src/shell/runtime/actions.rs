@@ -13,6 +13,7 @@ use crate::browser::{Event as BrowserEvent, FocusMove};
 use crate::fs::location::Location;
 use crate::keys::action::Action;
 use crate::keys::presets::canonical_shortcut;
+use crate::panes::layout::PaneSide;
 use crate::places;
 use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
 use opentui::prelude::{App, Cx};
@@ -127,13 +128,13 @@ impl ShellRuntime {
             }
             Action::PathEditor => {
                 if focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
-                    let draft = self.browser.location().label();
+                    let draft = self.active_pane_mut().tabs.browser().location().label();
                     self.apply_state_event(cx, ShellEvent::OpenPathEditor { draft });
                 }
             }
             Action::Sort => {
                 if focus == FocusTarget::Workspace(WorkspaceRegion::Files) {
-                    let selected = self.browser.preferences().sort;
+                    let selected = self.active_pane_mut().tabs.browser().preferences().sort;
                     self.apply_state_event(cx, ShellEvent::OpenSortMenu { selected });
                 }
             }
@@ -161,12 +162,13 @@ impl ShellRuntime {
     /// listing unfocused on purpose. A file action that needs an entry calls
     /// this first instead of showing a highlight before the user touched one.
     fn seed_file_focus(&mut self, app: &App) {
-        if matches!(self.browser.focus(), crate::browser::Focus::None) {
+        if matches!(self.active_pane_mut().tabs.browser().focus(), crate::browser::Focus::None) {
             self.apply_browser_event(app, crate::browser::Event::FocusFirst);
         }
     }
 
     /// Route one action while the file area owns focus.
+    #[allow(clippy::too_many_lines, reason = "one exhaustive dispatch over every file-area action")]
     fn dispatch_file_action(&mut self, cx: &mut Cx<'_>, action: Action) {
         let app = cx.app();
         // A launch or an empty-area click leaves the listing unfocused. The
@@ -255,6 +257,29 @@ impl ShellRuntime {
             Action::SelectAll => self.apply_browser_event(app, BrowserEvent::SelectAll),
             Action::InvertSelection => self.apply_browser_event(app, BrowserEvent::InvertSelection),
             Action::Parent => self.apply_browser_event(app, BrowserEvent::GoToParent),
+            Action::NewTab => self.open_tab(app),
+            Action::CloseTab => self.close_tab(cx, None),
+            Action::NextTab => self.next_tab(app),
+            Action::PreviousTab => self.previous_tab(app),
+            Action::ToggleDualPane => {
+                // The setting is the durable owner: update it, persist it, and
+                // apply the layout in the same step.
+                let enabled = !self.state.dual_pane();
+                let effects = self.state.apply_config_change(crate::config::writer::ConfigChange::DualPane(enabled));
+                self.set_dual_pane(app, enabled);
+                self.apply_shell_effects(cx, effects);
+            }
+            Action::CopyToOtherPane => self.transfer_to_other_pane(app, false),
+            Action::MoveToOtherPane => self.transfer_to_other_pane(app, true),
+            Action::OpenInOtherPane => self.open_in_other_pane(cx),
+            Action::SwitchPane => {
+                if self.layout.split_visible() {
+                    let outgoing = self.layout.resolved_active();
+                    let next = outgoing.other();
+                    self.clear_pane_selection(app, outgoing);
+                    self.apply_state_event(cx, ShellEvent::FocusPane(next));
+                }
+            }
             Action::Home => match self.places_environment.as_ref().map(|env| env.home().to_owned()) {
                 Some(home) => self.navigate_fresh(app, Location::Directory(home), None),
                 None => self.push_info(app, "Can't open home: no home folder is set."),
@@ -270,11 +295,49 @@ impl ShellRuntime {
         }
     }
 
+    /// Open the focused folder, or a file's parent, in the other pane.
+    ///
+    /// The split is enabled first (seeding only on the first enable), then the
+    /// other pane navigates and takes the keyboard.
+    fn open_in_other_pane(&mut self, cx: &mut Cx<'_>) {
+        let (location, selected) = match self.active_pane().tabs.browser().focus() {
+            crate::browser::Focus::Entry { path, .. } => {
+                if crate::sys::stat::lstat(path).is_ok_and(|stat| crate::sys::stat::is_dir(&stat)) {
+                    (Location::Directory(path.clone()), None)
+                } else {
+                    (Location::Directory(path.parent().unwrap_or(path).to_path_buf()), Some(path.clone()))
+                }
+            }
+            crate::browser::Focus::None => (self.active_pane().tabs.browser().location().clone(), None),
+        };
+        let other = self.open_location_in_other_pane(cx.app(), location, selected);
+        self.apply_state_event(cx, ShellEvent::FocusPane(other));
+    }
+
+    /// Enable the split when needed, open one location in the other pane, and
+    /// return that pane so the caller can focus it. A second enable never
+    /// reseeds the remembered pane.
+    pub(super) fn open_location_in_other_pane(
+        &mut self,
+        app: &App,
+        location: Location,
+        selected: Option<std::path::PathBuf>,
+    ) -> PaneSide {
+        // Open in other pane is a keyboard switch: the pane it leaves loses
+        // its selection, unlike a pointer click into the other pane.
+        let outgoing = self.active_side();
+        self.clear_pane_selection(app, outgoing);
+        self.set_dual_pane(app, true);
+        let other = self.active_side().other();
+        self.in_pane(app, other, false, |this| this.navigate_fresh(app, location, selected));
+        other
+    }
+
     /// Open the drawer at the focused item's parent and type its quoted path.
     fn run_in_terminal(&mut self, cx: &mut Cx<'_>) {
         let app = cx.app();
         self.seed_file_focus(app);
-        let path = match self.browser.focus() {
+        let path = match self.active_pane_mut().tabs.browser().focus() {
             crate::browser::Focus::Entry { path, .. } => path.clone(),
             crate::browser::Focus::None => {
                 self.push_info(app, "Select an item first.");

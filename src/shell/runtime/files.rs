@@ -12,6 +12,7 @@ use crate::fs::listing::{Entry, EntryKind};
 use crate::fs::location::Location;
 use crate::fs::virtual_places::trash_files_dir;
 use crate::icons::catalog::{CLOCK_ROLE, FOLDER_ROLE, INFORMATION_ROLE, STAR_ROLE, TRASH_ROLE};
+use crate::panes::layout::PaneSide;
 use crate::shell::grid::GridPaint;
 use crate::shell::layout::ShellLayout;
 use crate::shell::status::{StatusEvent, StatusSummary};
@@ -136,8 +137,8 @@ pub(super) enum MoveDirection {
 }
 
 impl ShellRuntime {
-    /// The file content size in cells for the current viewport and chrome.
-    fn file_content_size(&self) -> (u16, u16) {
+    /// The file content size in cells for one pane and the current chrome.
+    pub(super) fn file_content_size_for(&self, side: PaneSide) -> (u16, u16) {
         let viewport = self.state.viewport();
         let shell_layout = ShellLayout::calculate(
             viewport,
@@ -146,21 +147,31 @@ impl ShellRuntime {
             self.state.preview_width(),
             self.state.terminal().height(),
         );
-        shell_layout.file_content_size(
+        // An inside-file-view drawer takes rows from the pane that hosts it.
+        let terminal_open = self.state.terminal_open() && self.view.terminal_side() == side;
+        shell_layout.pane_content_size(
             viewport,
-            self.state.terminal_open(),
+            self.layout.split_visible(),
+            side,
+            terminal_open,
             self.state.ui_style(),
             self.state.status_bar().rows(),
+            self.tab_strip_rows_for(side),
         )
+    }
+
+    /// The file content size in cells for the active pane.
+    fn file_content_size(&self) -> (u16, u16) {
+        self.file_content_size_for(self.active_side())
     }
 
     /// One page of entries in the active view, from the real content geometry.
     pub(super) fn page_size(&self) -> usize {
         let (width, height) = self.file_content_size();
         let layout = self.state.browser_layout();
-        let page = match self.browser.preferences().view {
+        let page = match self.active_pane().tabs.browser().preferences().view {
             ViewMode::Grid => {
-                let metrics = tile_metrics(layout, self.browser.preferences().zoom);
+                let metrics = tile_metrics(layout, self.active_pane().tabs.browser().preferences().zoom);
                 GridGeometry::new(width.saturating_sub(1), height, metrics.width(), metrics.height(), layout.gap())
                     .page()
             }
@@ -178,7 +189,7 @@ impl ShellRuntime {
     fn grid_columns(&self) -> usize {
         let (width, height) = self.file_content_size();
         let layout = self.state.browser_layout();
-        let metrics = tile_metrics(layout, self.browser.preferences().zoom);
+        let metrics = tile_metrics(layout, self.active_pane().tabs.browser().preferences().zoom);
         usize::from(
             GridGeometry::new(width.saturating_sub(1), height, metrics.width(), metrics.height(), layout.gap())
                 .columns(),
@@ -201,7 +212,7 @@ impl ShellRuntime {
             MoveDirection::Left => (false, true),
             MoveDirection::Right => (false, false),
         };
-        let step = match self.browser.preferences().view {
+        let step = match self.active_pane_mut().tabs.browser().preferences().view {
             ViewMode::Grid => {
                 if vertical {
                     FocusMove::ByCount { count: self.grid_columns(), backwards }
@@ -232,9 +243,13 @@ impl ShellRuntime {
         // under Outline.
         let resting_base = self.resting_icon_base(resolved.surface_base.bumped());
         let (content_width, content_height) = self.file_content_size();
-        self.grid.set_viewport_height(content_height);
-        self.list.set_viewport_height(content_height);
         let inline = self.state.inline_edit().cloned();
+        let side = self.active_side();
+        let index = side.index();
+        #[allow(clippy::indexing_slicing, reason = "the side index is 0 or 1 and the array has two panes")]
+        let pane = &mut self.panes[index];
+        pane.grid.set_viewport_height(content_height);
+        pane.list.set_viewport_height(content_height);
         let mut paint = GridPaint {
             app,
             icon_runtime: &mut self.icon_runtime,
@@ -249,13 +264,14 @@ impl ShellRuntime {
             smooth_scrolling: self.state.smooth_scrolling(),
             smooth_scroll_ms: self.state.smooth_scroll_ms(),
             thumbs: &mut self.thumbs,
+            side,
         };
         match mode {
             ViewMode::Grid => {
-                self.grid.sync(
-                    &self.browser,
+                pane.grid.sync(
+                    pane.tabs.browser(),
                     layout,
-                    self.hovered,
+                    pane.hovered,
                     (content_width, content_height),
                     inline.as_ref(),
                     self.dnd_hover.as_ref(),
@@ -263,10 +279,10 @@ impl ShellRuntime {
                 );
             }
             ViewMode::List => {
-                self.list.sync(
-                    &self.browser,
+                pane.list.sync(
+                    pane.tabs.browser(),
                     layout,
-                    self.hovered,
+                    pane.hovered,
                     (content_width, content_height),
                     inline.as_ref(),
                     self.dnd_hover.as_ref(),
@@ -285,18 +301,19 @@ impl ShellRuntime {
     /// Scroll-only callers use this so a wheel or glide frame does not rebuild
     /// the breadcrumb, status summary, or sidebar.
     pub(super) fn sync_file_view(&mut self, app: &App) {
-        let mode = self.browser.preferences().view;
+        let mode = self.active_pane_mut().tabs.browser().preferences().view;
         self.state.set_file_view(mode);
         // The inactive view must not keep a ticker from before the switch.
         match mode {
-            ViewMode::Grid => self.list.stop_scroll_glide(),
-            ViewMode::List => self.grid.stop_scroll_glide(),
+            ViewMode::Grid => self.active_pane_mut().list.stop_scroll_glide(),
+            ViewMode::List => self.active_pane_mut().grid.stop_scroll_glide(),
         }
         let state = self.file_state();
         let resolved = self.published_theme;
         let resting_base = self.resting_icon_base(resolved.surface_base.bumped());
         let icons = self.state.icons();
         {
+            let side = self.active_side();
             let mut paint =
                 FileMessagePaint { icon_runtime: &mut self.icon_runtime, icons, resolved: &resolved, resting_base };
             match &state {
@@ -307,14 +324,17 @@ impl ShellRuntime {
                         detail: state.detail.as_deref(),
                         danger: state.danger,
                     };
-                    self.view.set_file_message(Some(message), &mut paint);
+                    self.view.set_file_message(side, Some(message), &mut paint);
                 }
-                None => self.view.set_file_message(None, &mut paint),
+                None => self.view.set_file_message(side, None, &mut paint),
             }
         }
         if state.as_ref().is_some_and(|state| state.spinning)
-            || (self.listing_cancel.is_some()
-                && matches!(self.browser.phase(), Phase::Loading { .. } | Phase::Streaming { .. }))
+            || (self.active_pane_mut().listing_cancel.is_some()
+                && matches!(
+                    self.active_pane_mut().tabs.browser().phase(),
+                    Phase::Loading { .. } | Phase::Streaming { .. }
+                ))
         {
             // The spinner covers the whole load: the placeholder window, the
             // streamed pages, and the progress line that reports them.
@@ -322,8 +342,11 @@ impl ShellRuntime {
         } else {
             self.stop_spinner(app);
         }
-        if matches!(self.browser.phase(), Phase::Ready { .. } | Phase::Streaming { .. }) && state.is_none() {
-            self.view.set_active_view(mode);
+        if matches!(self.active_pane_mut().tabs.browser().phase(), Phase::Ready { .. } | Phase::Streaming { .. })
+            && state.is_none()
+        {
+            let side = self.active_side();
+            self.view.set_active_view(side, mode);
             self.sync_grid_view(app, mode);
         }
         self.request_window_stats(app);
@@ -331,7 +354,7 @@ impl ShellRuntime {
 
     /// Re-arm the stats debounce while the listing still needs metadata.
     pub(super) fn request_window_stats(&mut self, app: &App) {
-        if !matches!(self.browser.phase(), Phase::Ready { .. } | Phase::Streaming { .. }) {
+        if !matches!(self.active_pane_mut().tabs.browser().phase(), Phase::Ready { .. } | Phase::Streaming { .. }) {
             return;
         }
         let (window, selected) = self.stat_candidates();
@@ -339,19 +362,22 @@ impl ShellRuntime {
             // A fully fetched or in-flight window keeps the armed timer as it is.
             return;
         }
-        if let Some(timer) = self.stats_timer.take() {
+        if let Some(timer) = self.active_pane_mut().stats_timer.take() {
             app.cancel_timer(timer);
         }
-        let generation = self.browser.listing_generation();
+        let generation = self.active_pane_mut().tabs.browser().listing_generation();
+        let epoch = self.active_pane_mut().listing_epoch;
+        let side = self.active_side();
         let proxy = self.proxy.clone();
-        self.stats_timer = Some(app.set_timeout(STATS_DEBOUNCE, move |_| {
-            let _ = proxy.send(super::RuntimeEvent::StatsDue { generation });
+        self.active_pane_mut().stats_timer = Some(app.set_timeout(STATS_DEBOUNCE, move |_| {
+            let _ = proxy.send(super::RuntimeEvent::StatsDue { side, epoch, generation });
         }));
     }
 
     /// Sync the active file view, the directory bar, and the status bar.
     pub(super) fn sync_file_area(&mut self, app: &App) {
-        let mode = self.browser.preferences().view;
+        self.sync_tab_strip(app);
+        let mode = self.active_pane_mut().tabs.browser().preferences().view;
         let viewport = self.state.viewport();
         let shell_layout = ShellLayout::calculate(
             viewport,
@@ -365,9 +391,14 @@ impl ShellRuntime {
         self.sync_top_bar(app);
 
         let settings = self.state.status_bar();
-        let _ = self.status.transition(StatusEvent::SummaryChanged, settings);
-        let visible = self.browser.visible_entries();
-        let selection = self.browser.selection();
+        let side = self.active_side();
+        let split = self.layout.split_visible();
+        let index = side.index();
+        #[allow(clippy::indexing_slicing, reason = "the side index is 0 or 1 and the array has two panes")]
+        let pane = &mut self.panes[index];
+        let _ = pane.status.transition(StatusEvent::SummaryChanged, settings);
+        let visible = pane.tabs.browser().visible_entries();
+        let selection = pane.tabs.browser().selection();
         let selected = selection.len();
         let selected_entries: Vec<&Entry> =
             visible.iter().copied().filter(|entry| selection.contains(&entry.path)).collect();
@@ -377,15 +408,15 @@ impl ShellRuntime {
         } else {
             count_kinds(selected_entries.iter().copied())
         };
-        let hidden = match self.browser.location() {
-            Location::Directory(_) => Some(u64::try_from(self.browser.hidden_entry_count()).unwrap_or(u64::MAX)),
+        let hidden = match pane.tabs.browser().location() {
+            Location::Directory(_) => Some(u64::try_from(pane.tabs.browser().hidden_entry_count()).unwrap_or(u64::MAX)),
             Location::Recent | Location::Starred | Location::Archive { .. } => None,
         };
         let view = match mode {
             ViewMode::Grid => "Grid",
             ViewMode::List => "List",
         };
-        let location = location_name(self.browser.location());
+        let location = location_name(pane.tabs.browser().location());
         let summary = StatusSummary {
             selected,
             selected_bytes,
@@ -393,14 +424,15 @@ impl ShellRuntime {
             folders,
             files,
             hidden,
-            sort: self.browser.preferences().sort.as_str(),
-            descending: self.browser.preferences().direction == crate::browser::SortDirection::Descending,
+            sort: pane.tabs.browser().preferences().sort.as_str(),
+            descending: pane.tabs.browser().preferences().direction == crate::browser::SortDirection::Descending,
             view,
             location: &location,
         };
-        let width = shell_layout.status_content_width(viewport, self.state.ui_style(), settings.padding());
-        let (label, align, tone) = self.status.line(app, &summary, settings, width);
-        self.view.set_status(label, align, tone);
+        let width =
+            shell_layout.pane_status_content_width(viewport, split, side, self.state.ui_style(), settings.padding());
+        let (label, align, tone) = pane.status.line(app, &summary, settings, width);
+        self.view.set_status(side, label, align, tone);
         self.layout_preview(shell_layout);
         self.sync_preview(app);
         self.paint_preview_info();
@@ -409,13 +441,13 @@ impl ShellRuntime {
 
     /// The centered state the file area shows for the current phase.
     fn file_state(&self) -> Option<FileState> {
-        match self.browser.phase() {
+        match self.active_pane().tabs.browser().phase() {
             Phase::Loading { stage: crate::browser::LoadingStage::Quiet, .. } => None,
             Phase::Loading { stage: crate::browser::LoadingStage::Placeholder, .. } => {
                 let forced = self.state.icons().uses_glyphs();
-                let frame = loading_frame(forced, self.spinner_frame);
+                let frame = loading_frame(forced, self.active_pane().spinner_frame);
                 let trash = self.places_environment.as_ref().map(|env| trash_files_dir(env.data_home()));
-                let caption = loading_caption(self.browser.location(), trash.as_deref());
+                let caption = loading_caption(self.active_pane().tabs.browser().location(), trash.as_deref());
                 Some(FileState {
                     role: FOLDER_ROLE,
                     caption: loading_line(frame, &caption, self.file_content_width()),
@@ -438,10 +470,11 @@ impl ShellRuntime {
                 // A pending search keeps the old tiles on screen; falling
                 // through here would flash "This folder is empty" whenever the
                 // previous result set was empty.
-                if self.browser.searching() || self.browser.visible_len() > 0 {
+                if self.active_pane().tabs.browser().searching() || self.active_pane().tabs.browser().visible_len() > 0
+                {
                     return None;
                 }
-                let (role, caption) = match self.browser.location() {
+                let (role, caption) = match self.active_pane().tabs.browser().location() {
                     Location::Recent => (CLOCK_ROLE, "No recent files"),
                     Location::Starred => (STAR_ROLE, "Nothing starred yet"),
                     Location::Directory(path)
@@ -462,18 +495,19 @@ impl ShellRuntime {
 
     /// Keep one spinner timer alive while a load or search is running.
     pub(super) fn ensure_spinner(&mut self, app: &App) {
-        if self.spinner_timer.is_some() {
+        if self.active_pane_mut().spinner_timer.is_some() {
             return;
         }
         let proxy = self.proxy.clone();
-        self.spinner_timer = Some(app.set_timeout(SPIN_INTERVAL, move |_| {
-            let _ = proxy.send(super::RuntimeEvent::SpinnerTick);
+        let side = self.active_side();
+        self.active_pane_mut().spinner_timer = Some(app.set_timeout(SPIN_INTERVAL, move |_| {
+            let _ = proxy.send(super::RuntimeEvent::SpinnerTick { side });
         }));
     }
 
     /// Stop the spinner timer, if one is running.
     pub(super) fn stop_spinner(&mut self, app: &App) {
-        if let Some(timer) = self.spinner_timer.take() {
+        if let Some(timer) = self.active_pane_mut().spinner_timer.take() {
             app.cancel_timer(timer);
         }
     }

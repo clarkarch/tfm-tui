@@ -213,6 +213,13 @@ pub enum Target {
     },
     /// The terminal drawer.
     Terminal,
+    /// One tab chip: dropping a folder there navigates that tab to it.
+    Tab {
+        /// The flat tab index in the active pane.
+        index: usize,
+        /// The folder to open in that tab.
+        path: PathBuf,
+    },
 }
 
 impl Target {
@@ -221,7 +228,7 @@ impl Target {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Folder { path, .. } => Some(path),
-            Self::Place { .. } | Self::Terminal => None,
+            Self::Place { .. } | Self::Terminal | Self::Tab { .. } => None,
         }
     }
 

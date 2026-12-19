@@ -117,6 +117,12 @@ impl PreviewState {
         self.generation
     }
 
+    /// The target the shared preview currently follows, for a mounted test.
+    #[cfg(test)]
+    pub(super) fn target_path(&self) -> Option<&Path> {
+        self.target.path()
+    }
+
     /// The newest read's key, for a mounted runtime test.
     #[cfg(test)]
     pub(super) fn content_key(&self) -> Option<&ContentKey> {
@@ -286,7 +292,7 @@ impl ShellRuntime {
 
     /// The visible listing entry one path names, when the listing owns it.
     fn entry_at(&self, path: &Path) -> Option<&Entry> {
-        self.browser.visible_entries().into_iter().find(|entry| entry.path == path)
+        self.active_pane().tabs.browser().visible_entries().into_iter().find(|entry| entry.path == path)
     }
 
     /// The browser facts one preview resolves from.
@@ -294,7 +300,7 @@ impl ShellRuntime {
     /// The listing already knows the kind, so a stat only runs for a path the
     /// listing does not own (a search hit or a just-navigated entry).
     fn focused_target(&self) -> Option<(PathBuf, bool)> {
-        let Focus::Entry { path, .. } = self.browser.focus() else {
+        let Focus::Entry { path, .. } = self.active_pane().tabs.browser().focus() else {
             return None;
         };
         let listed = self.entry_at(path).map(|entry| entry.kind);
@@ -313,8 +319,8 @@ impl ShellRuntime {
         let target = resolve_target(
             self.state.preview_open(),
             focused.as_ref().map(|(path, folder)| (path.as_path(), *folder)),
-            self.browser.selection().len(),
-            self.browser.location(),
+            self.active_pane_mut().tabs.browser().selection().len(),
+            self.active_pane_mut().tabs.browser().location(),
         );
         let changed = self.preview.set_target(target);
         if changed {
@@ -558,9 +564,33 @@ impl ShellRuntime {
         }
         let fit = self.thumbs.image_fit();
         let raster_generation = self.icon_runtime.generation();
-        let mounted = self.view.preview_mut().image_mut().mount_thumbnail(pixels, fit, raster_generation);
+        let shade = self.icon_runtime.scrim_shade();
+        let image = self.view.preview_mut().image_mut();
+        image.set_scrim_shade(shade);
+        let mounted = image.mount_thumbnail(pixels, fit, raster_generation);
         if mounted.is_ok() {
             self.preview.thumbnail = Some(key.clone());
+            self.view.preview_mut().show_image();
+        }
+    }
+
+    /// Re-mount the visible preview thumbnail after the scrim shade changed.
+    ///
+    /// The pixels come from the unshaded cache; only the mounted copy carries
+    /// the new shade, so the scrim never rewrites the shared cache.
+    pub(super) fn remount_preview_thumbnail(&mut self) {
+        let Some(key) = self.preview.thumbnail.clone() else {
+            return;
+        };
+        let Some(pixels) = self.thumbs.cached_pixels(&key) else {
+            return;
+        };
+        let fit = self.thumbs.image_fit();
+        let raster_generation = self.icon_runtime.generation();
+        let shade = self.icon_runtime.scrim_shade();
+        let image = self.view.preview_mut().image_mut();
+        image.set_scrim_shade(shade);
+        if image.mount_thumbnail(&pixels, fit, raster_generation).is_ok() {
             self.view.preview_mut().show_image();
         }
     }

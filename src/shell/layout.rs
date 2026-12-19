@@ -5,6 +5,12 @@
 //! instead of repeating border and padding arithmetic.
 
 use crate::config::UiStyle;
+use crate::panes::layout::PaneSide;
+
+/// The narrowest a file pane may paint before the split collapses visually.
+pub(crate) const MIN_PANE_WIDTH: u16 = 24;
+/// The cells between two file panes.
+pub(crate) const PANE_GUTTER: u16 = 1;
 
 /// The terminal size used by the shell layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +52,49 @@ impl TerminalSpace {
     /// Whether the drawer reserves rows outside the file region.
     const fn takes_workspace_rows(self) -> bool {
         matches!(self, Self::WorkspaceDrawer)
+    }
+}
+
+/// How the file region is divided between the panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneColumns {
+    /// One pane takes the whole file region.
+    Single {
+        /// The file region width in cells.
+        width: u16,
+    },
+    /// Two panes with one gutter between them.
+    Split {
+        /// The left pane width in cells.
+        left: u16,
+        /// The right pane width in cells.
+        right: u16,
+    },
+}
+
+impl PaneColumns {
+    /// Divide one content width. The split survives only when both panes keep
+    /// the minimum width and the gutter fits; the remainder always goes to the
+    /// right pane so the left width is stable as the terminal resizes by one.
+    pub(crate) const fn resolve(content: u16, split: bool) -> Self {
+        if split && content >= MIN_PANE_WIDTH * 2 + PANE_GUTTER {
+            let left = (content - PANE_GUTTER) / 2;
+            Self::Split { left, right: content - PANE_GUTTER - left }
+        } else {
+            Self::Single { width: content }
+        }
+    }
+
+    /// The width of one pane. A single column gives the whole width to the
+    /// first pane and nothing to the hidden second one.
+    pub(crate) const fn width(self, side: PaneSide) -> u16 {
+        match self {
+            Self::Single { width } => width,
+            Self::Split { left, right } => match side {
+                PaneSide::First => left,
+                PaneSide::Second => right,
+            },
+        }
     }
 }
 
@@ -170,25 +219,53 @@ impl ShellLayout {
         terminal_open: bool,
         ui_style: UiStyle,
         status_rows: u16,
+        tab_rows: u16,
+    ) -> (u16, u16) {
+        self.pane_content_size(viewport, false, PaneSide::First, terminal_open, ui_style, status_rows, tab_rows)
+    }
+
+    /// The file region divided between the panes after the side regions.
+    #[must_use]
+    pub(crate) fn file_columns(self, viewport: ShellViewport, split: bool) -> PaneColumns {
+        let mut content = viewport.width;
+        if self.shows_sidebar() {
+            content = content.saturating_sub(self.sidebar_width);
+        }
+        if self.shows_preview() {
+            content = content.saturating_sub(self.preview_width);
+        }
+        PaneColumns::resolve(content, split)
+    }
+
+    /// The usable content size of one file pane.
+    ///
+    /// The width comes from [`Self::file_columns`] for the requested side; the
+    /// height and chrome are shared, only the width differs per pane.
+    #[must_use]
+    #[allow(clippy::too_many_arguments, reason = "one geometry formula, each input a distinct layout fact")]
+    #[allow(clippy::fn_params_excessive_bools, reason = "terminal_open and split are independent layout facts")]
+    pub(crate) fn pane_content_size(
+        self,
+        viewport: ShellViewport,
+        split: bool,
+        side: PaneSide,
+        terminal_open: bool,
+        ui_style: UiStyle,
+        status_rows: u16,
+        tab_rows: u16,
     ) -> (u16, u16) {
         let (horizontal_chrome, vertical_chrome) = match ui_style {
             UiStyle::Solid => (2, 0),
             UiStyle::Outline => (4, 2),
         };
-        let mut width = viewport.width;
-        if self.shows_sidebar() {
-            width = width.saturating_sub(self.sidebar_width);
-        }
-        if self.shows_preview() {
-            width = width.saturating_sub(self.preview_width);
-        }
-        let width = width.saturating_sub(horizontal_chrome);
+        let width = self.file_columns(viewport, split).width(side).saturating_sub(horizontal_chrome);
         let height = viewport
             .height
             .saturating_sub(GLOBAL_CHROME_ROWS)
             .saturating_sub(if terminal_open { self.terminal_height } else { 0 })
             .saturating_sub(1)
             .saturating_sub(status_rows)
+            .saturating_sub(tab_rows)
             .saturating_sub(vertical_chrome);
         (width, height)
     }
@@ -227,19 +304,29 @@ impl ShellLayout {
     /// The bar spans the file area inside its border but outside its padding,
     /// so text never paints under a pad or past the region.
     #[must_use]
+    #[cfg(test)]
     pub(crate) fn status_content_width(self, viewport: ShellViewport, ui_style: UiStyle, padding: u16) -> u16 {
+        self.pane_status_content_width(viewport, false, PaneSide::First, ui_style, padding)
+    }
+
+    /// The status bar's usable text width inside one pane.
+    ///
+    /// The bar spans its own pane, so a split gives each side half the file
+    /// region minus the gutter and its own border and padding.
+    #[must_use]
+    pub(crate) fn pane_status_content_width(
+        self,
+        viewport: ShellViewport,
+        split: bool,
+        side: PaneSide,
+        ui_style: UiStyle,
+        padding: u16,
+    ) -> u16 {
         let border = match ui_style {
             UiStyle::Solid => 0,
             UiStyle::Outline => 2,
         };
-        let mut width = viewport.width;
-        if self.shows_sidebar() {
-            width = width.saturating_sub(self.sidebar_width);
-        }
-        if self.shows_preview() {
-            width = width.saturating_sub(self.preview_width);
-        }
-        width.saturating_sub(border).saturating_sub(padding.saturating_mul(2))
+        self.file_columns(viewport, split).width(side).saturating_sub(border).saturating_sub(padding.saturating_mul(2))
     }
 }
 
@@ -495,13 +582,13 @@ pub(crate) fn file_bar_geometry(
     layout: ShellLayout,
     ui_style: UiStyle,
     notice_visible: bool,
-    top_status_rows: u16,
+    above_bar_rows: u16,
 ) -> (u16, u16, u16) {
     let border = u16::from(matches!(ui_style, UiStyle::Outline));
     let sidebar_left = if layout.shows_sidebar() { layout.sidebar_width() } else { 0 };
     let x = sidebar_left.saturating_add(border).saturating_add(1);
-    let y = u16::from(notice_visible).saturating_add(border).saturating_add(top_status_rows);
-    let width = layout.file_content_size(viewport, false, ui_style, 0).0;
+    let y = u16::from(notice_visible).saturating_add(border).saturating_add(above_bar_rows);
+    let width = layout.file_content_size(viewport, false, ui_style, 0, 0).0;
     (x, y, width)
 }
 
@@ -522,13 +609,13 @@ pub(crate) fn sort_popup_position(
     layout: ShellLayout,
     ui_style: UiStyle,
     notice_visible: bool,
-    top_status_rows: u16,
+    above_bar_rows: u16,
     sort_width: u16,
     search_box_width: u16,
     popup_width: u16,
     popup_height: u16,
 ) -> (u16, u16) {
-    let (x, y, bar_width) = file_bar_geometry(viewport, layout, ui_style, notice_visible, top_status_rows);
+    let (x, y, bar_width) = file_bar_geometry(viewport, layout, ui_style, notice_visible, above_bar_rows);
     // The search control is the rightmost tool, so the sort control sits one
     // gap and one icon slot in from the right edge, plus the search box while
     // it is open.
@@ -570,9 +657,11 @@ pub(crate) fn screen_cell(value: f64) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        FloatingLayoutProfile, FloatingPanelKind, ShellLayout, ShellViewport, TerminalSpace, floating_panel_layout,
+        FloatingLayoutProfile, FloatingPanelKind, MIN_PANE_WIDTH, PANE_GUTTER, PaneColumns, ShellLayout, ShellViewport,
+        TerminalSpace, floating_panel_layout,
     };
     use crate::config::UiStyle;
+    use crate::panes::layout::PaneSide;
     #[test]
     fn portrait_panels_keep_their_width_and_follow_their_content_height() {
         let viewport = ShellViewport { width: 100, height: 30 };
@@ -650,6 +739,49 @@ mod tests {
         assert!(root.top + root.height <= viewport.height);
         assert!(settings.left + settings.width <= viewport.width);
         assert!(settings.top + settings.height <= viewport.height);
+    }
+
+    #[test]
+    fn a_split_divides_the_content_with_a_gutter_and_the_remainder_on_the_right() {
+        let breakpoint = MIN_PANE_WIDTH * 2 + PANE_GUTTER;
+        assert_eq!(
+            PaneColumns::resolve(breakpoint, true),
+            PaneColumns::Split { left: MIN_PANE_WIDTH, right: MIN_PANE_WIDTH },
+            "the exact breakpoint splits evenly"
+        );
+        assert_eq!(
+            PaneColumns::resolve(breakpoint - 1, true),
+            PaneColumns::Single { width: breakpoint - 1 },
+            "one cell under the breakpoint is a single pane"
+        );
+        assert_eq!(PaneColumns::resolve(50, true), PaneColumns::Split { left: 24, right: 25 }, "odd width, right");
+        assert_eq!(PaneColumns::resolve(51, true), PaneColumns::Split { left: 25, right: 25 }, "odd width, even");
+        assert_eq!(PaneColumns::resolve(100, true), PaneColumns::Split { left: 49, right: 50 });
+        let split = PaneColumns::resolve(51, true);
+        assert_eq!(split.width(PaneSide::First) + split.width(PaneSide::Second) + PANE_GUTTER, 51);
+    }
+
+    #[test]
+    fn a_collapsed_split_paints_one_pane_and_ignores_the_second() {
+        let single = PaneColumns::resolve(40, true);
+        assert_eq!(single, PaneColumns::Single { width: 40 });
+        assert_eq!(single.width(PaneSide::First), 40);
+        assert_eq!(single.width(PaneSide::Second), 40);
+        assert_eq!(PaneColumns::resolve(40, false), PaneColumns::Single { width: 40 }, "split off stays single");
+    }
+
+    #[test]
+    fn the_file_columns_follow_the_visible_side_regions() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            true,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
+        );
+        let content = 120 - crate::config::SIDEBAR_WIDTH_DEFAULT - crate::config::PREVIEW_WIDTH_DEFAULT;
+        assert_eq!(layout.file_columns(viewport, true), PaneColumns::resolve(content, true));
     }
 
     #[test]
@@ -831,15 +963,15 @@ mod tests {
             crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
-        let (width, height) = layout.file_content_size(viewport, false, UiStyle::Solid, 0);
+        let (width, height) = layout.file_content_size(viewport, false, UiStyle::Solid, 0, 0);
         assert_eq!(width, 120 - 24 - 40 - 2);
         assert_eq!(height, 24 - 1 - 1);
 
-        let (outline_width, outline_height) = layout.file_content_size(viewport, false, UiStyle::Outline, 0);
+        let (outline_width, outline_height) = layout.file_content_size(viewport, false, UiStyle::Outline, 0, 0);
         assert_eq!(outline_width, width - 2);
         assert_eq!(outline_height, height - 2);
 
-        let (_, with_terminal) = layout.file_content_size(viewport, true, UiStyle::Solid, 0);
+        let (_, with_terminal) = layout.file_content_size(viewport, true, UiStyle::Solid, 0, 0);
         assert_eq!(with_terminal, height - layout.terminal_height());
     }
 
@@ -875,6 +1007,19 @@ mod tests {
     }
 
     #[test]
+    fn the_tab_strip_takes_one_row_from_the_file_body_and_pushes_the_bar_down() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
+        let without = layout.file_content_size(viewport, false, UiStyle::Solid, 0, 0);
+        let with = layout.file_content_size(viewport, false, UiStyle::Solid, 0, 1);
+        assert_eq!(with.1.saturating_add(1), without.1, "one strip row comes out of the body");
+
+        let (_, bar_y, _) = file_bar_geometry(viewport, layout, UiStyle::Solid, false, 0);
+        let (_, strip_y, _) = file_bar_geometry(viewport, layout, UiStyle::Solid, false, 1);
+        assert_eq!(strip_y, bar_y.saturating_add(1), "the bar follows the strip down");
+    }
+
+    #[test]
     fn file_content_subtracts_the_status_row() {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
@@ -885,10 +1030,28 @@ mod tests {
             crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
-        let without = layout.file_content_size(viewport, false, UiStyle::Solid, 0);
+        let without = layout.file_content_size(viewport, false, UiStyle::Solid, 0, 0);
         let without = without.1;
-        let with_status = layout.file_content_size(viewport, false, UiStyle::Solid, 1);
+        let with_status = layout.file_content_size(viewport, false, UiStyle::Solid, 1, 0);
         assert_eq!(with_status.1 + 1, without);
+    }
+
+    #[test]
+    fn a_split_gives_each_pane_its_own_status_width() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            false,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
+        );
+        let content = 120 - crate::config::SIDEBAR_WIDTH_DEFAULT;
+        let left = layout.pane_status_content_width(viewport, true, PaneSide::First, UiStyle::Solid, 1);
+        let right = layout.pane_status_content_width(viewport, true, PaneSide::Second, UiStyle::Solid, 1);
+        assert_eq!(left, (content - PANE_GUTTER) / 2 - 2);
+        assert_eq!(right, content - PANE_GUTTER - (content - PANE_GUTTER) / 2 - 2);
+        assert!(left < layout.status_content_width(viewport, UiStyle::Solid, 1), "the split is narrower");
     }
 
     #[test]
@@ -918,7 +1081,7 @@ mod tests {
             crate::config::TERMINAL_HEIGHT_DEFAULT,
         );
 
-        let (width, height) = layout.file_content_size(viewport, true, UiStyle::Outline, 0);
+        let (width, height) = layout.file_content_size(viewport, true, UiStyle::Outline, 0, 0);
         assert_eq!(width, 10 - 4);
         assert_eq!(height, 0);
     }

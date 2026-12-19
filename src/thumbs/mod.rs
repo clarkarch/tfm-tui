@@ -271,6 +271,8 @@ pub type ThumbnailPixels = RgbaPixels;
 pub enum ThumbnailSlot {
     /// One mounted row or tile.
     File {
+        /// The pane that owns the view.
+        side: crate::panes::layout::PaneSide,
         /// The owning view.
         view: crate::browser::ViewMode,
         /// The mounted index inside that view.
@@ -283,8 +285,8 @@ pub enum ThumbnailSlot {
 impl ThumbnailSlot {
     /// Build one file-view slot.
     #[must_use]
-    pub const fn file(view: crate::browser::ViewMode, index: u32) -> Self {
-        Self::File { view, index }
+    pub const fn file(side: crate::panes::layout::PaneSide, view: crate::browser::ViewMode, index: u32) -> Self {
+        Self::File { side, view, index }
     }
 }
 

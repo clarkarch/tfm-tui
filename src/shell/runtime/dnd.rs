@@ -142,8 +142,9 @@ fn incoming_hover(
 ) {
     if runtime.dnd.session_payload().is_some() {
         let point = cell(meta);
-        runtime.dnd_hover_crumb =
-            point.and_then(|(column, row)| runtime.top_bar.droppable_crumb(column, row)).map(|(index, _)| index);
+        runtime.dnd_hover_crumb = point
+            .and_then(|(column, row)| runtime.active_pane_mut().top_bar.droppable_crumb(column, row))
+            .map(|(index, _)| index);
         let target = point.and_then(|(column, row)| runtime.drop_target(column, row));
         self_hover(runtime, app, target, point);
         match point {
@@ -176,7 +177,7 @@ fn incoming_drop(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, p
     }
     let index = offered_index(payload);
     runtime.dnd.log(&format!("incoming drop mime={index:?}"));
-    if !matches!(runtime.browser.location(), Location::Directory(_)) {
+    if !matches!(runtime.active_pane_mut().tabs.browser().location(), Location::Directory(_)) {
         runtime.dnd.log("incoming drop in a virtual location");
         write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
         feed(runtime, app, DndEvent::Incoming(IncomingEvent::Leave));
@@ -349,12 +350,19 @@ pub(super) fn self_drop(runtime: &mut ShellRuntime, app: &App, target: Option<Ta
                 write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
             }
         }
+        Some(Target::Tab { index, path }) => {
+            write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
+            runtime.dnd.log(&format!("self drop on tab {index} opens {}", path.display()));
+            runtime.select_tab(app, index);
+            runtime.navigate_fresh(app, Location::Directory(path), None);
+        }
         Some(target) => {
             let Some(destination) = super::gesture::resolve_drop_target(runtime, &target) else {
                 runtime.dnd.log("self drop target vanished");
                 write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
                 return;
             };
+            runtime.activate_for_destination(app, &destination);
             let payload = runtime.dnd.session_payload().cloned().unwrap_or_default();
             if payload.any_member() {
                 super::archive::member_self_drop(runtime, app, &target, &destination, &payload);
@@ -436,7 +444,7 @@ fn land(runtime: &mut ShellRuntime, app: &App, paths: Vec<PathBuf>) {
         runtime.trash_paths(app, paths, staging);
         return;
     }
-    let Location::Directory(cwd) = runtime.browser.location() else {
+    let Location::Directory(cwd) = runtime.active_pane_mut().tabs.browser().location() else {
         runtime.push_info(app, "Can't drop: the target is not a folder.");
         return;
     };
@@ -517,6 +525,7 @@ fn target_label(target: &Target) -> &str {
         Target::Folder { path, .. } => path.to_str().unwrap_or("folder"),
         Target::Place { key, .. } => key.label.as_str(),
         Target::Terminal => "terminal",
+        Target::Tab { .. } => "tab",
     }
 }
 

@@ -10,6 +10,7 @@ use crate::fs::location::Location;
 use crate::keys::capture::CaptureEvent;
 use crate::notify::{ToastDraft, ToastId};
 use crate::ops::OpEvent;
+use crate::panes::layout::PaneSide;
 use crate::places::DeviceProbe;
 use crate::shell::notify_view::ProgressAction;
 use crate::shell::state::{MenuOpenSource, ShellEvent};
@@ -26,6 +27,13 @@ pub(crate) enum RuntimeEvent {
     State(ShellEvent),
     /// A resolved core action.
     Action(crate::keys::action::Action),
+    /// One pointer input from the tab strip.
+    Tab {
+        /// The pane whose strip sent it.
+        side: PaneSide,
+        /// The input.
+        input: crate::shell::tab_strip_view::TabInput,
+    },
     /// Persist one keybinding change.
     KeyChange(ConfigChange),
     /// One pressed key while a binding capture is active.
@@ -50,31 +58,62 @@ pub(crate) enum RuntimeEvent {
     ConfigWatch,
     /// The retry delay after a failed save expired.
     ConfigRetry,
+    /// The session-save debounce came due.
+    SessionSaveDue {
+        /// The stamped generation.
+        generation: u64,
+    },
+    /// One session write settled.
+    SessionSaved {
+        /// The stamped generation.
+        generation: u64,
+        /// The failure text, when the write failed.
+        result: Result<(), String>,
+    },
     /// The folder watch should drain its fd.
     FolderPoll {
+        /// The pane that owns the watch.
+        side: PaneSide,
         /// The arm generation.
         generation: u64,
     },
     /// The folder watch's settle delay expired.
     FolderChangedDue {
+        /// The pane that owns the watch.
+        side: PaneSide,
         /// The arm generation.
         generation: u64,
         /// The strongest change gathered.
         kind: crate::fs::watch::RefreshKind,
     },
     /// The pointer entered or left a file tile or row.
-    FileHover(Option<usize>),
+    FileHover {
+        /// The pane that owns the row.
+        side: PaneSide,
+        /// The hovered index, or `None`.
+        index: Option<usize>,
+    },
     /// A file view's scroll moved and its window changed.
     ///
     /// It carries no position because the handler reads the live scroll
     /// position. The entered rows mount with a blank label for the frame that
     /// moved them, so an icon can trail by one frame until the next sync
     /// presents it.
-    FileViewScrolled(crate::browser::ViewMode),
+    FileViewScrolled {
+        /// The pane that owns the view.
+        side: PaneSide,
+        /// The view that scrolled.
+        view: crate::browser::ViewMode,
+    },
     /// The empty file-area background was clicked.
-    FileEmptyClick,
+    FileEmptyClick {
+        /// The pane that was clicked.
+        side: PaneSide,
+    },
     /// A left press landed on a file tile or row.
     FilePress {
+        /// The pane that owns the row.
+        side: PaneSide,
         /// The index of the entry in the visible listing.
         index: usize,
         /// The modifiers held during the press.
@@ -86,6 +125,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// The pointer moved while a row holds the press.
     FileDrag {
+        /// The pane that owns the row.
+        side: PaneSide,
         /// The pointer column.
         column: u16,
         /// The pointer row.
@@ -93,6 +134,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// A left button was released after a row press.
     FileRelease {
+        /// The pane that owns the row.
+        side: PaneSide,
         /// The pointer column.
         column: u16,
         /// The pointer row.
@@ -100,6 +143,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// A left press landed on the empty file-area background.
     BackgroundPress {
+        /// The pane that owns the background.
+        side: PaneSide,
         /// The pointer column.
         column: u16,
         /// The pointer row.
@@ -118,6 +163,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// The pointer moved while the file-area background holds the press.
     BackgroundDrag {
+        /// The pane that owns the background.
+        side: PaneSide,
         /// The pointer column.
         column: u16,
         /// The pointer row.
@@ -125,6 +172,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// A left button was released after a background press.
     BackgroundRelease {
+        /// The pane that owns the background.
+        side: PaneSide,
         /// The pointer column.
         column: u16,
         /// The pointer row.
@@ -148,6 +197,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// A file tile or row was right-clicked.
     ContextClick {
+        /// The pane that owns the row.
+        side: PaneSide,
         /// The visible index.
         index: usize,
         /// The pointer column.
@@ -157,6 +208,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// The empty file-area background was right-clicked.
     ContextEmptyClick {
+        /// The pane that owns the background.
+        side: PaneSide,
         /// The pointer column.
         column: u16,
         /// The pointer row.
@@ -285,6 +338,8 @@ pub(crate) enum RuntimeEvent {
     StatusBarClick,
     /// A status transient timer came due.
     StatusBarTransientExpired {
+        /// The pane whose status bar armed it.
+        side: PaneSide,
         /// The generation the timer was stamped with.
         generation: u64,
     },
@@ -342,9 +397,14 @@ pub(crate) enum RuntimeEvent {
     /// The search box submitted.
     SearchSubmit,
     /// One spinner frame elapsed.
-    SpinnerTick,
+    SpinnerTick {
+        /// The pane whose spinner is running.
+        side: PaneSide,
+    },
     /// A debounced search came due.
     SearchDue {
+        /// The pane that owns the search.
+        side: PaneSide,
         /// The stamped generation.
         generation: u64,
     },
@@ -367,6 +427,8 @@ pub(crate) enum RuntimeEvent {
     ProtocolDeadline,
     /// A filter rank worker settled.
     FilterRanked {
+        /// The pane that owns the search.
+        side: PaneSide,
         /// The stamped search generation.
         generation: u64,
         /// The listing generation the job ranked.
@@ -376,6 +438,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// One streamed batch of recursive search hits.
     SearchBatch {
+        /// The pane that owns the search.
+        side: PaneSide,
         /// The stamped search generation.
         generation: u64,
         /// The hits found since the last batch.
@@ -385,6 +449,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// A search worker settled.
     SearchSettled {
+        /// The pane that owns the search.
+        side: PaneSide,
         /// The stamped generation.
         generation: u64,
         /// The walk outcome.
@@ -392,6 +458,10 @@ pub(crate) enum RuntimeEvent {
     },
     /// A listing worker produced one page.
     ListingBatch {
+        /// The pane that owns the load.
+        side: PaneSide,
+        /// The pane epoch that owns the load.
+        epoch: u64,
         /// The stamped listing generation.
         generation: u64,
         /// The page entries, in the order the scan read them.
@@ -401,6 +471,10 @@ pub(crate) enum RuntimeEvent {
     },
     /// A listing worker failed.
     ListingFailed {
+        /// The pane that owns the load.
+        side: PaneSide,
+        /// The pane epoch that owns the load.
+        epoch: u64,
         /// The stamped listing generation.
         generation: u64,
         /// The typed listing error.
@@ -408,6 +482,10 @@ pub(crate) enum RuntimeEvent {
     },
     /// The loading delay expired for one generation.
     LoadingPlaceholderDue {
+        /// The pane that owns the load.
+        side: PaneSide,
+        /// The pane epoch that owns the load.
+        epoch: u64,
         /// The stamped listing generation.
         generation: u64,
     },
@@ -489,11 +567,19 @@ pub(crate) enum RuntimeEvent {
     },
     /// The stats debounce came due.
     StatsDue {
+        /// The pane that owns the load.
+        side: PaneSide,
+        /// The pane epoch that owns the load.
+        epoch: u64,
         /// The stamped listing generation.
         generation: u64,
     },
     /// A stats worker settled.
     StatsSettled {
+        /// The pane that owns the load.
+        side: PaneSide,
+        /// The pane epoch that owns the load.
+        epoch: u64,
         /// The stamped listing generation.
         generation: u64,
         /// One patch per stat'ed path.

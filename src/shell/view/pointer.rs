@@ -4,13 +4,18 @@
 //! machine, and the row handlers do their own work; this module only answers
 //! "which region owns this cell" so a press that hit no widget can still move
 //! the keyboard. Every claim carries the region, never a row: a navigation may
-//! replace the listing under a press.
+//! replace the listing under a press. The file region is two panes, so a press
+//! resolves the pane by its own rectangle before anything resolves a row.
 
 use super::ShellView;
+use crate::panes::layout::PaneSide;
 use crate::shell::layout::point_inside;
 use crate::shell::runtime::RuntimeEvent;
 use crate::shell::state::{ShellEvent, WorkspaceRegion};
 use opentui::prelude::{AppProxy, MouseButton, MouseEventKind, View, Widget};
+
+/// Both sides in paint order.
+const SIDES: [PaneSide; 2] = [PaneSide::First, PaneSide::Second];
 
 impl ShellView {
     /// Whether one cell sits inside the open terminal drawer.
@@ -18,9 +23,15 @@ impl ShellView {
         self.terminal.is_visible() && point_inside(self.terminal.rect(), column, row)
     }
 
-    /// Whether one cell sits inside the status bar.
-    pub(crate) fn status_contains_point(&self, column: u16, row: u16) -> bool {
-        self.status.enabled() && self.files.status.is_visible() && point_inside(self.files.status.rect(), column, row)
+    /// The pane whose status bar holds one cell.
+    pub(crate) fn status_contains_point(&self, column: u16, row: u16) -> Option<PaneSide> {
+        if !self.status.enabled() {
+            return None;
+        }
+        SIDES.into_iter().find(|side| {
+            let files = self.file_area(*side);
+            files.root.is_visible() && files.status.is_visible() && point_inside(files.status.rect(), column, row)
+        })
     }
 
     /// Whether one cell sits inside the Places sidebar.
@@ -28,9 +39,12 @@ impl ShellView {
         self.sidebar.root.is_visible() && point_inside(self.sidebar.root.rect(), column, row)
     }
 
-    /// Whether one cell sits inside the file region, bars included.
-    pub(crate) fn files_contains_point(&self, column: u16, row: u16) -> bool {
-        self.files.root.is_visible() && point_inside(self.files.root.rect(), column, row)
+    /// The pane whose file region holds one cell, bars included.
+    pub(crate) fn files_contains_point(&self, column: u16, row: u16) -> Option<PaneSide> {
+        SIDES.into_iter().find(|side| {
+            let files = self.file_area(*side);
+            files.root.is_visible() && point_inside(files.root.rect(), column, row)
+        })
     }
 
     /// Whether one cell sits inside the preview pane.
@@ -44,22 +58,32 @@ impl ShellView {
 /// A press claims the region so focus moves even when it lands on a surface
 /// with no handler of its own (the empty-state message, the directory bar, the
 /// padding). A row press stops propagation before reaching here and claims the
-/// region in the gesture instead.
-pub(super) fn attach_click_handlers(sidebar: &View, files: &View, preview: &View, terminal: &View, proxy: &AppProxy) {
+/// region in the gesture instead. Each file pane claims itself, so a click in
+/// the second pane also makes it the active one.
+pub(super) fn attach_click_handlers(
+    sidebar: &View,
+    files: [&View; 2],
+    preview: &View,
+    terminal: &View,
+    proxy: &AppProxy,
+) {
     let sidebar_proxy = proxy.clone();
     sidebar.on_click(move |_, _| {
         let _ = sidebar_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar)));
     });
-    let files_press_proxy = proxy.clone();
-    files.on_mouse(move |_, event| {
-        if event.kind == MouseEventKind::Down(MouseButton::Left) {
-            let _ = files_press_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Files)));
-        }
-    });
-    let files_proxy = proxy.clone();
-    files.on_click(move |_, _| {
-        let _ = files_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Files)));
-    });
+    for (index, view) in files.into_iter().enumerate() {
+        let side = if index == 0 { PaneSide::First } else { PaneSide::Second };
+        let press_proxy = proxy.clone();
+        view.on_mouse(move |_, event| {
+            if event.kind == MouseEventKind::Down(MouseButton::Left) {
+                let _ = press_proxy.send(RuntimeEvent::State(ShellEvent::FocusPane(side)));
+            }
+        });
+        let click_proxy = proxy.clone();
+        view.on_click(move |_, _| {
+            let _ = click_proxy.send(RuntimeEvent::State(ShellEvent::FocusPane(side)));
+        });
+    }
     let preview_proxy = proxy.clone();
     preview.on_click(move |_, _| {
         let _ = preview_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Preview)));

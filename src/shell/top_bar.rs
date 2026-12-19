@@ -340,7 +340,7 @@ pub(crate) struct TopBarModel<'a> {
     pub notice_visible: bool,
     /// Status rows sitting above the directory bar, zero unless the bar is at
     /// the top.
-    pub top_status_rows: u16,
+    pub above_bar_rows: u16,
 }
 
 /// The framework inputs for one top-bar sync pass.
@@ -629,7 +629,7 @@ impl TopBarView {
             model.layout,
             model.ui_style,
             model.notice_visible,
-            model.top_status_rows,
+            model.above_bar_rows,
         );
         let editing = matches!(model.toolbar, Some(ToolbarMode::PathEditor { .. }));
         let searching = matches!(model.toolbar, Some(ToolbarMode::Search));
@@ -906,7 +906,7 @@ impl TopBarView {
             model.layout,
             model.ui_style,
             model.notice_visible,
-            model.top_status_rows,
+            model.above_bar_rows,
             SORT_ICON_WIDTH,
             search_width,
             popup_width,

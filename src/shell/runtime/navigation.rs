@@ -135,19 +135,21 @@ impl ShellRuntime {
                 | BrowserEvent::CloseSearch
                 | BrowserEvent::ActivateSearch
         ) {
-            self.hovered = None;
-            self.thumbs.clear_slots();
+            self.active_pane_mut().hovered = None;
+            let side = self.active_side();
+            self.thumbs.clear_pane(side);
         }
-        let search_generation = self.browser.search_generation();
-        let generation = self.browser.listing_generation();
-        let effect = self.browser.transition(event);
-        if self.browser.listing_generation() != generation {
+        let search_generation = self.active_pane_mut().tabs.browser().search_generation();
+        let generation = self.active_pane_mut().tabs.browser().listing_generation();
+        let effect = self.active_pane_mut().tabs.browser_mut().transition(event);
+        let next_generation = self.active_pane_mut().tabs.browser().listing_generation();
+        if next_generation != generation {
             self.cancel_listing_scan(app);
-            self.reset_stats(self.browser.listing_generation());
+            self.reset_stats(next_generation);
         }
         // A new query and a close both bump the generation; anything stamped
         // with the old one must not land.
-        if self.browser.search_generation() != search_generation {
+        if self.active_pane_mut().tabs.browser().search_generation() != search_generation {
             self.cancel_search_work(app);
         }
         self.sync_file_area(app);
@@ -155,6 +157,7 @@ impl ShellRuntime {
         self.apply_search_effect(app, &effect);
         self.apply_browser_effect(app, effect);
         self.ensure_sort_stats(app);
+        self.schedule_session_save(app);
     }
 
     /// Enqueue one background scan and arm its placeholder delay.
@@ -168,7 +171,7 @@ impl ShellRuntime {
         self.cancel_stats_timer(app);
         self.reset_stats(generation);
         let cancel = Arc::new(AtomicBool::new(false));
-        self.listing_cancel = Some(Arc::clone(&cancel));
+        self.active_pane_mut().listing_cancel = Some(Arc::clone(&cancel));
         let delay = self.state.loading_delay_ms();
         if delay == 0 {
             self.apply_browser_event(app, BrowserEvent::LoadingPlaceholderShown { generation });
@@ -180,20 +183,22 @@ impl ShellRuntime {
             backend: Arc::clone(&self.listing_backend),
         });
         let full_stats = matches!(
-            self.browser.preferences().sort,
+            self.active_pane_mut().tabs.browser().preferences().sort,
             crate::browser::SortMode::Size | crate::browser::SortMode::Modified
         );
         if full_stats {
             // This scan carries the whole metadata pass, so no second one is
             // queued and its final page settles the pass itself.
-            self.stats_full_requested = true;
-            self.stats_full_scan = true;
+            self.active_pane_mut().stats_full_requested = true;
+            self.active_pane_mut().stats_full_scan = true;
         }
         let streamed = self.state.streamed_loading();
         let pool = self.ensure_listing_pool();
         pool.enqueue(
             super::listing::ListingJob::Scan {
                 context,
+                side: self.active_side(),
+                epoch: self.active_pane_mut().listing_epoch,
                 location,
                 generation,
                 cancel,
@@ -210,35 +215,40 @@ impl ShellRuntime {
 
     /// Keep the one listing pool, spawned on the first scan.
     fn ensure_listing_pool(&mut self) -> Arc<WorkPool<super::listing::ListingJob>> {
-        self.listing_pool.get_or_insert_with(|| Arc::new(super::listing::new_pool())).clone()
+        self.active_pane_mut().listing_pool.get_or_insert_with(|| Arc::new(super::listing::new_pool())).clone()
     }
 
     pub(super) fn arm_loading_timer(&mut self, app: &App, generation: u64, delay_ms: u16) {
         let proxy = self.proxy.clone();
+        let epoch = self.active_pane_mut().listing_epoch;
+        let side = self.active_side();
         let timer = app.set_timeout(Duration::from_millis(u64::from(delay_ms)), move |_| {
-            let _ = proxy.send(super::RuntimeEvent::LoadingPlaceholderDue { generation });
+            let _ = proxy.send(super::RuntimeEvent::LoadingPlaceholderDue { side, epoch, generation });
         });
-        self.loading_timer = Some((timer, generation));
+        self.active_pane_mut().loading_timer = Some((timer, generation));
     }
 
     /// Paint the placeholder once its delay has elapsed for the live generation.
-    pub(super) fn show_loading_placeholder(&mut self, app: &App, generation: u64) {
-        match self.loading_timer {
+    pub(super) fn show_loading_placeholder(&mut self, app: &App, epoch: u64, generation: u64) {
+        if epoch != self.active_pane_mut().listing_epoch {
+            return;
+        }
+        match self.active_pane_mut().loading_timer {
             Some((timer, stamped)) if stamped == generation => {
                 app.cancel_timer(timer);
-                self.loading_timer = None;
+                self.active_pane_mut().loading_timer = None;
             }
             // A newer timer is still armed under the newer generation.
             Some(_) | None => {}
         }
-        if self.browser.listing_generation() == generation {
+        if self.active_pane_mut().tabs.browser().listing_generation() == generation {
             self.apply_browser_event(app, BrowserEvent::LoadingPlaceholderShown { generation });
         }
     }
 
     /// Stop the armed placeholder timer and any running ticker.
     pub(super) fn cancel_loading_work(&mut self, app: &App) {
-        if let Some((timer, _)) = self.loading_timer.take() {
+        if let Some((timer, _)) = self.active_pane_mut().loading_timer.take() {
             app.cancel_timer(timer);
         }
         self.stop_spinner(app);
@@ -246,10 +256,10 @@ impl ShellRuntime {
 
     /// Mark any queued stale scan superseded and drop it from the queue.
     pub(super) fn cancel_listing_scan(&mut self, app: &App) {
-        if let Some(cancel) = self.listing_cancel.take() {
+        if let Some(cancel) = self.active_pane_mut().listing_cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        if let Some(pool) = &self.listing_pool {
+        if let Some(pool) = &self.active_pane_mut().listing_pool {
             pool.clear();
         }
         self.stop_spinner(app);
@@ -257,19 +267,19 @@ impl ShellRuntime {
 
     /// Clear the fetched and failed sets for a new generation.
     pub(super) fn reset_stats(&mut self, generation: u64) {
-        self.listing_generation = generation;
-        self.stats_fetched.clear();
-        self.stats_failed.clear();
-        self.stats_in_flight.clear();
-        self.stats_complete = false;
-        self.stats_full_requested = false;
-        self.stats_full_scan = false;
-        self.stats_invalidated = false;
+        self.active_pane_mut().listing_generation = generation;
+        self.active_pane_mut().stats_fetched.clear();
+        self.active_pane_mut().stats_failed.clear();
+        self.active_pane_mut().stats_in_flight.clear();
+        self.active_pane_mut().stats_complete = false;
+        self.active_pane_mut().stats_full_requested = false;
+        self.active_pane_mut().stats_full_scan = false;
+        self.active_pane_mut().stats_invalidated = false;
     }
 
     /// Drop the armed stats debounce.
     pub(super) fn cancel_stats_timer(&mut self, app: &App) {
-        if let Some(timer) = self.stats_timer.take() {
+        if let Some(timer) = self.active_pane_mut().stats_timer.take() {
             app.cancel_timer(timer);
         }
     }
@@ -284,14 +294,17 @@ impl ShellRuntime {
     pub(super) fn apply_listing_batch(
         &mut self,
         app: &App,
+        epoch: u64,
         generation: u64,
         entries: Vec<crate::fs::listing::Entry>,
         done: bool,
     ) {
-        if generation != self.browser.listing_generation() {
+        if epoch != self.active_pane_mut().listing_epoch
+            || generation != self.active_pane_mut().tabs.browser().listing_generation()
+        {
             return;
         }
-        let phase = self.browser.phase();
+        let phase = self.active_pane_mut().tabs.browser().phase();
         let first = matches!(phase, crate::browser::Phase::Loading { .. });
         if !first && !matches!(phase, crate::browser::Phase::Streaming { .. }) {
             // A closed or failed stream owns the generation; a late page
@@ -308,31 +321,31 @@ impl ShellRuntime {
         }
         self.apply_browser_event(app, BrowserEvent::ListingBatch { generation, entries, done });
         if done {
-            if self.stats_full_scan {
+            if self.active_pane_mut().stats_full_scan {
                 // The scan itself was the full metadata pass; every entry is
                 // already stat'ed.
-                self.stats_full_scan = false;
-                self.stats_full_requested = false;
-                if self.stats_invalidated {
+                self.active_pane_mut().stats_full_scan = false;
+                self.active_pane_mut().stats_full_requested = false;
+                if self.active_pane_mut().stats_invalidated {
                     // A metadata change landed mid-scan, so its page for that
                     // path may predate the change. Stat the window again.
-                    self.stats_invalidated = false;
-                    self.stats_complete = false;
+                    self.active_pane_mut().stats_invalidated = false;
+                    self.active_pane_mut().stats_complete = false;
                     self.request_window_stats(app);
                 } else {
-                    self.stats_complete = true;
+                    self.active_pane_mut().stats_complete = true;
                 }
             }
             // The read is over; no later sync may restart the ticker.
-            self.listing_cancel = None;
+            self.active_pane_mut().listing_cancel = None;
             super::dispatch::status::clear_progress(self, app);
             self.stop_spinner(app);
             self.settled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        } else if self.stats_full_scan {
+        } else if self.active_pane_mut().stats_full_scan {
             super::dispatch::status::show_progress(self, app, ProgressStage::Stats);
         } else {
-            let entries = self.browser.ready_entries().len();
-            let location = super::files::location_name(self.browser.location());
+            let entries = self.active_pane_mut().tabs.browser().ready_entries().len();
+            let location = super::files::location_name(self.active_pane_mut().tabs.browser().location());
             super::dispatch::status::show_progress(self, app, ProgressStage::Reading { entries, location });
         }
     }
@@ -342,18 +355,20 @@ impl ShellRuntime {
     /// The browser keeps a partial listing that already received entries and
     /// restores the rollback only when none arrived; this method never clears
     /// either itself.
-    pub(super) fn apply_listing_failed(&mut self, app: &App, generation: u64, error: ListingError) {
-        if generation != self.browser.listing_generation() {
+    pub(super) fn apply_listing_failed(&mut self, app: &App, epoch: u64, generation: u64, error: ListingError) {
+        if epoch != self.active_pane_mut().listing_epoch
+            || generation != self.active_pane_mut().tabs.browser().listing_generation()
+        {
             return;
         }
         self.cancel_loading_work(app);
         super::dispatch::status::clear_progress(self, app);
         // A failed full scan left the pass unfinished, so a restored ready
         // listing may still need one.
-        self.stats_full_requested = false;
-        self.stats_full_scan = false;
+        self.active_pane_mut().stats_full_requested = false;
+        self.active_pane_mut().stats_full_scan = false;
         // The failed read is over; no later sync may restart the ticker.
-        self.listing_cancel = None;
+        self.active_pane_mut().listing_cancel = None;
         let text = match &error {
             ListingError::Open { path, source } => {
                 format!("Couldn't open {}: {source}.", path_name(path))
@@ -375,37 +390,40 @@ impl ShellRuntime {
     pub(super) fn apply_stats_settle(
         &mut self,
         app: &App,
+        epoch: u64,
         generation: u64,
         updates: &[crate::fs::listing::StatUpdate],
         full: bool,
     ) {
-        if generation != self.browser.listing_generation() {
+        if epoch != self.active_pane_mut().listing_epoch
+            || generation != self.active_pane_mut().tabs.browser().listing_generation()
+        {
             return;
         }
         for update in updates {
-            self.stats_in_flight.remove(&update.path);
+            self.active_pane_mut().stats_in_flight.remove(&update.path);
             if update.size.is_none() && update.modified.is_none() {
-                self.stats_failed.insert(update.path.clone());
+                self.active_pane_mut().stats_failed.insert(update.path.clone());
             } else {
-                self.stats_fetched.insert(update.path.clone());
+                self.active_pane_mut().stats_fetched.insert(update.path.clone());
             }
         }
         if full {
-            self.stats_full_requested = false;
-            if self.stats_invalidated {
+            self.active_pane_mut().stats_full_requested = false;
+            if self.active_pane_mut().stats_invalidated {
                 // The pass may have stat'ed a path before a change landed, so
                 // it cannot settle the generation.
-                self.stats_invalidated = false;
-                self.stats_complete = false;
+                self.active_pane_mut().stats_invalidated = false;
+                self.active_pane_mut().stats_complete = false;
             } else {
-                self.stats_complete = true;
+                self.active_pane_mut().stats_complete = true;
             }
         }
         self.apply_browser_event(
             app,
             BrowserEvent::StatsLoaded { generation, updates: updates.to_vec(), resort: full },
         );
-        if full && !self.stats_complete {
+        if full && !self.active_pane_mut().stats_complete {
             self.request_window_stats(app);
         }
     }
@@ -413,28 +431,31 @@ impl ShellRuntime {
     /// Queue one full metadata pass when a size or modified sort needs it.
     fn ensure_sort_stats(&mut self, _app: &App) {
         if !matches!(
-            self.browser.phase(),
+            self.active_pane_mut().tabs.browser().phase(),
             crate::browser::Phase::Ready { .. } | crate::browser::Phase::Streaming { .. }
-        ) || self.stats_complete
-            || self.stats_full_requested
+        ) || self.active_pane_mut().stats_complete
+            || self.active_pane_mut().stats_full_requested
             || !matches!(
-                self.browser.preferences().sort,
+                self.active_pane_mut().tabs.browser().preferences().sort,
                 crate::browser::SortMode::Size | crate::browser::SortMode::Modified
             )
         {
             return;
         }
-        let Location::Directory(dir) = self.browser.location().clone() else {
+        let Location::Directory(dir) = self.active_pane_mut().tabs.browser().location().clone() else {
             return;
         };
-        let entries = self.browser.ready_entries();
+        let index = self.active_side().index();
+        #[allow(clippy::indexing_slicing, reason = "the side index is 0 or 1 and the array has two panes")]
+        let pane = &mut self.panes[index];
+        let entries = pane.tabs.browser().ready_entries();
         if entries.is_empty() {
-            self.stats_complete = true;
+            pane.stats_complete = true;
             return;
         }
         let names: Vec<std::ffi::OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
-        self.stats_full_requested = true;
-        self.stats_in_flight.extend(entries.iter().map(|entry| entry.path.clone()));
+        pane.stats_full_requested = true;
+        pane.stats_in_flight.extend(entries.iter().map(|entry| entry.path.clone()));
         let context = Arc::new(super::listing::ListingContext {
             proxy: self.proxy.clone(),
             backend: Arc::clone(&self.listing_backend),
@@ -444,7 +465,9 @@ impl ShellRuntime {
             super::listing::ListingJob::Stats {
                 context,
                 dir,
-                generation: self.browser.listing_generation(),
+                generation: self.active_pane_mut().tabs.browser().listing_generation(),
+                side: self.active_side(),
+                epoch: self.active_pane_mut().listing_epoch,
                 names,
                 full: true,
             },
@@ -454,13 +477,15 @@ impl ShellRuntime {
     }
 
     /// Enqueue one stat pass for the live window and selection.
-    pub(super) fn apply_stats_due(&mut self, _app: &App, generation: u64) {
-        self.stats_timer = None;
-        if generation != self.browser.listing_generation() {
+    pub(super) fn apply_stats_due(&mut self, _app: &App, epoch: u64, generation: u64) {
+        self.active_pane_mut().stats_timer = None;
+        if epoch != self.active_pane_mut().listing_epoch
+            || generation != self.active_pane_mut().tabs.browser().listing_generation()
+        {
             return;
         }
         if !matches!(
-            self.browser.phase(),
+            self.active_pane_mut().tabs.browser().phase(),
             crate::browser::Phase::Ready { .. } | crate::browser::Phase::Streaming { .. }
         ) {
             return;
@@ -469,7 +494,7 @@ impl ShellRuntime {
         if window.is_empty() && selected.is_empty() {
             return;
         }
-        let Location::Directory(dir) = self.browser.location().clone() else {
+        let Location::Directory(dir) = self.active_pane_mut().tabs.browser().location().clone() else {
             return;
         };
         let mut names = Vec::new();
@@ -490,10 +515,18 @@ impl ShellRuntime {
             backend: Arc::clone(&self.listing_backend),
         });
         let full = false;
-        self.stats_in_flight.extend(window.iter().chain(&selected).cloned());
+        self.active_pane_mut().stats_in_flight.extend(window.iter().chain(&selected).cloned());
         let pool = self.ensure_listing_pool();
         pool.enqueue(
-            super::listing::ListingJob::Stats { context, dir, generation, names, full },
+            super::listing::ListingJob::Stats {
+                context,
+                dir,
+                generation,
+                side: self.active_side(),
+                epoch: self.active_pane_mut().listing_epoch,
+                names,
+                full,
+            },
             super::listing::priority(!window.is_empty()),
             super::listing::NO_DELAY,
         );
@@ -501,47 +534,40 @@ impl ShellRuntime {
 
     /// Mounted window paths plus selected paths that still need metadata.
     pub(super) fn stat_candidates(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        if !matches!(self.browser.location(), Location::Directory(_)) {
+        let pane = self.active_pane();
+        if !matches!(pane.tabs.browser().location(), Location::Directory(_)) {
             // Virtual places already carry their stats from the store.
             return (Vec::new(), Vec::new());
         }
         // A full scan stats every page itself, so a window pass would only
         // repeat it.
-        if self.stats_complete || self.stats_full_scan {
+        if pane.stats_complete || pane.stats_full_scan {
             return (Vec::new(), Vec::new());
         }
-        let mounted = match self.browser.preferences().view {
-            crate::browser::ViewMode::List => self.list.mounted_indices(),
+        let mounted = match pane.tabs.browser().preferences().view {
+            crate::browser::ViewMode::List => pane.list.mounted_indices(),
             // A grid tile has no size column, but its window still needs the
             // stats: a folder's access badge comes from this pass, and the
             // listed size and time are the thumbnail revalidation key.
-            crate::browser::ViewMode::Grid => self.grid.mounted_indices(),
+            crate::browser::ViewMode::Grid => pane.grid.mounted_indices(),
+        };
+        let needs_stats = |path: &PathBuf| {
+            !pane.stats_fetched.contains(path)
+                && !pane.stats_failed.contains(path)
+                && !pane.stats_in_flight.contains(path)
         };
         let window: Vec<PathBuf> = mounted
             .into_iter()
             .filter_map(|index| {
-                self.browser.visible_get(usize::try_from(index).unwrap_or(usize::MAX)).map(|entry| entry.path.clone())
+                pane.tabs
+                    .browser()
+                    .visible_get(usize::try_from(index).unwrap_or(usize::MAX))
+                    .map(|entry| entry.path.clone())
             })
+            .filter(needs_stats)
             .collect();
-        let selected: Vec<PathBuf> = self
-            .browser
-            .selection()
-            .iter()
-            .filter(|path| {
-                !self.stats_fetched.contains(*path)
-                    && !self.stats_failed.contains(*path)
-                    && !self.stats_in_flight.contains(*path)
-            })
-            .cloned()
-            .collect();
-        let window: Vec<PathBuf> = window
-            .into_iter()
-            .filter(|path| {
-                !self.stats_fetched.contains(path)
-                    && !self.stats_failed.contains(path)
-                    && !self.stats_in_flight.contains(path)
-            })
-            .collect();
+        let selected: Vec<PathBuf> =
+            pane.tabs.browser().selection().iter().filter(|path| needs_stats(path)).cloned().collect();
         (window, selected)
     }
 
@@ -596,10 +622,13 @@ impl ShellRuntime {
         for effect in self.state.transition(ShellEvent::CloseToolbar) {
             self.apply_effect(app, effect);
         }
-        self.history.transition(HistoryEvent::Visit { location: location.clone(), selected: selected.clone() });
-        self.grid.reset_scroll();
-        self.list.reset_scroll();
-        self.click_state = super::ClickState::None;
+        self.active_pane_mut()
+            .tabs
+            .history_mut()
+            .transition(HistoryEvent::Visit { location: location.clone(), selected: selected.clone() });
+        self.active_pane_mut().grid.reset_scroll();
+        self.active_pane_mut().list.reset_scroll();
+        self.active_pane_mut().click_state = super::ClickState::None;
         let event = match focus {
             FreshFocus::Entry => BrowserEvent::Navigate { location, selected },
             FreshFocus::None => BrowserEvent::NavigateUnfocused { location },
@@ -612,7 +641,7 @@ impl ShellRuntime {
         };
         let changed = match &event {
             BrowserEvent::Navigate { location, .. } | BrowserEvent::NavigateUnfocused { location } => {
-                location != self.browser.location()
+                location != self.active_pane_mut().tabs.browser().location()
             }
             _ => false,
         };
@@ -625,19 +654,22 @@ impl ShellRuntime {
     /// Replay history without recording a new visit.
     pub(super) fn navigate_history(&mut self, app: &App, forward: bool) {
         let event = if forward { HistoryEvent::Forward } else { HistoryEvent::Back };
-        let HistoryEffect::Navigate { location, selected } = self.history.transition(event) else {
+        let HistoryEffect::Navigate { location, selected } =
+            self.active_pane_mut().tabs.history_mut().transition(event)
+        else {
             return;
         };
         self.view.focus_adapter().set_inline_focused(false);
         for effect in self.state.transition(ShellEvent::CloseToolbar) {
             self.apply_effect(app, effect);
         }
-        self.grid.reset_scroll();
-        self.list.reset_scroll();
-        self.click_state = super::ClickState::None;
-        let Some((target, changed)) =
-            Some((super::files::location_name(&location), location != *self.browser.location()))
-        else {
+        self.active_pane_mut().grid.reset_scroll();
+        self.active_pane_mut().list.reset_scroll();
+        self.active_pane_mut().click_state = super::ClickState::None;
+        let Some((target, changed)) = Some((
+            super::files::location_name(&location),
+            location != *self.active_pane_mut().tabs.browser().location(),
+        )) else {
             return;
         };
         if changed {

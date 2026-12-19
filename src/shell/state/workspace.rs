@@ -14,6 +14,7 @@ use super::{
     FocusTarget, RestoreFocus, ShellEffect, ShellMode, ShellNotice, ShellState, SuspendedMenu, TerminalDrawer,
     ToolbarMode, WorkspaceRegion,
 };
+use crate::panes::layout::{PaneSide, PaneStops};
 use crate::shell::layout::{ShellLayout, ShellViewport};
 use crate::shell::overlay::OverlayState;
 
@@ -96,15 +97,15 @@ impl ShellState {
     pub(crate) const fn overlay(&self) -> &OverlayState {
         &self.overlay
     }
-    pub(super) fn focus_next(&mut self) -> Vec<ShellEffect> {
-        self.cycle_focus(true)
+    pub(super) fn focus_next(&mut self, stops: PaneStops) -> Vec<ShellEffect> {
+        self.cycle_focus(true, stops)
     }
 
-    pub(super) fn focus_previous(&mut self) -> Vec<ShellEffect> {
-        self.cycle_focus(false)
+    pub(super) fn focus_previous(&mut self, stops: PaneStops) -> Vec<ShellEffect> {
+        self.cycle_focus(false, stops)
     }
 
-    pub(super) fn cycle_focus(&mut self, forward: bool) -> Vec<ShellEffect> {
+    pub(super) fn cycle_focus(&mut self, forward: bool, stops: PaneStops) -> Vec<ShellEffect> {
         // Tab is structural inside the toolbar: it closes the control and
         // restores file focus instead of cycling workspace regions.
         if matches!(self.mode, ShellMode::Toolbar { .. }) {
@@ -128,26 +129,44 @@ impl ShellState {
             self.preview_width,
             self.terminal.height(),
         );
-        let regions = [WorkspaceRegion::Sidebar, WorkspaceRegion::Files, WorkspaceRegion::Preview];
-        let visible: Vec<_> = regions.into_iter().filter(|region| region_is_visible(*region, layout)).collect();
-        let current = visible.iter().position(|region| *region == focus);
+        let order = focus_order(layout, stops);
+        let current = order.iter().position(|stop| stop.is_at(focus, stops.active()));
         let next = match current {
             Some(index) => {
-                let length = visible.len();
-                let offset = if forward { 1 } else { length - 1 };
-                let next_index = (index + offset) % length;
-                visible.get(next_index).copied()
+                let length = order.len();
+                let offset = if forward { 1 } else { length.saturating_sub(1) };
+                order.get((index + offset) % length).copied()
             }
-            None => Some(WorkspaceRegion::Files),
+            None => Some(FocusStop::Files(PaneSide::First)),
+        };
+        let Some(next) = next else {
+            return Vec::new();
         };
 
-        match next {
-            Some(next) if next != focus => {
-                self.mode = ShellMode::Workspace { focus: next, terminal };
-                vec![ShellEffect::Focus(FocusTarget::Workspace(next))]
-            }
-            Some(_) | None => Vec::new(),
+        let region = next.region();
+        let mut effects = Vec::new();
+        if region != focus {
+            self.mode = ShellMode::Workspace { focus: region, terminal };
+            effects.push(ShellEffect::Focus(FocusTarget::Workspace(region)));
         }
+        if stops.split()
+            && let Some(side) = next.pane()
+            && side != stops.active()
+        {
+            // A keyboard pane switch clears the selection of the pane being
+            // left. A pointer press goes through FocusPane instead and keeps it.
+            effects.push(ShellEffect::ClearPaneSelection(stops.active()));
+            effects.push(ShellEffect::ActivatePane(side));
+        }
+        effects
+    }
+
+    pub(super) fn focus_pane(&mut self, side: PaneSide) -> Vec<ShellEffect> {
+        let mut effects = self.focus_region(WorkspaceRegion::Files);
+        if self.focus_target() == FocusTarget::Workspace(WorkspaceRegion::Files) {
+            effects.push(ShellEffect::ActivatePane(side));
+        }
+        effects
     }
 
     pub(super) fn focus_region(&mut self, region: WorkspaceRegion) -> Vec<ShellEffect> {
@@ -462,4 +481,52 @@ fn region_is_visible(region: WorkspaceRegion, layout: ShellLayout) -> bool {
         WorkspaceRegion::Files => true,
         WorkspaceRegion::Preview => layout.shows_preview(),
     }
+}
+
+/// One stop in the workspace focus cycle. The file region is one stop per
+/// visible pane, so the active side never needs a second copy in `ShellState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusStop {
+    Sidebar,
+    Files(PaneSide),
+    Preview,
+}
+
+impl FocusStop {
+    const fn region(self) -> WorkspaceRegion {
+        match self {
+            Self::Sidebar => WorkspaceRegion::Sidebar,
+            Self::Files(_) => WorkspaceRegion::Files,
+            Self::Preview => WorkspaceRegion::Preview,
+        }
+    }
+
+    const fn pane(self) -> Option<PaneSide> {
+        match self {
+            Self::Files(side) => Some(side),
+            Self::Sidebar | Self::Preview => None,
+        }
+    }
+
+    fn is_at(self, region: WorkspaceRegion, active: PaneSide) -> bool {
+        self.region() == region && self.pane().is_none_or(|side| side == active)
+    }
+}
+
+/// The focus stops in forward order for the visible regions and the pane fact.
+fn focus_order(layout: ShellLayout, stops: PaneStops) -> Vec<FocusStop> {
+    let mut order = Vec::new();
+    if layout.shows_sidebar() {
+        order.push(FocusStop::Sidebar);
+    }
+    if stops.split() {
+        order.push(FocusStop::Files(PaneSide::First));
+        order.push(FocusStop::Files(PaneSide::Second));
+    } else {
+        order.push(FocusStop::Files(PaneSide::First));
+    }
+    if layout.shows_preview() {
+        order.push(FocusStop::Preview);
+    }
+    order
 }

@@ -22,9 +22,12 @@ pub const SMOOTH_SCROLLING_DEFAULT: bool = false;
 pub const SMOOTH_SCROLL_MS_DEFAULT: u16 = 160;
 /// The inclusive `smooth-scroll-ms` range.
 pub const SMOOTH_SCROLL_MS_RANGE: (u16, u16) = (0, 800);
+/// The default for `restore-session`.
+pub const RESTORE_SESSION_DEFAULT: bool = false;
 
 /// The validated cross-surface interaction thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent behavior setting")]
 pub struct BehaviorSettings {
     double_click_ms: u16,
     drag_threshold_cells: u16,
@@ -32,6 +35,7 @@ pub struct BehaviorSettings {
     wheel_step: u16,
     smooth_scrolling: bool,
     smooth_scroll_ms: u16,
+    restore_session: bool,
 }
 
 impl Default for BehaviorSettings {
@@ -43,6 +47,7 @@ impl Default for BehaviorSettings {
             wheel_step: WHEEL_STEP_DEFAULT,
             smooth_scrolling: SMOOTH_SCROLLING_DEFAULT,
             smooth_scroll_ms: SMOOTH_SCROLL_MS_DEFAULT,
+            restore_session: RESTORE_SESSION_DEFAULT,
         }
     }
 }
@@ -50,6 +55,7 @@ impl Default for BehaviorSettings {
 impl BehaviorSettings {
     /// Build one validated behavior snapshot, clamping into range.
     #[must_use]
+    #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings")]
     pub fn new(
         double_click_ms: u16,
         drag_threshold_cells: u16,
@@ -57,6 +63,7 @@ impl BehaviorSettings {
         wheel_step: u16,
         smooth_scrolling: bool,
         smooth_scroll_ms: u16,
+        restore_session: bool,
     ) -> Self {
         Self {
             double_click_ms: double_click_ms.clamp(DOUBLE_CLICK_MS_RANGE.0, DOUBLE_CLICK_MS_RANGE.1),
@@ -66,6 +73,7 @@ impl BehaviorSettings {
             wheel_step: wheel_step.clamp(WHEEL_STEP_RANGE.0, WHEEL_STEP_RANGE.1),
             smooth_scrolling,
             smooth_scroll_ms: Self::clamp_smooth_ms(smooth_scroll_ms),
+            restore_session,
         }
     }
 
@@ -105,6 +113,12 @@ impl BehaviorSettings {
         self.smooth_scroll_ms
     }
 
+    /// Whether the last session is restored on startup.
+    #[must_use]
+    pub const fn restore_session(self) -> bool {
+        self.restore_session
+    }
+
     /// Clamp one smooth-scroll budget into the accepted range.
     #[must_use]
     pub const fn clamp_smooth_ms(value: u16) -> u16 {
@@ -137,12 +151,13 @@ mod tests {
 
     #[test]
     fn sizes_clamp_into_range() {
-        let settings = BehaviorSettings::new(50, 99, 9_000, 99, false, 1_000);
+        let settings = BehaviorSettings::new(50, 99, 9_000, 99, false, 1_000, true);
         assert_eq!(settings.double_click_ms(), 100);
         assert_eq!(settings.drag_threshold_cells(), DRAG_THRESHOLD_CELLS_RANGE.1);
         assert_eq!(settings.loading_delay_ms(), LOADING_DELAY_MS_RANGE.1);
         assert_eq!(settings.wheel_step(), WHEEL_STEP_RANGE.1);
         assert!(!settings.smooth_scrolling());
         assert_eq!(settings.smooth_scroll_ms(), SMOOTH_SCROLL_MS_RANGE.1);
+        assert!(settings.restore_session());
     }
 }

@@ -187,12 +187,13 @@ pub(super) fn install_with_icon_setup(
         runtime.show_notice(app, message);
     }
     let menu_input = runtime.menu.input_adapter();
-    let toolbar_input = runtime.top_bar.input_adapter();
+    let toolbar_input = runtime.active_pane_mut().top_bar.input_adapter();
     let focus = runtime.view.focus_adapter();
     let gate = runtime.capture_gate.clone();
     let repeat = runtime.repeat_gate.clone();
     let type_search = runtime.type_search_gate.clone();
     let search_arrows = runtime.search_arrow_gate.clone();
+    let pane_stops = runtime.pane_stops_gate.clone();
     let toast_gate = runtime.toast_gate.clone();
     let gesture_gate = runtime.gesture_gate.clone();
     let context_gate = runtime.context_gate.clone();
@@ -208,6 +209,7 @@ pub(super) fn install_with_icon_setup(
         repeat,
         type_search,
         search_arrows,
+        pane_stops,
         toast_gate,
         gesture_gate,
         context_gate,

@@ -19,6 +19,11 @@ use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
 use toml::Value;
 
+mod behavior;
+mod browser;
+
+use behavior::BehaviorLoading;
+
 /// One immutable config snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
@@ -260,6 +265,8 @@ struct BrowserLoading {
     hidden_muted: Option<bool>,
     folder_icons: Option<bool>,
     thumbnail_fit: Option<ThumbnailFit>,
+    tab_bar: Option<bool>,
+    dual_pane: Option<bool>,
     view_invalid: Option<(String, String, String)>,
     type_to_search_invalid: Option<(String, String, String)>,
 }
@@ -454,8 +461,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     apply_theme(&buckets.theme, &mut name, &mut mode, &mut overrides, &mut warnings);
     apply_ui(&buckets.ui, &mut ui, &mut warnings);
     apply_sidebar(&buckets.sidebar, &mut sidebar, &mut warnings);
-    apply_browser(&buckets.file_view, &mut browser, &mut warnings);
-    apply_behavior(&buckets.behavior, &mut behavior, &mut warnings);
+    browser::apply(&buckets.file_view, &mut browser, &mut warnings);
+    behavior::apply(&buckets.behavior, &mut behavior, &mut warnings);
     apply_preview(&buckets.preview, &mut preview, &mut warnings);
     apply_terminal(&buckets.terminal, &mut terminal, &mut warnings);
     apply_status_bar(&buckets.status_bar, &mut status_bar, &mut warnings);
@@ -527,6 +534,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 browser.hidden_muted.unwrap_or(true),
                 browser.folder_icons.unwrap_or(true),
                 browser.thumbnail_fit.unwrap_or_default(),
+                browser.tab_bar.unwrap_or_default(),
+                browser.dual_pane.unwrap_or_default(),
             ),
             behavior: super::behavior::BehaviorSettings::new(
                 behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
@@ -535,6 +544,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 behavior.wheel_step.unwrap_or(crate::config::WHEEL_STEP_DEFAULT),
                 behavior.smooth_scrolling.unwrap_or(crate::config::SMOOTH_SCROLLING_DEFAULT),
                 behavior.smooth_scroll_ms.unwrap_or(crate::config::SMOOTH_SCROLL_MS_DEFAULT),
+                behavior.restore_session.unwrap_or(crate::config::RESTORE_SESSION_DEFAULT),
             ),
             preview: super::preview::PreviewSettings::new(
                 preview.width.unwrap_or(crate::config::PREVIEW_WIDTH_DEFAULT),
@@ -645,17 +655,6 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
         },
         warnings,
     )
-}
-
-/// The interaction thresholds still being loaded from `[behavior]`.
-#[derive(Default)]
-struct BehaviorLoading {
-    double_click_ms: Option<u16>,
-    drag_threshold_cells: Option<u16>,
-    loading_delay_ms: Option<u16>,
-    wheel_step: Option<u16>,
-    smooth_scrolling: Option<bool>,
-    smooth_scroll_ms: Option<u16>,
 }
 
 /// The preview settings still being loaded from `[preview]`.
@@ -902,121 +901,6 @@ fn apply_sidebar(
                 ConfigKey::Sidebar(super::schema::SidebarKey::ShowDevices) => sidebar.show_devices = Some(enabled),
                 _ => {}
             },
-            Ok(_) => {}
-            Err(error) => warnings.push(ConfigWarning::InvalidValue {
-                setting,
-                value: display_value(value),
-                expected: error.expected.to_owned(),
-                fallback: fallback_for(*config_key, &error),
-            }),
-        }
-    }
-}
-
-fn apply_browser(
-    entries: &[(ConfigKey, String, Value)],
-    browser: &mut BrowserLoading,
-    warnings: &mut Vec<ConfigWarning>,
-) {
-    for (config_key, setting, value) in entries {
-        let setting = setting.clone();
-        match validate(*config_key, value) {
-            Ok(SettingValue::View(parsed)) => browser.view = Some(parsed),
-            Ok(SettingValue::ShowHidden(parsed)) => browser.show_hidden = Some(parsed),
-            Ok(SettingValue::Sort(parsed)) => browser.sort = Some(parsed),
-            Ok(SettingValue::SortDirection(parsed)) => browser.direction = Some(parsed),
-            Ok(SettingValue::Zoom(parsed)) => browser.zoom = Some(parsed),
-            Ok(SettingValue::TypeToSearch(parsed)) => browser.type_to_search = Some(parsed),
-            Ok(SettingValue::SearchArrowNavigation(parsed)) => browser.search_arrow_navigation = Some(parsed),
-            Ok(SettingValue::RecursiveSearch(parsed)) => browser.recursive_search = Some(parsed),
-            Ok(SettingValue::MatchHighlight(parsed)) => browser.match_highlight = Some(parsed),
-            Ok(SettingValue::HiddenMuted(parsed)) => browser.hidden_muted = Some(parsed),
-            Ok(SettingValue::FolderIcons(parsed)) => browser.folder_icons = Some(parsed),
-            Ok(SettingValue::ThumbnailFit(parsed)) => browser.thumbnail_fit = Some(parsed),
-            Ok(SettingValue::Wrap(parsed)) => {
-                browser.layout = browser.layout.apply(crate::browser::geometry::LayoutChange::Wrap(parsed));
-            }
-            Ok(SettingValue::TruncatePosition(parsed)) => {
-                browser.layout = browser.layout.apply(crate::browser::geometry::LayoutChange::Truncate(parsed));
-            }
-            Ok(SettingValue::Integer(number)) => {
-                if let Ok(size) = u16::try_from(number) {
-                    let change = match config_key {
-                        ConfigKey::FileView(super::schema::FileViewKey::TileWidth) => {
-                            Some(crate::browser::geometry::LayoutChange::TileWidth(size))
-                        }
-                        ConfigKey::FileView(super::schema::FileViewKey::TileHeight) => {
-                            Some(crate::browser::geometry::LayoutChange::TileHeight(size))
-                        }
-                        ConfigKey::FileView(super::schema::FileViewKey::Gap) => {
-                            Some(crate::browser::geometry::LayoutChange::Gap(size))
-                        }
-                        ConfigKey::FileView(super::schema::FileViewKey::IconSize) => {
-                            Some(crate::browser::geometry::LayoutChange::IconSize(size))
-                        }
-                        ConfigKey::FileView(super::schema::FileViewKey::ListRowHeight) => {
-                            Some(crate::browser::geometry::LayoutChange::ListRowHeight(size))
-                        }
-                        _ => None,
-                    };
-                    if let Some(change) = change {
-                        browser.layout = browser.layout.apply(change);
-                    }
-                }
-            }
-            Ok(_) => {}
-            Err(error) => {
-                let invalid = (setting.clone(), display_value(value), error.expected.to_owned());
-                match config_key {
-                    ConfigKey::FileView(super::schema::FileViewKey::View) => browser.view_invalid = Some(invalid),
-                    ConfigKey::FileView(super::schema::FileViewKey::TypeToSearch) => {
-                        browser.type_to_search_invalid = Some(invalid);
-                    }
-                    _ => warnings.push(ConfigWarning::InvalidValue {
-                        setting,
-                        value: display_value(value),
-                        expected: error.expected.to_owned(),
-                        fallback: fallback_for(*config_key, &error),
-                    }),
-                }
-            }
-        }
-    }
-}
-
-fn apply_behavior(
-    entries: &[(ConfigKey, String, Value)],
-    behavior: &mut BehaviorLoading,
-    warnings: &mut Vec<ConfigWarning>,
-) {
-    for (config_key, setting, value) in entries {
-        let setting = setting.clone();
-        match validate(*config_key, value) {
-            Ok(SettingValue::Boolean(enabled)) => {
-                if matches!(config_key, ConfigKey::Behavior(super::schema::BehaviorKey::SmoothScrolling)) {
-                    behavior.smooth_scrolling = Some(enabled);
-                }
-            }
-            Ok(SettingValue::Integer(number)) => {
-                if let Ok(size) = u16::try_from(number) {
-                    match config_key {
-                        ConfigKey::Behavior(super::schema::BehaviorKey::DoubleClickMs) => {
-                            behavior.double_click_ms = Some(size);
-                        }
-                        ConfigKey::Behavior(super::schema::BehaviorKey::DragThresholdCells) => {
-                            behavior.drag_threshold_cells = Some(size);
-                        }
-                        ConfigKey::Behavior(super::schema::BehaviorKey::LoadingDelayMs) => {
-                            behavior.loading_delay_ms = Some(size);
-                        }
-                        ConfigKey::Behavior(super::schema::BehaviorKey::WheelStep) => behavior.wheel_step = Some(size),
-                        ConfigKey::Behavior(super::schema::BehaviorKey::SmoothScrollMs) => {
-                            behavior.smooth_scroll_ms = Some(super::behavior::BehaviorSettings::clamp_smooth_ms(size));
-                        }
-                        _ => {}
-                    }
-                }
-            }
             Ok(_) => {}
             Err(error) => warnings.push(ConfigWarning::InvalidValue {
                 setting,

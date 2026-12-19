@@ -211,7 +211,13 @@ impl ShellRuntime {
                 };
                 self.test_generation = self.test_generation.wrapping_add(1);
                 let generation = self.test_generation;
-                let directory = self.browser.location().as_path().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+                let directory = self
+                    .active_pane_mut()
+                    .tabs
+                    .browser()
+                    .location()
+                    .as_path()
+                    .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
                 let argv = editor.preview_argv();
                 let timeout = std::time::Duration::from_millis(u64::from(editor.command.timeout_ms));
                 if let Ok(pool) = test_pool().lock() {
