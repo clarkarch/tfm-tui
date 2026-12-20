@@ -58,7 +58,6 @@ impl TopBarView {
             .selection_colors(text_selection)
             .cursor_color(theme.cursor);
         if let Some(ToolbarMode::PathEditor { draft }) = toolbar {
-            self.path_input.placeholder("Folder path");
             // A focused Input owns its text and undo history. The draft trails
             // it by one runtime event, so writing the draft back would clear
             // undo after every burst of fast typing.

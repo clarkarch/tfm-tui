@@ -4,6 +4,15 @@
 //! The bar is a projection of the browser location, the history, and the shell
 //! toolbar state. Nothing here owns its own copy: every handler forwards to the
 //! owner and the next sync rebuilds the bar.
+//!
+//! ## Crumb press machine
+//!
+//! States: `Idle`, or `Armed` with the crumb target and press time. Events are
+//! left clicks on a mounted crumb. Invariants: the arm always names the
+//! most recent press; only a press naming the same target inside the
+//! double-click window is a double click; a double click consumes the arm back
+//! to `Idle`; and every toolbar change clears it, so an arm cannot outlive the
+//! editor it belongs to.
 
 use super::ShellRuntime;
 use crate::browser::{Event as BrowserEvent, SortMode};
@@ -14,6 +23,7 @@ use crate::shell::top_bar::{NavButton, TopBarClick, TopBarHover, TopBarModel, To
 use crate::sys;
 use opentui::prelude::{App, Cx};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Where the root crumb's label comes from.
 ///
@@ -25,6 +35,44 @@ pub(crate) enum RootLabel {
     Machine,
     /// A fixed injected label; an empty label falls back to `Root`.
     Fixed(String),
+}
+
+/// The breadcrumb double-click detector for one pane.
+///
+/// One tagged phase, no parallel timestamp field: a press either waits for a
+/// follow-up on the same crumb or there is nothing to pair with.
+#[derive(Debug, Default)]
+pub(super) enum CrumbPress {
+    /// No press waits for a follow-up.
+    #[default]
+    Idle,
+    /// One press waits for a second press on the same crumb.
+    Armed {
+        /// The crumb the press named.
+        target: Location,
+        /// When the press landed.
+        at: Instant,
+    },
+}
+
+impl CrumbPress {
+    /// Whether a press on `target` at `now` completes a double click.
+    fn is_double(&self, target: &Location, now: Instant, window: Duration) -> bool {
+        matches!(
+            self,
+            Self::Armed { target: armed, at } if armed == target && now.saturating_duration_since(*at) <= window
+        )
+    }
+
+    /// Remember one press that did not complete a double click.
+    fn arm(&mut self, target: Location, now: Instant) {
+        *self = Self::Armed { target, at: now };
+    }
+
+    /// Drop any waiting press.
+    pub(super) fn clear(&mut self) {
+        *self = Self::Idle;
+    }
 }
 
 /// The machine's hostname, when one can be read.
@@ -158,13 +206,24 @@ impl ShellRuntime {
     }
 
     fn handle_crumb_click(&mut self, cx: &mut Cx<'_>, target: Location) {
-        // Focus the file region; this also closes an open path editor.
-        self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
-        if target == *self.active_pane_mut().tabs.browser().location() {
-            // The current crumb is a no-op beyond restoring file focus.
+        let now = Instant::now();
+        let window = self.double_click_window();
+        let double = self.active_pane().crumb_press.is_double(&target, now, window);
+        if double {
+            self.active_pane_mut().crumb_press.clear();
+            // The editor needs the file region and no other toolbar control.
+            self.apply_state_event(cx, ShellEvent::CloseToolbar);
+            self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+            self.apply_state_event(cx, ShellEvent::OpenPathEditor { draft: target.label() });
             return;
         }
-        self.navigate_fresh(cx.app(), target, None);
+        // Focus the file region; this also closes an open path editor.
+        self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
+        if target != *self.active_pane_mut().tabs.browser().location() {
+            self.navigate_fresh(cx.app(), target.clone(), None);
+        }
+        // Arm after focus and navigation, whose toolbar resets clear the arm.
+        self.active_pane_mut().crumb_press.arm(target, now);
     }
 
     /// Activate one sort row: a different mode sets it, the active mode reverses.
@@ -202,5 +261,63 @@ impl ShellRuntime {
             Some(ToolbarMode::Search) => self.activate_search(cx),
             Some(ToolbarMode::SortMenu { .. }) | None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CrumbPress;
+    use crate::fs::location::Location;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    const WINDOW: Duration = Duration::from_millis(300);
+
+    fn crumb(name: &str) -> Location {
+        Location::Directory(PathBuf::from(name))
+    }
+
+    #[test]
+    fn idle_press_arms_without_opening() {
+        let at = Instant::now();
+        let mut press = CrumbPress::Idle;
+        let target = crumb("/a");
+        assert!(!press.is_double(&target, at, WINDOW));
+        press.arm(target, at);
+        assert!(matches!(press, CrumbPress::Armed { .. }));
+    }
+
+    #[test]
+    fn same_crumb_inside_the_window_opens_and_consumes_the_arm() {
+        let at = Instant::now();
+        let target = crumb("/a");
+        let mut press = CrumbPress::Idle;
+        press.arm(target.clone(), at);
+        assert!(press.is_double(&target, at + WINDOW, WINDOW), "the boundary is inclusive");
+        press.clear();
+        assert!(!press.is_double(&target, at + WINDOW, WINDOW), "the opening consumes the arm");
+    }
+
+    #[test]
+    fn same_crumb_past_the_window_rearms_without_opening() {
+        let at = Instant::now();
+        let target = crumb("/a");
+        let mut press = CrumbPress::Idle;
+        press.arm(target.clone(), at);
+        let late = at + WINDOW + Duration::from_millis(1);
+        assert!(!press.is_double(&target, late, WINDOW));
+        press.arm(target.clone(), late);
+        assert!(press.is_double(&target, late, WINDOW), "the late press became the new arm");
+    }
+
+    #[test]
+    fn a_different_crumb_never_pairs_and_becomes_the_new_arm() {
+        let at = Instant::now();
+        let mut press = CrumbPress::Idle;
+        press.arm(crumb("/a"), at);
+        let other = crumb("/b");
+        assert!(!press.is_double(&other, at, WINDOW));
+        press.arm(other.clone(), at);
+        assert!(press.is_double(&other, at, WINDOW), "the different crumb became the new arm");
     }
 }

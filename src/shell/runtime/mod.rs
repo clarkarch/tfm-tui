@@ -456,7 +456,9 @@ mod tests {
     use crate::launch::Target;
     use crate::panes::layout::PaneSide;
     use crate::places;
-    use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind};
+    use crate::shell::state::{
+        MenuOpenSource, RootMenuItem, ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ToolbarMode,
+    };
     use crate::theme::ThemeSettings;
     use opentui::prelude::{Event, KeyCode, KeyEvent, Modifiers};
     use opentui::testing::TestApp;
@@ -2976,6 +2978,41 @@ mod tests {
             runtime.state.transition(ShellEvent::CommitPathEditor { location: Location::Directory(child.clone()) });
         assert!(effects.iter().any(|effect| matches!(effect, ShellEffect::NavigatePath(_))));
         assert!(runtime.state.toolbar_mode().is_none());
+    }
+
+    #[test]
+    fn a_crumb_double_click_opens_the_path_editor_with_that_crumb() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let child = tree.root.join("child");
+        std::fs::create_dir(&child).expect("the child directory should be created");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let parent = Location::Directory(tree.root.clone());
+        runtime.borrow_mut().navigate_fresh(&app, Location::Directory(child), None);
+        wait_listing_ready(&app, &runtime);
+        // Widen the window so a preempted test run cannot split the two clicks.
+        let _ = runtime.borrow_mut().state.apply_config_change(ConfigChange::DoubleClickMs(2_000));
+
+        // The first press navigates to the parent crumb.
+        let cell = crumb_cell(&app, &runtime, &tree.root);
+        app.click(cell.0, cell.1);
+        assert_eq!(runtime.borrow().active_pane().tabs.browser().location(), &parent);
+
+        // The rebuilt parent crumb, pressed again inside the window, opens the
+        // editor seeded with that crumb instead of navigating again.
+        let rebuilt = crumb_cell(&app, &runtime, &tree.root);
+        app.click(rebuilt.0, rebuilt.1);
+        match runtime.borrow().state.toolbar_mode() {
+            Some(ToolbarMode::PathEditor { draft }) => {
+                assert_eq!(draft, &parent.label(), "the editor holds the pressed crumb's address");
+            }
+            other => panic!("the path editor should be open, got {other:?}"),
+        }
+        assert_eq!(
+            runtime.borrow().active_pane().tabs.browser().location(),
+            &parent,
+            "the second press did not navigate"
+        );
     }
 
     /// Open a toolbar field through the state machine, then hand it native

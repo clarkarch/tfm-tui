@@ -16,6 +16,7 @@
 
 use super::listing;
 use super::search::SearchJob;
+use super::topbar::CrumbPress;
 use super::watch;
 use super::{ClickState, GridView, ListView, StatusModel, TopBarView};
 use crate::panes::tabs::TabSet;
@@ -61,6 +62,8 @@ pub(super) struct PaneRuntime {
     pub(super) stats_invalidated: bool,
     pub(super) hovered: Option<usize>,
     pub(super) click_state: ClickState,
+    /// The breadcrumb double-click arm for this pane.
+    pub(super) crumb_press: CrumbPress,
     pub(super) top_bar: TopBarView,
     pub(super) status: StatusModel,
     /// The mounted tab strip for this pane.
@@ -110,6 +113,7 @@ impl PaneRuntime {
             stats_invalidated: false,
             hovered: None,
             click_state: ClickState::None,
+            crumb_press: CrumbPress::Idle,
             top_bar,
             status: StatusModel::new(),
             tab_strip,
