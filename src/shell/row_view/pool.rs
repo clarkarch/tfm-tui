@@ -44,6 +44,27 @@ impl Rows {
         self.pool.iter().position(|slot| slot.mounted_index.is_none())
     }
 
+    /// The slot that owns one entry: its mounted slot, else a free one.
+    ///
+    /// `None` means the pool is full, so the caller must not mount.
+    pub(super) fn slot_for(&self, index: u32) -> Option<usize> {
+        self.pool.iter().position(|slot| slot.mounted_index == Some(index)).or_else(|| self.free_slot())
+    }
+
+    /// Drop every slot and rebuild the pool for a new shape.
+    ///
+    /// New metrics need new widgets: size, label geometry, and wrap are baked
+    /// into each slot at build time. The pool is rebuilt here, not left to the
+    /// next window effect, because a frozen window applies no effect while a
+    /// gesture is live.
+    pub(super) fn reshape(&mut self) {
+        self.unmount_all();
+        self.pool.clear();
+        self.canvas.clear();
+        self.cache.clear();
+        self.resize_pool();
+    }
+
     /// Hide one slot and drop its descriptor.
     pub(super) fn unmount(&mut self, at: usize) {
         let Some(slot) = self.pool.get_mut(at) else { return };

@@ -35,7 +35,8 @@
 //!   and enqueues no persist.
 //! - One key is read and decoded once at a time: a second request waits for the
 //!   first and retries from the cache.
-//! - At most one persist is queued per key.
+//! - At most one persist is queued per key, and the persist backlog is bounded,
+//!   so queued rasters cannot outlive the cache byte cap without limit.
 //! - The source read holds a byte reservation, so resident source buffers stay
 //!   under `SOURCE_BUDGET`, not one per worker.
 
@@ -103,14 +104,27 @@ pub enum ThumbJob {
     /// The I/O stage: stat, cache, read, then hand the bytes to the CPU pool.
     Decode(ThumbnailRequest),
     /// The persist stage: write one decoded raster to the disk tier.
-    Persist {
-        /// The final key the raster was decoded under.
-        key: ThumbnailKey,
-        /// The decoded pixels.
-        pixels: Arc<ThumbnailPixels>,
-        /// The slot guard the write re-checks under the disk gate.
-        live: Live,
-    },
+    Persist(PersistJob),
+}
+
+/// One queued persist: the raster, the clear guard, and the key claim.
+///
+/// The claim is released when the job runs or when it is dropped unrun (a
+/// stopped or cleared pool), so a key is never left claimed forever.
+#[derive(Debug)]
+pub struct PersistJob {
+    pixels: Arc<ThumbnailPixels>,
+    live: Live,
+    claim: PersistClaim,
+}
+
+impl PersistJob {
+    /// Build one persist job, or `None` when its key is already queued or the
+    /// backlog is full.
+    fn new(key: &ThumbnailKey, pixels: Arc<ThumbnailPixels>, live: Live, persists: &PersistQueue) -> Option<Self> {
+        let claim = persists.claim(key)?;
+        Some(Self { pixels, live, claim })
+    }
 }
 
 /// One settled outcome.
@@ -251,6 +265,13 @@ impl Drop for BytePermit {
     }
 }
 
+/// The most persists queued at once.
+///
+/// Each queued persist pins one decoded raster past the cache's byte cap, so
+/// the backlog is bounded by count as well as coalesced by key: a slow disk
+/// worker under a steady decode stream drops new persists instead of growing.
+const PERSIST_BACKLOG: usize = 64;
+
 /// The keys whose persist is already queued.
 ///
 /// Coalescing per key keeps the backlog bounded by distinct keys instead of by
@@ -263,9 +284,16 @@ impl PersistQueue {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Claim one key for a persist. A second claim returns false.
-    fn claim(&self, key: &ThumbnailKey) -> bool {
-        self.lock().insert(key.clone())
+    /// Claim one key for a persist.
+    ///
+    /// Returns `None` when the key is already queued or the backlog is full.
+    fn claim(&self, key: &ThumbnailKey) -> Option<PersistClaim> {
+        let mut queued = self.lock();
+        if queued.len() >= PERSIST_BACKLOG || !queued.insert(key.clone()) {
+            return None;
+        }
+        drop(queued);
+        Some(PersistClaim { queue: self.clone(), key: key.clone() })
     }
 
     /// Release one key after its persist ran or was dropped.
@@ -276,6 +304,19 @@ impl PersistQueue {
     #[cfg(test)]
     fn len(&self) -> usize {
         self.lock().len()
+    }
+}
+
+/// One queued persist's claim on its key, released on drop.
+#[derive(Debug)]
+struct PersistClaim {
+    queue: PersistQueue,
+    key: ThumbnailKey,
+}
+
+impl Drop for PersistClaim {
+    fn drop(&mut self) {
+        self.queue.release(&self.key);
     }
 }
 
@@ -333,25 +374,19 @@ fn process(
         ThumbJob::Decode(request) => {
             process_decode(request, cache, ffmpeg, cpu, gate, sink, pool, persists, inflight, source_budget);
         }
-        ThumbJob::Persist { key, pixels, live } => persist(&key, &pixels, &live, cache, persists),
+        ThumbJob::Persist(job) => persist(&job, cache),
     }
 }
 
 /// Stage C: write one raster to the disk tier unless its slot went stale.
-fn persist(
-    key: &ThumbnailKey,
-    pixels: &ThumbnailPixels,
-    live: &Live,
-    cache: &Arc<Mutex<ThumbnailCache>>,
-    persists: &PersistQueue,
-) {
-    // The claim is released on every path, so a cancelled or failed persist
-    // never blocks a later one for the same key.
-    let _claimed = Claimed(persists, key);
+fn persist(job: &PersistJob, cache: &Arc<Mutex<ThumbnailCache>>) {
+    // The claim travels with the job, so it is released when the write runs or
+    // when a stopped or cleared pool drops the job unrun.
+    let key = &job.claim.key;
     // Check liveness before touching the cache or materializing the entry
     // bytes; the guarded write re-checks under the disk gate for a clear that
     // races this persist.
-    if live.is_cancelled() {
+    if job.live.is_cancelled() {
         return;
     }
     // The cache lock is released before the disk gate is taken, so a clear
@@ -360,16 +395,7 @@ fn persist(
     if mode == CacheMode::Disk
         && let Some(disk) = disk.as_ref()
     {
-        let _ = disk.write_guarded(key, pixels, || !live.is_cancelled());
-    }
-}
-
-/// Releases one persist claim on drop.
-struct Claimed<'a>(&'a PersistQueue, &'a ThumbnailKey);
-
-impl Drop for Claimed<'_> {
-    fn drop(&mut self) {
-        self.0.release(self.1);
+        let _ = disk.write_guarded(key, &job.pixels, || !job.live.is_cancelled());
     }
 }
 
@@ -436,25 +462,33 @@ fn process_decode(
     }
     if mode == CacheMode::Disk
         && let Some(disk) = disk.as_ref()
-        && let Ok(Some(pixels)) = disk.read(&key)
     {
-        let pixels = Arc::new(pixels);
-        let cached = match cache.lock() {
-            Ok(mut cache) => {
-                if request.live.is_cancelled() {
-                    false
-                } else {
-                    cache.insert(key.clone(), Arc::clone(&pixels));
-                    true
+        match disk.read(&key) {
+            Ok(Some(pixels)) => {
+                let pixels = Arc::new(pixels);
+                let cached = match cache.lock() {
+                    Ok(mut cache) => {
+                        if request.live.is_cancelled() {
+                            false
+                        } else {
+                            cache.insert(key.clone(), Arc::clone(&pixels));
+                            true
+                        }
+                    }
+                    Err(_) => false,
+                };
+                if cached {
+                    settle_ready(&request, key, pixels, sink);
                 }
+                return;
             }
-            Err(_) => false,
-        };
-        if !cached {
-            return;
+            Ok(None) => {}
+            Err(_) => {
+                // A corrupt or unreadable entry is removed once instead of
+                // being re-read and re-decoded on every later visit.
+                disk.remove(&key);
+            }
         }
-        settle_ready(&request, key, pixels, sink);
-        return;
     }
     if request.live.is_cancelled() {
         return;
@@ -541,9 +575,9 @@ fn process_decode(
                 settle_ready(&request, key.clone(), Arc::clone(&pixels), &sink);
                 if let Some(live) = persist
                     && let Some(pool) = pool.upgrade()
-                    && persists.claim(&key)
+                    && let Some(job) = PersistJob::new(&key, pixels, live, &persists)
                 {
-                    pool.enqueue(ThumbJob::Persist { key, pixels, live }, Priority::Backlog, Duration::ZERO);
+                    pool.enqueue(ThumbJob::Persist(job), Priority::Backlog, Duration::ZERO);
                 }
             }
             Err(_) => {
@@ -1144,7 +1178,9 @@ mod tests {
         let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"));
         let live = Live::new(SlotToken::new());
         live.cancel();
-        pool.enqueue(ThumbJob::Persist { key, pixels, live }, crate::work::Priority::Backlog, Duration::ZERO);
+        let queue = super::PersistQueue::default();
+        let job = super::PersistJob::new(&key, pixels, live, &queue).expect("the persist claims its key");
+        pool.enqueue(ThumbJob::Persist(job), crate::work::Priority::Backlog, Duration::ZERO);
         pool.wait_idle();
 
         assert_eq!(
@@ -1166,12 +1202,72 @@ mod tests {
             ThumbnailKind::Image,
         );
 
-        assert!(queue.claim(&key), "the first persist is queued");
-        assert!(!queue.claim(&key), "a second persist for the same key is coalesced");
+        let first = queue.claim(&key).expect("the first persist is queued");
+        assert!(queue.claim(&key).is_none(), "a second persist for the same key is coalesced");
         assert_eq!(queue.len(), 1);
 
-        queue.release(&key);
-        assert!(queue.claim(&key), "a key can be persisted again after its write settled");
+        drop(first);
+        assert!(queue.claim(&key).is_some(), "a key can be persisted again after its write settled");
+    }
+
+    fn named_key(name: &str) -> ThumbnailKey {
+        ThumbnailKey::new(PathBuf::from(name), None, 10, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image)
+    }
+
+    #[test]
+    fn the_persist_backlog_is_bounded() {
+        let queue = super::PersistQueue::default();
+        let mut claims: Vec<_> = (0..super::PERSIST_BACKLOG)
+            .map(|index| queue.claim(&named_key(&format!("{index}.png"))).expect("under the cap"))
+            .collect();
+        let extra = named_key("extra.png");
+        assert!(queue.claim(&extra).is_none(), "a full backlog refuses a new key instead of growing");
+
+        claims.pop();
+        assert!(queue.claim(&extra).is_some(), "a released slot admits the next persist");
+    }
+
+    #[test]
+    fn a_dropped_persist_job_releases_its_key() {
+        let queue = super::PersistQueue::default();
+        let key = named_key("a.png");
+        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"));
+        let job =
+            super::PersistJob::new(&key, pixels, Live::new(SlotToken::new()), &queue).expect("the job claims the key");
+        assert!(queue.claim(&key).is_none(), "the queued job owns the claim");
+
+        drop(job);
+        assert!(queue.claim(&key).is_some(), "dropping the unrun job releases the key");
+    }
+
+    #[test]
+    fn a_corrupt_disk_entry_is_removed_after_one_read() {
+        let root = temp_root("corrupt-disk");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("bad.png");
+        std::fs::write(&path, b"not an image").expect("the fixture writes");
+        set_old(&path);
+        let cache_root = root.join("cache");
+        let tier = DiskTier::open(cache_root, DISK_BUDGET).expect("the cache tier opens");
+        let mut cache = ThumbnailCache::new(1 << 20, 8, Some(tier));
+        cache.set_mode(CacheMode::Disk);
+        let cache = Arc::new(Mutex::new(cache));
+        let request = request(&path, 1);
+        let key = request.plan.key().cloned().expect("the request is keyed");
+        let disk_path = cache.lock().expect("the cache locks").disk().expect("the tier stays").path_for(&key);
+        std::fs::write(&disk_path, b"not a thumbnail").expect("the corrupt entry writes");
+        let (sink, receiver) = channel_sink();
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        enqueue(&pool, request);
+        let result = receiver.recv_timeout(Duration::from_secs(10)).expect("the request settles");
+
+        assert!(matches!(result.outcome, ThumbnailOutcome::Failed { .. }), "the corrupt source does not decode");
+        assert!(!disk_path.exists(), "the corrupt disk entry is removed instead of re-read forever");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

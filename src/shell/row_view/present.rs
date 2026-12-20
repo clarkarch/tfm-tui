@@ -35,13 +35,10 @@ impl Rows {
         }
         for index in self.row_entries(rows) {
             let Some(entry) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)) else { continue };
-            let at = if let Some(at) = self.pool.iter().position(|slot| slot.mounted_index == Some(index)) {
-                at
-            } else {
-                let at = self.free_slot().unwrap_or(0);
+            let Some(at) = self.slot_for(index) else { break };
+            if self.pool.get(at).is_some_and(|slot| slot.mounted_index != Some(index)) {
                 self.mount_at(at, index);
-                at
-            };
+            }
             self.present_slot(at, index, entry, browser, context);
         }
         for at in 0..self.pool.len() {

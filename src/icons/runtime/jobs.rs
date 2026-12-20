@@ -2,7 +2,7 @@
 
 use super::super::disk::IconDiskTier;
 use super::super::raster::{Coverage, PixelBox, RasterError, Rasterizer, RgbaPixels};
-use super::super::state::{FinalRasterKey, IconEngine, RasterKey};
+use super::super::state::{FallbackRaster, FinalRasterKey, IconEngine, RasterKey};
 use super::super::{IconRecipe, RasterTransparency};
 use super::trace;
 use crate::cache::CacheMode;
@@ -53,11 +53,7 @@ pub(crate) struct RasterJob {
     pub(super) rasterizer: Arc<Rasterizer>,
     pub(super) gate: Arc<Gate>,
     pub(super) sink: RasterSink,
-    /// The tier to persist into when the result is cancelled before delivery.
-    pub(super) tier: Option<Arc<IconDiskTier>>,
-    /// The live mode snapshot, so a late write still respects `Off`/`Memory`.
-    pub(super) live_mode: Arc<AtomicU8>,
-    /// The clear-cycle guard the persist re-checks under the disk gate.
+    /// The clear-cycle guard the event thread re-checks before persisting.
     pub(super) clear: RasterToken,
 }
 
@@ -72,8 +68,11 @@ pub(crate) struct RasterResult {
     pub(crate) generation: u64,
     /// The coverage and final pixels, or the failure.
     pub(crate) outcome: Result<(Coverage, RgbaPixels), RasterError>,
-    /// The failure text, kept for diagnostics.
-    pub(crate) _fallback_used: bool,
+    /// The procedural fallback computed after the primary failed.
+    ///
+    /// It is cached under its own recipe key, never under the primary one, so a
+    /// transient failure cannot turn into a permanent primary cache hit.
+    pub(crate) fallback: Option<FallbackRaster>,
     /// The clear-cycle guard the persist re-checks under the disk gate.
     pub(crate) clear: RasterToken,
 }
@@ -159,10 +158,15 @@ pub(super) const fn mode_byte(mode: CacheMode) -> u8 {
 }
 
 /// Run one raster job on a CPU worker, behind the shared permit gate.
+///
+/// The worker only rasterizes: it never touches the disk tier, because a
+/// blocking write under the disk gate would stall the CPU pool. The settled
+/// result, cancelled or not, goes to the event thread, which persists the
+/// coverage on the disk worker.
 pub(super) fn run_raster(job: RasterJob) {
     // A job cancelled before it reached a permit still computes: the coverage
     // is content-keyed, so it is exactly what a later request wants and the
-    // disk tier keeps it even though the mount is dropped.
+    // event thread keeps it even though the mount is dropped.
     let _permit: Permit = job.gate.acquire();
     let primary = IconEngine::raster(
         &job.rasterizer,
@@ -172,9 +176,10 @@ pub(super) fn run_raster(job: RasterJob) {
         job.spec.background,
         job.spec.transparency,
     );
-    let (outcome, fallback_used) = match primary {
-        Ok(value) => (Ok(value), false),
-        Err(_) => (
+    let (outcome, fallback) = match primary {
+        Ok(value) => (Ok(value), None),
+        Err(error) => (
+            Err(error),
             IconEngine::raster(
                 &job.rasterizer,
                 &job.fallback,
@@ -182,27 +187,25 @@ pub(super) fn run_raster(job: RasterJob) {
                 job.spec.tint,
                 job.spec.background,
                 job.spec.transparency,
-            ),
-            true,
+            )
+            .ok()
+            .map(|(coverage, pixels)| FallbackRaster {
+                recipe: job.fallback.clone(),
+                pixel_box: job.spec.pixel_box,
+                tint: job.spec.tint,
+                background: job.spec.background,
+                transparency: job.spec.transparency,
+                coverage,
+                pixels,
+            }),
         ),
     };
-    // A request cancelled while it ran (a theme, a resize, or shutdown) never
-    // reaches the event thread. The coverage is content-keyed and still
-    // correct, so persist it here instead of losing the work.
-    if job.spec.live.is_cancelled()
-        && let Some(tier) = &job.tier
-        && job.live_mode.load(Ordering::Relaxed) == mode_byte(CacheMode::Disk)
-        && let Ok((coverage, _)) = &outcome
-    {
-        let _ = tier.write_coverage_guarded(job.spec.key.coverage(), coverage, || !job.clear.is_cancelled());
-    }
-    // The sink still gets the result so a live event thread can mount it.
     (job.sink)(RasterResult {
         request_id: job.spec.request_id,
         key: job.spec.key,
         generation: job.spec.generation,
         outcome,
-        _fallback_used: fallback_used,
+        fallback,
         clear: job.clear,
     });
 }

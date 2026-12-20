@@ -113,6 +113,7 @@ impl DialogView {
         resolved: &ResolvedTheme,
         surface: crate::theme::Color,
         available: u16,
+        cap: usize,
     ) {
         let stem = dialog.bulk_stem().unwrap_or_default();
         let style = dialog.bulk_style().unwrap_or(NumberStyle::Plain);
@@ -126,19 +127,18 @@ impl DialogView {
         self.bulk.preview.clear();
         let muted = crate::shell::theme_adapter::to_open_color(resolved.text_muted);
         let accent = crate::shell::theme_adapter::to_open_color(resolved.accent);
-        let cap = bulk_preview_cap(app.size().1, self.ui_style);
+        let preview = bulk_preview(dialog, cap);
         let paths = dialog.bulk_paths().unwrap_or_default();
         let name_width = usize::from(available.saturating_sub(11)) / 2;
         let mut error = None;
-        let shown = if stem.trim().is_empty() {
+        if stem.trim().is_empty() {
             if dialog.bulk_attempted() {
                 error = dialog.preview().and_then(|preview| preview.as_ref().err()).map(ToString::to_string);
             }
-            paths.len().min(crate::fs::bulk_rename::PREVIEW_LIMIT).min(cap)
         } else {
             match dialog.preview() {
                 Some(Ok(plan)) => {
-                    for pair in plan.preview().iter().take(cap) {
+                    for pair in plan.preview().iter().take(preview.names) {
                         let old =
                             pair.from.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
                         let new = pair.to.to_string_lossy();
@@ -154,14 +154,10 @@ impl DialogView {
                         );
                         self.bulk.preview.add(&row);
                     }
-                    plan.preview().len()
                 }
                 Some(Err(reason)) => {
                     error = Some(reason.to_string());
-                    for pair in preview_names(stem.trim(), style, paths)
-                        .iter()
-                        .take(cap.min(crate::fs::bulk_rename::PREVIEW_LIMIT))
-                    {
+                    for pair in preview_names(stem.trim(), style, paths).iter().take(preview.names) {
                         let old =
                             pair.from.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
                         let new = pair.to.to_string_lossy();
@@ -171,13 +167,12 @@ impl DialogView {
                         row.add(&Text::new(app, truncate(&new, name_width)).height(1).fg(accent).selectable(false));
                         self.bulk.preview.add(&row);
                     }
-                    paths.len().min(crate::fs::bulk_rename::PREVIEW_LIMIT).min(cap)
                 }
-                None => 0,
+                None => {}
             }
-        };
+        }
         if stem.trim().is_empty() {
-            for path in paths.iter().take(cap.min(crate::fs::bulk_rename::PREVIEW_LIMIT)) {
+            for path in paths.iter().take(preview.names) {
                 let old = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
                 let row = View::new(app).row().height(1).padding_x(1);
                 row.add(
@@ -189,9 +184,10 @@ impl DialogView {
                 self.bulk.preview.add(&row);
             }
         }
-        if paths.len() > shown {
+        if preview.overflow {
+            let more = dialog.bulk_len().unwrap_or(0).saturating_sub(preview.names);
             let row = View::new(app).row().height(1).padding_x(1);
-            row.add(&Text::new(app, format!("… {} more", paths.len() - shown)).height(1).fg(muted).selectable(false));
+            row.add(&Text::new(app, format!("… {more} more")).height(1).fg(muted).selectable(false));
             self.bulk.preview.add(&row);
         }
         let showing = error.is_some() && (!stem.trim().is_empty() || dialog.bulk_attempted());
@@ -200,16 +196,28 @@ impl DialogView {
     }
 }
 
-pub(super) fn bulk_preview_cap(viewport_height: u16, ui_style: UiStyle) -> usize {
-    let border = match ui_style {
-        UiStyle::Solid => 0,
-        UiStyle::Outline => 2,
-    };
-    usize::from(viewport_height.saturating_sub(border + 6 + 5))
+/// The most preview rows a bulk dialog paints, overflow row included.
+const BULK_PREVIEW_MAX: usize = 15;
+
+/// The preview rows one bulk dialog paints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BulkPreview {
+    /// The name rows painted.
+    pub(super) names: usize,
+    /// Whether an overflow row accounts for the rest.
+    pub(super) overflow: bool,
 }
 
-pub(super) fn bulk_rows(dialog: &Dialog) -> usize {
-    let count = if dialog.bulk_stem().is_some_and(|stem| stem.trim().is_empty()) {
+impl BulkPreview {
+    /// Every painted preview row.
+    pub(super) fn rows(self) -> usize {
+        self.names.saturating_add(usize::from(self.overflow))
+    }
+}
+
+/// The preview name rows the dialog could paint, before the viewport cap.
+fn bulk_name_count(dialog: &Dialog) -> usize {
+    if dialog.bulk_stem().is_some_and(|stem| stem.trim().is_empty()) {
         dialog.bulk_len().unwrap_or(0).min(crate::fs::bulk_rename::PREVIEW_LIMIT)
     } else {
         match dialog.preview() {
@@ -217,10 +225,83 @@ pub(super) fn bulk_rows(dialog: &Dialog) -> usize {
             Some(Err(_)) => dialog.bulk_len().unwrap_or(0).min(crate::fs::bulk_rename::PREVIEW_LIMIT),
             None => 0,
         }
+    }
+}
+
+/// The one owner of the preview row window: capped names and the overflow row.
+///
+/// The overflow row is taken from `cap`, never added past it, so the height
+/// solved from this plan always fits the rows painted from it.
+pub(super) fn bulk_preview(dialog: &Dialog, cap: usize) -> BulkPreview {
+    let total = dialog.bulk_len().unwrap_or(0);
+    let mut names = bulk_name_count(dialog).min(cap);
+    let overflow = total > names && cap > 0;
+    if overflow && names == cap {
+        names = names.saturating_sub(1);
+    }
+    BulkPreview { names, overflow }
+}
+
+/// The preview row cap for one viewport, viewport and panel maximum combined.
+pub(super) fn bulk_preview_cap(viewport_height: u16, ui_style: UiStyle) -> usize {
+    let border = match ui_style {
+        UiStyle::Solid => 0,
+        UiStyle::Outline => 2,
     };
-    let path_count = dialog.bulk_len().unwrap_or(0);
-    count + usize::from(path_count > count)
+    usize::from(viewport_height.saturating_sub(border + 6 + 5)).min(BULK_PREVIEW_MAX)
 }
 
 /// The bulk name column label width.
 const BULK_LABEL_W: u16 = 9;
+
+#[cfg(test)]
+mod tests {
+    use super::{BulkPreview, bulk_preview, bulk_preview_cap};
+    use crate::config::UiStyle;
+    use crate::shell::dialog::Dialog;
+    use std::path::PathBuf;
+
+    fn paths(count: usize) -> Vec<PathBuf> {
+        (0..count).map(|index| PathBuf::from(format!("/tmp/tfm-bulk-{index}.txt"))).collect()
+    }
+
+    fn planned(count: usize) -> Dialog {
+        let mut dialog = Dialog::bulk(paths(count));
+        dialog.set_bulk_stem("renamed".to_owned());
+        dialog
+    }
+
+    #[test]
+    fn the_cap_never_exceeds_the_panel_maximum() {
+        assert_eq!(bulk_preview_cap(100, UiStyle::Solid), 15, "a tall viewport stops at the panel maximum");
+        assert_eq!(bulk_preview_cap(15, UiStyle::Solid), 4);
+        assert_eq!(bulk_preview_cap(11, UiStyle::Solid), 0, "the fixed rows fill an 11-row viewport");
+    }
+
+    #[test]
+    fn a_plan_longer_than_the_cap_keeps_an_overflow_row() {
+        let dialog = planned(9);
+        let preview = bulk_preview(&dialog, 4);
+        assert_eq!(preview, BulkPreview { names: 3, overflow: true }, "the indicator takes the last capped row");
+        assert_eq!(preview.rows(), 4, "the paint never exceeds the cap");
+    }
+
+    #[test]
+    fn a_plan_that_fits_paints_every_name_without_overflow() {
+        let dialog = planned(3);
+        assert_eq!(bulk_preview(&dialog, 4), BulkPreview { names: 3, overflow: false });
+    }
+
+    #[test]
+    fn a_zero_cap_paints_nothing() {
+        assert_eq!(bulk_preview(&planned(9), 0), BulkPreview { names: 0, overflow: false });
+    }
+
+    #[test]
+    fn the_overflow_count_is_the_unpainted_remainder() {
+        // Ten names, a cap of five: four names plus the indicator, six hidden.
+        let preview = bulk_preview(&planned(10), 5);
+        assert_eq!(preview, BulkPreview { names: 4, overflow: true });
+        assert_eq!(10 - preview.names, 6, "the indicator counts every unpainted name");
+    }
+}

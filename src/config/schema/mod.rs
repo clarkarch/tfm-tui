@@ -25,10 +25,12 @@ use toml::Value;
 
 mod error;
 mod file_view;
+mod legacy;
 mod performance;
 mod preview;
 
 pub use error::ValidationError;
+pub(crate) use legacy::legacy_key;
 pub use performance::PerformanceKey;
 use performance::{
     ARCHIVE_INDEX_CACHE_SPEC, ICON_CACHE_SPEC, STREAMED_LOADING_SPEC, THUMBNAIL_CACHE_SPEC, THUMBNAIL_FILE_CAP_SPEC,
@@ -1619,44 +1621,6 @@ pub(crate) fn toml_key_of(config_key: ConfigKey) -> &'static str {
     specs().find(|spec| spec.key == config_key).map_or("", |spec| spec.toml_key)
 }
 
-/// Resolve a legacy section/key pair onto the current schema.
-///
-/// Old tfm and early Rust configs wrote `[theme]`, `[ui]`, and `[browser]`.
-/// Those names keep loading, with a moved-key warning, until the file is
-/// saved again and normalized into the surface sections.
-#[must_use]
-pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
-    let current = match (section, toml_key) {
-        ("ui", "sidebar-width") => "sidebar",
-        // The legacy spellings carry a sidebar- prefix the section drops.
-        ("ui", "sidebar-title") => return key("sidebar", "title"),
-        ("ui", "sidebar-section-titles") => return key("sidebar", "section-titles"),
-        ("ui", "sidebar-show-recent") => return key("sidebar", "show-recent"),
-        ("ui", "sidebar-show-starred") => return key("sidebar", "show-starred"),
-        ("ui", "sidebar-show-trash") => return key("sidebar", "show-trash"),
-        ("ui", "sidebar-show-user-dirs") => return key("sidebar", "show-user-dirs"),
-        ("ui", "sidebar-show-bookmarks") => return key("sidebar", "show-bookmarks"),
-        ("ui", "sidebar-show-devices") => return key("sidebar", "show-devices"),
-        ("ui", "type-to-search") => return key("file-view", "type-to-search"),
-        ("ui", "recursive-search") => return key("file-view", "recursive-search"),
-        ("ui", "toast-duration-ms") => return key("notifications", "duration-ms"),
-        ("ui", "terminal-height") => return key("terminal", "height"),
-        ("preview", "folder-style") => return key("preview", "entry-style"),
-        ("ui", "tab-bar") => return key("file-view", "tab-bar"),
-        ("ui", "dual-pane") => return key("file-view", "dual-pane"),
-        ("ui", "restore-session") => return key("behavior", "restore-session"),
-        ("ui", "scrim") => return key("appearance", "scrim-style"),
-        ("ui", "scrim-dim") => return key("appearance", "scrim-strength"),
-        ("ui" | "appearance", "thumbnail-fit") => return key("file-view", "thumbnail-fit"),
-        ("theme" | "ui" | "appearance", "forced-glyphs") => return key("appearance", "icon-mode"),
-        ("browser", "double-click-ms") => "behavior",
-        ("theme" | "ui", _) => "appearance",
-        ("browser", _) => "file-view",
-        _ => return None,
-    };
-    key(current, toml_key)
-}
-
 /// Validate one TOML value against its schema key.
 ///
 /// # Errors
@@ -2936,6 +2900,38 @@ mod tests {
             super::legacy_key("ui", "recursive-search"),
             Some(ConfigKey::FileView(FileViewKey::RecursiveSearch))
         );
+    }
+
+    #[test]
+    fn legacy_ui_and_theme_keys_follow_the_section_they_moved_to() {
+        assert_eq!(super::legacy_key("ui", "tile-width"), Some(ConfigKey::FileView(FileViewKey::TileWidth)));
+        assert_eq!(super::legacy_key("ui", "list-row-height"), Some(ConfigKey::FileView(FileViewKey::ListRowHeight)));
+        assert_eq!(super::legacy_key("ui", "view-mode"), Some(ConfigKey::FileView(FileViewKey::View)));
+        assert_eq!(super::legacy_key("ui", "wrap-mode"), Some(ConfigKey::FileView(FileViewKey::Wrap)));
+        assert_eq!(super::legacy_key("ui", "sort-mode"), Some(ConfigKey::FileView(FileViewKey::Sort)));
+        assert_eq!(super::legacy_key("ui", "icon-cells"), Some(ConfigKey::FileView(FileViewKey::IconSize)));
+        assert_eq!(super::legacy_key("ui", "show-hidden"), Some(ConfigKey::FileView(FileViewKey::ShowHidden)));
+        assert_eq!(super::legacy_key("ui", "preview-width"), Some(ConfigKey::Preview(super::PreviewKey::Width)));
+        assert_eq!(super::legacy_key("ui", "preview-enabled"), Some(ConfigKey::Preview(super::PreviewKey::Enabled)));
+        assert_eq!(
+            super::legacy_key("ui", "smooth-scrolling"),
+            Some(ConfigKey::Behavior(super::BehaviorKey::SmoothScrolling))
+        );
+        assert_eq!(
+            super::legacy_key("ui", "double-click-ms"),
+            Some(ConfigKey::Behavior(super::BehaviorKey::DoubleClickMs))
+        );
+        assert_eq!(
+            super::legacy_key("ui", "drag-threshold-cells"),
+            Some(ConfigKey::Behavior(super::BehaviorKey::DragThresholdCells))
+        );
+        assert_eq!(
+            super::legacy_key("theme", "tile-width"),
+            Some(ConfigKey::FileView(FileViewKey::TileWidth)),
+            "a [theme] key follows the same route"
+        );
+        assert_eq!(super::legacy_key("theme", "bg"), Some(ConfigKey::ThemeOverride("bg")));
+        assert_eq!(super::legacy_key("ui", "file-animation"), None, "a removed key stays unknown");
     }
 
     #[test]

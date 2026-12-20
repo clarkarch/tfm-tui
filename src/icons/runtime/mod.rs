@@ -42,10 +42,15 @@
 //! - A probe hit never rasterizes.
 //! - A miss falls through to the raster path, never to a placeholder.
 //! - `Off` and `Memory` enqueue no disk work.
-//! - A cancelled request still persists its computed coverage, unless a clear
-//!   cancelled the clear-cycle token first, so a cleared tier stays empty.
+//! - A cancelled request still persists its computed coverage when the event
+//!   thread settles it, unless a clear cancelled the clear-cycle token first,
+//!   so a cleared tier stays empty. The CPU worker never writes to disk.
+//! - The disk backlog is bounded: a persist past
+//!   [`DISK_BACKLOG_LIMIT`] waiting jobs is dropped, never queued.
 //! - A persist job re-reads the live mode and skips the write when it is no
 //!   longer `Disk`.
+//! - A failed raster records the failure under the primary key and caches its
+//!   procedural fallback under the fallback recipe's own key.
 //! - A tier that fails to open degrades to `Memory`; it never fails a present.
 //! - Shutdown cancels pending probes and joins the disk pool.
 //!
@@ -111,6 +116,13 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+
+/// The most disk jobs allowed to wait behind the single disk worker.
+///
+/// Each queued persist holds one cloned coverage buffer, so an unbounded
+/// backlog would pin memory once rasters settle faster than the worker writes.
+/// A dropped persist only costs a later re-raster.
+const DISK_BACKLOG_LIMIT: usize = 32;
 
 /// The runtime icon engine that coordinates geometry, caching, and mounting.
 ///
@@ -294,6 +306,11 @@ impl IconRuntime {
             }
             Err(error) => {
                 engine.fail(&pending.spec.key, result.generation, result.request_id, error);
+                if let Some(fallback) = result.fallback {
+                    // The fallback is keyed by its own recipe, exactly like the
+                    // synchronous path, so the primary key keeps its failure.
+                    engine.finish_fallback(fallback);
+                }
                 false
             }
         }
@@ -420,14 +437,17 @@ impl IconRuntime {
             },
             gate: Arc::clone(&workers.gate),
             sink: Arc::clone(&workers.sink),
-            tier: if self.policy.mode == CacheMode::Disk { self.policy.tier.clone() } else { None },
-            live_mode: Arc::clone(&self.policy.live_mode),
             clear: self.clear.clone(),
         };
         workers.cpu.spawn(move || run_raster(job));
     }
 
     /// Enqueue one coverage write when the live mode is still `Disk`.
+    ///
+    /// A persist is a best-effort cache write. Once the disk backlog holds
+    /// [`DISK_BACKLOG_LIMIT`] jobs the new one is dropped instead of cloning
+    /// another coverage buffer into an unbounded queue; a later request
+    /// rasterizes the icon again.
     fn persist_coverage(&self, key: &super::state::RasterKey, coverage: &Coverage, clear: &RasterToken) {
         if self.policy.mode != CacheMode::Disk {
             return;
@@ -450,6 +470,9 @@ impl IconRuntime {
             let _ = tier.write_coverage_guarded(key, coverage, || !clear.is_cancelled());
             return;
         };
+        if disk.queued() >= DISK_BACKLOG_LIMIT {
+            return;
+        }
         let job = DiskJob::Persist {
             key: key.clone(),
             coverage: coverage.clone(),
@@ -1631,7 +1654,7 @@ mod tests {
                 crate::icons::raster::Coverage::test_fixture(20, 32),
                 crate::icons::raster::RgbaPixels::test_fixture(20, 32),
             )),
-            _fallback_used: false,
+            fallback: None,
             clear: super::RasterToken::new(),
         };
         assert!(!runtime.settle_raster(result), "a stale generation is rejected");
@@ -1645,7 +1668,7 @@ mod tests {
                 crate::icons::raster::Coverage::test_fixture(20, 32),
                 crate::icons::raster::RgbaPixels::test_fixture(20, 32),
             )),
-            _fallback_used: false,
+            fallback: None,
             clear: super::RasterToken::new(),
         };
         assert!(!runtime.settle_raster(result), "a wrong request id is rejected");
@@ -2041,7 +2064,7 @@ mod tests {
             key: final_key,
             generation: runtime.generation(),
             outcome: Ok((coverage, pixels)),
-            _fallback_used: false,
+            fallback: None,
             clear: clear.clone(),
         });
         assert!(!settled, "the cancelled mount is dropped");
@@ -2098,7 +2121,7 @@ mod tests {
                 crate::icons::raster::Coverage::test_fixture(width, height),
                 crate::icons::raster::RgbaPixels::test_fixture(width, height),
             )),
-            _fallback_used: false,
+            fallback: None,
             clear: clear.clone(),
         };
 
@@ -2146,7 +2169,7 @@ mod tests {
     }
 
     #[test]
-    fn a_raster_cancelled_while_queued_persists_without_the_event_thread() {
+    fn a_cancelled_raster_persists_when_the_event_thread_settles_it() {
         let root = TempRoot::new("cancelled-persist");
         let app = TestApp::new(20, 5);
         let recipe = recipe();
@@ -2165,8 +2188,68 @@ mod tests {
         drop(held);
 
         let settled = results.recv_timeout(Duration::from_secs(5)).expect("the cancelled raster still runs");
-        assert_eq!(entries(&root).len(), 1, "the worker persists the coverage it already computed");
+        assert!(entries(&root).is_empty(), "the CPU worker performs no blocking disk write");
         assert!(!runtime.settle_raster(settled), "the cancelled result mounts nothing");
+        assert_eq!(entries(&root).len(), 1, "the event thread persists the coverage it already computed");
+    }
+
+    #[test]
+    fn a_failed_primary_raster_caches_the_fallback_under_its_own_key() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let results = wire(&mut runtime, Arc::new(Gate::new(1)));
+        let mut view = IconView::new(&app, 2, 2);
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+        let role = catalog.role("language-rust").expect("the Rust role should exist").clone();
+        let failed = IconRecipe::Glyph { role, codepoint: '\u{10fffe}', style: IconStyle::Filled };
+
+        runtime.present(&mut view, worker_request(&failed)).expect("the miss queues");
+        let settled = results.recv_timeout(Duration::from_secs(5)).expect("the raster settles");
+        assert!(!runtime.settle_raster(settled), "the failed primary mounts nothing");
+
+        let presentation = runtime.present(&mut view, worker_request(&failed)).expect("the fallback presents");
+
+        assert!(
+            matches!(presentation, IconPresentation::Raster { procedural_fallback: true, .. }),
+            "the fallback is reported as one, not as a primary cache hit"
+        );
+        assert!(view.has_image());
+    }
+
+    #[test]
+    fn a_full_disk_backlog_drops_the_new_persist() {
+        let root = TempRoot::new("persist-backlog");
+        let mut runtime = disk_runtime(&root);
+        let (release, released) = channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let processor: Arc<dyn Fn(super::DiskJob) + Send + Sync> = Arc::new(move |_job| {
+            if let Ok(released) = released.lock() {
+                let _ = released.recv();
+            }
+        });
+        runtime.disk = Some(crate::work::WorkPool::new(1, processor));
+        let key = super::super::state::RasterKey::new(
+            &recipe(),
+            PixelBox::new(8, 8).expect("the box is valid"),
+            crate::icons::glyph::BUNDLED_FONT_CACHE_SALT,
+            super::super::state::RENDERER_VERSION,
+        );
+        let coverage = crate::icons::raster::Coverage::test_fixture(8, 8);
+        let clear = super::RasterToken::new();
+
+        for _ in 0..(super::DISK_BACKLOG_LIMIT * 2) {
+            runtime.persist_coverage(&key, &coverage, &clear);
+        }
+
+        let queued = match runtime.disk.as_ref() {
+            Some(disk) => disk.queued(),
+            None => 0,
+        };
+        assert!(queued > 0, "the worker accepts persists until the backlog is full");
+        assert!(queued <= super::DISK_BACKLOG_LIMIT, "the backlog is bounded: {queued}");
+        drop(release);
+        runtime.shutdown();
     }
 
     #[test]

@@ -5,8 +5,8 @@
 //! `Loading` waits for the first page. The first batch moves it to
 //! `Streaming`, which keeps growing until a batch with `done` closes it into
 //! `Ready`. A failure that receives no entry restores the rollback or settles
-//! into `Failed`; a failure after content keeps the partial `Streaming` and
-//! only toasts.
+//! into `Failed`; a failure after content also closes the partial stream into
+//! `Ready`, settles it like a final page, and toasts.
 //!
 //! ## Events
 //!
@@ -28,9 +28,10 @@
 //!   every batch, so the listing is ordered at every intermediate size.
 //! - The selection is pruned only when the stream closes, so a selected path
 //!   that has not arrived yet survives.
-//! - `done` is the only closer and is also the final settle: search re-arm,
-//!   filter re-arm, focus restore, selection prune, and pending selection
-//!   apply all run there.
+//! - `done` and a failure after content are the closers, and both run the
+//!   final settle: search re-arm, filter re-arm, focus restore, selection
+//!   prune, and pending selection apply. A failed read can send no final page,
+//!   so leaving the stream open would strand every one of those.
 //! - A refresh keeps the previous listing as the rollback, so a failed
 //!   refresh restores it instead of blanking the file area.
 
@@ -134,6 +135,20 @@ impl Browser {
         if !done {
             return Effect::None;
         }
+        let request = match &self.phase {
+            Phase::Streaming { focus, .. } => focus.clone(),
+            Phase::Loading { .. } | Phase::Ready { .. } | Phase::Failed { .. } => return Effect::None,
+        };
+        self.settle_stream(request, streamed)
+    }
+
+    /// Close a stream that can receive no further page and run the final
+    /// settle.
+    ///
+    /// The partial entries become a `Ready` listing, the rollback is dropped,
+    /// and the same search re-arm, filter re-arm, focus restore, selection
+    /// prune, and pending selection apply as a final page run here.
+    fn settle_stream(&mut self, request: FocusRequest, streamed: bool) -> Effect {
         let Phase::Streaming { entries, .. } = &self.phase else {
             return Effect::None;
         };
@@ -198,12 +213,21 @@ impl Browser {
             return Effect::None;
         }
         let message = format!("{} failed: {error}", self.location.label());
-        if let Phase::Streaming { entries, .. } = &self.phase
-            && !entries.is_empty()
-        {
+        let streaming_focus = match &self.phase {
+            Phase::Streaming { entries, focus, .. } if !entries.is_empty() => Some(focus.clone()),
+            _ => None,
+        };
+        if let Some(request) = streaming_focus {
             // A partial directory is still usable, so it never throws the user
-            // back to the previous folder; the failure is only toasted.
-            return Effect::Error(message);
+            // back to the previous folder; the failure is only toasted. The
+            // failed read can send no final page, so the partial stream is
+            // closed and settled here instead of staying open forever.
+            let then = self.settle_stream(request, true);
+            return if then == Effect::None {
+                Effect::Error(message)
+            } else {
+                Effect::ErrorThen { message, then: Box::new(then) }
+            };
         }
         self.pending_selection = None;
         if let Some(rollback) = self.rollback.take() {
@@ -1062,12 +1086,33 @@ mod tests {
 
         let effect = browser.transition(Event::ListingFailed { generation, error: open_error() });
 
-        assert!(matches!(effect, Effect::Error(_)), "effect = {effect:?}");
-        assert!(matches!(browser.phase(), Phase::Streaming { .. }), "the partial listing stays");
+        assert!(matches!(effect, Effect::Error(_) | Effect::ErrorThen { .. }), "effect = {effect:?}");
+        assert!(matches!(browser.phase(), Phase::Ready { .. }), "the failed stream is closed, not left open");
+        assert!(browser.rollback.is_none(), "a settled stream has no rollback left to restore");
         assert_eq!(browser.location(), &Location::Directory(PathBuf::from("/new")), "no rollback restore");
         assert_eq!(paths(&browser), vec![PathBuf::from("partial")]);
         assert_eq!(focused(&browser), PathBuf::from("partial"), "focus is not cleared");
         assert!(browser.selection().contains(&PathBuf::from("partial")), "selection is not cleared");
+    }
+
+    #[test]
+    fn a_mid_stream_failure_settles_the_pending_selection_and_filter() {
+        let mut browser = started(vec![entry("old", EntryKind::File, None)]);
+        let Effect::Load { generation, .. } = browser.transition(Event::Refresh) else {
+            panic!("a refresh loads");
+        };
+        browser.transition(first_batch(generation, vec![entry("partial", EntryKind::File, None)]));
+        browser.transition(Event::SetSelection(vec![PathBuf::from("partial")]));
+        browser.transition(Event::OpenSearch { query: "partial".to_owned(), recursive: false });
+
+        let effect = browser.transition(Event::ListingFailed { generation, error: open_error() });
+
+        assert!(
+            matches!(&effect, Effect::ErrorThen { then, .. } if matches!(**then, Effect::ScheduleSearch { .. })),
+            "the pending filter is re-armed: {effect:?}"
+        );
+        assert!(browser.selection().contains(&PathBuf::from("partial")), "the pending selection applies");
+        assert_eq!(focused(&browser), PathBuf::from("partial"));
     }
 
     #[test]

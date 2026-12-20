@@ -270,6 +270,49 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_hidden_pane_resumes_loading_when_the_split_becomes_visible() {
+        use crate::browser::Phase;
+        use crate::shell::state::ShellEvent;
+        use std::time::Duration;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let second = tree.root.join("second");
+        std::fs::create_dir(&second).expect("the second folder creates");
+        let first = tree.root.display();
+        let second_path = second.display();
+        let directory = tree.places().state_home().join("tfm");
+        std::fs::create_dir_all(&directory).expect("the state directory");
+        let document = format!(
+            r#"{{"version":3,"activePane":1,"split":true,"panes":[{{"activeTab":0,"tabs":[{{"cursor":0,"history":[{{"path":"{first}","selected":null}}]}}]}},{{"activeTab":0,"tabs":[{{"cursor":0,"history":[{{"path":"{second_path}","selected":null}}]}}]}}]}}"#
+        );
+        std::fs::write(directory.join("session.json"), document).expect("the session writes");
+
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let _ = runtime.state.apply_config_change(ConfigChange::RestoreSession(true));
+            let _ = runtime.state.transition(ShellEvent::ViewportResized { width: 40, height: 24 });
+            assert!(runtime.restore_session(&app), "the split session restores");
+            assert!(!runtime.layout.split_visible(), "the narrow viewport hides the split");
+            assert!(
+                matches!(runtime.pane(PaneSide::Second).tabs.browser().phase(), Phase::Loading { .. }),
+                "the hidden restored pane is left mid-load"
+            );
+        }
+
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::ViewportResized { width: 120, height: 24 });
+        super::super::effects::layout::apply(&mut runtime.borrow_mut(), &app);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || !matches!(
+                runtime.borrow().pane(PaneSide::Second).tabs.browser().phase(),
+                Phase::Loading { .. }
+            )),
+            "the listing resumes once the pane becomes visible"
+        );
+    }
+
+    #[test]
     fn an_oversized_session_file_is_not_restored() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();

@@ -5,8 +5,8 @@
 //! leaves the state machine, and a failed save stays visible without reverting
 //! the live change.
 
-use super::{MenuView, ShellEffect, ShellMode, ShellNotice, ShellNoticeKind, ShellState};
-use crate::config::settings::{SettingsContext, settings_getters};
+use super::{MenuView, ShellEffect, ShellEvent, ShellMode, ShellNotice, ShellNoticeKind, ShellState};
+use crate::config::settings::{SettingsContext, SettingsInputs, settings_getters};
 use crate::config::writer::ConfigChange;
 use crate::config::{StatusBarSettings, TransparentBg, UiStyle};
 use crate::icons::IconSettings;
@@ -139,53 +139,53 @@ impl ShellState {
         self.icons
     }
     pub(crate) fn settings_context(&self) -> SettingsContext {
-        SettingsContext::new(
-            self.ui_style,
-            self.transparent_bg,
-            self.thumbnail_fit,
-            self.icons,
-            self.browser_layout,
-            self.sidebar,
-            self.double_click_ms,
-            self.drag_threshold_cells,
-            self.loading_delay_ms,
-            self.wheel_step,
-            self.file_view,
-            self.terminal.clone(),
-            self.preview_width,
-            self.preview_open,
-            self.preview_wrap,
-            self.preview_line_numbers,
-            self.preview_markdown_style,
-            self.preview_info,
-            self.preview_info_details,
-            self.preview_divider,
-            self.preview_entry_style,
-            self.preview_folder_summary,
-            self.preview_tree_style,
-            self.preview_tree_connector_color,
-            self.preview_folder_icons,
-            self.type_to_search,
-            self.search_arrow_navigation,
-            self.recursive_search,
-            self.match_highlight,
-            self.hidden_muted,
-            self.folder_icons,
-            self.status_bar,
-            self.overlay.visible(),
-            self.overlay.corner(),
-            self.windowed_rendering,
-            self.streamed_loading,
-            self.smooth_scrolling,
-            self.smooth_scroll_ms,
-            self.notifications,
-            self.thumbnails,
-            self.thumbnail_file_cap,
-            self.thumbnail_cache,
-            self.key_config.clone(),
-            self.context_menu.clone(),
-            self.icon_cache,
-        )
+        SettingsContext::new(SettingsInputs {
+            ui_style: self.ui_style,
+            transparent_bg: self.transparent_bg,
+            thumbnail_fit: self.thumbnail_fit,
+            icons: self.icons,
+            layout: self.browser_layout,
+            sidebar: self.sidebar,
+            double_click_ms: self.double_click_ms,
+            drag_threshold_cells: self.drag_threshold_cells,
+            loading_delay_ms: self.loading_delay_ms,
+            wheel_step: self.wheel_step,
+            view: self.file_view,
+            terminal: self.terminal.clone(),
+            preview_width: self.preview_width,
+            preview_enabled: self.preview_open,
+            preview_wrap: self.preview_wrap,
+            preview_line_numbers: self.preview_line_numbers,
+            preview_markdown_style: self.preview_markdown_style,
+            preview_info: self.preview_info,
+            preview_info_details: self.preview_info_details,
+            preview_divider: self.preview_divider,
+            preview_entry_style: self.preview_entry_style,
+            preview_folder_summary: self.preview_folder_summary,
+            preview_tree_style: self.preview_tree_style,
+            preview_tree_connector_color: self.preview_tree_connector_color,
+            preview_folder_icons: self.preview_folder_icons,
+            type_to_search: self.type_to_search,
+            search_arrow_navigation: self.search_arrow_navigation,
+            recursive_search: self.recursive_search,
+            match_highlight: self.match_highlight,
+            hidden_muted: self.hidden_muted,
+            folder_icons: self.folder_icons,
+            status_bar: self.status_bar,
+            overlay_visible: self.overlay.visible(),
+            overlay_corner: self.overlay.corner(),
+            windowed_rendering: self.windowed_rendering,
+            streamed_loading: self.streamed_loading,
+            smooth_scrolling: self.smooth_scrolling,
+            smooth_scroll_ms: self.smooth_scroll_ms,
+            notifications: self.notifications,
+            thumbnails: self.thumbnails,
+            thumbnail_file_cap: self.thumbnail_file_cap,
+            thumbnail_cache: self.thumbnail_cache,
+            keys: self.key_config.clone(),
+            context_menu: self.context_menu.clone(),
+            icon_cache: self.icon_cache,
+        })
         .with_archive_index_cache(self.archive_index_cache)
         .with_scrim(self.scrim)
         .with_tab_bar(self.tab_bar)
@@ -535,8 +535,7 @@ impl ShellState {
     pub(super) fn save_succeeded(&mut self) -> Vec<ShellEffect> {
         let mut effects = Vec::new();
         if self.notice.as_ref().is_some_and(|notice| notice.kind == ShellNoticeKind::SaveError) {
-            self.notice = None;
-            effects.push(ShellEffect::Notice(None));
+            effects.extend(self.transition(ShellEvent::NoticeChanged(None)));
         }
         if self.menu_view().is_some() {
             effects.push(ShellEffect::MenuChanged);
@@ -546,8 +545,7 @@ impl ShellState {
 
     pub(super) fn save_failed(&mut self, message: String) -> Vec<ShellEffect> {
         let notice = ShellNotice { message, kind: ShellNoticeKind::SaveError };
-        self.notice = Some(notice.clone());
-        let mut effects = vec![ShellEffect::Notice(Some(notice))];
+        let mut effects = self.transition(ShellEvent::NoticeChanged(Some(notice)));
         if self.menu_view().is_some() {
             effects.push(ShellEffect::MenuChanged);
         }
@@ -574,5 +572,44 @@ impl ShellState {
             *focus = super::SettingsFocus::Open { query, cursor: super::SettingsCursor::NoResults };
         }
         vec![ShellEffect::MenuChanged]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::layout::ShellViewport;
+
+    fn state() -> ShellState {
+        ShellState::new_with_settings(
+            ShellViewport { width: 120, height: 24 },
+            crate::config::UiSettings::default(),
+            crate::config::SidebarSettings::default(),
+            IconSettings::default(),
+            crate::config::browser::BrowserSettings::default(),
+            crate::config::BehaviorSettings::default(),
+            crate::config::PreviewSettings::default(),
+            crate::config::TerminalSettings::default(),
+            crate::keys::config::KeyConfig::default(),
+            StatusBarSettings::default(),
+            crate::config::AdvancedSettings::default(),
+            crate::config::PerformanceSettings::default(),
+            crate::config::NotificationSettings::default(),
+            crate::config::ContextMenuSettings::default(),
+        )
+    }
+
+    #[test]
+    fn a_save_failure_goes_through_the_notice_owner_and_the_retry_clears_it() {
+        let mut state = state();
+        let notice = ShellNotice { message: "Settings not saved: denied".to_owned(), kind: ShellNoticeKind::SaveError };
+
+        let effects = state.save_failed(notice.message.clone());
+        assert_eq!(effects, vec![ShellEffect::Notice(Some(notice.clone()))]);
+        assert_eq!(state.notice(), Some(&notice));
+
+        let effects = state.save_succeeded();
+        assert_eq!(effects, vec![ShellEffect::Notice(None)]);
+        assert_eq!(state.notice(), None, "the successful retry clears the failure");
     }
 }

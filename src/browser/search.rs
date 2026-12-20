@@ -195,6 +195,7 @@ impl Browser {
             };
             self.search = Search::Open { query, scope };
             let generation = self.bump_search_generation();
+            self.rebuild_visible();
             self.repair_search_focus(true);
             return Effect::ScheduleSearch { generation };
         }
@@ -388,7 +389,7 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Browser, Effect, Event, Focus, FocusMove, Location, Preferences, Search, SearchPhase, SearchScope,
+        Browser, Effect, Event, FilterPhase, Focus, FocusMove, Location, Preferences, Search, SearchPhase, SearchScope,
         SortDirection, SortMode, ViewMode,
     };
     use crate::fs::listing::{Entry, EntryAccess, EntryKind};
@@ -573,5 +574,28 @@ mod tests {
         });
 
         assert_eq!(browser, before);
+    }
+
+    #[test]
+    fn replacing_a_walking_search_with_a_filter_keeps_the_list_visible() {
+        let mut browser = started(vec![entry("cat.txt", EntryKind::File), entry("dog.txt", EntryKind::File)]);
+        browser.transition(Event::OpenSearch { query: "cat".to_owned(), recursive: true });
+        let generation = browser.search_generation();
+        browser.transition(Event::SearchDue { generation });
+        browser.transition(Event::SearchBatch {
+            generation,
+            hits: vec![hit("cat.txt", EntryKind::File, RankClass::Prefix)],
+            visited: 1,
+        });
+        assert_eq!(paths(&browser), vec![PathBuf::from("cat.txt")], "the walk paints its hit");
+
+        browser.transition(Event::ReplaceSearch { query: "dog".to_owned(), recursive: false });
+
+        assert!(matches!(browser.search(), Search::Open { scope: SearchScope::Filter(FilterPhase::Pending), .. }));
+        assert_eq!(
+            paths(&browser),
+            vec![PathBuf::from("cat.txt")],
+            "the frozen hit stays visible while the filter ranks instead of blanking the list"
+        );
     }
 }

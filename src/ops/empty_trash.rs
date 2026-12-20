@@ -6,11 +6,12 @@
 //! could be.
 
 use super::{EmptyTrashJob, Fault, OpControls, OpEvent, ProgressUnit, delete};
-use crate::sys::{dir, file};
+use crate::sys::{dir, file, stat};
 use rustix::fd::OwnedFd;
 use rustix::fs::FileType;
+use rustix::io::Errno;
 use std::ffi::OsStr;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 /// Entries one directory page carries.
@@ -39,15 +40,14 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &EmptyTra
                 continue;
             }
         };
-        let mut survivors = Vec::new();
-        match empty_files(&files, controls, sink, job.id, &mut removed, &mut first_error, &mut survivors) {
+        match empty_files(&files, controls, sink, job.id, &mut removed, &mut first_error) {
             Ok(()) | Err(Fault::Skipped | Fault::TimedOut) => {}
             Err(Fault::Cancelled) => return Err(Fault::Cancelled),
             Err(Fault::Failed(message) | Fault::Partial(message)) => {
                 first_error.get_or_insert(message);
             }
         }
-        let _ = empty_info(&survivors, &info, controls, sink, job.id, &mut removed, &mut first_error);
+        let _ = empty_info(&files, &info, controls, sink, job.id, &mut removed, &mut first_error);
     }
     match first_error {
         Some(message) if removed == 0 => Err(Fault::Failed(message)),
@@ -63,7 +63,6 @@ fn empty_files(
     id: super::OpId,
     removed: &mut u64,
     first_error: &mut Option<String>,
-    survivors: &mut Vec<std::ffi::OsString>,
 ) -> Result<(), Fault> {
     let mut stream =
         dir::DirectoryStream::from_fd(files.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
@@ -85,7 +84,6 @@ fn empty_files(
                 }
                 Err(Fault::Failed(message)) => {
                     first_error.get_or_insert(message);
-                    survivors.push(std::ffi::OsString::from_vec(entry.name().to_bytes().to_vec()));
                 }
                 Err(error) => return Err(error),
             }
@@ -98,9 +96,12 @@ fn empty_files(
 }
 
 /// Removes the info of every entry that really left, plus every orphan info.
-/// A surviving entry keeps its info so it stays restorable.
+///
+/// `files` is the truth: an info is removed only when its sibling entry is gone
+/// from `files`. An entry the walk never reached (an early stop) or failed to
+/// remove keeps its info, so it stays restorable.
 fn empty_info(
-    survivors: &[std::ffi::OsString],
+    files: &OwnedFd,
     info: &OwnedFd,
     controls: &OpControls,
     sink: &super::EventSink,
@@ -108,7 +109,6 @@ fn empty_info(
     removed: &mut u64,
     first_error: &mut Option<String>,
 ) -> Result<(), Fault> {
-    let survivors: std::collections::HashSet<&[u8]> = survivors.iter().map(|name| name.as_bytes()).collect();
     let mut buffer = Vec::new();
     let mut names = Vec::new();
     dir::read_names(info, &mut buffer, &mut names)?;
@@ -118,8 +118,12 @@ fn empty_info(
         let Some(stem) = entry.name().to_bytes().strip_suffix(b".trashinfo") else {
             continue;
         };
-        if survivors.contains(stem) {
-            continue;
+        // Any answer but "no such entry" keeps the info: a still-present entry
+        // is not an orphan, and an unreadable directory must not cost restore
+        // metadata.
+        match stat::stat_at(files, Path::new(OsStr::from_bytes(stem))) {
+            Err(Errno::NOENT) => {}
+            _ => continue,
         }
         match file::open_at(info, name) {
             Ok(fd) => drop(fd),
@@ -140,4 +144,67 @@ fn empty_info(
 
 fn progress(sink: &super::EventSink, id: super::OpId, done: u64) {
     (sink)(OpEvent::Progress { id, copied: done, total: 0, unit: ProgressUnit::Members });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::empty_info;
+    use crate::ops::{EventSink, OpControls, OpEvent, OpId};
+    use crate::sys::dir;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct TempTree {
+        root: PathBuf,
+    }
+
+    impl TempTree {
+        fn new() -> Self {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("tfm-empty-trash-{}-{id}", std::process::id()));
+            std::fs::create_dir_all(&root).expect("the temporary directory should be created");
+            Self { root }
+        }
+    }
+
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The state after an early stop: an entry the walk never reached, with its
+    /// info, and a real orphan info. Only the orphan may lose its info.
+    #[test]
+    fn an_entry_the_walk_did_not_reach_keeps_its_file_and_info() {
+        let tree = TempTree::new();
+        let files_path = tree.root.join("files");
+        let info_path = tree.root.join("info");
+        std::fs::create_dir_all(&files_path).expect("the files directory should be created");
+        std::fs::create_dir_all(&info_path).expect("the info directory should be created");
+        std::fs::write(files_path.join("unprocessed"), b"data").expect("the entry should be written");
+        std::fs::write(info_path.join("unprocessed.trashinfo"), "[Trash Info]\n").expect("the info should be written");
+        std::fs::write(info_path.join("orphan.trashinfo"), "[Trash Info]\n").expect("the orphan should be written");
+
+        let files = dir::open_dir(&files_path).expect("the files directory should open");
+        let info = dir::open_dir(&info_path).expect("the info directory should open");
+        let controls = OpControls::new();
+        let sink: EventSink = Arc::new(|_: OpEvent| {});
+        let mut removed = 0;
+        let mut first_error = None;
+        empty_info(&files, &info, &controls, &sink, OpId::new(1), &mut removed, &mut first_error)
+            .expect("the info pass should complete");
+
+        assert!(files_path.join("unprocessed").exists(), "the entry was never touched");
+        assert!(
+            info_path.join("unprocessed.trashinfo").exists(),
+            "an entry still on disk must keep its info to stay restorable"
+        );
+        assert!(!info_path.join("orphan.trashinfo").exists(), "an orphan info is still removed");
+        assert_eq!(removed, 1);
+        assert!(first_error.is_none());
+    }
 }

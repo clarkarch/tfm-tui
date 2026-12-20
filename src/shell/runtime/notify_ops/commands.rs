@@ -106,7 +106,15 @@ impl ShellRuntime {
     }
 
     /// Rename one item or open the bulk dialog for a multi-selection.
+    ///
+    /// In the Trash this restores instead. A rename there moves the payload
+    /// without its `.trashinfo` record, which breaks restore, so the key layer
+    /// and the context menu must both reach this one rule.
     pub(in crate::shell::runtime) fn rename_selection(&mut self, cx: &mut Cx<'_>) {
+        if self.operation_place() == OperationPlace::Trash {
+            self.restore_selection(cx);
+            return;
+        }
         if self.refuse_archive_write(cx.app(), "Rename") {
             return;
         }
@@ -351,5 +359,73 @@ impl ShellRuntime {
         let steps = if count == 1 { "1 step".to_owned() } else { format!("{count} steps") };
         let gerund = if label == "Undo" { "Undoing" } else { "Redoing" };
         self.push_success(cx.app(), &format!("{gerund} {steps}."));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::browser::{Event as BrowserEvent, Phase};
+    use crate::config::{ContextMenuSettings, MenuSurface};
+    use crate::fs::location::Location;
+    use crate::fs::trash::TrashRoot;
+    use crate::keys::action::Action;
+    use crate::keys::config::KeyConfig;
+    use crate::shell::context_menu::{Build, ContextMenu, MenuTargets};
+    use crate::shell::runtime::RuntimeEvent;
+    use crate::shell::state::ShellEvent;
+    use opentui::testing::TestApp;
+    use std::time::Duration;
+
+    #[test]
+    fn the_context_menu_rename_restores_a_trashed_item_instead_of_renaming_it() {
+        let app = TestApp::new(120, 24);
+        let tree = super::super::super::tests::TempTree::new();
+        let trash = TrashRoot::home(tree.places().data_home());
+        std::fs::create_dir_all(&trash.files).expect("the trash files directory");
+        std::fs::create_dir_all(&trash.info).expect("the trash info directory");
+        let entry = trash.files.join("victim.txt");
+        std::fs::write(&entry, b"x").expect("the trashed payload writes");
+        let runtime = super::super::super::tests::thumbnail_runtime(&app, &tree);
+
+        runtime.borrow_mut().navigate_fresh(&app, Location::Directory(trash.files.clone()), None);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || matches!(
+                runtime.borrow().active_pane().tabs.browser().phase(),
+                Phase::Ready { .. }
+            )),
+            "the Trash lists"
+        );
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Click { path: entry.clone() });
+
+        let document = ContextMenuSettings::default();
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![entry.clone()]),
+            clicked: Some(entry),
+            clicked_dir: false,
+            title: "victim.txt".to_owned(),
+            anchor: (4, 4),
+            viewport: (120, 24),
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu;
+        let opening = runtime.borrow_mut().state.transition(ShellEvent::OpenContextMenu { menu });
+        for effect in opening {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+
+        app.proxy().send(RuntimeEvent::Action(Action::Rename)).expect("the action sends");
+        app.advance(Duration::from_millis(120));
+
+        assert!(runtime.borrow().state.inline_edit().is_none(), "a Trash item is restored, never renamed in place");
+        let toasts: Vec<String> =
+            runtime.borrow().notify.model().toasts().iter().map(|toast| toast.message().to_owned()).collect();
+        assert!(
+            toasts.iter().any(|toast| toast.contains("no Trash record")),
+            "the restore path handled the item: {toasts:?}"
+        );
     }
 }

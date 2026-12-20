@@ -54,13 +54,33 @@ pub(crate) enum SettingDirection {
     Next,
 }
 
-/// Declare the live settings snapshot once: the struct, its field docs, and the
-/// constructor that takes every field as an argument.
+/// Declare the live settings snapshot once: the input struct, its field docs,
+/// the context, and the constructor that consumes the named inputs.
 macro_rules! settings_context {
     ($(
         $(#[$field_doc:meta])*
         $field:ident: $ty:ty,
     )*) => {
+        /// The named live values one Settings context is built from.
+        ///
+        /// Every field is named at the construction site, so two settings of
+        /// the same type cannot be swapped silently.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[allow(clippy::struct_excessive_bools, reason = "each bool is an independent live setting")]
+        pub(crate) struct SettingsInputs {
+            $(
+                $(#[$field_doc])*
+                pub(crate) $field: $ty,
+            )*
+        }
+
+        #[cfg(test)]
+        impl Default for SettingsInputs {
+            fn default() -> Self {
+                Self { $($field: Default::default(),)* }
+            }
+        }
+
         /// The live values that Settings rows read without owning them.
         #[derive(Debug, Clone, PartialEq, Eq)]
         #[allow(clippy::struct_excessive_bools, reason = "each bool is an independent live setting")]
@@ -82,14 +102,10 @@ macro_rules! settings_context {
         }
 
         impl SettingsContext {
-            /// Create a Settings context from the shell's authoritative values.
+            /// Create a Settings context from the shell's named live values.
             #[must_use]
-            #[allow(
-                clippy::too_many_arguments,
-                reason = "one snapshot of every live settings input; a builder would hide missing fields"
-            )]
-            #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings carried into the snapshot")]
-            pub(crate) fn new($($field: $ty),*) -> Self {
+            pub(crate) fn new(inputs: SettingsInputs) -> Self {
+                let SettingsInputs { $($field),* } = inputs;
                 Self {
                     $($field,)*
                     archive_index_cache: crate::config::ARCHIVE_INDEX_CACHE_DEFAULT,
@@ -251,6 +267,33 @@ settings_getters! {
         tab_bar: bool,
         dual_pane: bool,
         restore_session: bool,
+        sidebar: super::sidebar::SidebarSettings,
+        double_click_ms: u16,
+        drag_threshold_cells: u16,
+        loading_delay_ms: u16,
+        wheel_step: u16,
+        view: crate::config::BrowserView,
+        preview_width: u16,
+        preview_enabled: bool,
+        preview_wrap: WrapMode,
+        preview_line_numbers: bool,
+        preview_info: crate::config::preview::InfoMode,
+        preview_info_details: bool,
+        preview_divider: bool,
+        preview_entry_style: crate::config::preview::EntryStyle,
+        preview_folder_summary: bool,
+        preview_tree_style: crate::config::preview::TreeStyle,
+        preview_tree_connector_color: bool,
+        preview_folder_icons: bool,
+        preview_markdown_style: crate::config::preview::MarkdownStyle,
+        type_to_search: bool,
+        search_arrow_navigation: bool,
+        recursive_search: bool,
+        match_highlight: bool,
+        overlay_visible: bool,
+        overlay_corner: OverlayCorner,
+        icons: IconSettings,
+        layout: BrowserLayout,
     }
 }
 
@@ -270,172 +313,10 @@ impl SettingsContext {
         &self.context_menu
     }
 
-    /// The running places sidebar settings.
-    #[must_use]
-    pub(crate) const fn sidebar(&self) -> super::sidebar::SidebarSettings {
-        self.sidebar
-    }
-
     /// The places sidebar width in cells.
     #[must_use]
     pub(crate) const fn sidebar_width(&self) -> u16 {
         self.sidebar.width()
-    }
-
-    /// The double-click window in milliseconds.
-    #[must_use]
-    pub(crate) fn double_click_ms(&self) -> u16 {
-        self.double_click_ms
-    }
-
-    /// The movement in cells before a press becomes a drag.
-    #[must_use]
-    pub(crate) const fn drag_threshold_cells(&self) -> u16 {
-        self.drag_threshold_cells
-    }
-
-    /// The delay before the loading placeholder paints.
-    #[must_use]
-    pub(crate) const fn loading_delay_ms(&self) -> u16 {
-        self.loading_delay_ms
-    }
-
-    /// The wheel step per notch: list rows or grid cells.
-    #[must_use]
-    pub(crate) const fn wheel_step(&self) -> u16 {
-        self.wheel_step
-    }
-
-    /// The current file view.
-    #[must_use]
-    pub(crate) const fn view(&self) -> crate::config::BrowserView {
-        self.view
-    }
-
-    /// The preview pane width in cells.
-    #[must_use]
-    pub(crate) const fn preview_width(&self) -> u16 {
-        self.preview_width
-    }
-
-    /// Whether the preview pane is open.
-    #[must_use]
-    pub(crate) const fn preview_enabled(&self) -> bool {
-        self.preview_enabled
-    }
-
-    /// How preview code wraps.
-    #[must_use]
-    pub(crate) const fn preview_wrap(&self) -> WrapMode {
-        self.preview_wrap
-    }
-
-    /// Whether the preview code gutter is shown.
-    #[must_use]
-    pub(crate) const fn preview_line_numbers(&self) -> bool {
-        self.preview_line_numbers
-    }
-
-    /// What the preview header shows.
-    #[must_use]
-    pub(crate) const fn preview_info(&self) -> crate::config::preview::InfoMode {
-        self.preview_info
-    }
-
-    /// Whether the preview header details line is shown.
-    #[must_use]
-    pub(crate) const fn preview_info_details(&self) -> bool {
-        self.preview_info_details
-    }
-
-    /// Whether the preview header divider is shown.
-    #[must_use]
-    pub(crate) const fn preview_divider(&self) -> bool {
-        self.preview_divider
-    }
-
-    /// How a multi-entry preview shows its entries.
-    #[must_use]
-    pub(crate) const fn preview_entry_style(&self) -> crate::config::preview::EntryStyle {
-        self.preview_entry_style
-    }
-
-    /// Whether the counts above a folder tree are shown.
-    #[must_use]
-    pub(crate) const fn preview_folder_summary(&self) -> bool {
-        self.preview_folder_summary
-    }
-
-    /// The branch connector style of a folder tree.
-    #[must_use]
-    pub(crate) const fn preview_tree_style(&self) -> crate::config::preview::TreeStyle {
-        self.preview_tree_style
-    }
-
-    /// Whether folder tree branch connectors take their entry's color.
-    #[must_use]
-    pub(crate) const fn preview_tree_connector_color(&self) -> bool {
-        self.preview_tree_connector_color
-    }
-
-    /// Whether folder preview entries show their icon.
-    #[must_use]
-    pub(crate) const fn preview_folder_icons(&self) -> bool {
-        self.preview_folder_icons
-    }
-
-    /// How a Markdown preview is mounted.
-    #[must_use]
-    pub(crate) const fn preview_markdown_style(&self) -> crate::config::preview::MarkdownStyle {
-        self.preview_markdown_style
-    }
-
-    /// Whether a bare printable key starts a search.
-    #[must_use]
-    pub(crate) const fn type_to_search(&self) -> bool {
-        self.type_to_search
-    }
-
-    /// Whether arrows steer the file cursor while the search box owns input.
-    #[must_use]
-    pub(crate) const fn search_arrow_navigation(&self) -> bool {
-        self.search_arrow_navigation
-    }
-
-    /// Whether a search walks the subtree.
-    #[must_use]
-    pub(crate) const fn recursive_search(&self) -> bool {
-        self.recursive_search
-    }
-
-    /// Whether matched characters are highlighted.
-    #[must_use]
-    pub(crate) const fn match_highlight(&self) -> bool {
-        self.match_highlight
-    }
-
-    /// Whether the debug overlay is visible.
-    #[must_use]
-    pub(crate) const fn overlay_visible(&self) -> bool {
-        self.overlay_visible
-    }
-
-    /// The debug overlay corner.
-    #[must_use]
-    pub(crate) const fn overlay_corner(&self) -> OverlayCorner {
-        self.overlay_corner
-    }
-
-    /// The current icon presentation settings.
-    #[must_use]
-    pub(crate) fn icons(&self) -> IconSettings {
-        self.icons
-    }
-
-    /// The current file-view layout.
-    #[must_use]
-    pub(crate) fn layout(&self) -> BrowserLayout {
-        self.layout
     }
 }
 
@@ -904,7 +785,7 @@ fn boolean_row(id: SettingsRowId, document: &super::context_menu::ContextMenuSet
 
 #[cfg(test)]
 mod tests {
-    use super::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
+    use super::{SettingDirection, SettingsContext, SettingsInputs, SettingsModel, SettingsRowId};
     use crate::browser::geometry::{
         BrowserLayout, LIST_ROW_HEIGHT_RANGE, LayoutChange, TILE_WIDTH_RANGE, TruncatePosition, WrapMode,
     };
@@ -919,6 +800,57 @@ mod tests {
 
     fn model() -> SettingsModel {
         SettingsModel::new(ThemeSettings::default())
+    }
+
+    /// The baseline named inputs for a Settings context in tests.
+    fn inputs() -> SettingsInputs {
+        SettingsInputs {
+            ui_style: UiStyle::Solid,
+            transparent_bg: TransparentBg::Off,
+            thumbnail_fit: ThumbnailFit::Fit,
+            icons: IconSettings::default(),
+            layout: BrowserLayout::default(),
+            sidebar: crate::config::SidebarSettings::default(),
+            double_click_ms: crate::config::DOUBLE_CLICK_MS_DEFAULT,
+            drag_threshold_cells: crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
+            loading_delay_ms: crate::config::LOADING_DELAY_MS_DEFAULT,
+            wheel_step: crate::config::WHEEL_STEP_DEFAULT,
+            view: crate::config::BrowserView::Grid,
+            terminal: crate::config::TerminalSettings::default(),
+            preview_width: crate::config::PREVIEW_WIDTH_DEFAULT,
+            preview_enabled: false,
+            preview_wrap: WrapMode::None,
+            preview_line_numbers: true,
+            preview_markdown_style: crate::config::preview::MarkdownStyle::Rendered,
+            preview_info: crate::config::preview::InfoMode::Name,
+            preview_info_details: false,
+            preview_divider: true,
+            preview_entry_style: crate::config::preview::EntryStyle::Tree,
+            preview_folder_summary: false,
+            preview_tree_style: crate::config::preview::TreeStyle::Line,
+            preview_tree_connector_color: false,
+            preview_folder_icons: true,
+            type_to_search: true,
+            search_arrow_navigation: true,
+            recursive_search: false,
+            match_highlight: true,
+            hidden_muted: true,
+            folder_icons: true,
+            status_bar: crate::config::StatusBarSettings::default(),
+            overlay_visible: false,
+            overlay_corner: OverlayCorner::TopRight,
+            windowed_rendering: true,
+            streamed_loading: true,
+            smooth_scrolling: true,
+            smooth_scroll_ms: 160,
+            notifications: NotificationSettings::default(),
+            thumbnails: true,
+            thumbnail_file_cap: 25,
+            thumbnail_cache: crate::thumbs::CacheMode::Disk,
+            keys: KeyConfig::default(),
+            context_menu: crate::config::ContextMenuSettings::default(),
+            icon_cache: crate::thumbs::CacheMode::Disk,
+        }
     }
 
     fn context(ui_style: UiStyle) -> SettingsContext {
@@ -942,53 +874,34 @@ mod tests {
         smooth_scrolling: bool,
         smooth_scroll_ms: u16,
     ) -> SettingsContext {
-        SettingsContext::new(
+        SettingsContext::new(SettingsInputs {
             ui_style,
             transparent_bg,
-            ThumbnailFit::Fit,
-            IconSettings::default(),
-            BrowserLayout::default(),
-            crate::config::SidebarSettings::default(),
-            crate::config::DOUBLE_CLICK_MS_DEFAULT,
-            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
-            crate::config::LOADING_DELAY_MS_DEFAULT,
-            crate::config::WHEEL_STEP_DEFAULT,
-            crate::config::BrowserView::Grid,
-            crate::config::TerminalSettings::default(),
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-            false,
-            WrapMode::None,
-            true,
-            crate::config::preview::MarkdownStyle::Rendered,
-            crate::config::preview::InfoMode::Name,
-            false,
-            true,
-            crate::config::preview::EntryStyle::Tree,
-            false,
-            crate::config::preview::TreeStyle::Line,
-            false,
-            true,
-            true,
-            true,
-            false,
-            true,
-            true,
-            true,
-            crate::config::StatusBarSettings::default(),
             overlay_visible,
             overlay_corner,
             windowed_rendering,
             streamed_loading,
             smooth_scrolling,
             smooth_scroll_ms,
-            NotificationSettings::default(),
             thumbnails,
-            25,
-            crate::thumbs::CacheMode::Disk,
-            KeyConfig::default(),
-            crate::config::ContextMenuSettings::default(),
-            crate::thumbs::CacheMode::Disk,
-        )
+            ..inputs()
+        })
+    }
+
+    #[test]
+    fn named_inputs_keep_neighboring_settings_in_their_own_slots() {
+        let context = SettingsContext::new(SettingsInputs {
+            preview_enabled: true,
+            preview_line_numbers: false,
+            hidden_muted: false,
+            folder_icons: true,
+            ..inputs()
+        });
+
+        assert!(!context.hidden_muted(), "hidden files are not muted");
+        assert!(context.folder_icons(), "folder artwork stays on");
+        assert!(context.preview_enabled(), "the preview is open");
+        assert!(!context.preview_line_numbers(), "the preview gutter is off");
     }
 
     #[test]
@@ -1357,53 +1270,7 @@ mod tests {
         assert!(rows.iter().any(|row| row.id == SettingsRowId::TileWidth));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::ListRowHeight));
 
-        let list = SettingsContext::new(
-            UiStyle::Solid,
-            TransparentBg::Off,
-            ThumbnailFit::Fit,
-            IconSettings::default(),
-            BrowserLayout::default(),
-            crate::config::SidebarSettings::default(),
-            crate::config::DOUBLE_CLICK_MS_DEFAULT,
-            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
-            crate::config::LOADING_DELAY_MS_DEFAULT,
-            crate::config::WHEEL_STEP_DEFAULT,
-            crate::config::BrowserView::List,
-            crate::config::TerminalSettings::default(),
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-            false,
-            WrapMode::None,
-            true,
-            crate::config::preview::MarkdownStyle::Rendered,
-            crate::config::preview::InfoMode::Name,
-            false,
-            true,
-            crate::config::preview::EntryStyle::Tree,
-            false,
-            crate::config::preview::TreeStyle::Line,
-            false,
-            true,
-            true,
-            true,
-            false,
-            true,
-            true,
-            true,
-            crate::config::StatusBarSettings::default(),
-            false,
-            OverlayCorner::TopRight,
-            true,
-            true,
-            true,
-            160,
-            NotificationSettings::default(),
-            true,
-            25,
-            crate::thumbs::CacheMode::Disk,
-            KeyConfig::default(),
-            crate::config::ContextMenuSettings::default(),
-            crate::thumbs::CacheMode::Disk,
-        );
+        let list = SettingsContext::new(SettingsInputs { view: crate::config::BrowserView::List, ..inputs() });
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::TileWidth));
         assert!(rows.iter().any(|row| row.id == SettingsRowId::ListRowHeight));
@@ -1411,53 +1278,10 @@ mod tests {
 
     #[test]
     fn the_ellipsis_row_is_gated_by_the_wrap_mode() {
-        let wrapped = SettingsContext::new(
-            UiStyle::Solid,
-            TransparentBg::Off,
-            ThumbnailFit::Fit,
-            IconSettings::default(),
-            BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
-            crate::config::SidebarSettings::default(),
-            crate::config::DOUBLE_CLICK_MS_DEFAULT,
-            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
-            crate::config::LOADING_DELAY_MS_DEFAULT,
-            crate::config::WHEEL_STEP_DEFAULT,
-            crate::config::BrowserView::Grid,
-            crate::config::TerminalSettings::default(),
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-            false,
-            WrapMode::None,
-            true,
-            crate::config::preview::MarkdownStyle::Rendered,
-            crate::config::preview::InfoMode::Name,
-            false,
-            true,
-            crate::config::preview::EntryStyle::Tree,
-            false,
-            crate::config::preview::TreeStyle::Line,
-            false,
-            true,
-            true,
-            true,
-            false,
-            true,
-            true,
-            true,
-            crate::config::StatusBarSettings::default(),
-            false,
-            OverlayCorner::TopRight,
-            true,
-            true,
-            true,
-            160,
-            NotificationSettings::default(),
-            true,
-            25,
-            crate::thumbs::CacheMode::Disk,
-            KeyConfig::default(),
-            crate::config::ContextMenuSettings::default(),
-            crate::thumbs::CacheMode::Disk,
-        );
+        let wrapped = SettingsContext::new(SettingsInputs {
+            layout: BrowserLayout::default().apply(LayoutChange::Wrap(WrapMode::Word)),
+            ..inputs()
+        });
         let rows = model().rows("", &wrapped, None);
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::TruncatePosition));
 
@@ -1473,53 +1297,10 @@ mod tests {
             .expect("the tile width should adjust");
         assert_eq!(adjustment.change, ConfigChange::BrowserLayout(LayoutChange::TileWidth(21)));
 
-        let max = SettingsContext::new(
-            UiStyle::Solid,
-            TransparentBg::Off,
-            ThumbnailFit::Fit,
-            IconSettings::default(),
-            BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
-            crate::config::SidebarSettings::default(),
-            crate::config::DOUBLE_CLICK_MS_DEFAULT,
-            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
-            crate::config::LOADING_DELAY_MS_DEFAULT,
-            crate::config::WHEEL_STEP_DEFAULT,
-            crate::config::BrowserView::Grid,
-            crate::config::TerminalSettings::default(),
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-            false,
-            WrapMode::None,
-            true,
-            crate::config::preview::MarkdownStyle::Rendered,
-            crate::config::preview::InfoMode::Name,
-            false,
-            true,
-            crate::config::preview::EntryStyle::Tree,
-            false,
-            crate::config::preview::TreeStyle::Line,
-            false,
-            true,
-            true,
-            true,
-            false,
-            true,
-            true,
-            true,
-            crate::config::StatusBarSettings::default(),
-            false,
-            OverlayCorner::TopRight,
-            true,
-            true,
-            true,
-            160,
-            NotificationSettings::default(),
-            true,
-            25,
-            crate::thumbs::CacheMode::Disk,
-            KeyConfig::default(),
-            crate::config::ContextMenuSettings::default(),
-            crate::thumbs::CacheMode::Disk,
-        );
+        let max = SettingsContext::new(SettingsInputs {
+            layout: BrowserLayout::default().apply(LayoutChange::TileWidth(TILE_WIDTH_RANGE.1)),
+            ..inputs()
+        });
         let adjustment =
             model.adjust(SettingsRowId::TileWidth, SettingDirection::Next, &max).expect("the tile width should wrap");
         assert_eq!(adjustment.change, ConfigChange::BrowserLayout(LayoutChange::TileWidth(TILE_WIDTH_RANGE.0)));
@@ -1582,56 +1363,13 @@ mod tests {
         assert!(rows.iter().any(|row| row.id == SettingsRowId::StatusSizeFormat));
         assert!(rows.iter().any(|row| row.id == SettingsRowId::StatusTransientMs));
 
-        let off = SettingsContext::new(
-            UiStyle::Solid,
-            TransparentBg::Off,
-            ThumbnailFit::Fit,
-            IconSettings::default(),
-            BrowserLayout::default(),
-            crate::config::SidebarSettings::default(),
-            crate::config::DOUBLE_CLICK_MS_DEFAULT,
-            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
-            crate::config::LOADING_DELAY_MS_DEFAULT,
-            crate::config::WHEEL_STEP_DEFAULT,
-            crate::config::BrowserView::Grid,
-            crate::config::TerminalSettings::default(),
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-            false,
-            WrapMode::None,
-            true,
-            crate::config::preview::MarkdownStyle::Rendered,
-            crate::config::preview::InfoMode::Name,
-            false,
-            true,
-            crate::config::preview::EntryStyle::Tree,
-            false,
-            crate::config::preview::TreeStyle::Line,
-            false,
-            true,
-            true,
-            true,
-            false,
-            true,
-            true,
-            true,
-            crate::config::StatusBarSettings::default()
+        let off = SettingsContext::new(SettingsInputs {
+            status_bar: crate::config::StatusBarSettings::default()
                 .apply(&ConfigChange::StatusBarCount(crate::config::CountStyle::None))
                 .apply(&ConfigChange::StatusBarShowSize(false))
                 .apply(&ConfigChange::StatusBarTransient(false)),
-            false,
-            OverlayCorner::TopRight,
-            true,
-            true,
-            true,
-            160,
-            NotificationSettings::default(),
-            true,
-            25,
-            crate::thumbs::CacheMode::Disk,
-            KeyConfig::default(),
-            crate::config::ContextMenuSettings::default(),
-            crate::thumbs::CacheMode::Disk,
-        );
+            ..inputs()
+        });
         let rows = model.rows("", &off, Some(super::SettingsCategory::StatusBar));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusShowBreakdown));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusSizeFormat));
@@ -1662,13 +1400,8 @@ mod tests {
         let rows = model.rows("", &off, Some(super::SettingsCategory::Sidebar));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::TitlePosition), "hidden while titles are off");
 
-        let on = SettingsContext::new(
-            UiStyle::Solid,
-            TransparentBg::Off,
-            ThumbnailFit::Fit,
-            IconSettings::default(),
-            BrowserLayout::default(),
-            crate::config::SidebarSettings::new(
+        let on = SettingsContext::new(SettingsInputs {
+            sidebar: crate::config::SidebarSettings::new(
                 24,
                 crate::config::SidebarTitle::Tfm,
                 true,
@@ -1676,46 +1409,8 @@ mod tests {
                 crate::places::SectionVisibility::default(),
                 true,
             ),
-            crate::config::DOUBLE_CLICK_MS_DEFAULT,
-            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
-            crate::config::LOADING_DELAY_MS_DEFAULT,
-            crate::config::WHEEL_STEP_DEFAULT,
-            crate::config::BrowserView::Grid,
-            crate::config::TerminalSettings::default(),
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-            false,
-            WrapMode::None,
-            true,
-            crate::config::preview::MarkdownStyle::Rendered,
-            crate::config::preview::InfoMode::Name,
-            false,
-            true,
-            crate::config::preview::EntryStyle::Tree,
-            false,
-            crate::config::preview::TreeStyle::Line,
-            false,
-            true,
-            true,
-            true,
-            false,
-            true,
-            true,
-            true,
-            crate::config::StatusBarSettings::default(),
-            false,
-            OverlayCorner::TopRight,
-            true,
-            true,
-            true,
-            160,
-            NotificationSettings::default(),
-            true,
-            25,
-            crate::thumbs::CacheMode::Disk,
-            KeyConfig::default(),
-            crate::config::ContextMenuSettings::default(),
-            crate::thumbs::CacheMode::Disk,
-        );
+            ..inputs()
+        });
         let rows = model.rows("", &on, Some(super::SettingsCategory::Sidebar));
         let row = rows.iter().find(|row| row.id == SettingsRowId::TitlePosition).expect("the row shows with titles on");
         assert_eq!(row.value, "Left");
@@ -2088,53 +1783,10 @@ mod tests {
             .expect("the icon style should adjust");
         assert_eq!(adjustment.change, ConfigChange::IconStyle(IconStyle::Outline));
 
-        let forced = SettingsContext::new(
-            UiStyle::Solid,
-            TransparentBg::Off,
-            ThumbnailFit::Fit,
-            IconSettings::default().with_style(IconStyle::Filled).with_mode(IconMode::Glyph),
-            BrowserLayout::default(),
-            crate::config::SidebarSettings::default(),
-            crate::config::DOUBLE_CLICK_MS_DEFAULT,
-            crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
-            crate::config::LOADING_DELAY_MS_DEFAULT,
-            crate::config::WHEEL_STEP_DEFAULT,
-            crate::config::BrowserView::Grid,
-            crate::config::TerminalSettings::default(),
-            crate::config::PREVIEW_WIDTH_DEFAULT,
-            false,
-            WrapMode::None,
-            true,
-            crate::config::preview::MarkdownStyle::Rendered,
-            crate::config::preview::InfoMode::Name,
-            false,
-            true,
-            crate::config::preview::EntryStyle::Tree,
-            false,
-            crate::config::preview::TreeStyle::Line,
-            false,
-            true,
-            true,
-            true,
-            false,
-            true,
-            true,
-            true,
-            crate::config::StatusBarSettings::default(),
-            false,
-            OverlayCorner::TopRight,
-            true,
-            true,
-            true,
-            160,
-            NotificationSettings::default(),
-            true,
-            25,
-            crate::thumbs::CacheMode::Disk,
-            KeyConfig::default(),
-            crate::config::ContextMenuSettings::default(),
-            crate::thumbs::CacheMode::Disk,
-        );
+        let forced = SettingsContext::new(SettingsInputs {
+            icons: IconSettings::default().with_style(IconStyle::Filled).with_mode(IconMode::Glyph),
+            ..inputs()
+        });
         let adjustment = model
             .adjust(SettingsRowId::IconMode, SettingDirection::Next, &forced)
             .expect("the icon mode should adjust");

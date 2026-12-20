@@ -46,7 +46,8 @@
 //! - Every session is stamped with a rising token. A frame or timer for another
 //!   token changes nothing.
 //! - `End` for the live token replaces its epilogue timer instead of stacking one.
-//! - A canceled end is immediate and never runs the epilogue.
+//! - A canceled end is immediate and never runs the epilogue; a `Cancel` also
+//!   disarms an epilogue that is already armed.
 //! - Only the epilogue reads the snapshot, and only it trashes a move or reports
 //!   the sent count. A session that carried a self drop skips both, because the
 //!   drop's target already handled the payload inside the app.
@@ -761,17 +762,26 @@ impl Dnd {
         effects
     }
 
-    /// End the gesture, and cancel a negotiating or dragging session with `t=E`.
+    /// End the gesture and every session with `t=E`, including an armed epilogue.
+    ///
+    /// An `Ending` session already got the terminal's end frame, so it is
+    /// disarmed rather than answered with another cancel frame. Leaving it live
+    /// would let its timer trash the sources after the user cancelled.
     fn cancelled(&mut self) -> Vec<DndEffect> {
         let mut effects = self.end_effects();
         self.committed = None;
         self.local = Local::Idle;
-        if self.is_session_live() {
-            effects.push(DndEffect::Hover(None));
-            effects.push(DndEffect::StatusClear);
-            effects.push(DndEffect::Write(crate::dnd::protocol::cancel_drag()));
-            self.live = Live::Idle;
+        if matches!(self.live, Live::Idle) {
+            return effects;
         }
+        effects.push(DndEffect::Hover(None));
+        effects.push(DndEffect::StatusClear);
+        if matches!(self.live, Live::Ending { .. }) {
+            effects.push(DndEffect::CancelTimer);
+        } else {
+            effects.push(DndEffect::Write(crate::dnd::protocol::cancel_drag()));
+        }
+        self.live = Live::Idle;
         effects
     }
 }
@@ -1030,6 +1040,26 @@ mod tests {
         assert_eq!(machine.op(), Op::Move);
         let _ = machine.transition(DndEvent::End { canceled: false }, 1);
         assert!(machine.transition(DndEvent::TimerFired(1), 1).contains(&DndEffect::Trash(vec!["/t/a".into()])));
+    }
+
+    #[test]
+    fn a_cancel_during_the_armed_epilogue_disarms_it() {
+        let mut machine = Dnd::new();
+        let _ = press_plain(&mut machine, &["a"], None);
+        let _ = machine.transition(DndEvent::Offer, 1);
+        let _ = machine.transition(DndEvent::Op(Op::Move), 1);
+        let _ = machine.transition(DndEvent::End { canceled: false }, 1);
+        let effects = machine.transition(DndEvent::Cancel, 1);
+        assert!(effects.contains(&DndEffect::CancelTimer), "the armed epilogue is disarmed");
+        assert!(
+            !effects.iter().any(|effect| matches!(effect, DndEffect::Write(_))),
+            "the terminal already ended the drag, so no cancel frame is sent"
+        );
+        assert_eq!(machine.session_token(), None, "the session ends immediately");
+        assert!(
+            machine.transition(DndEvent::TimerFired(1), 1).is_empty(),
+            "a late timer never trashes the sources after the cancel"
+        );
     }
 
     #[test]

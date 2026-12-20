@@ -6422,10 +6422,10 @@ mod tests {
         );
 
         assert_eq!(visible_paths(&runtime), vec![PathBuf::from("partial")], "the partial listing stays");
-        assert!(matches!(
-            runtime.borrow().active_pane().tabs.browser().phase(),
-            crate::browser::Phase::Streaming { .. }
-        ));
+        assert!(
+            matches!(runtime.borrow().active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. }),
+            "a failure after content settles the stream instead of leaving it open"
+        );
         assert_eq!(progress_entries(&runtime), None, "a failure closes the progress line");
     }
 

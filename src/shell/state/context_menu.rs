@@ -4,7 +4,7 @@
 //! page with an insert slot. Invariants: the page document is the live config
 //! document, and Escape clears the filter before closing.
 
-use super::{FocusTarget, MenuView, ShellEffect, ShellMode, ShellNotice, ShellNoticeKind, ShellState};
+use super::{FocusTarget, MenuView, ShellEffect, ShellMode, ShellState};
 use crate::config::schema::SettingsCategory;
 use crate::config::writer::ConfigChange;
 use crate::shell::context_menu::MenuRow;
@@ -221,7 +221,9 @@ impl ShellState {
             effects.push(ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(self.context_menu.clone())));
         }
         if let Some(notice) = change.notice {
-            effects.push(ShellEffect::Notice(Some(ShellNotice { message: notice, kind: ShellNoticeKind::Operation })));
+            effects.extend(self.operation_notice(notice));
+        } else {
+            effects.extend(self.clear_operation_notice());
         }
         effects
     }
@@ -271,5 +273,62 @@ impl ShellState {
         } else {
             self.close_context_menu()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::schema::SettingsCategory;
+    use crate::icons::IconSettings;
+    use crate::shell::context_settings::PageChange;
+    use crate::shell::layout::ShellViewport;
+    use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEffect, ShellEvent, ShellNoticeKind, ShellState};
+    use crate::theme::ThemeSettings;
+
+    fn state() -> ShellState {
+        ShellState::new_with_settings(
+            ShellViewport { width: 120, height: 24 },
+            crate::config::UiSettings::default(),
+            crate::config::SidebarSettings::default(),
+            IconSettings::default(),
+            crate::config::browser::BrowserSettings::default(),
+            crate::config::BehaviorSettings::default(),
+            crate::config::PreviewSettings::default(),
+            crate::config::TerminalSettings::default(),
+            crate::keys::config::KeyConfig::default(),
+            crate::config::StatusBarSettings::default(),
+            crate::config::AdvancedSettings::default(),
+            crate::config::PerformanceSettings::default(),
+            crate::config::NotificationSettings::default(),
+            crate::config::ContextMenuSettings::default(),
+        )
+    }
+
+    #[test]
+    fn a_page_notice_is_owned_and_cleared_by_the_next_clean_edit() {
+        let mut state = state();
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+        state.transition(ShellEvent::SelectCategory(SettingsCategory::ContextMenu));
+        assert!(state.context_page().is_some(), "the Right-click page is live");
+
+        let effects = state.context_edit(|_page, document| PageChange {
+            document: document.clone(),
+            notice: Some("Menu reset to defaults.".to_owned()),
+        });
+
+        assert_eq!(
+            state.notice().map(|notice| notice.kind),
+            Some(ShellNoticeKind::Operation),
+            "the page notice lives in the one notice slot"
+        );
+        assert!(effects.iter().any(
+            |effect| matches!(effect, ShellEffect::Notice(Some(notice)) if notice.message == "Menu reset to defaults.")
+        ));
+
+        let effects = state.context_edit(|_page, document| PageChange { document: document.clone(), notice: None });
+
+        assert_eq!(state.notice(), None, "a clean edit clears the stale page notice");
+        assert!(effects.contains(&ShellEffect::Notice(None)), "the view is told to clear it");
     }
 }

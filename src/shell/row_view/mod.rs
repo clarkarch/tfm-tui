@@ -1111,6 +1111,36 @@ mod tests {
     }
 
     #[test]
+    fn a_shape_change_rebuilds_the_pool_even_when_the_window_is_frozen() {
+        let (_app, view) = harness();
+        let mut rows = view.rows.borrow_mut();
+        rows.frozen = true;
+        rows.geometry = RowGeometry::List { row_height: 1, name_width: 10, usable_width: 40 };
+        rows.reshape();
+        assert!(!rows.pool.is_empty(), "the new shape owns a fresh pool");
+        assert_eq!(rows.free_slot(), Some(0));
+        rows.mount_rows();
+        let window = rows.window.rows().expect("a window");
+        let expected = rows.row_entries(window).len();
+        assert_eq!(rows.pool.iter().filter(|slot| slot.mounted_index.is_some()).count(), expected);
+    }
+
+    #[test]
+    fn a_full_pool_never_reuses_a_mounted_slot() {
+        let (_app, view) = harness();
+        let mut rows = view.rows.borrow_mut();
+        let columns = rows.geometry.columns();
+        let index = rows.window.rows().expect("a window").start.saturating_mul(columns);
+        rows.pool.truncate(1);
+        rows.mount_at(0, index);
+        assert_eq!(rows.pool[0].mounted_index, Some(index));
+        assert_eq!(rows.slot_for(index), Some(0), "the mounted slot owns its entry");
+        assert_eq!(rows.slot_for(index + 1), None, "a full pool reports no room instead of reusing slot 0");
+        rows.unmount(0);
+        assert_eq!(rows.slot_for(index + 1), Some(0), "an unmounted slot is free again");
+    }
+
+    #[test]
     fn idle_after_settling_wants_no_frame() {
         let (app, view) = harness();
         view.rows.borrow_mut().push_wheel(4);

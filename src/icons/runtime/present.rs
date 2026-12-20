@@ -38,8 +38,8 @@ enum PresentStep {
     Mount { pixels: RgbaPixels, procedural_fallback: bool },
     /// Join an existing worker request.
     Join,
-    /// Enqueue a new worker request.
-    Submit { request_id: u64, key: FinalRasterKey },
+    /// Enqueue a new worker request for one recipe.
+    Submit { request_id: u64, key: FinalRasterKey, recipe: IconRecipe },
 }
 
 impl IconRuntime {
@@ -173,37 +173,31 @@ impl IconRuntime {
                 // wait for the settled pass, which is one geometry per launch.
                 return Ok(IconPresentation::Pending { generation });
             }
-            let mut outcome = engine.lookup_final(
-                request.recipe(),
-                pixel_box,
-                tint,
-                background,
-                request.settings().transparency(),
-                request.in_floating_layer(),
-                false,
-            );
             // `Off` keeps no pixels between visits, so its settled handoff can
             // never be read back by a later present: run it synchronously and
             // mount in the same pass instead of losing the icon forever.
             let async_workers = self.workers.is_some() && self.policy.mode != CacheMode::Off;
+            // A failed raster stays failed under its own key. Retry the
+            // procedural fallback instead, which the workers cache under its
+            // own recipe key, so a transient primary failure never reads back
+            // as a primary cache hit.
+            let fallback = procedural_fallback_recipe(request.recipe());
+            let retrying_fallback =
+                engine.last_failed(request.recipe(), pixel_box, tint, background, raster_transparency);
+            let selected = if retrying_fallback { &fallback } else { request.recipe() };
+            let mut outcome = engine.lookup_resolved(selected, pixel_box, tint, background, raster_transparency, false);
             // A cancelled request can leave its cache record queued with no job
             // behind it, so a join against a dead request id is retried as new.
             if async_workers
                 && let LookupOutcome::Join { request_id, .. } = &outcome
                 && !self.pending.contains_key(request_id)
             {
-                outcome = engine.lookup_final(
-                    request.recipe(),
-                    pixel_box,
-                    tint,
-                    background,
-                    request.settings().transparency(),
-                    request.in_floating_layer(),
-                    true,
-                );
+                outcome = engine.lookup_resolved(selected, pixel_box, tint, background, raster_transparency, true);
             }
             match outcome {
-                LookupOutcome::Hit(pixels) => (generation, PresentStep::Mount { pixels, procedural_fallback: false }),
+                LookupOutcome::Hit(pixels) => {
+                    (generation, PresentStep::Mount { pixels, procedural_fallback: retrying_fallback })
+                }
                 LookupOutcome::Stale => return Err(IconRuntimeError::StaleGeneration),
                 LookupOutcome::Join { .. } if async_workers => (generation, PresentStep::Join),
                 LookupOutcome::New { request_id, generation: stamped, record_key } if async_workers => {
@@ -216,9 +210,9 @@ impl IconRuntime {
                         request_id,
                         stamped,
                     ) {
-                        (generation, PresentStep::Mount { pixels, procedural_fallback: false })
+                        (generation, PresentStep::Mount { pixels, procedural_fallback: retrying_fallback })
                     } else {
-                        (generation, PresentStep::Submit { request_id, key: record_key })
+                        (generation, PresentStep::Submit { request_id, key: record_key, recipe: selected.clone() })
                     }
                 }
                 LookupOutcome::Join { request_id, generation: stamped, record_key }
@@ -268,14 +262,14 @@ impl IconRuntime {
                         }
                     }
                     if let Some(pixels) = inline_pixels {
-                        (generation, PresentStep::Mount { pixels, procedural_fallback: false })
+                        (generation, PresentStep::Mount { pixels, procedural_fallback: retrying_fallback })
                     } else {
                         if !engine.start(&record_key, stamped, request_id) {
                             return Err(IconRuntimeError::StaleGeneration);
                         }
                         match IconEngine::raster(
                             &engine.rasterizer(),
-                            request.recipe(),
+                            selected,
                             pixel_box,
                             tint,
                             background,
@@ -288,18 +282,16 @@ impl IconRuntime {
                                 if let Some(tier) = &disk_tier {
                                     let _ = tier.write_coverage(record_key.coverage(), &coverage);
                                 }
-                                (generation, PresentStep::Mount { pixels, procedural_fallback: false })
+                                (generation, PresentStep::Mount { pixels, procedural_fallback: retrying_fallback })
                             }
                             Err(error) => {
                                 engine.fail(&record_key, stamped, request_id, error);
-                                let fallback = procedural_fallback_recipe(request.recipe());
-                                match engine.lookup_final(
+                                match engine.lookup_resolved(
                                     &fallback,
                                     pixel_box,
                                     tint,
                                     background,
-                                    request.settings().transparency(),
-                                    request.in_floating_layer(),
+                                    raster_transparency,
                                     false,
                                 ) {
                                     LookupOutcome::Hit(pixels) => {
@@ -336,11 +328,11 @@ impl IconRuntime {
 
         match step {
             PresentStep::Join => Ok(IconPresentation::Pending { generation }),
-            PresentStep::Submit { request_id, key } => {
+            PresentStep::Submit { request_id, key, recipe } => {
                 let spec = RasterSpec {
                     request_id,
                     key,
-                    recipe: request.recipe().clone(),
+                    recipe,
                     pixel_box,
                     tint,
                     background,

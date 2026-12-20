@@ -252,40 +252,10 @@ impl ToastView {
 
         let budget = model.text_budget();
         let left = model.left_inset();
-        let overflow = model.overflow() > 0;
-        let inset = model.top_inset();
-
-        // Lay the stack out from its anchored edge, recording absolute rows. A
-        // bottom anchor runs upward, so the overflow row ends at the bottom
-        // edge and the newest card sits highest, the mirror of the top layout.
-        let mut y = if position.is_bottom() { viewport.1.saturating_sub(inset) } else { inset };
-        let overflow_y = if overflow {
-            if position.is_bottom() {
-                y = y.saturating_sub(1);
-                y
-            } else {
-                let at = y;
-                y = y.saturating_add(1);
-                at
-            }
-        } else {
-            0
-        };
-        let mut placements: Vec<(u16, u16)> = Vec::new();
-        for toast in model.toasts() {
-            let height = model.card_height(toast);
-            let target_y = if position.is_bottom() {
-                y = y.saturating_sub(height);
-                let at = y;
-                y = y.saturating_sub(1);
-                at
-            } else {
-                let at = y;
-                y = y.saturating_add(height).saturating_add(1);
-                at
-            };
-            placements.push((height, target_y));
-        }
+        let (placements, overflow_y) = place_stack(model, viewport);
+        let overflow = overflow_y.is_some();
+        let overflow_y = overflow_y.unwrap_or(0);
+        let shown = placements.len();
 
         // The layer covers only its own cells. A full-viewport layer sits above
         // the menu and swallows clicks meant for it.
@@ -342,8 +312,12 @@ impl ToastView {
             );
         }
 
-        let ids: Vec<ToastId> =
-            self.cards.keys().copied().filter(|id| !model.toasts().iter().any(|toast| toast.id() == *id)).collect();
+        let ids: Vec<ToastId> = self
+            .cards
+            .keys()
+            .copied()
+            .filter(|id| !model.toasts().iter().take(shown).any(|toast| toast.id() == *id))
+            .collect();
         for id in ids {
             self.remove(id);
         }
@@ -629,6 +603,49 @@ impl ToastView {
     }
 }
 
+/// Lay the stack out from its anchored edge, recording absolute rows.
+///
+/// Returns each shown card's height and row in stack order, plus the overflow
+/// row's row when one shows. A bottom anchor runs upward, so the overflow row
+/// ends at the bottom edge and the stack mirrors the top layout. A card stack
+/// is contiguous, so the first card that does not fit ends it: every later card
+/// would land on the anchor row and hide the earlier one, and the rest stay
+/// unmounted until the viewport grows.
+fn place_stack(model: &ToastModel, viewport: (u16, u16)) -> (Vec<(u16, u16)>, Option<u16>) {
+    let position = model.position();
+    let mut y = if position.is_bottom() { viewport.1.saturating_sub(model.top_inset()) } else { model.top_inset() };
+    let overflow_y = (model.overflow() > 0).then(|| {
+        if position.is_bottom() {
+            y = y.saturating_sub(1);
+            y
+        } else {
+            let at = y;
+            y = y.saturating_add(1);
+            at
+        }
+    });
+    let mut placements: Vec<(u16, u16)> = Vec::new();
+    for toast in model.toasts() {
+        let height = model.card_height(toast);
+        let fits = if position.is_bottom() { y >= height } else { y.saturating_add(height) <= viewport.1 };
+        if !fits {
+            break;
+        }
+        let target_y = if position.is_bottom() {
+            y = y.saturating_sub(height);
+            let at = y;
+            y = y.saturating_sub(1);
+            at
+        } else {
+            let at = y;
+            y = y.saturating_add(height).saturating_add(1);
+            at
+        };
+        placements.push((height, target_y));
+    }
+    (placements, overflow_y)
+}
+
 fn toast_level(toast: &Toast) -> Level {
     match toast.kind() {
         ToastKind::Progress { status: ProgressStatus::Done, .. } => Level::Success,
@@ -691,10 +708,15 @@ fn title_line(toast: &Toast, budget: usize, app: &App) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Level, card_colors, toast_border};
+    use super::{Level, ToastView, card_colors, toast_border};
     use crate::config::UiStyle;
+    use crate::config::notification::ToastPosition;
+    use crate::icons::IconSettings;
+    use crate::icons::runtime::IconRuntime;
+    use crate::notify::model::{ToastDraft, ToastModel};
     use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
     use opentui::testing::TestApp;
+    use opentui::widget::Widget;
 
     #[test]
     fn outline_cards_reserve_a_border_in_each_direction() {
@@ -742,6 +764,38 @@ mod tests {
             );
             let beside = card_colors(level, true, true, &resolved);
             assert_eq!(beside.body, resolved.text_muted.readable_on(resolved.surface_selected));
+        }
+    }
+
+    #[test]
+    fn a_stack_taller_than_the_viewport_truncates_instead_of_stacking_on_row_zero() {
+        let app = TestApp::new(40, 8);
+        let proxy = app.proxy();
+        let mut view = ToastView::new(app.app(), &proxy, UiStyle::Solid);
+        let mut model = ToastModel::default();
+        model.set_position(ToastPosition::BottomRight);
+        let measure = |text: &str| crate::shell::label::width_of(app.app(), text);
+        // A tall model keeps five cards; the view then paints an eight-row viewport.
+        for index in 0..5 {
+            model.push(ToastDraft::sentence(Level::Info, format!("card {index}")), 40, 30, &measure);
+        }
+        let mut icons = IconRuntime::new();
+        view.sync(&model, (40, 8), &mut icons, IconSettings::default(), &resolved(), false);
+        let _ = app.render();
+        assert!(view.cards.len() < model.toasts().len(), "the stack drops the cards that do not fit");
+        let mut rects: Vec<_> = view.cards.values().map(|card| card.root.rect()).collect();
+        rects.sort_by(|a, b| a.screen_y.total_cmp(&b.screen_y));
+        for rect in &rects {
+            assert!(rect.screen_y >= 0.0, "{rect:?} stays on screen");
+            assert!(rect.screen_y + f64::from(rect.height) <= 8.0, "{rect:?} fits the viewport");
+        }
+        for pair in rects.windows(2) {
+            assert!(
+                pair[0].screen_y + f64::from(pair[0].height) <= pair[1].screen_y,
+                "{:?} and {:?} do not overlap",
+                pair[0],
+                pair[1]
+            );
         }
     }
 

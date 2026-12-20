@@ -21,12 +21,21 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
     // width the split collapses visually but is not destroyed.
     let wide_enough = matches!(layout.file_columns(viewport, true), PaneColumns::Split { .. });
     let was_split = runtime.layout.split_visible();
+    let was_active = runtime.layout.resolved_active();
     let effect = runtime.layout.transition(LayoutEvent::Viewport { wide_enough });
+    let active = runtime.layout.resolved_active();
     runtime.pane_stops_gate.sync(runtime.layout.stops());
     if effect == LayoutEffect::FocusRepaired {
         // Focus repairs to the first pane while the stored active side stays.
         runtime.publish_focus(FocusTarget::Workspace(WorkspaceRegion::Files));
         runtime.view.set_focus(FocusTarget::Workspace(WorkspaceRegion::Files), PaneSide::First);
+    } else if was_active != active {
+        // Widening brings the stored active pane back. The gate above already
+        // moved to it, so the published and native focus must follow in the
+        // same update instead of routing keys to a pane the user cannot see.
+        let target = runtime.state.focus_target();
+        runtime.publish_focus(target);
+        runtime.view.set_focus(target, active);
     }
     let split = runtime.layout.split_visible();
     if !split {
@@ -34,8 +43,13 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
         runtime.pane_mut(PaneSide::Second).watch.shutdown(app);
     } else if !was_split {
         // The pane is visible again, so its stood-down watch re-arms from the
-        // browser's current location instead of waiting for the next event.
-        runtime.in_pane(app, PaneSide::Second, true, |this| this.sync_watch(app));
+        // browser's current location instead of waiting for the next event,
+        // and a tab left mid-load (a restored pane hidden by a narrow
+        // viewport) resumes its read.
+        runtime.in_pane(app, PaneSide::Second, true, |this| {
+            this.sync_watch(app);
+            this.resume_active_tab(app);
+        });
     }
     runtime.view.apply_layout(layout, viewport, split);
     runtime.menu.apply_layout(viewport, menu_panel_kind(runtime.state.menu_view()));
@@ -144,7 +158,11 @@ fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::tests::{TempTree, thumbnail_runtime};
     use super::terminal_start;
+    use crate::panes::layout::{LayoutEvent, PaneSide};
+    use crate::shell::state::ShellEvent;
+    use opentui::testing::TestApp;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -153,5 +171,34 @@ mod tests {
         assert_eq!(terminal_start(Some(Path::new("/tmp/x")), false, home.clone()), PathBuf::from("/tmp/x"));
         assert_eq!(terminal_start(Some(Path::new("/tmp/x")), true, home.clone()), home);
         assert_eq!(terminal_start(None, false, home.clone()), home, "a virtual location falls back home");
+    }
+
+    #[test]
+    fn widening_republishes_the_restored_active_pane() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.set_dual_pane(&app, true);
+            let _ = runtime.layout.transition(LayoutEvent::Activate(PaneSide::Second));
+            let _ = runtime.state.transition(ShellEvent::ViewportResized { width: 40, height: 24 });
+        }
+        super::apply(&mut runtime.borrow_mut(), &app);
+        assert_eq!(
+            runtime.borrow().layout.resolved_active(),
+            PaneSide::First,
+            "a narrow viewport resolves to the first pane"
+        );
+        assert_eq!(runtime.borrow().view.focused_file_side(), Some(PaneSide::First));
+
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::ViewportResized { width: 120, height: 24 });
+        super::apply(&mut runtime.borrow_mut(), &app);
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::Second, "the stored active side returns");
+        assert_eq!(
+            runtime.borrow().view.focused_file_side(),
+            Some(PaneSide::Second),
+            "native focus follows the restored active pane"
+        );
     }
 }

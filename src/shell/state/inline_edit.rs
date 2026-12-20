@@ -65,16 +65,44 @@ impl ShellState {
                 let focus = self.apply_restore(return_to);
                 // The submission can open a conflict dialog, so it runs after
                 // the workspace focus is restored and wins when it does.
-                vec![
+                let mut effects = vec![
                     ShellEffect::InlineEditClosed,
                     ShellEffect::Focus(focus),
                     ShellEffect::InlineSubmitted { edit, target },
-                ]
+                ];
+                // The name was accepted, so the error from an earlier attempt
+                // is no longer true.
+                effects.extend(self.clear_operation_notice());
+                effects
             }
-            Err(error) => vec![
-                ShellEffect::InlineEditChanged,
-                ShellEffect::Notice(Some(ShellNotice { message: error, kind: ShellNoticeKind::Operation })),
-            ],
+            Err(error) => {
+                let mut effects = vec![ShellEffect::InlineEditChanged];
+                effects.extend(self.operation_notice(error));
+                effects
+            }
+        }
+    }
+
+    /// Record an operation notice in the shell's one notice slot and return
+    /// the effect that paints it.
+    ///
+    /// A notice emitted as an effect alone is invisible to the slot, so no
+    /// later transition could ever clear it. Every operation notice goes
+    /// through here instead.
+    pub(super) fn operation_notice(&mut self, message: String) -> Vec<ShellEffect> {
+        let notice = ShellNotice { message, kind: ShellNoticeKind::Operation };
+        self.notice = Some(notice.clone());
+        vec![ShellEffect::Notice(Some(notice))]
+    }
+
+    /// Clear an operation notice, leaving a startup warning or a save error to
+    /// its own owner.
+    pub(super) fn clear_operation_notice(&mut self) -> Vec<ShellEffect> {
+        if self.notice.as_ref().is_some_and(|notice| notice.kind == ShellNoticeKind::Operation) {
+            self.notice = None;
+            vec![ShellEffect::Notice(None)]
+        } else {
+            Vec::new()
         }
     }
 
@@ -92,5 +120,61 @@ impl ShellState {
         effects.push(ShellEffect::InlineEditClosed);
         effects.push(ShellEffect::Focus(focus));
         effects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::icons::IconSettings;
+    use crate::shell::inline_edit::InlineEdit;
+    use crate::shell::layout::ShellViewport;
+    use crate::shell::state::{ShellEffect, ShellEvent, ShellNoticeKind, ShellState};
+    use std::path::PathBuf;
+
+    fn state() -> ShellState {
+        ShellState::new_with_settings(
+            ShellViewport { width: 120, height: 24 },
+            crate::config::UiSettings::default(),
+            crate::config::SidebarSettings::default(),
+            IconSettings::default(),
+            crate::config::browser::BrowserSettings::default(),
+            crate::config::BehaviorSettings::default(),
+            crate::config::PreviewSettings::default(),
+            crate::config::TerminalSettings::default(),
+            crate::keys::config::KeyConfig::default(),
+            crate::config::StatusBarSettings::default(),
+            crate::config::AdvancedSettings::default(),
+            crate::config::PerformanceSettings::default(),
+            crate::config::NotificationSettings::default(),
+            crate::config::ContextMenuSettings::default(),
+        )
+    }
+
+    #[test]
+    fn a_failed_rename_is_owned_and_a_retry_clears_it() {
+        let mut state = state();
+        let path = PathBuf::from("/tmp/notes.txt");
+        state.transition(ShellEvent::OpenInlineEdit { edit: InlineEdit::rename(path.clone()), path });
+        state.transition(ShellEvent::InlineDraft(String::new()));
+
+        let effects = state.transition(ShellEvent::SubmitInline);
+
+        assert_eq!(
+            state.notice().map(|notice| notice.kind),
+            Some(ShellNoticeKind::Operation),
+            "the error lives in the one notice slot, not only in the effect"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, ShellEffect::Notice(Some(notice)) if notice.message == "Enter a name.")),
+            "the view still paints it"
+        );
+
+        state.transition(ShellEvent::InlineDraft("renamed.txt".to_owned()));
+        let effects = state.transition(ShellEvent::SubmitInline);
+
+        assert_eq!(state.notice(), None, "a successful retry clears the error it owns");
+        assert!(effects.contains(&ShellEffect::Notice(None)), "the view is told to clear it");
     }
 }

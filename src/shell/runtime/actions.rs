@@ -240,13 +240,7 @@ impl ShellRuntime {
                     self.push_info(app, "Can't restore: open the Trash first.");
                 }
             }
-            Action::Rename => {
-                if self.operation_place() == OperationPlace::Trash {
-                    self.restore_selection(cx);
-                } else {
-                    self.rename_selection(cx);
-                }
-            }
+            Action::Rename => self.rename_selection(cx),
             Action::NewFile => self.create_inline(cx, crate::shell::inline_edit::CreateKind::File),
             Action::NewFolder => self.create_inline(cx, crate::shell::inline_edit::CreateKind::Folder),
             Action::ExtractHere => self.extract_action(cx),

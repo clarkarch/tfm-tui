@@ -31,7 +31,7 @@ mod records;
 pub use bounded::BoundedCache;
 pub use cache::IconCache;
 pub use diagnostics::IconDiagnostics;
-pub use engine::IconEngine;
+pub use engine::{FallbackRaster, IconEngine};
 pub use errors::{IconRenderError, LookupOutcome};
 pub use keys::{FinalRasterKey, RasterKey, RasterRequest};
 pub use records::{CacheRecord, IconEvent, TransitionReason, TransitionResult};

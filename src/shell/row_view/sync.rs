@@ -7,7 +7,7 @@ use super::{
     Browser, BrowserLayout, Emphasis, Focus, InlineEdit, MAX_GLIDE_CELLS, MIN_GLIDE_CELLS, RowContext, RowPaint,
     RowStyle, Shape, Target, WindowEffect, current_top, merge_effect, surfaces, visible_rows,
 };
-use opentui::prelude::{Container, Widget};
+use opentui::prelude::Widget;
 use std::time::SystemTime;
 
 impl super::RowView {
@@ -128,12 +128,7 @@ impl super::RowView {
         rows.windowed = windowed;
 
         if shape_changed {
-            // New metrics need new widgets: the size, label geometry, and wrap
-            // are baked into each slot at build time.
-            rows.unmount_all();
-            rows.pool.clear();
-            rows.canvas.clear();
-            rows.cache.clear();
+            rows.reshape();
         }
 
         rows.build_labels(browser, &entries, layout, focused.as_ref(), hovered, now, paint.hidden_muted, paint.icons);

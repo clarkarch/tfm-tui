@@ -27,6 +27,7 @@ use super::ShellRuntime;
 use super::terminal::TerminalHost;
 use crate::dnd::{DndEvent, FetchEvent, IncomingEvent, Op, Target, protocol, remote};
 use crate::fs::location::Location;
+use crate::shell::state::ShellEffect;
 use crate::sys;
 use opentui::prelude::{App, Cx};
 use std::path::{Path, PathBuf};
@@ -175,6 +176,16 @@ fn incoming_drop(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, p
     }
     let index = offered_index(payload);
     runtime.dnd.log(&format!("incoming drop mime={index:?}"));
+    // The drop belongs to the pane under the cell, not to whichever pane
+    // happened to own the keyboard. Activating it here is what makes the
+    // landing below read that pane's folder.
+    if let Some((column, row)) = cell(meta)
+        && let Some(side) = runtime.view.files_contains_point(column, row)
+        && side != runtime.active_side()
+    {
+        runtime.dnd.log(&format!("incoming drop targets the {side:?} pane"));
+        runtime.apply_effect(app, ShellEffect::ActivatePane(side));
+    }
     if !matches!(runtime.active_pane_mut().tabs.browser().location(), Location::Directory(_)) {
         runtime.dnd.log("incoming drop in a virtual location");
         write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
@@ -584,7 +595,14 @@ fn frame_label(frame: &[u8]) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{TempTree, thumbnail_runtime};
     use super::decode_chunk;
+    use crate::fs::location::Location;
+    use crate::panes::layout::PaneSide;
+    use crate::shell::runtime::RuntimeEvent;
+    use opentui::prelude::Widget;
+    use opentui::testing::TestApp;
+    use std::time::Duration;
 
     #[test]
     fn a_base64_chunk_decodes_or_names_its_error() {
@@ -593,5 +611,45 @@ mod tests {
         assert_eq!(decode_chunk(b""), Ok(Vec::new()), "the empty terminator is valid");
         assert!(decode_chunk(b"!!").is_err(), "an invalid alphabet is an error, not empty data");
         assert!(decode_chunk(&[0xff]).is_err(), "non UTF-8 is an error");
+    }
+
+    /// Inject one literal OSC 72 reply frame and settle it.
+    fn reply(app: &TestApp, meta: &str) {
+        let frame = format!("\x1b]72;{meta}\x1b\\").into_bytes();
+        app.proxy().send(RuntimeEvent::DndReply(frame)).expect("the reply sends");
+        app.advance(Duration::ZERO);
+    }
+
+    #[test]
+    fn an_incoming_drop_over_the_inactive_pane_targets_it() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let second = tree.root.join("second");
+        std::fs::create_dir(&second).expect("the second folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.navigate_fresh(&app, Location::Directory(second.clone()), None);
+        });
+        runtime.borrow_mut().in_pane(&app, PaneSide::First, false, |_| {});
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+        let _ = app.render();
+        let rect = runtime.borrow().pane(PaneSide::Second).grid.widget().rect();
+        let column = crate::shell::layout::screen_cell(rect.screen_x).saturating_add(2);
+        let row = crate::shell::layout::screen_cell(rect.screen_y).saturating_add(1);
+
+        reply(&app, "t=m;text/uri-list text/plain");
+        reply(&app, &format!("t=M:x={column}:y={row};text/uri-list text/plain"));
+
+        assert_eq!(
+            runtime.borrow().layout.resolved_active(),
+            PaneSide::Second,
+            "the drop resolves to the pane under the cell"
+        );
+        assert_eq!(
+            runtime.borrow().active_pane().tabs.browser().location().as_path(),
+            Some(second.as_path()),
+            "and lands in that pane's folder, not the previously active one"
+        );
     }
 }

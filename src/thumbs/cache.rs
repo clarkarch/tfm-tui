@@ -18,6 +18,7 @@
 
 use super::{CacheMode, Live, SlotToken, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
 use crate::cache::disk::{ClearReport, DiskError, DiskStore, HashFold};
+use crate::sys;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -95,6 +96,19 @@ impl DiskTier {
     /// rename fails.
     pub fn write(&self, key: &ThumbnailKey, pixels: &ThumbnailPixels) -> io::Result<()> {
         self.write_guarded(key, pixels, || true)
+    }
+
+    /// Remove one entry whose read failed, so a corrupt file is not re-read and
+    /// re-decoded on every later visit.
+    ///
+    /// The shared store tracks a byte total for its budget prune; this unlink
+    /// leaves that total high until the next prune rescans the directory, which
+    /// only makes the prune run a little earlier.
+    pub fn remove(&self, key: &ThumbnailKey) {
+        let Ok(directory) = sys::dir::open_dir(self.store.root()) else {
+            return;
+        };
+        let _ = sys::dir::remove_file_at(&directory, Path::new(&Self::file_name(key)));
     }
 
     /// Write one key atomically unless `keep` says the write is stale.
@@ -334,6 +348,11 @@ impl ThumbnailCache {
             return;
         }
         let size = u64::try_from(pixels.bytes().len()).unwrap_or(u64::MAX);
+        // One entry larger than the whole byte cap would overshoot it forever;
+        // refuse it before evicting anything, so it cannot flush the cache.
+        if size > self.byte_cap {
+            return;
+        }
         if let Some(at) = self.entries.iter().position(|(cached, _)| *cached == key)
             && let Some((_, old)) = self.entries.remove(at)
         {
@@ -346,11 +365,6 @@ impl ThumbnailCache {
                 self.bytes = self.bytes.saturating_sub(u64::try_from(old.bytes().len()).unwrap_or(u64::MAX));
                 self.drop_hot(&evicted);
             }
-        }
-        // One entry larger than the whole byte cap would overshoot it forever;
-        // refuse it instead of keeping a single over-cap raster.
-        if size > self.byte_cap {
-            return;
         }
         self.bytes = self.bytes.saturating_add(size);
         let path = key.path().to_owned();
@@ -830,5 +844,36 @@ mod tests {
 
         assert_eq!(cache.len(), 0, "a single over-cap raster is refused instead of overshooting forever");
         assert_eq!(cache.bytes(), 0);
+    }
+
+    #[test]
+    fn an_oversized_raster_does_not_flush_the_cache() {
+        let mut cache = ThumbnailCache::new(32, 8, None);
+        cache.insert(key("a.png"), pixels(1));
+        cache.insert(key("b.png"), pixels(2));
+        assert_eq!((cache.len(), cache.bytes()), (2, 32));
+
+        // 3 x 3 x 4 = 36 bytes, over the 32-byte cap.
+        let oversized = Arc::new(ThumbnailPixels::from_rgba(3, 3, [7_u8; 36].to_vec()).expect("valid pixels"));
+        cache.insert(key("c.png"), oversized);
+
+        assert_eq!(cache.len(), 2, "the oversized raster is refused without evicting anything");
+        assert_eq!(cache.bytes(), 32);
+        assert!(cache.get(&key("a.png")).is_some(), "the oldest entry survives");
+    }
+
+    #[test]
+    fn removing_a_corrupt_entry_leaves_a_miss() {
+        let root = temp_root("remove-corrupt");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let key = key("a.png");
+        std::fs::write(tier.path_for(&key), b"not a thumbnail").expect("the corrupt file writes");
+        assert!(tier.read(&key).is_err(), "the corrupt entry is an error");
+
+        tier.remove(&key);
+
+        assert!(tier.read(&key).expect("the entry reads").is_none(), "the corrupt entry is gone");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

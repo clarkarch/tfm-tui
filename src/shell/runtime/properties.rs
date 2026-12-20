@@ -192,6 +192,9 @@ impl ShellRuntime {
 
     /// Opens the dialog for one path or a frozen selection.
     pub(super) fn open_properties(&mut self, cx: &mut Cx<'_>, target: PropsTarget) {
+        // A new dialog starts a new chmod chain; the old chain's pending step
+        // must never be replayed under the new generation.
+        self.props_followup = None;
         self.props_generation = self.props_generation.wrapping_add(1);
         let generation = self.props_generation;
         let dialog = match &target {
@@ -290,7 +293,10 @@ impl ShellRuntime {
                 let generation = properties.generation();
                 self.chmod_recheck(generation, PropsFollowup::Execute(mode & 0o111 == 0));
             }
-            None => self.close_dialog(cx),
+            None => {
+                self.props_followup = None;
+                self.close_dialog(cx);
+            }
         }
     }
 
@@ -332,10 +338,6 @@ impl ShellRuntime {
 
     /// Settles one worker outcome into the live dialog.
     pub(super) fn props_settled(&mut self, cx: &mut Cx<'_>, generation: u64, outcome: PropsOutcome) {
-        let mut followup = None;
-        if matches!(outcome, PropsOutcome::Mode(_)) {
-            followup = self.props_followup.take();
-        }
         let mut size_target = None;
         let mut bookmark = None;
         let mut star = None;
@@ -344,12 +346,23 @@ impl ShellRuntime {
             self.apply_effect(cx.app(), effect);
         }
         let Some(dialog) = self.state.dialog().cloned() else {
+            // No dialog is live, so no chmod chain is: drop its pending step.
+            self.props_followup = None;
             return;
         };
         let Some(properties) = dialog.properties() else {
+            self.props_followup = None;
             return;
         };
-        let generation = properties.generation();
+        // The settle applies only to the generation the dialog was opened
+        // with. The transition already dropped a stale one, so nothing below
+        // may act on it: in particular it must not consume the live chain's
+        // pending follow-up and re-submit a chmod under the live generation
+        // from a stale mode.
+        if properties.generation() != generation {
+            return;
+        }
+        let followup = if matches!(outcome, PropsOutcome::Mode(_)) { self.props_followup.take() } else { None };
         match outcome {
             PropsOutcome::Facts(facts, _mode) => {
                 if facts.is_dir
@@ -408,5 +421,84 @@ impl ShellRuntime {
                 &format!("Couldn't change the permissions: {}", super::notify_ops::ended(&reason)),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PropsFollowup, PropsJob, StampedJob};
+    use crate::shell::dialog::Dialog;
+    use crate::shell::properties::{Properties, PropsOutcome};
+    use crate::shell::runtime::RuntimeEvent;
+    use crate::shell::state::ShellEvent;
+    use crate::work::WorkPool;
+    use opentui::testing::TestApp;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// A one-worker pool that records the jobs it receives, so a re-submitted
+    /// chmod is observable without touching the file.
+    fn recording_pool() -> (Arc<Mutex<Vec<&'static str>>>, Arc<WorkPool<StampedJob>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let processor = Arc::new(move |job: StampedJob| {
+            let kind = match &job.job {
+                PropsJob::Mode(_) => "mode",
+                PropsJob::Chmod { .. } => "chmod",
+                _ => "other",
+            };
+            if let Ok(mut seen) = sink.lock() {
+                seen.push(kind);
+            }
+        });
+        let pool = WorkPool::try_new(1, processor).expect("the test pool starts");
+        (seen, Arc::new(pool))
+    }
+
+    #[test]
+    fn a_stale_mode_settle_neither_consumes_the_followup_nor_resubmits_a_chmod() {
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let (seen, pool) = recording_pool();
+        let path = tree.root.join("item.txt");
+        std::fs::write(&path, b"x").expect("the item writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.props_jobs = Some(pool);
+            let dialog = Dialog::with_properties(Properties::single(path, 2, false, false));
+            for effect in runtime.state.transition(ShellEvent::OpenDialog(dialog)) {
+                runtime.apply_effect(&app, effect);
+            }
+            runtime.props_followup = Some(PropsFollowup::Execute(true));
+        }
+
+        // A Mode settle from the previous chain (generation 1) while
+        // generation 2 owns the dialog.
+        app.proxy()
+            .send(RuntimeEvent::PropsSettled { generation: 1, outcome: PropsOutcome::Mode(0o644) })
+            .expect("the settle sends");
+        app.advance(Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(50));
+
+        assert_eq!(
+            runtime.borrow().props_followup,
+            Some(PropsFollowup::Execute(true)),
+            "the stale settle leaves the live chain's follow-up alone"
+        );
+        assert_eq!(*seen.lock().expect("the record"), Vec::<&str>::new(), "no chmod is re-submitted");
+
+        // The live settle consumes it and submits the chmod derived from the
+        // fresh mode.
+        app.proxy()
+            .send(RuntimeEvent::PropsSettled { generation: 2, outcome: PropsOutcome::Mode(0o644) })
+            .expect("the settle sends");
+        app.advance(Duration::from_millis(30));
+
+        assert!(runtime.borrow().props_followup.is_none(), "the live settle consumes it");
+        assert!(
+            app.wait_until(Duration::from_secs(1), || seen.lock().is_ok_and(|seen| seen.contains(&"chmod"))),
+            "the live chain submits its chmod"
+        );
     }
 }

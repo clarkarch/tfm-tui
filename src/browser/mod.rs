@@ -37,8 +37,8 @@
 //!   visible focused path and otherwise leaves no focus. It never selects
 //!   another entry.
 //! - Entries stay sorted with the active preferences after every batch.
-//! - A failure after content keeps the partial listing; a failure with no
-//!   content restores the rollback.
+//! - A failure after content keeps the partial listing and settles it like a
+//!   final page; a failure with no content restores the rollback.
 //! - Arrow moves select the focused entry and re-anchor the range origin.
 //! - Range moves keep the anchor and select the range from it to the focus.
 //! - The generation matches the newest load request; stale results change nothing.
@@ -395,11 +395,18 @@ impl Browser {
     }
 
     /// Freeze the previous recursive hits into explicit indices while the
-    /// scope leaves `Ready`. A pending or walking rebuild keeps them visible
-    /// instead of resolving `Hits` against a phase that no longer has any.
+    /// scope leaves `Walking` or `Ready`. A pending or walking rebuild keeps
+    /// them visible instead of resolving `Hits` against a phase that no longer
+    /// has any.
+    ///
+    /// A walking search holds only partial hits, and a hit outside the open
+    /// folder has no listing index, so a walk that freezes to nothing falls
+    /// back to the full listing instead of an empty pane.
     fn freeze_hits(&mut self) {
-        let Search::Open { scope: SearchScope::Recursive(SearchPhase::Ready { hits }), .. } = &self.search else {
-            return;
+        let (hits, walking) = match &self.search {
+            Search::Open { scope: SearchScope::Recursive(SearchPhase::Walking { hits, .. }), .. } => (hits, true),
+            Search::Open { scope: SearchScope::Recursive(SearchPhase::Ready { hits }), .. } => (hits, false),
+            _ => return,
         };
         let entries = self.ready_entries();
         if entries.is_empty() {
@@ -408,7 +415,7 @@ impl Browser {
         let index: std::collections::HashMap<&Path, usize> =
             entries.iter().enumerate().map(|(index, entry)| (entry.path.as_path(), index)).collect();
         let indices: Vec<usize> = hits.iter().filter_map(|hit| index.get(hit.entry.path.as_path()).copied()).collect();
-        self.visible = VisibleSet::Filtered(indices);
+        self.visible = if walking && indices.is_empty() { VisibleSet::All } else { VisibleSet::Filtered(indices) };
     }
 
     /// Every entry the listing owns, hidden ones included.

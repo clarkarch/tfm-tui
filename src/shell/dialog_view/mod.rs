@@ -27,7 +27,7 @@ use crate::text::truncate_chars as truncate;
 use crate::theme::ResolvedTheme;
 use action_bar::ActionBarView;
 use body::{RowFlow, RowRole, body_height, body_rows, prose_rows};
-use bulk::{BulkView, bulk_preview_cap, bulk_rows};
+use bulk::{BulkView, bulk_preview, bulk_preview_cap};
 use choice::{ChoiceBody, ChoiceModel, ChoiceRow, ChoiceStatus};
 use editor::CommandEditorView;
 use models::choice_model;
@@ -311,6 +311,7 @@ impl DialogView {
             WIDTH
         };
         let available = layout::available(viewport, preferred, self.ui_style);
+        let bulk_cap = bulk_preview_cap(viewport.1, self.ui_style);
         let mut choice_budget = crate::shell::choice::CHOICE_ROWS;
         let body = if let Some(editor) = editor {
             CommandEditorView::rows(editor)
@@ -329,8 +330,8 @@ impl DialogView {
         } else if let Some(properties) = properties {
             properties::body_height(properties)
         } else if bulk {
-            let cap = u16::try_from(bulk_preview_cap(viewport.1, self.ui_style)).unwrap_or(1);
-            u16::try_from(bulk_rows(dialog).min(15)).unwrap_or(1).min(cap).saturating_add(5)
+            // The preview paints exactly these rows, so the solved height fits it.
+            u16::try_from(bulk_preview(dialog, bulk_cap).rows()).unwrap_or(1).saturating_add(5)
         } else {
             body_height(app, &rows, available).max(1)
         };
@@ -436,7 +437,7 @@ impl DialogView {
                 self.ui_style,
             );
         } else if bulk {
-            self.sync_bulk(app, dialog, resolved, surface, available);
+            self.sync_bulk(app, dialog, resolved, surface, available, bulk_cap);
         } else {
             self.panel.focus();
         }
@@ -571,6 +572,32 @@ mod tests {
     fn a_short_viewport_leaves_the_bulk_fixed_rows_room_first() {
         assert_eq!(bulk_preview_cap(11, UiStyle::Solid), 0, "the fixed rows fill an 11-row viewport");
         assert_eq!(bulk_preview_cap(15, UiStyle::Solid), 4);
+    }
+
+    #[test]
+    fn a_viewport_capped_bulk_preview_counts_every_hidden_name() {
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        // An 18-row viewport leaves a seven-row preview cap.
+        let app = TestApp::new(100, 18);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut dialog = Dialog::bulk(
+            (0..10).map(|index| std::path::PathBuf::from(format!("/tmp/tfm-bulk-cap-{index}.txt"))).collect(),
+        );
+        dialog.set_bulk_stem("renamed-cap".to_owned());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        view.sync(&app, &dialog, &resolved, &proxy, (100, 18), &mut icons, IconSettings::default(), &gate);
+        assert_eq!(bulk_preview_cap(18, UiStyle::Solid), 7);
+        let text = app.render().text();
+        let painted = text.lines().filter(|line| line.contains('→')).count();
+        assert_eq!(painted, 6, "six names share the seven-row cap with the indicator:\n{text}");
+        assert!(text.contains("… 4 more"), "the indicator counts the four hidden names:\n{text}");
     }
 
     #[test]

@@ -84,6 +84,18 @@ fn selected_description(model: &ChoiceModel) -> Option<String> {
     model.rows.get(model.selected?)?.description.clone()
 }
 
+/// The hint column width for one body width.
+///
+/// The row spends its two insets and one gap on chrome and keeps at least one
+/// cell for the label, so a narrow dialog shrinks the hint instead of pushing
+/// it past the row.
+fn hint_width(model: &ChoiceModel, width: u16) -> u16 {
+    let longest =
+        model.rows.iter().map(|row| u16::try_from(row.hint.chars().count()).unwrap_or(u16::MAX)).max().unwrap_or(0);
+    let room = width.saturating_sub(ROW_LEFT + ROW_RIGHT + 1 + 1);
+    longest.min(HINT_MAX).min(room)
+}
+
 /// One mounted choice row.
 struct MountedRow {
     index: usize,
@@ -272,13 +284,7 @@ impl ChoiceBody {
         self.status.set_text(status);
         self.status.fg(color);
 
-        let hint_width = model
-            .rows
-            .iter()
-            .map(|row| u16::try_from(row.hint.chars().count()).unwrap_or(u16::MAX))
-            .max()
-            .unwrap_or(0)
-            .min(HINT_MAX);
+        let hint_width = hint_width(model, width);
         let start = window_start(model.selected, model.rows.len(), rows_budget);
         let signature: Vec<String> = model
             .rows
@@ -386,7 +392,7 @@ impl ChoiceBody {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChoiceModel, ChoiceRow, ChoiceStatus, height, window_start};
+    use super::{ChoiceModel, ChoiceRow, ChoiceStatus, HINT_MAX, height, hint_width, window_start};
     use opentui::testing::TestApp;
 
     fn model(rows: usize, description: Option<&str>) -> ChoiceModel {
@@ -452,5 +458,16 @@ mod tests {
         assert_eq!(window_start(Some(7), 20, 5), 3);
         assert_eq!(window_start(Some(19), 20, 5), 15);
         assert_eq!(window_start(None, 3, 5), 0);
+    }
+
+    #[test]
+    fn a_narrow_dialog_shrinks_the_hint_below_its_maximum() {
+        let mut model = model(2, None);
+        for row in &mut model.rows {
+            row.hint = "a very long hint indeed".to_owned();
+        }
+        assert_eq!(hint_width(&model, 60), HINT_MAX, "a wide body keeps the maximum");
+        assert_eq!(hint_width(&model, 12), 7, "insets, the gap, and one label cell come first");
+        assert_eq!(hint_width(&model, 4), 0, "no room is left for a hint");
     }
 }

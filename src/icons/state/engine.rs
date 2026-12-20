@@ -15,6 +15,28 @@ use crate::cache::CacheMode;
 use crate::theme::Color;
 use std::sync::Arc;
 
+/// One rasterized procedural fallback and the exact inputs that key it.
+///
+/// The worker computes it after the primary failed; the event thread stores it
+/// under the fallback recipe's own key, never the primary's.
+#[derive(Clone, Debug)]
+pub struct FallbackRaster {
+    /// The fallback recipe that produced these pixels.
+    pub recipe: IconRecipe,
+    /// The physical pixel box.
+    pub pixel_box: PixelBox,
+    /// The requested tint.
+    pub tint: Color,
+    /// The requested background.
+    pub background: Color,
+    /// The resolved transparency mode.
+    pub transparency: RasterTransparency,
+    /// The normalized alpha coverage.
+    pub coverage: Coverage,
+    /// The final pixels.
+    pub pixels: RgbaPixels,
+}
+
 /// The icon engine: one shared rasterizer over one bounded cache.
 ///
 /// The shell looks a request up on the event thread and hands a miss to the CPU
@@ -179,9 +201,25 @@ impl IconEngine {
         in_floating_layer: bool,
         force_new: bool,
     ) -> LookupOutcome {
-        let effective_transparency = transparency.resolve(in_floating_layer);
-        let key = RasterKey::new(recipe, pixel_box, BUNDLED_FONT_CACHE_SALT, RENDERER_VERSION);
-        let record_key = FinalRasterKey::new(key.clone(), tint, background, effective_transparency, RENDERER_VERSION);
+        self.lookup_resolved(recipe, pixel_box, tint, background, transparency.resolve(in_floating_layer), force_new)
+    }
+
+    /// Resolve a request whose transparency is already resolved.
+    ///
+    /// The runtime resolves the placement policy once (blocks, force, and
+    /// floating) and then keys both the primary raster and its fallback by that
+    /// exact treatment, so a cached fallback is found by the value that
+    /// rendered it.
+    pub fn lookup_resolved(
+        &mut self,
+        recipe: &IconRecipe,
+        pixel_box: PixelBox,
+        tint: Color,
+        background: Color,
+        transparency: RasterTransparency,
+        force_new: bool,
+    ) -> LookupOutcome {
+        let record_key = Self::record_key(recipe, pixel_box, tint, background, transparency);
         if !force_new
             && let Some(CacheRecord::Queued { request } | CacheRecord::Rendering { request, .. }) =
                 self.cache.record(&record_key)
@@ -194,12 +232,12 @@ impl IconEngine {
         }
 
         let request = self.cache.transition(IconEvent::Request {
-            key,
+            key: record_key.coverage().clone(),
             recipe: recipe.clone(),
             pixel_box,
             tint,
             background,
-            transparency: effective_transparency,
+            transparency,
             generation: self.cache.generation(),
         });
         if !request.changed() {
@@ -212,6 +250,60 @@ impl IconEngine {
             }
             _ => LookupOutcome::Stale,
         }
+    }
+
+    /// The lifecycle key for one raster request at one resolved transparency.
+    fn record_key(
+        recipe: &IconRecipe,
+        pixel_box: PixelBox,
+        tint: Color,
+        background: Color,
+        transparency: RasterTransparency,
+    ) -> FinalRasterKey {
+        let coverage = RasterKey::new(recipe, pixel_box, BUNDLED_FONT_CACHE_SALT, RENDERER_VERSION);
+        FinalRasterKey::new(coverage, tint, background, transparency, RENDERER_VERSION)
+    }
+
+    /// Whether the last settled request for this raster failed.
+    ///
+    /// The runtime uses it to retry the procedural fallback instead of the
+    /// primary that just failed, so a transient failure never reads back as a
+    /// primary cache hit.
+    #[must_use]
+    pub fn last_failed(
+        &self,
+        recipe: &IconRecipe,
+        pixel_box: PixelBox,
+        tint: Color,
+        background: Color,
+        transparency: RasterTransparency,
+    ) -> bool {
+        matches!(
+            self.cache.record(&Self::record_key(recipe, pixel_box, tint, background, transparency)),
+            Some(CacheRecord::Failed { .. })
+        )
+    }
+
+    /// Store one already-rasterized fallback under its own recipe key.
+    ///
+    /// The fallback was rasterized off-thread after the primary failed. Its
+    /// own key keeps the primary's failure record intact, and a second request
+    /// for the same fallback reuses the same entry.
+    pub fn finish_fallback(&mut self, fallback: FallbackRaster) -> bool {
+        let LookupOutcome::New { request_id, generation, record_key } = self.lookup_resolved(
+            &fallback.recipe,
+            fallback.pixel_box,
+            fallback.tint,
+            fallback.background,
+            fallback.transparency,
+            false,
+        ) else {
+            return false;
+        };
+        if !self.start(&record_key, generation, request_id) {
+            return false;
+        }
+        self.finish(&record_key, generation, request_id, fallback.coverage, fallback.pixels)
     }
 
     /// Rasterize one request without touching the cache.

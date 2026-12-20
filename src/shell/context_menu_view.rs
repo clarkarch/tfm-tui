@@ -52,15 +52,16 @@ pub(crate) fn panel_bounds(
     viewport: (u16, u16),
 ) -> (u16, u16, u16, u16) {
     let width = ContextMenu::width().min(viewport.0);
-    let border = match ui_style {
-        UiStyle::Solid => 0,
-        UiStyle::Outline => 2,
-    };
     let rows = u16::try_from(menu.rows().len()).unwrap_or(u16::MAX);
-    let header = if settings.show_header() && !menu.title().is_empty() { 2 } else { 0 };
-    let height = rows.saturating_add(border + 2).saturating_add(header);
+    let height = rows.saturating_add(panel_chrome(menu, settings, ui_style)).min(viewport.1);
     let (column, row) = clamp_anchor(menu.anchor().0, menu.anchor().1, width, height, viewport);
     (column, row, width, height)
+}
+
+fn panel_chrome(menu: &ContextMenu, settings: &ContextMenuSettings, ui_style: UiStyle) -> u16 {
+    let border: u16 = if ui_style == UiStyle::Outline { 2 } else { 0 };
+    let header: u16 = if settings.show_header() && !menu.title().is_empty() { 2 } else { 0 };
+    border + 2 + header
 }
 
 /// Whether a cell sits on the main panel or its submenu.
@@ -134,7 +135,6 @@ pub(crate) struct ContextMenuView {
     submenu_root: View,
     submenu_rows: Vec<View>,
     submenu_icons: Vec<Option<IconView>>,
-    panel_width: u16,
     signature: Vec<String>,
     submenu_signature: Vec<String>,
     ui_style: UiStyle,
@@ -221,7 +221,6 @@ impl ContextMenuView {
             submenu_icons: Vec::new(),
             signature: Vec::new(),
             submenu_signature: Vec::new(),
-            panel_width: 0,
             ui_style: UiStyle::Solid,
             close_hover_surface: Rc::new(Cell::new(theme.highlight_bg)),
             close_resting_surface: Rc::new(Cell::new(theme.surface)),
@@ -261,7 +260,6 @@ impl ContextMenuView {
     ) {
         self.root.visible(true);
         let (column, row, width, height) = panel_bounds(menu, settings, self.ui_style, viewport);
-        self.panel_width = width;
         self.panel
             .position(Edge::Left, u32::from(column))
             .position(Edge::Top, u32::from(row))
@@ -309,10 +307,13 @@ impl ContextMenuView {
                 hover_close.bg(if hovered { hover_cell.get() } else { resting_cell.get() });
             });
         }
-        let signature = signature(menu, settings);
+        // A clamped panel paints only the rows that fit, windowed to the cursor.
+        let visible = usize::from(height.saturating_sub(panel_chrome(menu, settings, self.ui_style)));
+        let start = crate::shell::choice::window_start(menu.selected(), menu.rows().len(), visible);
+        let signature = signature(menu, settings, (start, visible));
         if signature != self.signature {
             self.signature = signature;
-            self.mount_rows(app, menu, settings, resolved, icons, icon_settings, proxy);
+            self.mount_rows(app, menu, settings, resolved, icons, icon_settings, proxy, (start, visible, width));
         }
         self.paint_rows(menu, settings, resolved, icons, icon_settings);
         self.sync_submenu(app, menu, settings, resolved, icons, icon_settings, proxy, viewport, column, width, row);
@@ -327,19 +328,19 @@ impl ContextMenuView {
         icons: &mut IconRuntime,
         icon_settings: crate::icons::IconSettings,
         proxy: &AppProxy,
+        window: (usize, usize, u16),
     ) {
         self.rows_root.clear();
         self.row_roots.clear();
         self.row_icons.clear();
-        let mut index = 0_usize;
-        for row in menu.rows() {
+        for (index, row) in menu.rows().iter().enumerate().skip(window.0).take(window.1) {
             let mut slot = None;
             let root = self.mount_row(
                 app,
                 row,
                 index,
                 MenuArea::Main,
-                self.panel_width,
+                window.2,
                 settings,
                 resolved,
                 icons,
@@ -350,7 +351,6 @@ impl ContextMenuView {
             self.rows_root.add(&root);
             self.row_roots.push(root);
             self.row_icons.push(slot);
-            index = index.saturating_add(1);
         }
     }
 
@@ -474,10 +474,12 @@ impl ContextMenuView {
         icon_settings: crate::icons::IconSettings,
     ) {
         let selected = menu.selected();
-        for (index, root) in self.row_roots.iter().enumerate() {
+        let start = crate::shell::choice::window_start(selected, menu.rows().len(), self.row_roots.len());
+        for (offset, root) in self.row_roots.iter().enumerate() {
+            let index = start.saturating_add(offset);
             let emphasis = if selected == Some(index) { resolved.surface_selected } else { resolved.surface_raised };
             root.bg(open(emphasis));
-            let Some(Some(icon)) = self.row_icons.get_mut(index) else {
+            let Some(Some(icon)) = self.row_icons.get_mut(offset) else {
                 continue;
             };
             let Some(row) = menu.rows().get(index) else {
@@ -621,9 +623,9 @@ fn divider_width(panel_width: u16, ui_style: UiStyle) -> usize {
     usize::from(panel_width.saturating_sub(2 + border))
 }
 
-fn signature(menu: &ContextMenu, settings: &ContextMenuSettings) -> Vec<String> {
-    let mut signature = settings_signature(settings);
-    signature.extend(row_signature(menu.rows()));
+fn signature(menu: &ContextMenu, settings: &ContextMenuSettings, window: (usize, usize)) -> Vec<String> {
+    let mut signature = submenu_signature(menu.rows(), settings);
+    signature.push(format!("window:{}:{}", window.0, window.1));
     signature
 }
 
@@ -697,7 +699,7 @@ pub(crate) fn attach_outside(root: &View, proxy: &AppProxy) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::context_menu::{Build, ContextMenu, MenuTargets};
+    use super::super::context_menu::{Build, ContextMenu, MenuTargets, Move};
     use super::{ContextMenuView, clamp_anchor, divider_width, menu_contains, panel_bounds, submenu_anchor};
     use crate::config::UiStyle;
     use crate::config::context_menu::{BuiltinCommand, ContextMenuSettings, MenuEntry, MenuSurface, Submenu};
@@ -776,6 +778,64 @@ mod tests {
             menu_contains(&menu, &document, UiStyle::Solid, viewport, painted_left, painted_top),
             "the painted submenu cell is inside the menu"
         );
+    }
+
+    #[test]
+    fn a_menu_taller_than_the_viewport_windows_to_its_cursor_row() {
+        let app = TestApp::new(60, 8);
+        let proxy = app.proxy();
+        let mut view = ContextMenuView::new(app.app(), &Theme::dark());
+        let mut document = ContextMenuSettings::default();
+        document.set_enabled(true);
+        document.set_show_header(true);
+        let viewport = (60, 8);
+        let mut menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (4, 0),
+            viewport,
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu;
+        let (_, top, _, height) = panel_bounds(&menu, &document, UiStyle::Solid, viewport);
+        assert!(height <= viewport.1, "the panel is clamped to the viewport");
+        menu.move_selection(Move::Last);
+        let selected = menu.selected().expect("an actionable row");
+        assert!(selected >= usize::from(height), "the cursor is past the first window");
+
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let mut icons = IconRuntime::new();
+        view.sync(
+            app.app(),
+            &menu,
+            &document,
+            &resolved,
+            &mut icons,
+            crate::icons::IconSettings::default(),
+            &proxy,
+            viewport,
+        );
+        let frame = app.render();
+        let label = menu.rows()[selected].label();
+        assert!(frame.text().contains(label), "the selected row {label:?} is painted:\n{}", frame.text());
+        for (index, cell) in frame.cells.iter().enumerate() {
+            if cell.symbol.trim().is_empty() {
+                continue;
+            }
+            let row = u32::try_from(index).unwrap_or(0) / frame.width;
+            assert!(row < u32::from(top.saturating_add(height)), "{} paints below the panel", cell.symbol);
+        }
     }
 
     #[test]
