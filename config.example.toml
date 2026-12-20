@@ -173,7 +173,7 @@ preset = "tfm"                     # Choose the TfM or Yazi shortcuts.
 # app actions
 # "app.quit" = ["ctrl+q"]          # Leave tfm.
 # "app.restart" = ["ctrl+alt+r"]   # Restart tfm.
-# "app.menu" = []                  # Open the main menu.
+# "app.menu" = ["escape"]          # Open the main menu.
 # "app.help" = ["f1"]              # Open the help panel.
 # "app.palette" = ["ctrl+p"]       # Search commands.
 # "app.debug-overlay" = ["f9"]     # Show frame statistics.

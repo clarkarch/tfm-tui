@@ -488,7 +488,15 @@ pub(super) fn install_input_handlers(
                 && action.is_app_level()
             {
                 cx.prevent_default();
-                let _ = key_proxy.send(RuntimeEvent::Action(action));
+                // A terminal reports the release of a key too, and the stroke
+                // ignores the kind. Dispatching the release would run a toggle
+                // a second time: the press opens the drawer, the release
+                // closes it at once. The palette opens it without a key
+                // release, which is why that path worked. Repeats stay capped
+                // to one per frame, as they are in the workspace.
+                if key.kind != KeyEventKind::Release && repeat.admit(key.kind, cx.app().frame_number()) {
+                    let _ = key_proxy.send(RuntimeEvent::Action(action));
+                }
             }
             return;
         }

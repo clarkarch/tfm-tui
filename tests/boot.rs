@@ -1,5 +1,6 @@
 //! Check that the app shell boots, lays out, and responds.
 
+use opentui::input::{KeyEvent, KeyEventKind};
 use opentui::prelude::Color as OpenColor;
 use opentui::testing::{Capture, Cell, TestApp};
 use std::error::Error;
@@ -238,6 +239,21 @@ fn f4_opens_and_closes_the_terminal_drawer() {
     app.press("f4");
     let closed = app.render().text();
     assert!(!closed.contains("Terminal ·"), "the terminal is closed:\n{closed}");
+}
+
+#[test]
+fn releasing_the_key_that_opened_the_terminal_keeps_it_open() {
+    let app = TestApp::new(80, 20);
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let shell = shell_with_broken_terminal(&app, &tree);
+    settle_listing(&app, &shell);
+
+    app.press("f4");
+    let press = KeyEvent::from_shortcut("f4").expect("f4 parses");
+    app.key(KeyEvent { kind: KeyEventKind::Release, ..press });
+
+    let text = app.render().text();
+    assert!(text.contains("Terminal ·"), "the release must not toggle the drawer shut:\n{text}");
 }
 
 #[test]

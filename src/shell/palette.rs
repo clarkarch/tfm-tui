@@ -292,7 +292,7 @@ mod tests {
         let copy = palette.visible().find(|row| row.action() == Action::Copy).expect("copy is listed");
         assert_eq!(copy.hint(), table.get(Action::Copy).join(" "));
         assert_ne!(copy.hint(), "");
-        let unbound = palette.visible().find(|row| row.action() == Action::Menu).expect("menu is listed");
+        let unbound = palette.visible().find(|row| row.action() == Action::Sort).expect("sort is listed");
         assert_eq!(unbound.hint(), "", "an unbound action has no hint");
     }
 

@@ -72,7 +72,7 @@ macro_rules! define_actions {
 define_actions! {
     (Quit, "Quit tfm.", "app.quit", "Quit", "Leave tfm.", &["ctrl+q"]),
     (Restart, "Restart tfm.", "app.restart", "Restart", "Restart tfm.", &["ctrl+alt+r"]),
-    (Menu, "Open the global menu.", "app.menu", "Menu", "Open the main menu.", &[]),
+    (Menu, "Open the global menu.", "app.menu", "Menu", "Open the main menu.", &["escape"]),
     (Help, "Open help.", "app.help", "Help", "Open the help panel.", &["f1"]),
     (Palette, "Open the command palette.", "app.palette", "Command palette", "Search commands.", &["ctrl+p"]),
     (DebugOverlay, "Show native frame statistics.", "app.debug-overlay", "Debug overlay", "Show frame statistics.", &["f9"]),
