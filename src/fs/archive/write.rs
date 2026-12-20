@@ -437,13 +437,24 @@ fn tar_into<W: Write>(
             WalkKind::File => {
                 let metadata = stat::lstat(&entry.path).map_err(ArchiveError::Io)?;
                 let file = open_entry(&entry.path)?;
+                let size = metadata.st_size.cast_unsigned();
+                let before = *done;
                 let mut reader = CountingReader { fd: file, cancel, done, total, progress };
                 let mut header = tar::Header::new_gnu();
                 header.set_entry_type(tar::EntryType::Regular);
-                header.set_size(metadata.st_size.cast_unsigned());
+                header.set_size(size);
                 header.set_mode(mode_of(&metadata));
                 header.set_mtime(modified_seconds(&metadata));
-                builder.append_data(&mut header, &entry.name, &mut reader).map_err(|error| io_error(&error))?;
+                // The header size and the copied bytes must agree: a source
+                // that grows between the stat and the read is capped at the
+                // header size, and one that shrinks fails instead of leaving a
+                // short entry that corrupts every header after it.
+                builder
+                    .append_data(&mut header, &entry.name, (&mut reader).take(size))
+                    .map_err(|error| io_error(&error))?;
+                if (*reader.done).saturating_sub(before) != size {
+                    return Err(ArchiveError::SourceChanged);
+                }
                 report.members = report.members.saturating_add(1);
             }
             WalkKind::Symlink { target } => {
@@ -708,6 +719,44 @@ mod tests {
         sorted.sort();
         assert_eq!(names, sorted);
         assert_eq!(total, 9, "alpha and beta");
+    }
+
+    #[test]
+    fn a_file_that_grows_between_stat_and_read_cannot_corrupt_the_tar() {
+        use super::{WalkEntry, WalkKind, tar_into};
+        use std::io::Write;
+
+        let tree = TempTree::new();
+        let growing = tree.root.join("growing.bin");
+        std::fs::write(&growing, vec![b'a'; 16 * 1024]).expect("the file");
+        let after = tree.root.join("after.txt");
+        std::fs::write(&after, b"after").expect("the file");
+        let entries = vec![
+            WalkEntry { path: growing.clone(), name: PathBuf::from("a.bin"), kind: WalkKind::File },
+            WalkEntry { path: after, name: PathBuf::from("z.txt"), kind: WalkKind::File },
+        ];
+        let mut grown = false;
+        let mut progress = |_done: u64, _total: u64| {
+            if !grown {
+                grown = true;
+                let mut handle = std::fs::OpenOptions::new().append(true).open(&growing).expect("the append");
+                handle.write_all(&[b'x'; 4096]).expect("the growth");
+            }
+            Ok(())
+        };
+        let mut done = 0_u64;
+        let (_, output) =
+            tar_into(Vec::new(), &entries, 16 * 1024 + 5, &mut done, &AtomicBool::new(false), &mut progress)
+                .expect("the grown file is capped to its header size");
+
+        let mut archive = tar::Archive::new(output.as_slice());
+        let names: Vec<PathBuf> = archive
+            .entries()
+            .expect("the archive walks")
+            .map(|entry| entry.expect("a valid entry").path().expect("a name").into_owned())
+            .collect();
+        assert_eq!(names, vec![PathBuf::from("a.bin"), PathBuf::from("z.txt")], "the next header stays aligned");
+        assert_eq!(done, 16 * 1024 + 5, "every declared byte was copied");
     }
 
     #[test]

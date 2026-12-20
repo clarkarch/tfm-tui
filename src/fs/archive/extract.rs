@@ -36,7 +36,7 @@ use super::index::{MAX_MEMBERS, MAX_NAME_BYTES, sanitize};
 use super::member::{MemberEntry, MemberLink};
 use super::reader::ArchiveError;
 use crate::fs::name;
-use crate::sys::{dir, file, proc};
+use crate::sys::{dir, file, proc, stat};
 use rustix::fd::OwnedFd;
 use rustix::fs::Mode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -148,7 +148,7 @@ impl Stage {
     pub fn create_named(destination: &Path, name: &OsStr) -> Result<Self, ArchiveError> {
         let parent = dir::open_dir(destination).map_err(ArchiveError::Io)?;
         dir::mkdir_exclusive_at(&parent, Path::new(name)).map_err(ArchiveError::Io)?;
-        let fd = dir::open_dir_at(&parent, Path::new(name)).map_err(ArchiveError::Io)?;
+        let fd = open_stage_nofollow(&parent, Path::new(name))?;
         let dir = destination.join(name);
         let canonical = crate::sys::path::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         Ok(Self {
@@ -541,6 +541,29 @@ impl Stage {
 /// One std I/O error as the errno the syscall layer speaks.
 fn io_errno(error: &std::io::Error) -> rustix::io::Errno {
     error.raw_os_error().map_or(rustix::io::Errno::IO, rustix::io::Errno::from_raw_os_error)
+}
+
+/// Open a freshly made stage without following a link, and prove the opened
+/// directory is still the one `name` refers to.
+///
+/// The exclusive `mkdir` and this open are separate calls, so a writer in the
+/// destination could replace the stage with a symlink between them. A no-follow
+/// open rejects the link, and the `fstat`/`statat` identity check rejects a
+/// different real directory swapped in under the same name.
+fn open_stage_nofollow(parent: &OwnedFd, name: &Path) -> Result<OwnedFd, ArchiveError> {
+    let fd = dir::open_dir_at_nofollow(parent, name).map_err(ArchiveError::Io)?;
+    verify_stage_name(&fd, parent, name)?;
+    Ok(fd)
+}
+
+/// Check that `name` below `parent` still names the directory `fd` opened.
+fn verify_stage_name(fd: &OwnedFd, parent: &OwnedFd, name: &Path) -> Result<(), ArchiveError> {
+    let opened = rustix::fs::fstat(fd).map_err(ArchiveError::Io)?;
+    let named = stat::stat_at(parent, name).map_err(ArchiveError::Io)?;
+    if opened.st_dev != named.st_dev || opened.st_ino != named.st_ino {
+        return Err(ArchiveError::Io(rustix::io::Errno::EXIST));
+    }
+    Ok(())
 }
 
 /// Split one member path into its parent directory and final name.
@@ -989,6 +1012,33 @@ mod tests {
         assert!(stage.join("evil").symlink_metadata().is_err(), "no write goes through the link");
         assert_eq!(report.skipped_names, 1);
         std::fs::remove_dir_all(&stage).expect("the stage");
+    }
+
+    #[test]
+    fn a_stage_name_swapped_after_creation_is_rejected() {
+        let tree = TempTree::new();
+        let out = tree.root.join("out");
+        let parent = crate::sys::dir::open_dir(&out).expect("the destination");
+        let name = std::ffi::OsStr::new("stage-one");
+        crate::sys::dir::mkdir_exclusive_at(&parent, Path::new(name)).expect("the stage");
+        let stage = super::open_stage_nofollow(&parent, Path::new(name)).expect("the real stage opens");
+
+        // A different real directory under the same name is not the opened one.
+        std::fs::rename(out.join(name), out.join("moved")).expect("the move");
+        std::fs::create_dir(out.join(name)).expect("the replacement");
+        assert!(
+            super::verify_stage_name(&stage, &parent, Path::new(name)).is_err(),
+            "identity, not just the name, decides"
+        );
+
+        // A symlink under the same name is rejected by the no-follow open.
+        std::fs::remove_dir(out.join(name)).expect("the replacement");
+        std::fs::create_dir(out.join("outside")).expect("the outside");
+        std::os::unix::fs::symlink(out.join("outside"), out.join(name)).expect("the link");
+        assert!(
+            super::open_stage_nofollow(&parent, Path::new(name)).is_err(),
+            "a swapped stage never yields the outside descriptor"
+        );
     }
 
     #[test]

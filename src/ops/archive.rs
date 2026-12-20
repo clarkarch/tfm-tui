@@ -324,7 +324,7 @@ fn run_compress(sink: &EventSink, controls: &OpControls, job: &CompressJob) -> R
             .map(|_| ())
         }
         crate::fs::archive::write::CompressChoice::External(filter) => {
-            compress_external(&parent_fd, &parent, &temp, job, filter, cancel, sink)
+            compress_external(&parent_fd, &temp, job, filter, cancel, sink)
         }
     };
     if let Err(error) = result {
@@ -352,20 +352,36 @@ fn run_compress(sink: &EventSink, controls: &OpControls, job: &CompressJob) -> R
     Ok(())
 }
 
+/// Prove `name` below `parent_fd` still names the file `fd` owns, returning the
+/// opened metadata.
+///
+/// An exclusive claim and the later write are separate steps, so a swapped
+/// name must be detected before the caller publishes anything.
+fn verify_claimed(
+    parent_fd: &rustix::fd::OwnedFd,
+    name: &Path,
+    fd: &rustix::fd::OwnedFd,
+) -> Result<rustix::fs::Stat, ArchiveError> {
+    let named = crate::sys::stat::stat_at(parent_fd, name).map_err(ArchiveError::Io)?;
+    let opened = rustix::fs::fstat(fd).map_err(ArchiveError::Io)?;
+    if named.st_dev != opened.st_dev || named.st_ino != opened.st_ino {
+        return Err(ArchiveError::Io(rustix::io::Errno::EXIST));
+    }
+    Ok(opened)
+}
+
 /// Write one exotic-filter tar into the claimed temp with one external process.
 fn compress_external(
     parent_fd: &rustix::fd::OwnedFd,
-    parent: &Path,
     temp: &Path,
     job: &CompressJob,
     filter: crate::fs::archive::external::ExternalFilter,
     cancel: &std::sync::atomic::AtomicBool,
     sink: &EventSink,
 ) -> Result<(), ArchiveError> {
-    {
-        // Claim the temp exclusively first; tar then writes into its own file.
-        let _claimed = file::create_exclusive_at(parent_fd, temp).map_err(ArchiveError::Io)?;
-    }
+    // Claim the temp once and write every byte through this descriptor; the
+    // external tool streams to stdout, so no path is reopened for writing.
+    let claimed = file::create_exclusive_at(parent_fd, temp).map_err(ArchiveError::Io)?;
     let mut names: Vec<PathBuf> = job
         .sources
         .iter()
@@ -373,11 +389,11 @@ fn compress_external(
         .filter(|name| !name.as_os_str().is_empty())
         .collect();
     names.sort();
-    let output = parent.join(temp);
-    crate::fs::archive::external::create_tar(&output, &job.root, &names, filter, cancel)?;
-    let fd = file::open_read(&output).map_err(ArchiveError::Io)?;
-    file::fsync(&fd).map_err(ArchiveError::Io)?;
-    let size = crate::sys::stat::stat(&output).map_or(0, |metadata| metadata.st_size.cast_unsigned());
+    crate::fs::archive::external::create_tar(&claimed, &job.root, &names, filter, cancel)?;
+    file::fsync(&claimed).map_err(ArchiveError::Io)?;
+    // The name must still be the claimed inode before the caller publishes it.
+    let opened = verify_claimed(parent_fd, temp, &claimed)?;
+    let size = opened.st_size.cast_unsigned();
     progress(sink, job.id, size, size);
     Ok(())
 }
@@ -490,5 +506,24 @@ mod tests {
         assert_eq!(strip, PathBuf::new(), "the common parent of the selected rows");
         assert_eq!(expected, 3, "every selected regular file counts its size");
         assert_eq!(single, None);
+    }
+
+    #[test]
+    fn a_temp_name_swapped_after_its_claim_is_not_the_claimed_file() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("tfm-ops-archive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the temp tree");
+        let parent = crate::sys::dir::open_dir(&root).expect("the parent");
+        let name = PathBuf::from("temp.tar");
+        let claimed = crate::sys::file::create_exclusive_at(&parent, &name).expect("the claim");
+        assert!(super::verify_claimed(&parent, &name, &claimed).is_ok(), "the fresh claim matches");
+
+        std::fs::rename(root.join(&name), root.join("moved")).expect("the move");
+        symlink(root.join("outside"), root.join(&name)).expect("the link");
+        assert!(super::verify_claimed(&parent, &name, &claimed).is_err(), "a swapped name is refused");
+
+        std::fs::remove_dir_all(&root).expect("the cleanup");
     }
 }

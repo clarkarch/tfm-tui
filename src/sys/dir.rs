@@ -420,8 +420,8 @@ pub fn link_at<A: AsFd, B: AsFd>(old_dirfd: &A, old_name: &Path, new_dirfd: &B, 
 #[cfg(test)]
 mod tests {
     use super::{
-        DirEntryName, DirectoryStream, create_dir_all_at, open_dir, open_dir_at, read_names, readlinkat,
-        remove_file_at, rename_at, symlinkat, unlink_dir_at,
+        DirEntryName, DirectoryStream, create_dir_all_at, open_dir, open_dir_at, open_dir_at_nofollow, read_names,
+        readlinkat, remove_file_at, rename_at, symlinkat, unlink_dir_at,
     };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -688,6 +688,21 @@ mod tests {
 
         assert_eq!(target.to_bytes(), b"target");
         assert!(tree.join("link").symlink_metadata().expect("the link should stat").file_type().is_symlink());
+    }
+
+    #[test]
+    fn open_dir_at_nofollow_refuses_a_symlink_and_keeps_its_target() {
+        let tree = TempTree::new();
+        std::fs::create_dir(tree.join("target")).expect("the target should be created");
+        std::os::unix::fs::symlink(tree.join("target"), tree.join("link")).expect("the link should be created");
+        let fd = tree.fd();
+
+        let error = open_dir_at_nofollow(&fd, Path::new("link")).expect_err("a link is not entered");
+        assert!(
+            matches!(error, rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR),
+            "a no-follow directory open reports a link: {error:?}"
+        );
+        assert!(open_dir_at(&fd, Path::new("link")).is_ok(), "following still enters the target");
     }
 
     #[test]

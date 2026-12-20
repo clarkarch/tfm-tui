@@ -145,7 +145,7 @@ impl ShellRuntime {
         view.mount_file_area(PaneSide::First, grid.widget(), list.widget());
         let sidebar_view = SidebarView::new(app, proxy);
         view.mount_sidebar(sidebar_view.widget());
-        let top_bar = TopBarView::new(app, proxy, &open_theme);
+        let top_bar = TopBarView::new(app, proxy, &open_theme, PaneSide::First);
         view.mount_top_bar(PaneSide::First, top_bar.widget());
         let tab_strip = crate::shell::tab_strip_view::TabStripView::new(app, proxy, PaneSide::First);
         view.mount_tab_strip(PaneSide::First, tab_strip.widget());
@@ -163,7 +163,7 @@ impl ShellRuntime {
         let second_grid = GridView::new(app, proxy, resolved, PaneSide::Second);
         let second_list = ListView::new(app, proxy, resolved, PaneSide::Second);
         view.mount_file_area(PaneSide::Second, second_grid.widget(), second_list.widget());
-        let second_top_bar = TopBarView::new(app, proxy, &open_theme);
+        let second_top_bar = TopBarView::new(app, proxy, &open_theme, PaneSide::Second);
         view.mount_top_bar(PaneSide::Second, second_top_bar.widget());
         let second_tab_strip = crate::shell::tab_strip_view::TabStripView::new(app, proxy, PaneSide::Second);
         view.mount_tab_strip(PaneSide::Second, second_tab_strip.widget());

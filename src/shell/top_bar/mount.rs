@@ -100,7 +100,12 @@ pub(super) fn nav_colors(phase: NavPhase, resolved: &ResolvedTheme, resting_base
     }
 }
 
-pub(super) fn build_nav_button(app: &App, proxy: &AppProxy, button: NavButton) -> NavButtonWidgets {
+pub(super) fn build_nav_button(
+    app: &App,
+    proxy: &AppProxy,
+    button: NavButton,
+    side: crate::panes::layout::PaneSide,
+) -> NavButtonWidgets {
     let icon = IconView::new(app, BAR_ICON_SLOT.width(), BAR_ICON_SLOT.height());
     let root = View::new(app)
         .row()
@@ -117,7 +122,7 @@ pub(super) fn build_nav_button(app: &App, proxy: &AppProxy, button: NavButton) -
     };
     root.on_click(move |cx, _| {
         cx.stop_propagation();
-        let _ = click_proxy.send(RuntimeEvent::TopBarClick(click.clone()));
+        let _ = click_proxy.send(RuntimeEvent::TopBarClick { side, click: click.clone() });
     });
     let hover_proxy = proxy.clone();
     let hover = match button {
@@ -125,7 +130,7 @@ pub(super) fn build_nav_button(app: &App, proxy: &AppProxy, button: NavButton) -
         NavButton::Forward => TopBarHover::Forward,
     };
     root.on_hover(move |_, hovered| {
-        let _ = hover_proxy.send(RuntimeEvent::TopBarHover { target: hover, hovered });
+        let _ = hover_proxy.send(RuntimeEvent::TopBarHover { side, target: hover, hovered });
     });
     NavButtonWidgets { root, icon, phase: NavPhase::DisabledResting, mounted: None }
 }
@@ -176,7 +181,12 @@ pub(super) fn build_popup(app: &App, theme: &OpenTheme) -> View {
     popup
 }
 
-pub(super) fn build_popup_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> [SortRowWidgets; 4] {
+pub(super) fn build_popup_rows(
+    app: &App,
+    proxy: &AppProxy,
+    theme: &OpenTheme,
+    side: crate::panes::layout::PaneSide,
+) -> [SortRowWidgets; 4] {
     crate::shell::state::SORT_MODE_ROWS.map(|mode| {
         let icon_role = sort_mode_role(mode);
         let icon = IconView::new(app, BAR_ICON_SLOT.width(), BAR_ICON_SLOT.height());
@@ -198,11 +208,11 @@ pub(super) fn build_popup_rows(app: &App, proxy: &AppProxy, theme: &OpenTheme) -
         let click_proxy = proxy.clone();
         root.on_click(move |cx, _| {
             cx.stop_propagation();
-            let _ = click_proxy.send(RuntimeEvent::TopBarClick(TopBarClick::SortRow(mode)));
+            let _ = click_proxy.send(RuntimeEvent::TopBarClick { side, click: TopBarClick::SortRow(mode) });
         });
         let hover_proxy = proxy.clone();
         root.on_hover(move |_, hovered| {
-            let _ = hover_proxy.send(RuntimeEvent::TopBarHover { target: TopBarHover::SortRow(mode), hovered });
+            let _ = hover_proxy.send(RuntimeEvent::TopBarHover { side, target: TopBarHover::SortRow(mode), hovered });
         });
         SortRowWidgets { root, icon, icon_role, icon_mounted: None, indicator, label, mode, hovered: false }
     })

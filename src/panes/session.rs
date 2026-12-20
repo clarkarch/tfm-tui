@@ -49,8 +49,63 @@ pub(crate) const SESSION_VERSION: usize = 3;
 /// The old TypeScript generation, still read with its own rules.
 const LEGACY_VERSION: usize = 2;
 
-/// The largest session file read, in bytes.
-const SESSION_READ_MAX: usize = 1024 * 1024;
+/// The largest session document, in bytes.
+///
+/// Reading and writing share it: a document the reader could not take back
+/// whole must never be written, so one cap owns both directions.
+const SESSION_MAX: usize = 1024 * 1024;
+
+/// Why a session document did not restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionReadError {
+    /// The file is missing or unreadable; the ordinary first launch.
+    Missing,
+    /// The file is larger than `SESSION_MAX`. Its prefix is not a document,
+    /// so it is never parsed as one.
+    TooLarge,
+    /// The bytes are not UTF-8, or no usable pane survived.
+    Invalid,
+}
+
+impl SessionReadError {
+    /// What to tell the user, or `None` when starting fresh is expected.
+    pub(crate) const fn message(self) -> Option<&'static str> {
+        match self {
+            Self::Missing | Self::Invalid => None,
+            Self::TooLarge => Some("The saved session is too large to restore; starting fresh."),
+        }
+    }
+}
+
+/// Why a session document was not written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionWriteError {
+    /// The rendered document is over `SESSION_MAX`; writing it would make the
+    /// next launch read a truncated prefix. Nothing was written.
+    TooLarge {
+        /// The rendered document size.
+        bytes: usize,
+    },
+    /// The filesystem call that failed.
+    Io(rustix::io::Errno),
+}
+
+impl From<rustix::io::Errno> for SessionWriteError {
+    fn from(error: rustix::io::Errno) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl std::fmt::Display for SessionWriteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge { bytes } => {
+                write!(formatter, "the document is {bytes} bytes, over the {SESSION_MAX}-byte session cap")
+            }
+            Self::Io(error) => write!(formatter, "{error}"),
+        }
+    }
+}
 
 /// One tab's persisted navigation history and cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,29 +403,60 @@ fn finish(records: Vec<Option<PaneRecord>>, active_pane: usize, split: bool, mir
 }
 
 /// Read the session file.
-#[must_use]
-pub(crate) fn read(environment: &PlacesEnvironment, resolve: &dyn Fn(&str) -> Option<Location>) -> Option<Session> {
+///
+/// # Errors
+///
+/// [`SessionReadError::Missing`] when the file cannot be opened,
+/// [`SessionReadError::TooLarge`] when it exceeds `SESSION_MAX`, and
+/// [`SessionReadError::Invalid`] when it is not a usable document.
+pub(crate) fn read(
+    environment: &PlacesEnvironment,
+    resolve: &dyn Fn(&str) -> Option<Location>,
+) -> Result<Session, SessionReadError> {
     let path = session_path(environment);
-    let fd = file::open_read(&path).ok()?;
-    let read = file::read_to_string_capped(&fd, SESSION_READ_MAX).ok()?;
-    parse(&read.text, resolve)
+    let fd = file::open_read(&path).map_err(|_| SessionReadError::Missing)?;
+    // Truncation is checked on the bytes, before UTF-8 decoding: a cap that
+    // splits a character must still report the document as too large.
+    let read = file::read_capped(&fd, SESSION_MAX).map_err(|_| SessionReadError::Missing)?;
+    restore_bytes(&read.bytes, read.truncated, resolve)
+}
+
+/// Parse one capped read, refusing a truncated prefix.
+fn restore_bytes(
+    bytes: &[u8],
+    truncated: bool,
+    resolve: &dyn Fn(&str) -> Option<Location>,
+) -> Result<Session, SessionReadError> {
+    if truncated {
+        return Err(SessionReadError::TooLarge);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| SessionReadError::Invalid)?;
+    parse(text, resolve).ok_or(SessionReadError::Invalid)
 }
 
 /// Write the session atomically beside its final name.
 ///
 /// # Errors
 ///
-/// The failing open, create, write, sync, or rename.
-pub(crate) fn write(environment: &PlacesEnvironment, session: &Session) -> Result<(), rustix::io::Errno> {
+/// [`SessionWriteError::TooLarge`] for a document over `SESSION_MAX`, or the
+/// failing open, create, write, sync, or rename.
+pub(crate) fn write(environment: &PlacesEnvironment, session: &Session) -> Result<(), SessionWriteError> {
     write_to(&session_path(environment), encode(session).as_bytes())
 }
 
 /// Write one rendered document atomically at its final path.
 ///
+/// A document over `SESSION_MAX` is refused before any filesystem work,
+/// because the next launch could not read it back whole.
+///
 /// # Errors
 ///
-/// The failing open, create, write, sync, or rename.
-pub(crate) fn write_to(path: &Path, bytes: &[u8]) -> Result<(), rustix::io::Errno> {
+/// [`SessionWriteError::TooLarge`], or the failing open, create, write, sync,
+/// or rename.
+pub(crate) fn write_to(path: &Path, bytes: &[u8]) -> Result<(), SessionWriteError> {
+    if bytes.len() > SESSION_MAX {
+        return Err(SessionWriteError::TooLarge { bytes: bytes.len() });
+    }
     let parent = path.parent().unwrap_or(Path::new("."));
     let anchor = if parent.is_absolute() { Path::new("/") } else { Path::new(".") };
     let anchor_fd = dir::open_dir(anchor)?;
@@ -379,14 +465,17 @@ pub(crate) fn write_to(path: &Path, bytes: &[u8]) -> Result<(), rustix::io::Errn
     let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let temporary = PathBuf::from(format!("session.json.{}.{serial}.tmp", std::process::id()));
     let name = path.file_name().unwrap_or_else(|| std::ffi::OsStr::new("session.json"));
-    file::write_atomic(&directory, &temporary, Path::new(name), bytes)
+    file::write_atomic(&directory, &temporary, Path::new(name), bytes).map_err(SessionWriteError::Io)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PaneRecord, RecordedEntry, SESSION_VERSION, Session, TabRecord, encode, parse};
+    use super::{
+        PaneRecord, RecordedEntry, SESSION_MAX, SESSION_VERSION, Session, SessionReadError, SessionWriteError,
+        TabRecord, encode, parse, restore_bytes,
+    };
     use crate::fs::location::Location;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn resolve(text: &str) -> Option<Location> {
         if text == "recent://" {
@@ -565,5 +654,24 @@ mod tests {
         let restored = parse(text, &resolve).expect("reads");
         assert_eq!(restored.active_pane, 0);
         assert_eq!(restored.panes.len(), 2);
+    }
+
+    #[test]
+    fn a_truncated_read_is_reported_instead_of_parsed_as_a_prefix() {
+        let text = encode(&session());
+        assert_eq!(restore_bytes(text.as_bytes(), true, &resolve), Err(SessionReadError::TooLarge));
+        assert_eq!(restore_bytes(text.as_bytes(), false, &resolve), Ok(session()));
+        assert_eq!(restore_bytes(&[0xff], false, &resolve), Err(SessionReadError::Invalid));
+    }
+
+    #[test]
+    fn an_oversized_document_is_refused_before_writing() {
+        let bytes = vec![b'x'; SESSION_MAX.saturating_add(1)];
+        // The path does not exist: only a size check that runs first can
+        // return `TooLarge` instead of an I/O error.
+        assert_eq!(
+            super::write_to(Path::new("/nonexistent/session.json"), &bytes),
+            Err(SessionWriteError::TooLarge { bytes: SESSION_MAX + 1 })
+        );
     }
 }

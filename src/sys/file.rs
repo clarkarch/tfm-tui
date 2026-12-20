@@ -10,12 +10,16 @@
 //! [`write_atomic`] writes a caller-named temporary file, syncs it, renames it
 //! over the target, and syncs the directory. The caller picks the temporary
 //! name so a retry can reuse the pattern; the helper removes the temporary file
-//! when a step fails. [`write_atomic_vectored`] is the same contract for a
-//! payload assembled from several slices, so a caller with a header and a body
-//! never concatenates them first.
+//! only when this call claimed it, so a name another writer already owns is
+//! never unlinked. [`write_atomic_vectored`] is the same contract for a payload
+//! assembled from several slices, so a caller with a header and a body never
+//! concatenates them first. [`lock_exclusive`] serializes writers that share a
+//! file through an advisory lock.
 
 use rustix::fd::{AsFd, OwnedFd};
-use rustix::fs::{AtFlags, Mode, OFlags, Stat, Timespec, Timestamps, XattrFlags, open, openat, renameat, unlinkat};
+use rustix::fs::{
+    AtFlags, FlockOperation, Mode, OFlags, Stat, Timespec, Timestamps, XattrFlags, open, openat, renameat, unlinkat,
+};
 use rustix::io::{Errno, IoSlice, read, write, writev};
 use std::ffi::{CStr, CString};
 use std::fmt;
@@ -136,6 +140,33 @@ pub fn create_exclusive_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd,
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::TRUNC | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         NEW_FILE_MODE,
     )
+}
+
+/// Opens `name` below `dirfd` for reading and writing, creating it when missing
+/// and never truncating it.
+///
+/// A lock file is opened this way: every writer must reach the same inode, so
+/// the file is neither recreated nor emptied while another writer holds it.
+///
+/// # Errors
+///
+/// [`Errno::LOOP`] when the name is a symlink, or the error of the failing
+/// `openat`.
+pub fn open_create_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> {
+    openat(dirfd, name, OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW, NEW_FILE_MODE)
+}
+
+/// Takes an exclusive advisory lock on `fd`, waiting while another holder has it.
+///
+/// The lock belongs to the open file description and is released when every
+/// descriptor for it is closed, so the caller keeps `fd` alive for the whole
+/// read-modify-write it guards.
+///
+/// # Errors
+///
+/// The error of the failing `flock`.
+pub fn lock_exclusive<Fd: AsFd>(fd: &Fd) -> Result<(), Errno> {
+    rustix::fs::flock(fd, FlockOperation::LockExclusive)
 }
 
 /// Reads `fd` to end of file, stopping after `cap` bytes.
@@ -385,8 +416,8 @@ pub fn fsync_dir<Fd: AsFd>(dirfd: &Fd) -> Result<(), Errno> {
 /// Replaces `target_name` below `dirfd` with `bytes` atomically.
 ///
 /// The data goes to `temp_name` in the same directory first, so the rename is
-/// on one filesystem. A failed step removes the temporary file, and the caller
-/// owns choosing the unique temporary name.
+/// on one filesystem. A failed step removes the temporary file this call
+/// claimed, and the caller owns choosing the unique temporary name.
 ///
 /// # Errors
 ///
@@ -412,24 +443,33 @@ pub fn write_atomic_vectored<Fd: AsFd>(
     target_name: &Path,
     parts: &[&[u8]],
 ) -> Result<(), Errno> {
-    let result = write_atomic_vectored_inner(dirfd, temp_name, target_name, parts);
-    if result.is_err() {
-        let _ = unlinkat(dirfd, temp_name, AtFlags::empty());
-    }
-    result
-}
-
-fn write_atomic_vectored_inner<Fd: AsFd>(
-    dirfd: &Fd,
-    temp_name: &Path,
-    target_name: &Path,
-    parts: &[&[u8]],
-) -> Result<(), Errno> {
+    // A taken temporary name belongs to another writer: only the exclusive
+    // create makes the file ours to remove.
     let file = create_exclusive_at(dirfd, temp_name)?;
+    let mut claim = TempClaim { dirfd, name: temp_name, armed: true };
     write_all_vectored(&file, parts)?;
     fsync(&file)?;
     renameat(dirfd, temp_name, dirfd, target_name)?;
+    claim.armed = false;
     fsync_dir(dirfd)
+}
+
+/// Removes the temporary file one write claimed unless the rename consumed it.
+struct TempClaim<'a, Fd: AsFd> {
+    /// The directory holding the temporary file.
+    dirfd: &'a Fd,
+    /// The claimed temporary name.
+    name: &'a Path,
+    /// Whether the file still exists under its temporary name.
+    armed: bool,
+}
+
+impl<Fd: AsFd> Drop for TempClaim<'_, Fd> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = unlinkat(self.dirfd, self.name, AtFlags::empty());
+        }
+    }
 }
 
 /// Writes every byte of every part to `fd`, consuming partial `writev`s and
@@ -477,8 +517,9 @@ fn write_all_vectored<Fd: AsFd>(fd: &Fd, parts: &[&[u8]]) -> Result<(), Errno> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONFIG_READ_MAX, ReadTextError, copy_file_range, fchmod, fgetxattr, flistxattr, fsetxattr, futimens, open_read,
-        open_write_new, read_capped, read_to_string_capped, sendfile, write_all, write_atomic, write_atomic_vectored,
+        CONFIG_READ_MAX, ReadTextError, copy_file_range, fchmod, fgetxattr, flistxattr, fsetxattr, futimens,
+        open_create_at, open_read, open_write_new, read_capped, read_to_string_capped, sendfile, write_all,
+        write_atomic, write_atomic_vectored,
     };
     use crate::sys::dir::open_dir;
     use rustix::fs::Mode;
@@ -618,7 +659,31 @@ mod tests {
 
         assert_eq!(error, rustix::io::Errno::EXIST);
         assert_eq!(std::fs::read(tree.join("target")).expect("the target should read"), b"old");
-        assert!(!tree.join("temp").exists(), "the helper removes the stale temp");
+        assert_eq!(
+            std::fs::read(tree.join("temp")).expect("the other writer's temp should survive"),
+            b"stale",
+            "a temp this call did not create is never removed"
+        );
+    }
+
+    #[test]
+    fn open_create_at_reuses_one_file_without_truncating_it() {
+        use std::os::unix::fs::MetadataExt;
+
+        let tree = TempTree::new();
+        let fd = tree.fd();
+        let name = std::path::Path::new("store.lock");
+
+        let first = open_create_at(&fd, name).expect("the lock file should create");
+        write_all(&first, b"kept").expect("the lock file should write");
+        drop(first);
+        let second = open_create_at(&fd, name).expect("the lock file should reopen");
+        drop(second);
+
+        let path = tree.join("store.lock");
+        assert_eq!(std::fs::read(&path).expect("the lock file should read"), b"kept");
+        assert_eq!(std::fs::metadata(&path).expect("the lock file should stat").nlink(), 1);
+        assert!(std::fs::metadata(&path).expect("the lock file should stat").ino() > 0);
     }
 
     #[test]

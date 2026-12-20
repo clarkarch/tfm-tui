@@ -37,9 +37,19 @@
 //!    without changing either entry.
 //! 9. The launch location is the first history entry.
 //! 10. History state is per pane and has one transition owner.
+//! 11. At most `HISTORY_MAX` entries are kept. The oldest is dropped first,
+//!     and the cursor still names the same entry after the shift.
 
 use crate::fs::location::Location;
 use std::path::PathBuf;
+
+/// The most entries one history keeps.
+///
+/// The record is the reachable back branch and every entry is persisted into
+/// the session document, so it is bounded: a visit past the cap drops the
+/// oldest entry and the cursor shifts with it. Without this, one tab's history
+/// grows without limit in memory and on disk.
+const HISTORY_MAX: usize = 128;
 
 /// One recorded navigation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,14 +159,21 @@ impl History {
     /// Rebuild a history from restored entries.
     ///
     /// An empty list restores `Empty`; a cursor out of range clamps to the
-    /// last entry, so a restored tab can never name a missing entry.
+    /// last entry, so a restored tab can never name a missing entry. A
+    /// document written by an older build may exceed the cap, so the oldest
+    /// entries are dropped and the cursor moves with them.
     #[must_use]
     pub fn restore(entries: Vec<HistoryEntry>, cursor: usize) -> Self {
         if entries.is_empty() {
             return Self::Empty;
         }
+        let mut entries = entries;
         let cursor = cursor.min(entries.len().saturating_sub(1));
-        Self::Ready { entries, cursor }
+        let excess = entries.len().saturating_sub(HISTORY_MAX);
+        if excess > 0 {
+            entries.drain(..excess);
+        }
+        Self::Ready { entries, cursor: cursor.saturating_sub(excess) }
     }
 
     /// The current entry, when one exists.
@@ -186,6 +203,12 @@ impl History {
                 // A fresh visit forks: drop the forward branch, then append.
                 entries.truncate(cursor.saturating_add(1));
                 entries.push(entry);
+                // The oldest entries go first, so the cursor keeps naming the
+                // newly visited entry after the shift.
+                let excess = entries.len().saturating_sub(HISTORY_MAX);
+                if excess > 0 {
+                    entries.drain(..excess);
+                }
                 *cursor = entries.len().saturating_sub(1);
             }
         }
@@ -218,7 +241,7 @@ impl Default for History {
 
 #[cfg(test)]
 mod tests {
-    use super::{History, HistoryEffect, HistoryEvent};
+    use super::{HISTORY_MAX, History, HistoryEffect, HistoryEvent};
     use crate::fs::location::Location;
     use std::path::PathBuf;
 
@@ -338,6 +361,40 @@ mod tests {
         assert!(!restored.can_forward());
 
         assert_eq!(History::restore(Vec::new(), 3), History::Empty);
+    }
+
+    #[test]
+    fn the_history_stays_at_its_cap_with_a_valid_cursor() {
+        let mut history = History::new();
+        let total = HISTORY_MAX + 10;
+        for index in 0..total {
+            visit(&mut history, &format!("/{index}"));
+        }
+        assert_eq!(history.entries().len(), HISTORY_MAX, "the record is bounded");
+        assert_eq!(history.cursor(), HISTORY_MAX - 1, "the cursor names the newest entry");
+        assert_eq!(history.current().expect("an entry").location, dir(&format!("/{}", total - 1)));
+
+        while history.can_back() {
+            history.transition(HistoryEvent::Back);
+        }
+        assert_eq!(history.cursor(), 0, "the cursor stays inside the retained window");
+        assert_eq!(
+            history.current().expect("an entry").location,
+            dir("/10"),
+            "the ten oldest visits were dropped, not the newest"
+        );
+    }
+
+    #[test]
+    fn a_restored_history_is_capped_and_keeps_its_cursor_on_the_same_entry() {
+        let total = HISTORY_MAX + 5;
+        let entries: Vec<super::HistoryEntry> = (0..total)
+            .map(|index| super::HistoryEntry { location: dir(&format!("/{index}")), selected: None })
+            .collect();
+        let restored = History::restore(entries, total - 1);
+        assert_eq!(restored.entries().len(), HISTORY_MAX);
+        assert_eq!(restored.cursor(), HISTORY_MAX - 1);
+        assert_eq!(restored.current().expect("an entry").location, dir(&format!("/{}", total - 1)));
     }
 
     #[test]

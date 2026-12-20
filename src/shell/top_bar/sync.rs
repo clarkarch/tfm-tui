@@ -35,14 +35,18 @@ impl TopBarView {
             let generation = self.generation;
             let click_proxy = self.proxy.clone();
             let target = crumb.target.clone();
+            let side = self.side;
             root.on_click(move |cx, _| {
                 cx.stop_propagation();
-                let _ = click_proxy.send(RuntimeEvent::TopBarClick(TopBarClick::Crumb(target.clone())));
+                let _ = click_proxy.send(RuntimeEvent::TopBarClick { side, click: TopBarClick::Crumb(target.clone()) });
             });
             let hover_proxy = self.proxy.clone();
             root.on_hover(move |_, hovered| {
-                let _ = hover_proxy
-                    .send(RuntimeEvent::TopBarHover { target: TopBarHover::Crumb { generation, index }, hovered });
+                let _ = hover_proxy.send(RuntimeEvent::TopBarHover {
+                    side,
+                    target: TopBarHover::Crumb { generation, index },
+                    hovered,
+                });
             });
             root.mouse_pointer(MousePointer::POINTER);
             self.crumbs.push(CrumbWidgets {

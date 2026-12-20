@@ -391,9 +391,16 @@ pub(crate) enum RuntimeEvent {
     /// A right click on the sort control while menus are enabled.
     SortRightClick,
     /// A top-bar control was clicked.
-    TopBarClick(crate::shell::top_bar::TopBarClick),
+    TopBarClick {
+        /// The pane whose top bar was clicked.
+        side: PaneSide,
+        /// The clicked control.
+        click: crate::shell::top_bar::TopBarClick,
+    },
     /// The pointer entered or left a top-bar control.
     TopBarHover {
+        /// The pane whose top bar was hovered.
+        side: PaneSide,
         /// The hovered control.
         target: crate::shell::top_bar::TopBarHover,
         /// Whether the pointer is over it.

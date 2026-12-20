@@ -3,6 +3,12 @@
 //! One directory descriptor is held per level. Entries are removed with
 //! `unlinkat`, and each directory is removed after its children.
 //!
+//! ## Invariants
+//!
+//! - A no-follow stat decides "directory", and the descent repeats that
+//!   decision with a no-follow open. A name swapped for a symlink in between is
+//!   unlinked, never entered, so the link's target is never deleted.
+//!
 //! ## Pause and progress
 //!
 //! Every entry passes one checkpoint, so a paused delete stops between
@@ -38,7 +44,10 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &DeleteJo
         progress(sink, job.id, 1);
         return Ok(());
     }
-    let root = dir::open_dir_at(&parent, &name)?;
+    let Some(root) = descend_or_unlink(&parent, &name)? else {
+        progress(sink, job.id, 1);
+        return Ok(());
+    };
     let done = AtomicU64::new(0);
     delete_dir(&root, controls, sink, job.id, &done)?;
     drop(root);
@@ -58,14 +67,15 @@ pub(super) fn run_forever(sink: &super::EventSink, controls: &OpControls, job: &
         controls.checkpoint()?;
         dir::remove_file_at(&parent, &name)?;
         progress(sink, job.id, 1);
-    } else {
-        let root = dir::open_dir_at(&parent, &name)?;
+    } else if let Some(root) = descend_or_unlink(&parent, &name)? {
         let done = AtomicU64::new(0);
         delete_dir(&root, controls, sink, job.id, &done)?;
         drop(root);
         controls.checkpoint()?;
         dir::unlink_dir_at(&parent, &name)?;
         progress(sink, job.id, done.load(Ordering::Relaxed).saturating_add(1));
+    } else {
+        progress(sink, job.id, 1);
     }
     if let Some(info) = &job.info {
         let Some(info_name) = info.file_name() else {
@@ -95,7 +105,9 @@ pub(crate) fn remove_tree_at(dirfd: &OwnedFd, name: &Path) -> Result<(), Fault> 
     if FileType::from_raw_mode(metadata.st_mode).is_symlink() || !stat::is_dir(&metadata) {
         return dir::remove_file_at(dirfd, name).map_err(Fault::from);
     }
-    let child = dir::open_dir_at(dirfd, name)?;
+    let Some(child) = descend_or_unlink(dirfd, name)? else {
+        return Ok(());
+    };
     let mut stream =
         dir::DirectoryStream::from_fd(child.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
     let mut page = Vec::new();
@@ -126,6 +138,24 @@ pub(crate) fn remove_tree_at(dirfd: &OwnedFd, name: &Path) -> Result<(), Fault> 
     dir::unlink_dir_at(dirfd, name).map_err(Fault::from)
 }
 
+/// Opens `name` below `dirfd` to descend it.
+///
+/// A no-follow stat already said "directory", but the name may have been
+/// swapped for a symlink since. The open repeats the decision without
+/// following, and a link (or any other non-directory) is unlinked instead of
+/// entered, so the link's target is never deleted.
+fn descend_or_unlink(dirfd: &OwnedFd, name: &Path) -> Result<Option<OwnedFd>, Fault> {
+    match dir::open_dir_at_nofollow(dirfd, name) {
+        Ok(child) => Ok(Some(child)),
+        // A no-follow directory open reports ELOOP or ENOTDIR for a link.
+        Err(Errno::LOOP | Errno::NOTDIR) => {
+            dir::remove_file_at(dirfd, name)?;
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn delete_dir(
     dirfd: &OwnedFd,
     controls: &OpControls,
@@ -148,10 +178,11 @@ fn delete_dir(
                 _ => false,
             };
             if is_dir {
-                let child = dir::open_dir_at(stream.as_fd(), name)?;
-                delete_dir(&child, controls, sink, id, done)?;
-                drop(child);
-                dir::unlink_dir_at(stream.as_fd(), name)?;
+                if let Some(child) = descend_or_unlink(stream.as_fd(), name)? {
+                    delete_dir(&child, controls, sink, id, done)?;
+                    drop(child);
+                    dir::unlink_dir_at(stream.as_fd(), name)?;
+                }
             } else {
                 dir::remove_file_at(stream.as_fd(), name)?;
             }
@@ -169,4 +200,73 @@ fn delete_dir(
 
 fn progress(sink: &super::EventSink, id: super::OpId, done: u64) {
     (sink)(OpEvent::Progress { id, copied: done, total: 0, unit: ProgressUnit::Members });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{descend_or_unlink, run};
+    use crate::ops::{DeleteJob, EventSink, OpControls};
+    use crate::sys::dir;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_root(label: &str) -> PathBuf {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tfm-delete-{label}-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture root");
+        root
+    }
+
+    #[test]
+    fn a_swapped_symlink_is_unlinked_instead_of_descended() {
+        let root = temp_root("swap");
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).expect("the outside tree");
+        std::fs::write(outside.join("keep"), b"keep").expect("the outside file");
+        std::os::unix::fs::symlink(&outside, root.join("child")).expect("the link");
+        let root_fd = dir::open_dir(&root).expect("the root opens");
+
+        let opened = descend_or_unlink(&root_fd, Path::new("child")).expect("the swap settles");
+
+        assert!(opened.is_none(), "a link is never entered");
+        assert!(!root.join("child").exists(), "the link itself is removed");
+        assert_eq!(std::fs::read(outside.join("keep")).expect("the target survives"), b"keep");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_real_directory_is_descended() {
+        let root = temp_root("descend");
+        std::fs::create_dir(root.join("child")).expect("the child");
+        let root_fd = dir::open_dir(&root).expect("the root opens");
+
+        let opened = descend_or_unlink(&root_fd, Path::new("child")).expect("the child opens");
+
+        assert!(opened.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_tree_delete_keeps_a_linked_childs_target() {
+        let root = temp_root("tree");
+        let tree = root.join("tree");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(tree.join("sub")).expect("the tree");
+        std::fs::write(tree.join("sub/file"), b"x").expect("the tree file");
+        std::fs::create_dir(&outside).expect("the outside tree");
+        std::fs::write(outside.join("keep"), b"keep").expect("the outside file");
+        std::os::unix::fs::symlink(&outside, tree.join("link")).expect("the link");
+        let sink: EventSink = Arc::new(|_| {});
+        let controls = OpControls::new();
+
+        run(&sink, &controls, &DeleteJob::new(tree.clone())).expect("the tree deletes");
+
+        assert!(!tree.exists(), "the tree is gone");
+        assert_eq!(std::fs::read(outside.join("keep")).expect("the target survives"), b"keep");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

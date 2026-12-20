@@ -62,6 +62,7 @@ use crate::icons::catalog::{
 };
 use crate::icons::runtime::{IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
+use crate::panes::layout::PaneSide;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
     Align, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, MouseButton, MouseEventKind,
@@ -145,6 +146,8 @@ struct SortRowWidgets {
 pub(crate) struct TopBarView {
     app: App,
     proxy: AppProxy,
+    /// The pane this bar belongs to, stamped on every event it emits.
+    side: PaneSide,
     root: View,
     back: NavButtonWidgets,
     forward: NavButtonWidgets,
@@ -209,9 +212,9 @@ impl TopBarView {
 
     /// Build the bar widgets and the anchored sort popup.
     #[allow(clippy::too_many_lines, reason = "one constructor wires every bar control and its popup rows")]
-    pub(crate) fn new(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> Self {
-        let back = build_nav_button(app, proxy, NavButton::Back);
-        let forward = build_nav_button(app, proxy, NavButton::Forward);
+    pub(crate) fn new(app: &App, proxy: &AppProxy, theme: &OpenTheme, side: PaneSide) -> Self {
+        let back = build_nav_button(app, proxy, NavButton::Back, side);
+        let forward = build_nav_button(app, proxy, NavButton::Forward, side);
 
         let crumb_container = View::new(app).row().shrink(0.0);
         let ellipsis = Text::new(app, "…").fg(theme.muted).selectable(false);
@@ -235,7 +238,7 @@ impl TopBarView {
         let sort_proxy = proxy.clone();
         sort_control.on_click(move |cx, _| {
             cx.stop_propagation();
-            let _ = sort_proxy.send(RuntimeEvent::TopBarClick(TopBarClick::Sort));
+            let _ = sort_proxy.send(RuntimeEvent::TopBarClick { side, click: TopBarClick::Sort });
         });
         // A right click on the sort control opens the same popup, like the old
         // app, instead of only closing whatever menu was open.
@@ -248,7 +251,7 @@ impl TopBarView {
         });
         let sort_hover_proxy = proxy.clone();
         sort_control.on_hover(move |_, hovered| {
-            let _ = sort_hover_proxy.send(RuntimeEvent::TopBarHover { target: TopBarHover::Sort, hovered });
+            let _ = sort_hover_proxy.send(RuntimeEvent::TopBarHover { side, target: TopBarHover::Sort, hovered });
         });
 
         let search_icon = IconView::new(app, BAR_ICON_SLOT.width(), BAR_ICON_SLOT.height());
@@ -263,11 +266,11 @@ impl TopBarView {
         let search_proxy = proxy.clone();
         search_control.on_click(move |cx, _| {
             cx.stop_propagation();
-            let _ = search_proxy.send(RuntimeEvent::TopBarClick(TopBarClick::Search));
+            let _ = search_proxy.send(RuntimeEvent::TopBarClick { side, click: TopBarClick::Search });
         });
         let search_hover_proxy = proxy.clone();
         search_control.on_hover(move |_, hovered| {
-            let _ = search_hover_proxy.send(RuntimeEvent::TopBarHover { target: TopBarHover::Search, hovered });
+            let _ = search_hover_proxy.send(RuntimeEvent::TopBarHover { side, target: TopBarHover::Search, hovered });
         });
 
         // The search field sits at the far right, directly after its control.
@@ -292,7 +295,7 @@ impl TopBarView {
             .child(&search_input);
 
         let popup = build_popup(app, theme);
-        let popup_rows = build_popup_rows(app, proxy, theme);
+        let popup_rows = build_popup_rows(app, proxy, theme, side);
         for row in &popup_rows {
             popup.child(&row.root);
         }
@@ -302,6 +305,7 @@ impl TopBarView {
         Self {
             app: app.clone(),
             proxy: proxy.clone(),
+            side,
             root,
             back,
             forward,

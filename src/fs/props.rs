@@ -11,6 +11,8 @@
 //! ## Invariants
 //!
 //! - A symlink contributes its own `lstat` size and is never followed.
+//! - A directory is descended at most once per `(dev, ino)`, so a bind-mount
+//!   cycle cannot loop the walk.
 //! - A hard-linked body counts once per `(dev, ino)`.
 //! - The walked entry count never exceeds [`WALK_ENTRY_CAP`].
 //! - Every name and path goes through `path_display` before display.
@@ -215,6 +217,10 @@ pub fn walk_stats(root: &Path, cancel: &AtomicBool) -> Option<DirStats> {
     let Ok(root_fd) = crate::sys::dir::open_dir(root) else {
         return Some(stats);
     };
+    let mut visited_dirs: HashSet<(u64, u64)> = HashSet::new();
+    if let Ok(root_stat) = crate::sys::stat::stat_at(&root_fd, Path::new(".")) {
+        visited_dirs.insert(inode_key(root_stat.st_dev, root_stat.st_ino));
+    }
     let mut stack: Vec<rustix::fd::OwnedFd> = vec![root_fd];
     while let Some(fd) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
@@ -240,8 +246,11 @@ pub fn walk_stats(root: &Path, cancel: &AtomicBool) -> Option<DirStats> {
                 continue;
             }
             if file_type == FileType::Directory {
+                if !first_visit(&mut visited_dirs, &stat) {
+                    continue;
+                }
                 stats.folders = stats.folders.saturating_add(1);
-                if let Ok(child) = crate::sys::dir::open_dir_at(&fd, name) {
+                if let Some(child) = open_child(&fd, name) {
                     stack.push(child);
                 }
                 continue;
@@ -262,6 +271,19 @@ fn stat_size(stat: &rustix::fs::Stat) -> u64 {
     u64::try_from(stat.st_size).unwrap_or(0)
 }
 
+/// Records one directory identity, reporting whether the walk has not seen it.
+///
+/// A bind mount can present the same `(dev, ino)` below itself, so a repeated
+/// identity stops the walk instead of looping until the entry cap.
+fn first_visit(visited: &mut HashSet<(u64, u64)>, stat: &rustix::fs::Stat) -> bool {
+    visited.insert(inode_key(stat.st_dev, stat.st_ino))
+}
+
+/// Opens one child directory for the walk without following a final link.
+fn open_child(dirfd: &rustix::fd::OwnedFd, name: &Path) -> Option<rustix::fd::OwnedFd> {
+    crate::sys::dir::open_dir_at_nofollow(dirfd, name).ok()
+}
+
 /// The walk's one reusable directory buffer.
 fn walk_buffer() -> Vec<u8> {
     Vec::with_capacity(BUFFER_SIZE)
@@ -276,8 +298,10 @@ pub fn display_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DirStats, WALK_ENTRY_CAP, display_path, format_time, group_name, inode_key, perm_words, user_name, walk_stats,
+        DirStats, WALK_ENTRY_CAP, display_path, first_visit, format_time, group_name, inode_key, open_child,
+        perm_words, user_name, walk_stats,
     };
+    use std::collections::HashSet;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
@@ -352,6 +376,30 @@ mod tests {
         assert_eq!(stats.files, 1, "the link counts, its target does not");
         assert_eq!(stats.folders, 0);
         assert!(stats.bytes > 0);
+    }
+
+    #[test]
+    fn a_child_directory_open_never_follows_a_link() {
+        let tree = Tree::new("nofollow");
+        let outside = Tree::new("nofollow-outside");
+        fs::write(outside.0.join("inside"), vec![0_u8; 90]).expect("write");
+        std::os::unix::fs::symlink(&outside.0, tree.0.join("link")).expect("link");
+        let fd = crate::sys::dir::open_dir(&tree.0).expect("the tree opens");
+
+        assert!(
+            open_child(&fd, std::path::Path::new("link")).is_none(),
+            "a link swapped in for a directory is never entered"
+        );
+    }
+
+    #[test]
+    fn a_directory_identity_is_visited_once() {
+        let tree = Tree::new("cycle");
+        let stat = crate::sys::stat::stat(&tree.0).expect("stat");
+        let mut visited = HashSet::new();
+
+        assert!(first_visit(&mut visited, &stat), "the first visit descends");
+        assert!(!first_visit(&mut visited, &stat), "a second visit through the same identity stops");
     }
 
     #[test]

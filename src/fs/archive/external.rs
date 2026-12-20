@@ -11,7 +11,7 @@ use super::reader::{ArchiveError, MemberSource, RawMember};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::atomic::AtomicBool;
 
 /// The most lines one external lister may print.
@@ -89,15 +89,7 @@ impl MemberSource for ExternalTarSource {
                 break;
             }
         }
-        if outcome.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait();
-        match outcome {
-            Ok(()) if status.is_ok_and(|status| status.success()) => Ok(()),
-            Ok(()) => Err(ArchiveError::Tool),
-            Err(error) => Err(error),
-        }
+        settle_child(&mut child, outcome)
     }
 }
 
@@ -261,36 +253,12 @@ pub fn tar_available() -> bool {
     program_available("tar")
 }
 
-/// Run one long-lived child with cancel polling, returning its success.
-fn run_child(mut child: std::process::Child, cancel: &AtomicBool) -> Result<(), ArchiveError> {
-    loop {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ArchiveError::Cancelled);
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return if status.success() { Ok(()) } else { Err(ArchiveError::Tool) };
-            }
-            Ok(None) => {
-                let _ = crate::sys::time::sleep(std::time::Duration::from_millis(50));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ArchiveError::Tool);
-            }
-        }
-    }
-}
-
 /// One external decompressor's stdout, with cancel checks and a guaranteed reap.
 ///
 /// Dropping the stream kills and waits for the child, so a cancelled or
 /// abandoned read never leaves a process behind.
 pub struct FilterStream {
-    child: Option<std::process::Child>,
+    child: Option<Child>,
     stdout: std::process::ChildStdout,
     cancel: std::sync::Arc<AtomicBool>,
 }
@@ -399,9 +367,11 @@ pub fn open_exotic_tar(
 
 /// Create one exotic-filter tar with one external process.
 ///
-/// The caller owns `output`'s exclusive claim and renames it after this
-/// returns `Ok`. `names` are relative to `root` and passed after `--`, so a
-/// name that starts with `-` is still a name.
+/// The caller owns `output`'s exclusive claim, and every archive byte is
+/// written through that descriptor: `tar` streams to stdout, which this
+/// function drains into the descriptor, so the temp path is never reopened.
+/// `names` are relative to `root` and passed after `--`, so a name that starts
+/// with `-` is still a name.
 ///
 /// GNU tar stores a symlink as a link, both for a command-line name and while
 /// recursing, unless `-h` is passed; `-h` is deliberately never passed, so the
@@ -410,18 +380,21 @@ pub fn open_exotic_tar(
 /// # Errors
 ///
 /// [`ArchiveError::ToolMissing`] when `tar` is not installed,
-/// [`ArchiveError::Cancelled`] on the flag, or [`ArchiveError::Tool`] when the
+/// [`ArchiveError::Cancelled`] on the flag, [`ArchiveError::Io`] when the
+/// claimed descriptor cannot be written, or [`ArchiveError::Tool`] when the
 /// child fails.
 pub fn create_tar(
-    output: &Path,
+    output: &rustix::fd::OwnedFd,
     root: &Path,
     names: &[PathBuf],
     filter: ExternalFilter,
     cancel: &AtomicBool,
 ) -> Result<(), ArchiveError> {
+    use std::io::Read;
     use std::process::Stdio;
     let mut command = Command::new("tar");
-    command.arg("-cf").arg(output).arg("-C").arg(root);
+    // `-` is stdout: the archive goes to the inherited pipe, never to a path.
+    command.arg("-cf").arg("-").arg("-C").arg(root);
     for flag in filter.tar_flags() {
         command.arg(flag);
     }
@@ -429,10 +402,56 @@ pub fn create_tar(
     for name in names {
         command.arg(name);
     }
-    let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound { ArchiveError::ToolMissing } else { ArchiveError::Tool }
-    })?;
-    run_child(child, cancel)
+    let mut child =
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound { ArchiveError::ToolMissing } else { ArchiveError::Tool }
+        })?;
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(ArchiveError::Tool);
+    };
+    let mut outcome = Ok(());
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            outcome = Err(ArchiveError::Cancelled);
+            break;
+        }
+        match stdout.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                let Some(chunk) = buffer.get(..read) else {
+                    outcome = Err(ArchiveError::Tool);
+                    break;
+                };
+                if let Err(error) = crate::sys::file::write_all(output, chunk) {
+                    outcome = Err(ArchiveError::Io(error));
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => {
+                outcome = Err(ArchiveError::Tool);
+                break;
+            }
+        }
+    }
+    settle_child(&mut child, outcome)
+}
+
+/// Settle a helper child: kill it when the work failed, reap it, and turn its
+/// exit status into the final result.
+fn settle_child(child: &mut Child, outcome: Result<(), ArchiveError>) -> Result<(), ArchiveError> {
+    if outcome.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    match outcome {
+        Ok(()) if status.is_ok_and(|status| status.success()) => Ok(()),
+        Ok(()) => Err(ArchiveError::Tool),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]

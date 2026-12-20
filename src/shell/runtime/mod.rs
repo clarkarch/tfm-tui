@@ -7308,4 +7308,79 @@ mod tests {
             "the second pane is remembered, not reseeded"
         );
     }
+
+    #[test]
+    fn a_click_in_the_inactive_top_bar_stays_in_its_pane() {
+        use crate::shell::top_bar::TopBarClick;
+
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let a = tree.root.join("a");
+        let b = tree.root.join("b");
+        std::fs::create_dir(&a).expect("a creates");
+        std::fs::create_dir(&b).expect("b creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::First));
+        runtime.borrow_mut().in_pane(&app, PaneSide::First, true, |this| {
+            this.navigate_fresh(&app, Location::Directory(a.clone()), None);
+        });
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, true, |this| {
+            this.navigate_fresh(&app, Location::Directory(b.clone()), None);
+        });
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+        let _ = app.render();
+        let cell = {
+            let runtime = runtime.borrow();
+            let mut found = None;
+            'outer: for y in 0..32 {
+                for x in 0..120 {
+                    if runtime.pane(PaneSide::Second).top_bar.control_for_point(x, y) == Some(TopBarClick::Back) {
+                        found = Some((x, y));
+                        break 'outer;
+                    }
+                }
+            }
+            found.expect("the second bar paints a back button")
+        };
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left),
+            cell,
+            Modifiers::NONE,
+        );
+        pointer(&app, opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), cell, Modifiers::NONE);
+        let first = location_path(runtime.borrow().pane(PaneSide::First).tabs.browser().location());
+        let second = location_path(runtime.borrow().pane(PaneSide::Second).tabs.browser().location());
+        assert_eq!(first, a, "the inactive pane's back must not move the first pane");
+        assert_eq!(second, tree.root, "the second pane goes back itself");
+    }
+
+    #[test]
+    fn a_hover_in_the_inactive_top_bar_paints_its_own_bar() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::First));
+        let _ = app.render();
+        let (x, y, index) = {
+            let runtime = runtime.borrow();
+            let mut found = None;
+            'outer: for y in 0..24 {
+                for x in 0..120 {
+                    if let Some((index, _)) = runtime.pane(PaneSide::Second).top_bar.crumb_at(x, y) {
+                        found = Some((x, y, index));
+                        break 'outer;
+                    }
+                }
+            }
+            found.expect("the second bar paints a crumb")
+        };
+        pointer(&app, opentui::prelude::MouseEventKind::Moved, (x, y), Modifiers::NONE);
+        let first = runtime.borrow().pane(PaneSide::First).top_bar.crumb_hovered(index);
+        let second = runtime.borrow().pane(PaneSide::Second).top_bar.crumb_hovered(index);
+        assert!(!first, "a hover in the second bar must not paint the first bar");
+        assert!(second, "the hover paints the bar it happened in");
+    }
 }

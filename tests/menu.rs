@@ -72,11 +72,29 @@ impl Drop for TempTree {
     }
 }
 
-fn build(app: &TestApp, config: &TempConfig) -> io::Result<tfm::shell::ShellHandle> {
+/// A built shell together with the temp tree it browses.
+///
+/// The tree has to outlive the shell: dropping it first deletes the watched
+/// directory, so every listing comes back empty and the dead watch raises its
+/// "live refresh is off" toast over the menu.
+struct BuiltShell {
+    shell: tfm::shell::ShellHandle,
+    _tree: TempTree,
+}
+
+impl std::ops::Deref for BuiltShell {
+    type Target = tfm::shell::ShellHandle;
+
+    fn deref(&self) -> &Self::Target {
+        &self.shell
+    }
+}
+
+fn build(app: &TestApp, config: &TempConfig) -> io::Result<BuiltShell> {
     support::no_open();
     let tree = TempTree::new()?;
     let location = ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default };
-    Ok(tfm::shell::build(
+    let shell = tfm::shell::build(
         app,
         &tree.target(),
         tfm::shell::ShellOptions {
@@ -85,14 +103,15 @@ fn build(app: &TestApp, config: &TempConfig) -> io::Result<tfm::shell::ShellHand
             places: Some(tree.places()),
             ..Default::default()
         },
-    ))
+    );
+    Ok(BuiltShell { shell, _tree: tree })
 }
 
-fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io::Result<tfm::shell::ShellHandle> {
+fn build_with_style(app: &TestApp, config: &TempConfig, ui_style: UiStyle) -> io::Result<BuiltShell> {
     build_with_ui(app, config, UiSettings::new(ui_style, tfm::config::TransparentBg::Off))
 }
 
-fn build_with_ui(app: &TestApp, config: &TempConfig, ui: UiSettings) -> io::Result<tfm::shell::ShellHandle> {
+fn build_with_ui(app: &TestApp, config: &TempConfig, ui: UiSettings) -> io::Result<BuiltShell> {
     support::no_open();
     let tree = TempTree::new()?;
     let loaded = LoadedConfig {
@@ -115,11 +134,12 @@ fn build_with_ui(app: &TestApp, config: &TempConfig, ui: UiSettings) -> io::Resu
         location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },
         warnings: Vec::new(),
     };
-    Ok(tfm::shell::build(
+    let shell = tfm::shell::build(
         app,
         &tree.target(),
         tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
-    ))
+    );
+    Ok(BuiltShell { shell, _tree: tree })
 }
 
 fn find_text(frame: &Capture, needle: &str) -> Result<(u16, u16), io::Error> {

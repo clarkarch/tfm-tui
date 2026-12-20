@@ -123,18 +123,23 @@ fn svg_fit(width: f32, height: f32, target: ThumbnailBox) -> Result<(u32, u32, f
 
 fn decode_jpeg(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels, DecodeError> {
     let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+    // `scale` rewrites the reported output size, so the source frame is read
+    // and capped first, while `info` still reports the encoded dimensions.
+    decoder.read_info().map_err(|_| DecodeError::Unsupported)?;
+    let Some(source) = decoder.info() else {
+        return Err(DecodeError::Unsupported);
+    };
+    if u32::from(source.width) > MAX_SIDE || u32::from(source.height) > MAX_SIDE {
+        return Err(DecodeError::TooLarge);
+    }
+    let format = source.pixel_format;
+    let channels = jpeg_channels(format).ok_or(DecodeError::Unsupported)?;
     let (width, height) = decoder
         .scale(u16::try_from(target.width()).unwrap_or(u16::MAX), u16::try_from(target.height()).unwrap_or(u16::MAX))
         .map_err(|_| DecodeError::Unsupported)?;
-    let Some(info) = decoder.info() else {
-        return Err(DecodeError::Unsupported);
-    };
-    if info.width > u16::try_from(MAX_SIDE).unwrap_or(u16::MAX)
-        || info.height > u16::try_from(MAX_SIDE).unwrap_or(u16::MAX)
-    {
+    if jpeg_peak_bytes(width, height, channels, target) > MAX_ALLOC {
         return Err(DecodeError::TooLarge);
     }
-    let format = info.pixel_format;
     let pixels = decoder.decode().map_err(|_| DecodeError::Unsupported)?;
     // The Exif payload is only available after a successful decode.
     let orientation = decoder.exif_data().and_then(Orientation::from_exif_chunk).unwrap_or(Orientation::NoTransforms);
@@ -150,6 +155,27 @@ fn decode_jpeg(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels, De
     };
     image.apply_orientation(orientation);
     finish(&image, target)
+}
+
+/// The bytes per pixel of one JPEG pixel format this decoder accepts.
+fn jpeg_channels(format: jpeg_decoder::PixelFormat) -> Option<u64> {
+    match format {
+        jpeg_decoder::PixelFormat::RGB24 => Some(3),
+        jpeg_decoder::PixelFormat::L8 => Some(1),
+        _ => None,
+    }
+}
+
+/// The peak bytes one JPEG decode can hold at once.
+///
+/// The decoded raster stays alive while orientation may allocate a second
+/// copy, and while the fit allocates the fitted raster and then its RGBA form.
+/// Each RGBA form is bounded by both the raster it came from and the box.
+fn jpeg_peak_bytes(width: u16, height: u16, channels: u64, target: ThumbnailBox) -> u64 {
+    let pixels = u64::from(width) * u64::from(height);
+    let decoded = pixels.saturating_mul(channels);
+    let rgba = pixels.saturating_mul(4).min(u64::try_from(target.byte_len()).unwrap_or(u64::MAX));
+    decoded.saturating_mul(2).saturating_add(rgba.saturating_mul(2))
 }
 
 fn finish(image: &DynamicImage, target: ThumbnailBox) -> Result<ThumbnailPixels, DecodeError> {
@@ -217,6 +243,25 @@ mod tests {
         bytes
     }
 
+    /// One tiny JPEG whose frame header claims `width`x`height`.
+    ///
+    /// The scan still holds a single block, so only the header is trusted.
+    fn jpeg_with_size(width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = jpeg(8, 8, None);
+        let scan =
+            bytes.windows(2).position(|marker| marker[0] == 0xFF && marker[1] == 0xDA).expect("the fixture has a scan");
+        let frame = bytes[..scan]
+            .windows(2)
+            .position(|marker| {
+                marker[0] == 0xFF && matches!(marker[1], 0xC0..=0xCF) && !matches!(marker[1], 0xC4 | 0xC8 | 0xCC)
+            })
+            .expect("the fixture has a frame");
+        // length(2), precision(1), then the frame height and width.
+        bytes[frame + 5..frame + 7].copy_from_slice(&height.to_be_bytes());
+        bytes[frame + 7..frame + 9].copy_from_slice(&width.to_be_bytes());
+        bytes
+    }
+
     fn orientation_exif(orientation: u8) -> Vec<u8> {
         let mut exif = Vec::new();
         exif.extend_from_slice(b"MM\x00\x2a");
@@ -257,6 +302,31 @@ mod tests {
         let bytes = jpeg(400, 100, Some(orientation_exif(6)));
         let pixels = decode(&bytes, ThumbnailBox::clamped(20, 20)).expect("the image decodes");
         assert_eq!((pixels.width(), pixels.height()), (5, 20), "the 6 tag rotates the wide source upright");
+    }
+
+    #[test]
+    fn an_oversized_jpeg_source_is_refused_before_scaling() {
+        // One pixel over MAX_SIDE still decodes at the 1/8 floor, so a check on
+        // the scaled output would accept it.
+        let bytes = jpeg(super::MAX_SIDE + 1, 1, None);
+        let outcome = decode(&bytes, ThumbnailBox::clamped(8, 8));
+        assert_eq!(outcome, Err(DecodeError::TooLarge), "{outcome:?}");
+    }
+
+    #[test]
+    fn a_jpeg_decode_over_the_allocation_cap_is_refused() {
+        // A MAX_SIDE frame in a MAX_SIDE box stays at full scale: its RGB
+        // buffer plus the oriented and RGBA copies is over MAX_ALLOC.
+        let side = u16::try_from(super::MAX_SIDE).expect("the side fits");
+        let bytes = jpeg_with_size(side, side);
+        let outcome = decode(&bytes, ThumbnailBox::clamped(super::MAX_SIDE, super::MAX_SIDE));
+        assert_eq!(outcome, Err(DecodeError::TooLarge), "{outcome:?}");
+    }
+
+    #[test]
+    fn an_ordinary_jpeg_stays_under_the_allocation_cap() {
+        let peak = super::jpeg_peak_bytes(4000, 3000, 3, ThumbnailBox::clamped(160, 160));
+        assert!(peak <= super::MAX_ALLOC, "{peak}");
     }
 
     #[test]

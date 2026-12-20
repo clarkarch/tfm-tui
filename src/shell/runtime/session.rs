@@ -133,8 +133,14 @@ impl ShellRuntime {
         let launch = self.active_pane_mut().tabs.browser().location().clone();
         let home = environment.home().to_path_buf();
         let resolve = |text: &str| crate::fs::location::resolve_target(text, &launch, Some(home.as_path())).ok();
-        let Some(document) = session::read(&environment, &resolve) else {
-            return false;
+        let document = match session::read(&environment, &resolve) {
+            Ok(document) => document,
+            Err(error) => {
+                if let Some(message) = error.message() {
+                    self.push_error(app, message);
+                }
+                return false;
+            }
         };
         let build = |pane: &session::PaneRecord, preferences| -> Option<(Vec<TabSeed>, usize)> {
             let seeds: Vec<TabSeed> = pane
@@ -260,6 +266,22 @@ mod tests {
             runtime.borrow().pane(PaneSide::Second).tabs.browser().preferences().view,
             ViewMode::List,
             "the right pane restores with its own preferences, not the left pane's"
+        );
+    }
+
+    #[test]
+    fn an_oversized_session_file_is_not_restored() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().state.apply_config_change(ConfigChange::RestoreSession(true));
+        let directory = tree.places().state_home().join("tfm");
+        std::fs::create_dir_all(&directory).expect("the state directory");
+        std::fs::write(directory.join("session.json"), "x".repeat(2 * 1024 * 1024)).expect("the oversized session");
+
+        assert!(
+            !runtime.borrow_mut().restore_session(&app),
+            "a truncated document is refused, never parsed as a prefix"
         );
     }
 }

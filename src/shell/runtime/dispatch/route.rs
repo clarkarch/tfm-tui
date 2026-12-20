@@ -137,10 +137,14 @@ impl ShellRuntime {
             RuntimeEvent::PixelResolution { width, height } => {
                 super::terminal::pixel_resolution(self, cx, *width, *height);
             }
-            RuntimeEvent::TopBarClick(click) => super::topbar::click(self, cx, click.clone()),
+            RuntimeEvent::TopBarClick { side, click } => {
+                let (side, click) = (*side, click.clone());
+                self.in_pane(cx.app(), side, false, |this| super::topbar::click(this, cx, click));
+            }
             RuntimeEvent::SortRightClick => super::topbar::sort_right_click(self, cx),
-            RuntimeEvent::TopBarHover { target, hovered } => {
-                super::topbar::hover(self, cx, *target, *hovered);
+            RuntimeEvent::TopBarHover { side, target, hovered } => {
+                let (side, target, hovered) = (*side, *target, *hovered);
+                self.in_pane(cx.app(), side, true, |this| super::topbar::hover(this, cx, target, hovered));
             }
             RuntimeEvent::ToolbarChanged(value) => super::topbar::toolbar_changed(self, cx, value),
             RuntimeEvent::ToolbarSubmit(value) => super::topbar::toolbar_submit(self, cx, value),

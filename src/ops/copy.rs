@@ -168,6 +168,16 @@ fn stage_link(
     Ok(())
 }
 
+/// Opens one source directory for the walk.
+///
+/// A no-follow stat said "directory"; this open repeats that decision. A
+/// no-follow job refuses a name swapped for a symlink, so the walk cannot read
+/// an unrelated tree. A following job keeps following, as its stat did.
+fn open_source_dir(follow: bool, parent: &OwnedFd, name: &Path) -> Result<OwnedFd, Fault> {
+    let opened = if follow { dir::open_dir_at(parent, name) } else { dir::open_dir_at_nofollow(parent, name) };
+    opened.map_err(Fault::from)
+}
+
 fn stage_dir(
     plan: &mut Plan<'_>,
     src_parent: &OwnedFd,
@@ -179,7 +189,7 @@ fn stage_dir(
     let mode = Mode::from_raw_mode(metadata.st_mode & 0o7777);
     plan.controls.checkpoint()?;
     dir::mkdir_exclusive_at(dst_parent, temp)?;
-    let src_dir = dir::open_dir_at(src_parent, src_name)?;
+    let src_dir = open_source_dir(plan.follow, src_parent, src_name)?;
     let dst_dir = dir::open_dir_at(dst_parent, temp)?;
     let mut stream =
         dir::DirectoryStream::from_fd(src_dir.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
@@ -248,7 +258,7 @@ fn copy_entry(
     if file_type.is_dir() {
         let mode = Mode::from_raw_mode(metadata.st_mode & 0o7777);
         dir::mkdir_exclusive_at(dst_parent, dst_name)?;
-        let src_dir = dir::open_dir_at(src_parent, src_name)?;
+        let src_dir = open_source_dir(plan.follow, src_parent, src_name)?;
         let dst_dir = dir::open_dir_at(dst_parent, dst_name)?;
         let mut stream =
             dir::DirectoryStream::from_fd(src_dir.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
@@ -406,4 +416,39 @@ fn end_member(plan: &mut Plan<'_>, copied: u64) {
 fn progress(plan: &Plan<'_>, member_copied: u64) {
     let copied = plan.done.saturating_add(member_copied);
     (plan.sink)(OpEvent::Progress { id: plan.id, copied, total: plan.total, unit: ProgressUnit::Bytes });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_source_dir;
+    use crate::sys::dir;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_root(label: &str) -> PathBuf {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tfm-copy-{label}-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture root");
+        root
+    }
+
+    #[test]
+    fn a_source_directory_swapped_for_a_symlink_is_not_followed() {
+        let root = temp_root("swap");
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).expect("the outside tree");
+        std::fs::write(outside.join("keep"), b"keep").expect("the outside file");
+        std::os::unix::fs::symlink(&outside, root.join("child")).expect("the link");
+        let root_fd = dir::open_dir(&root).expect("the root opens");
+
+        assert!(
+            open_source_dir(false, &root_fd, Path::new("child")).is_err(),
+            "a no-follow job refuses a swapped link instead of copying its target"
+        );
+        assert!(open_source_dir(true, &root_fd, Path::new("child")).is_ok(), "a following job still follows");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
