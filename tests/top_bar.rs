@@ -839,11 +839,11 @@ fn a_notice_keeps_the_sort_popup_anchored_below_the_bar() -> TestResult {
     app.click(sx, sy);
     assert!(app.render().text().contains("Modified"), "the popup opens");
 
-    // The palette stub raises a toast while the popup stays open.
-    app.press("ctrl+p");
+    // A notice appears while the popup stays open.
+    shell.notify(tfm::notify::Level::Info, "Notice", "This command isn't available yet.")?;
     app.advance(Duration::from_millis(220));
     let frame = app.render();
-    assert!(frame.text().contains("available yet."), "the toast shows:\n{}", frame.text());
+    assert!(frame.text().contains("available"), "the toast shows:\n{}", frame.text());
     let (_, sort_y) = sort_cell_in_row(&frame, 0, frame.width)?;
     assert_eq!(sort_y, 0, "the toasts never shift the bar:\n{}", frame.text());
     shell.dismiss_all_notifications()?;
